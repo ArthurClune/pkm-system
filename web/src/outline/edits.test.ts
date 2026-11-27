@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import type { BlockNode } from "../api/payloads";
 import { block, orderIdxOf, canonicalTitleOf, typeProbe, uidOf } from "../test-helpers";
 import { findNode } from "./tree";
 import { backspaceAtStart, clampCaret, deleteSelection, indentBlock,
@@ -818,7 +819,9 @@ describe("moveBlocksTo", () => {
 
 describe("deleteSelection", () => {
   test("deletes every selected top-level block, focus on the sibling after", () => {
-    const r = deleteSelection(tree(), P, [uidOf("tuid-a"), uidOf("tuid-b")]);
+    const r = deleteSelection(tree(), P, [
+      uidOf("tuid-a"), uidOf("tuid-b"), uidOf("tuid-b1"), uidOf("tuid-b2"),
+    ]);
     expect(r.ops).toEqual([
       { op: "delete", uid: "tuid-a" },
       { op: "delete", uid: "tuid-b" },
@@ -828,10 +831,20 @@ describe("deleteSelection", () => {
   });
 
   test("a selected parent + its child only emits one delete (child cascades away)", () => {
-    const r = deleteSelection(tree(), P, [uidOf("tuid-b"), uidOf("tuid-b1")]);
+    const r = deleteSelection(tree(), P, [
+      uidOf("tuid-b"), uidOf("tuid-b1"), uidOf("tuid-b2"),
+    ]);
     expect(r.ops).toEqual([{ op: "delete", uid: "tuid-b" }]);
     expect(r.blocks.map((n) => n.uid)).toEqual(["tuid-a", "tuid-c"]);
     expect(r.focus).toEqual({ uid: "tuid-a", cursor: 5 }); // "alpha".length
+  });
+
+  test("a selected parent's unselected children move out before it goes", () => {
+    const r = deleteSelection(tree(), P, [uidOf("tuid-b"), uidOf("tuid-b1")]);
+    expect(r.ops).toEqual([
+      { op: "move", uid: "tuid-b2", parent_uid: "tuid-a", order_idx: 0 },
+      { op: "delete", uid: "tuid-b" },
+    ]);
   });
 
   test("focus falls back to the visible block before the run", () => {
@@ -842,6 +855,144 @@ describe("deleteSelection", () => {
 
   test("empty selection is a no-op", () => {
     expect(deleteSelection(tree(), P, []).ops).toEqual([]);
+  });
+
+  // 1 / 2 > 3 > 4 > (5, 6 > 6a), and optionally 7 as 2's second child.
+  const ladder = (over: { extra2?: boolean } = {}) => [
+    block("tuid-1", "1", { order_idx: orderIdxOf(0) }),
+    block("tuid-2", "2", {
+      order_idx: orderIdxOf(1),
+      children: [
+        block("tuid-3", "3", {
+          order_idx: orderIdxOf(0),
+          children: [block("tuid-4", "4", {
+            order_idx: orderIdxOf(0),
+            children: [
+              block("tuid-5", "5", { order_idx: orderIdxOf(0) }),
+              block("tuid-6", "6", { order_idx: orderIdxOf(1),
+                children: [block("tuid-6a", "6a")] }),
+            ],
+          })],
+        }),
+        ...(over.extra2
+          ? [block("tuid-7", "7", { order_idx: orderIdxOf(4) })] : []),
+      ],
+    }),
+  ];
+  type Shape = [string, Shape[]];
+  const shape = (nodes: BlockNode[]): Shape[] =>
+    nodes.map((n) => [n.uid, shape(n.children)]);
+
+  test("an unselected child below the selection is rehomed under the row above, one indent in", () => {
+    const r = deleteSelection(ladder(), P,
+                              [uidOf("tuid-3"), uidOf("tuid-4"), uidOf("tuid-5")]);
+    expect(shape(r.blocks)).toEqual([
+      ["tuid-1", []],
+      ["tuid-2", [["tuid-6", [["tuid-6a", []]]]]],
+    ]);
+    expect(r.focus).toEqual({ uid: "tuid-2", cursor: 1 });
+  });
+
+  test("rehomed rows land before the row above's later children", () => {
+    const r = deleteSelection(ladder({ extra2: true }), P,
+                              [uidOf("tuid-3"), uidOf("tuid-4"), uidOf("tuid-5")]);
+    expect(shape(r.blocks)[1]).toEqual(
+      ["tuid-2", [["tuid-6", [["tuid-6a", []]]], ["tuid-7", []]]]);
+  });
+
+  test("with no row above, the unselected rows below become top-level", () => {
+    const r = deleteSelection(ladder(), P, [
+      uidOf("tuid-1"), uidOf("tuid-2"), uidOf("tuid-3"), uidOf("tuid-4"),
+      uidOf("tuid-5"),
+    ]);
+    expect(shape(r.blocks)).toEqual([["tuid-6", [["tuid-6a", []]]]]);
+    expect(r.focus).toEqual({ uid: "tuid-6", cursor: 0 });
+  });
+
+  test("a collapsed row above is expanded to show the rehomed rows", () => {
+    const t = [
+      block("tuid-x", "x", { order_idx: orderIdxOf(0), collapsed: true,
+        children: [block("tuid-x1", "x1")] }),
+      block("tuid-y", "y", { order_idx: orderIdxOf(1),
+        children: [block("tuid-y1", "y1")] }),
+    ];
+    const r = deleteSelection(t, P, [uidOf("tuid-y")]);
+    expect(shape(r.blocks)).toEqual(
+      [["tuid-x", [["tuid-x1", []], ["tuid-y1", []]]]]);
+    expect(findNode(r.blocks, uidOf("tuid-x"))?.collapsed).toBe(false);
+  });
+
+  test("a selected collapsed row still takes its hidden children with it", () => {
+    const t = [
+      block("tuid-x", "x", { order_idx: orderIdxOf(0) }),
+      block("tuid-y", "y", { order_idx: orderIdxOf(1), collapsed: true,
+        children: [block("tuid-y1", "y1")] }),
+    ];
+    const r = deleteSelection(t, P, [uidOf("tuid-y")]);
+    expect(r.ops).toEqual([{ op: "delete", uid: "tuid-y" }]);
+    expect(shape(r.blocks)).toEqual([["tuid-x", []]]);
+  });
+
+  test("a kept row keeps its own level when the row above is deeper", () => {
+    const t = [
+      block("tuid-a", "a", { order_idx: orderIdxOf(0),
+        children: [block("tuid-a1", "a1")] }),
+      block("tuid-b", "b", { order_idx: orderIdxOf(1),
+        children: [block("tuid-c", "c")] }),
+    ];
+    const r = deleteSelection(t, P, [uidOf("tuid-b")]);
+    expect(shape(r.blocks)).toEqual(
+      [["tuid-a", [["tuid-a1", []], ["tuid-c", []]]]]);
+  });
+
+  test("each kept row is pulled in only as far as one level under the row above", () => {
+    // p > (q > r, s > (t > u, v), w); s and t selected, r is the row above
+    const t = [block("tuid-p", "p", { children: [
+      block("tuid-q", "q", { order_idx: orderIdxOf(0),
+        children: [block("tuid-r", "r")] }),
+      block("tuid-s", "s", { order_idx: orderIdxOf(1), children: [
+        block("tuid-t", "t", { order_idx: orderIdxOf(0),
+          children: [block("tuid-u", "u", { children: [block("tuid-u1", "u1")] })] }),
+        block("tuid-v", "v", { order_idx: orderIdxOf(1) }),
+      ] }),
+      block("tuid-w", "w", { order_idx: orderIdxOf(2) }),
+    ] })];
+    const r = deleteSelection(t, P, [uidOf("tuid-s"), uidOf("tuid-t")]);
+    expect(shape(r.blocks)).toEqual([["tuid-p", [
+      ["tuid-q", [
+        ["tuid-r", [["tuid-u", [["tuid-u1", []]]]]],
+        ["tuid-v", []],
+      ]],
+      ["tuid-w", []],
+    ]]]);
+  });
+
+  test("a kept row at the row above's own level does not expand it", () => {
+    const t = [
+      block("tuid-a", "a", { order_idx: orderIdxOf(0), children: [
+        block("tuid-a1", "a1", { collapsed: true,
+          children: [block("tuid-a1x", "a1x")] }),
+      ] }),
+      block("tuid-b", "b", { order_idx: orderIdxOf(1),
+        children: [block("tuid-c", "c")] }),
+    ];
+    const r = deleteSelection(t, P, [uidOf("tuid-b")]);
+    expect(r.ops.some((op) => op.op === "set_collapsed")).toBe(false);
+    expect(shape(r.blocks)).toEqual([["tuid-a", [
+      ["tuid-a1", [["tuid-a1x", []]]], ["tuid-c", []],
+    ]]]);
+  });
+
+  test("a table row above takes the rehomed rows as its next siblings, not as cells", () => {
+    const t = [
+      block("tuid-t", "{{table}}", { order_idx: orderIdxOf(0),
+        children: [block("tuid-c1", "c1")] }),
+      block("tuid-y", "y", { order_idx: orderIdxOf(1),
+        children: [block("tuid-y1", "y1")] }),
+    ];
+    const r = deleteSelection(t, P, [uidOf("tuid-y")]);
+    expect(shape(r.blocks)).toEqual(
+      [["tuid-t", [["tuid-c1", []]]], ["tuid-y1", []]]);
   });
 });
 

@@ -18,7 +18,9 @@ a change in behaviour edits the row here and the models together:
   over `stepQueryView`, `showQuery` and `holdRecords`) and
   `groupsFetchDue` against;
 - `web/src/props/tables/cellModel.ts`, which `cellEditor.prop.ts` checks
-  `stepEditor` and `neighbourCell` against.
+  `stepEditor` and `neighbourCell` against;
+- `deleteSubtrees` in `web/src/props/outline/model.ts`, which the outline
+  property (`outline.prop.ts`) checks `deleteSelection` against.
 
 Each section's principle, and why it holds, is in
 [frontend-editor.md](../frontend-editor.md) under the same section name; a
@@ -83,6 +85,21 @@ Which children are rows, judged top-down:
 | a block on screen, the caret past the end of its text | the caret clamped to the text's length | undo restores a caret recorded on other text |
 | a block on screen, the caret between the halves of a surrogate pair | the caret moved to the pair's start (`snapCaret`) | typing there would leave two lone halves, saved as U+FFFD |
 | a block on screen, the caret inside its text | the same object | |
+
+Deleting a block selection (`deleteSelection` in `outline/edits.ts`), row
+by row:
+
+| Row | Outcome | Reason |
+|---|---|---|
+| selected | deleted | |
+| hidden under a selected collapsed block | deleted with it | it was part of the row the reader selected |
+| a cell of a selected valid table | deleted with it | the table was one row while selecting |
+| on screen, unselected, its parent selected | kept with its subtree, at its own depth or one under the row on screen just above the selection, whichever is less | a delete takes only what was selected; a row moves no further than the tree needs |
+| that, at that row's depth plus one | a child of that row, after its children above the selection, before its children below | |
+| that, at a lesser depth | a child of that row's ancestor one depth up, after the ancestor's children above the selection, before its children below | |
+| that, with no row above the selection | kept, top-level, first on the page | |
+| that, a child of a collapsed row above with children | kept; the row above is expanded | an edit never places a block under a collapsed row |
+| that, the row above a valid table | kept, at the table's depth at most | a table's children are its cells |
 
 ## Drafts and commit points
 

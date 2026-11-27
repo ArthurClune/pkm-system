@@ -2,8 +2,10 @@ import { type Page } from "@playwright/test";
 import { trackResponses } from "./fixtures";
 import { expect, test } from "./ownPage";
 import { waitForServerText } from "./server-state";
+import { serverJson } from "./wireJson";
 import { rawTitleOf, uidOf } from "../src/test-mint";
 import type { BlockUid } from "../src/api/brands";
+import type { BlockNode, PagePayload } from "../src/api/payloads";
 
 const PASSWORD = "e2e-pw";
 
@@ -370,6 +372,32 @@ test.describe("Shift selection in a multi-line block", () => {
       (await rows.nth(0).getAttribute("data-uid"))!);
     await expect(page.locator(".block-tree")).toBeFocused();
   });
+});
+
+test("deleting a selection keeps an unselected row below, under the row above", async ({ page, ownPage }) => {
+  await page.getByText("Click to start writing…").click();
+  // 1 / 2 > 3 > 4 > (5, 6)
+  await input(page).fill("1");
+  for (const [text, indent] of [["2", false], ["3", true], ["4", true], ["5", true], ["6", false]] as const) {
+    await input(page).press("Enter");
+    if (indent) await input(page).press("Tab");
+    await input(page).fill(text);
+  }
+  await input(page).press("Escape");
+  await waitForServerText(page, ownPage.title, "6");
+
+  await page.locator(".block-text", { hasText: /^5$/ }).click();
+  await input(page).press("Shift+ArrowUp");
+  await page.keyboard.press("Shift+ArrowUp");
+  await expect(page.locator(".block-row.selected")).toHaveCount(3);
+  await page.keyboard.press("Delete");
+
+  const shape = (nodes: BlockNode[]): unknown[] =>
+    nodes.map((n) => [n.text, shape(n.children)]);
+  await expect.poll(async () => {
+    const res = await page.request.get(`/api/page/${encodeURIComponent(ownPage.title)}`);
+    return shape((await serverJson<PagePayload>(res)).blocks);
+  }).toEqual([["1", []], ["2", [["6", []]]]]);
 });
 
 test("can click back into a line after emptying it", async ({ page, ownPage }) => {

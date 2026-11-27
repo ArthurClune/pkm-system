@@ -176,12 +176,39 @@ function outdent(before: readonly Row[], uids: readonly BlockUid[]): Expected {
   return settle(before, rows);
 }
 
+/**
+ * The selected rows go, with the hidden rows under a selected collapsed row.
+ * A shown, unselected child of a selected row stays, with its subtree, at its
+ * own depth or one under the shown row just above the selection, whichever is
+ * less (0 when there is none). That row is expanded when it is collapsed and
+ * takes such a child. A kept row keeps its place in reading order: only the
+ * selection lay between it and that row.
+ * contracts/frontend-editor.md § Rules an edit must not break.
+ */
 function deleteSubtrees(before: readonly Row[], uids: readonly BlockUid[]): Expected {
+  const roots = rootsOf(before, uids);
+  const selected = new Set<BlockUid>(uids);
+  const rows = [...before];
   const gone = new Set<number>();
-  for (const i of rootsOf(before, uids)) {
-    for (let j = i; j < subtreeEnd(before, i); j++) gone.add(j);
+  for (const i of roots) {
+    for (let j = i; j < subtreeEnd(rows, i); j++) gone.add(j);
   }
-  return settle(before, before.filter((_, j) => !gone.has(j)));
+  let above: number | null = null;
+  for (let j = roots[0] - 1; j >= 0 && above === null; j--) if (!rows[j].hidden) above = j;
+  const cap = above === null ? 0 : rows[above].depth + 1;
+  const stranded = [...gone].filter((j) => {
+    const p = parentOf(rows, j);
+    return !rows[j].hidden && !selected.has(rows[j].uid) && p !== null && selected.has(rows[p].uid);
+  });
+  for (const i of stranded) {
+    for (let j = i; j < subtreeEnd(before, i); j++) gone.delete(j);
+  }
+  for (const i of stranded) shiftSubtrees(rows, [i], Math.min(before[i].depth, cap) - before[i].depth);
+  const adopts = stranded.some((i) => before[i].depth >= cap);
+  if (adopts && above !== null && rows[above].collapsed && hasChildren(before, above)) {
+    expand(rows, above);
+  }
+  return settle(before, rows.filter((_, j) => !gone.has(j)));
 }
 
 function setField(before: readonly Row[], uid: BlockUid, field: Partial<Row>): Expected {

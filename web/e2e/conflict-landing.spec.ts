@@ -210,12 +210,13 @@ async ({ page }) => {
       s.remote("edit", [{ op: "update_text", uid: child, text: edited,
                           base_text_hash: sha256(seeded) }]));
 
-    // select the parent block and delete it, as a user would
+    // select the parent and its child and delete them, as a user would; an
+    // unselected child would be kept, not deleted
     await page.locator(".block-text", { hasText: "delete base" }).click();
     await expect(page.locator("textarea.block-input")).toBeFocused();
     await page.locator("textarea.block-input").press("Control+Meta+ArrowUp");
-    await expect(page.locator(`.block-row.selected[data-uid="${s.u1}"]`))
-      .toHaveCount(1);
+    await page.keyboard.press("Shift+ArrowDown");
+    await expect(page.locator(".block-row.selected")).toHaveCount(2);
     await page.keyboard.press("Backspace");
 
     await expect.poll(held).not.toBeNull();

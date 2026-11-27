@@ -12,8 +12,10 @@ import type { BlockOp, SetHeadingOp, SetViewTypeOp } from "../api/ops";
 import { type CaretOffset, snapCaret, type TextSelection } from "./keyEdits";
 import { FIRST_ORDER_IDX, orderIdxAfter, orderIdxAfterLast,
          orderIdxPlus } from "./orderIdx";
+import { roamTableRows } from "./roamTableRows";
 import { ancestorChain, applyOps, findNode, hidesChildren, hidingAncestors,
-         locate, selectionRoots, visibleNeighbor } from "./tree";
+         locate, selectableUids, selectionRoots,
+         visibleNeighbor } from "./tree";
 
 export interface FocusTarget {
   uid: BlockUid;
@@ -445,20 +447,69 @@ export function moveBlocksTo(blocks: BlockNode[], pageTitle: CanonicalTitle,
   return done(blocks, pageTitle, groupMoveOps(roots, parentUid, orderIdx), null);
 }
 
+/** The unselected children, in document order, of selected blocks that show
+ * their children: the rows below a selection that a cascading delete of its
+ * roots would take with it. A collapsed block's hidden children and a table's
+ * cells are not among them; they go with their selected block. */
+function strandedRows(blocks: BlockNode[], selected: Set<BlockUid>): BlockNode[] {
+  const stranded: BlockNode[] = [];
+  const walk = (nodes: BlockNode[], parentDeleted: boolean): void => {
+    for (const n of nodes) {
+      if (parentDeleted && !selected.has(n.uid)) stranded.push(n);
+      else walk(n.children, selected.has(n.uid) && !hidesChildren(n)
+                            && roamTableRows(n) === null);
+    }
+  };
+  walk(blocks, false);
+  return stranded;
+}
+
+/** Where rows stranded by deleting a selection starting at `first` go: under
+ * the row on screen just above it, one indent in, ahead of that row's
+ * children below the selection; top-level when nothing is above. A table
+ * above takes them as its next siblings, since its children are cells. */
+function strandedDestination(blocks: BlockNode[], first: BlockUid): {
+  parent: BlockNode | null; orderIdx: OrderIdx; expandUid: BlockUid | null;
+} {
+  const order = selectableUids(blocks);
+  const aboveUid = order[order.indexOf(first) - 1];
+  const above = aboveUid ? locate(blocks, aboveUid) : null;
+  const parent = above && roamTableRows(above.node) !== null
+    ? above.parent : above?.node ?? null;
+  const firstFound = locate(blocks, first);
+  const orderIdx = firstFound && firstFound.parent === parent
+    ? firstFound.node.order_idx
+    : orderIdxAfterLast(parent ? parent.children : blocks);
+  const expandUid = parent && hidesChildren(parent) ? parent.uid : null;
+  return { parent, orderIdx, expandUid };
+}
+
 /** Delete every selected block. Only "root" uids — those with no ancestor
  * also in the selection — get an explicit delete op: deleting a block already
  * removes its whole subtree (see tree.ts applyOne), so a selected descendant
- * is cascaded away for free. Focus falls back to the visible block just
- * before the run, then the sibling right after the last deleted root, else
- * null (nothing left to focus). */
+ * is cascaded away for free. An unselected row that the cascade would also
+ * take is moved out first (strandedDestination). Focus falls back to the
+ * visible block just before the run, then the first moved row, then the
+ * sibling right after the last deleted root, else null. */
 export function deleteSelection(blocks: BlockNode[], pageTitle: CanonicalTitle,
                                 uids: BlockUid[]): EditResult {
   const roots = selectionRoots(blocks, uids);
   if (roots.length === 0) return noop(blocks);
-  const ops: BlockOp[] = roots.map((uid) => ({ op: "delete", uid }));
+  const stranded = strandedRows(blocks, new Set(uids));
+  const ops: BlockOp[] = [];
+  if (stranded.length > 0) {
+    const dest = strandedDestination(blocks, uids[0]);
+    if (dest.expandUid) {
+      ops.push({ op: "set_collapsed", uid: dest.expandUid, collapsed: false });
+    }
+    ops.push(...groupMoveOps(stranded.map((n) => n.uid),
+                             dest.parent?.uid ?? null, dest.orderIdx));
+  }
+  ops.push(...roots.map((uid): BlockOp => ({ op: "delete", uid })));
   const before = visibleNeighbor(blocks, uids[0], "up");
   const lastRoot = locate(blocks, roots[roots.length - 1]);
-  const after = lastRoot?.siblings[lastRoot.index + 1]?.uid ?? null;
+  const after = stranded[0]?.uid
+    ?? lastRoot?.siblings[lastRoot.index + 1]?.uid ?? null;
   const focus =
     before ? { uid: before, cursor: findNode(blocks, before)?.text.length ?? 0 }
     : after ? { uid: after, cursor: 0 }

@@ -143,7 +143,17 @@ const MUTANTS: Record<string, Mutant> = {
     seam: {
       ...REAL,
       deleteSelection: (blocks, pageTitle, uids) =>
-        mutated(blocks, REAL.deleteSelection(blocks, pageTitle, uids), (ops) => ops.slice(0, 1)),
+        mutated(blocks, REAL.deleteSelection(blocks, pageTitle, uids), (ops) =>
+          ops.filter((op, i) => op.op !== "delete" || i === ops.findIndex((o) => o.op === "delete"))),
+    },
+  },
+  "deleteSelection lets the delete take unselected rows below": {
+    catches: MEANING,
+    seam: {
+      ...REAL,
+      deleteSelection: (blocks, pageTitle, uids) =>
+        mutated(blocks, REAL.deleteSelection(blocks, pageTitle, uids), (ops) =>
+          ops.filter((op) => op.op === "delete")),
     },
   },
 };

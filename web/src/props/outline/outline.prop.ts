@@ -8,11 +8,11 @@
 // list, every problem the checks found and a replay line.
 import { test } from "vitest";
 import type { BlockNode } from "../../api/payloads";
-import { checkGateProperty } from "../gate";
-import { bump, type Tally } from "../reach";
+import { checkGateProperty, EXAMPLES } from "../gate";
+import { bump, type Reach, type Tally } from "../reach";
 import { sequenceArb, type Command } from "./arbitraries";
 import { sequenceProblems } from "./checks";
-import { runSequence } from "./run";
+import { runSequence, type Step } from "./run";
 import { captureFaultWarnings } from "../warningsCapture";
 
 captureFaultWarnings("outline");
@@ -30,8 +30,19 @@ const PROPERTY_LIMIT_MS = 240_000;
 
 type Example = { start: BlockNode[]; commands: Command[] };
 
-/** Steps per label: `refused` counts commands the editor refused. */
+/** Steps per label: `refused` counts commands the editor refused. Examples
+ * per label: STRANDS counts those where a selection delete moved rows out
+ * from under a deleted block. */
 const tally: Tally = new Map();
+
+const STRANDS = "deleteSel moves stranded rows";
+const strandsRows = (step: Step): boolean =>
+  step.resolved?.kind === "deleteSel" && step.refused === undefined
+  && step.ops.some((op) => op.op === "move");
+
+/** Floors set by the recipe in `with_floors`' docstring
+ * (server/tests/hostile.py). */
+const REACH: Reach = { per: EXAMPLES, floors: { [STRANDS]: 0.047 } };
 
 /** The start tree one row per line, indented by depth: uid, order_idx, text,
  * heading, view type, and whether it is collapsed. */
@@ -58,9 +69,10 @@ test("outline edit commands property", async () => {
     predicate: async ({ start, commands }: Example) => {
       const run = runSequence(start, commands);
       for (const step of run.steps) if (step.refused !== undefined) bump(tally, "refused");
+      if (run.steps.some(strandsRows)) bump(tally, STRANDS);
       const problems = sequenceProblems(start, run);
       if (problems.length > 0) throw new Error(problems.join("\n"));
     },
-    numRuns: NUM_RUNS, limitMs: PROPERTY_LIMIT_MS, show, tally,
+    numRuns: NUM_RUNS, limitMs: PROPERTY_LIMIT_MS, show, tally, reach: REACH,
   });
 });

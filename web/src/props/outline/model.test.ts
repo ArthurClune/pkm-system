@@ -173,6 +173,24 @@ describe("deleteSel", () => {
       .toEqual(rows(t("a", t("d")), t("e")));
   });
 
+  it("deleteSel moves a shown unselected child under the row above, one indent in", () => {
+    const before = page(t("a"), t("b", t("c", t("d", t("e"), t("f", t("g"))))));
+    expect(expectedRows(before, { kind: "deleteSel", uids: us("c", "d", "e") }))
+      .toEqual(rows(t("a"), t("b", t("f", t("g")))));
+  });
+
+  it("deleteSel with no row above leaves the stranded rows top-level", () => {
+    const before = page(t("a", t("b"), t("c")), t("d"));
+    expect(expectedRows(before, { kind: "deleteSel", uids: us("a", "b") }))
+      .toEqual(rows(t("c"), t("d")));
+  });
+
+  it("deleteSel expands a collapsed row above that takes stranded rows", () => {
+    const before = page(t("a", { collapsed: true }, t("a1")), t("b", t("b1")));
+    expect(expectedRows(before, { kind: "deleteSel", uids: us("b") }))
+      .toEqual(rows(t("a", t("a1"), t("b1"))));
+  });
+
   it("deleteSel takes a selected collapsed row's hidden subtree with it", () => {
     const before = page(t("a", t("b", { collapsed: true }, t("c")), t("d")), t("e"));
     expect(expectedRows(before, { kind: "deleteSel", uids: us("b", "d") }))

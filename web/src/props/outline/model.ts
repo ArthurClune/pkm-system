@@ -178,10 +178,11 @@ function outdent(before: readonly Row[], uids: readonly BlockUid[]): Expected {
 
 /**
  * The selected rows go, with the hidden rows under a selected collapsed row.
- * A shown, unselected child of a selected row stays, with its subtree, and
- * becomes a child of the shown row just above the selection (expanded if it
- * is collapsed), or top-level when there is none. It keeps its place in
- * reading order: only the selection lay between it and that row.
+ * A shown, unselected child of a selected row stays, with its subtree, at its
+ * own depth or one under the shown row just above the selection, whichever is
+ * less (0 when there is none). That row is expanded when it is collapsed and
+ * takes such a child. A kept row keeps its place in reading order: only the
+ * selection lay between it and that row.
  * contracts/frontend-editor.md § Rules an edit must not break.
  */
 function deleteSubtrees(before: readonly Row[], uids: readonly BlockUid[]): Expected {
@@ -194,7 +195,7 @@ function deleteSubtrees(before: readonly Row[], uids: readonly BlockUid[]): Expe
   }
   let above: number | null = null;
   for (let j = roots[0] - 1; j >= 0 && above === null; j--) if (!rows[j].hidden) above = j;
-  const depth = above === null ? 0 : rows[above].depth + 1;
+  const cap = above === null ? 0 : rows[above].depth + 1;
   const stranded = [...gone].filter((j) => {
     const p = parentOf(rows, j);
     return !rows[j].hidden && !selected.has(rows[j].uid) && p !== null && selected.has(rows[p].uid);
@@ -202,8 +203,9 @@ function deleteSubtrees(before: readonly Row[], uids: readonly BlockUid[]): Expe
   for (const i of stranded) {
     for (let j = i; j < subtreeEnd(before, i); j++) gone.delete(j);
   }
-  for (const i of stranded) shiftSubtrees(rows, [i], depth - before[i].depth);
-  if (stranded.length > 0 && above !== null && rows[above].collapsed && hasChildren(before, above)) {
+  for (const i of stranded) shiftSubtrees(rows, [i], Math.min(before[i].depth, cap) - before[i].depth);
+  const adopts = stranded.some((i) => before[i].depth >= cap);
+  if (adopts && above !== null && rows[above].collapsed && hasChildren(before, above)) {
     expand(rows, above);
   }
   return settle(before, rows.filter((_, j) => !gone.has(j)));

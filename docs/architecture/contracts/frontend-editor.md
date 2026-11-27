@@ -94,10 +94,12 @@ by row:
 | selected | deleted | |
 | hidden under a selected collapsed block | deleted with it | it was part of the row the reader selected |
 | a cell of a selected valid table | deleted with it | the table was one row while selecting |
-| on screen, unselected, its parent selected | kept with its subtree, as a child of the row on screen just above the selection: after that row's children above the selection, before its children below | a delete takes only what was selected |
+| on screen, unselected, its parent selected | kept with its subtree, at its own depth or one under the row on screen just above the selection, whichever is less | a delete takes only what was selected; a row moves no further than the tree needs |
+| that, at that row's depth plus one | a child of that row, after its children above the selection, before its children below | |
+| that, at a lesser depth | a child of that row's ancestor one depth up, after the ancestor's children above the selection, before its children below | |
 | that, with no row above the selection | kept, top-level, first on the page | |
-| that, the row above collapsed with children | kept; the row above is expanded | an edit never places a block under a collapsed row |
-| that, the row above a valid table | kept, as the table's next sibling | a table's children are its cells |
+| that, a child of a collapsed row above with children | kept; the row above is expanded | an edit never places a block under a collapsed row |
+| that, the row above a valid table | kept, at the table's depth at most | a table's children are its cells |
 
 ## Drafts and commit points
 

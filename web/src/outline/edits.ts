@@ -464,31 +464,57 @@ function strandedRows(blocks: BlockNode[], selected: Set<BlockUid>): BlockNode[]
   return stranded;
 }
 
-/** Where rows stranded by deleting a selection starting at `first` go: under
- * the row on screen just above it, one indent in, ahead of that row's
- * children below the selection; top-level when nothing is above. A table
- * above takes them as its next siblings, since its children are cells. */
-function strandedDestination(blocks: BlockNode[], first: BlockUid): {
-  parent: BlockNode | null; orderIdx: OrderIdx; expandUid: BlockUid | null;
-} {
+/** The ops that move `stranded` (strandedRows) out of a selection starting
+ * at `first`, before its delete. Each keeps its own depth, capped at one
+ * under the row on screen just above the selection (0 with none), and goes
+ * under that row's ancestor at the depth above it, ahead of that parent's
+ * children below the selection. A table above caps them at its own depth,
+ * since its children are cells. */
+function strandedMoves(blocks: BlockNode[], first: BlockUid,
+                       stranded: BlockNode[]): BlockOp[] {
   const order = selectableUids(blocks);
   const aboveUid = order[order.indexOf(first) - 1];
-  const above = aboveUid ? locate(blocks, aboveUid) : null;
-  const parent = above && roamTableRows(above.node) !== null
-    ? above.parent : above?.node ?? null;
-  const firstFound = locate(blocks, first);
-  const orderIdx = firstFound && firstFound.parent === parent
-    ? firstFound.node.order_idx
-    : orderIdxAfterLast(parent ? parent.children : blocks);
-  const expandUid = parent && hidesChildren(parent) ? parent.uid : null;
-  return { parent, orderIdx, expandUid };
+  const chain = aboveUid ? ancestorChain(blocks, aboveUid) : [];
+  const above = aboveUid ? findNode(blocks, aboveUid) : null;
+  const cap = above && roamTableRows(above) !== null
+    ? chain.length - 1 : chain.length;
+  const docIndex = new Map<BlockUid, number>();
+  const depth = new Map<BlockUid, number>();
+  const walk = (nodes: BlockNode[], d: number): void => {
+    for (const n of nodes) {
+      docIndex.set(n.uid, docIndex.size);
+      depth.set(n.uid, d);
+      walk(n.children, d + 1);
+    }
+  };
+  walk(blocks, 0);
+  const firstAt = docIndex.get(first) ?? 0;
+  // Stranded rows' depths never rise in document order, so each depth's
+  // rows are one consecutive run under one parent.
+  const runs = new Map<number, BlockUid[]>();
+  for (const n of stranded) {
+    const d = Math.min(depth.get(n.uid) ?? 0, cap);
+    runs.set(d, [...runs.get(d) ?? [], n.uid]);
+  }
+  const ops: BlockOp[] = [];
+  for (const [d, uids] of runs) {
+    const parent = d === 0 ? null : findNode(blocks, chain[d - 1]);
+    const siblings = parent ? parent.children : blocks;
+    const next = siblings.find((c) => (docIndex.get(c.uid) ?? 0) >= firstAt);
+    if (parent && hidesChildren(parent)) {
+      ops.push({ op: "set_collapsed", uid: parent.uid, collapsed: false });
+    }
+    ops.push(...groupMoveOps(uids, parent?.uid ?? null,
+                             next ? next.order_idx : orderIdxAfterLast(siblings)));
+  }
+  return ops;
 }
 
 /** Delete every selected block. Only "root" uids — those with no ancestor
  * also in the selection — get an explicit delete op: deleting a block already
  * removes its whole subtree (see tree.ts applyOne), so a selected descendant
  * is cascaded away for free. An unselected row that the cascade would also
- * take is moved out first (strandedDestination). Focus falls back to the
+ * take is moved out first (strandedMoves). Focus falls back to the
  * visible block just before the run, then the first moved row, then the
  * sibling right after the last deleted root, else null. */
 export function deleteSelection(blocks: BlockNode[], pageTitle: CanonicalTitle,
@@ -496,16 +522,10 @@ export function deleteSelection(blocks: BlockNode[], pageTitle: CanonicalTitle,
   const roots = selectionRoots(blocks, uids);
   if (roots.length === 0) return noop(blocks);
   const stranded = strandedRows(blocks, new Set(uids));
-  const ops: BlockOp[] = [];
-  if (stranded.length > 0) {
-    const dest = strandedDestination(blocks, uids[0]);
-    if (dest.expandUid) {
-      ops.push({ op: "set_collapsed", uid: dest.expandUid, collapsed: false });
-    }
-    ops.push(...groupMoveOps(stranded.map((n) => n.uid),
-                             dest.parent?.uid ?? null, dest.orderIdx));
-  }
-  ops.push(...roots.map((uid): BlockOp => ({ op: "delete", uid })));
+  const ops: BlockOp[] = [
+    ...strandedMoves(blocks, uids[0], stranded),
+    ...roots.map((uid): BlockOp => ({ op: "delete", uid })),
+  ];
   const before = visibleNeighbor(blocks, uids[0], "up");
   const lastRoot = locate(blocks, roots[roots.length - 1]);
   const after = stranded[0]?.uid

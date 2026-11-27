@@ -185,6 +185,18 @@ describe("deleteSel", () => {
       .toEqual(rows(t("c"), t("d")));
   });
 
+  it("deleteSel leaves a stranded row at its own depth when the row above is deeper", () => {
+    const before = page(t("a", t("a1", t("a2")), t("b", t("c", t("d")), t("g")), t("e")), t("f"));
+    expect(expectedRows(before, { kind: "deleteSel", uids: us("b", "c") }))
+      .toEqual(rows(t("a", t("a1", t("a2", t("d")), t("g")), t("e")), t("f")));
+  });
+
+  it("deleteSel leaves a collapsed row above shut when no stranded row goes under it", () => {
+    const before = page(t("a", t("a1", { collapsed: true }, t("a1x"))), t("b", t("c")));
+    expect(expectedRows(before, { kind: "deleteSel", uids: us("b") }))
+      .toEqual(rows(t("a", t("a1", { collapsed: true }, t("a1x")), t("c"))));
+  });
+
   it("deleteSel expands a collapsed row above that takes stranded rows", () => {
     const before = page(t("a", { collapsed: true }, t("a1")), t("b", t("b1")));
     expect(expectedRows(before, { kind: "deleteSel", uids: us("b") }))

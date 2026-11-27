@@ -933,6 +933,56 @@ describe("deleteSelection", () => {
     expect(shape(r.blocks)).toEqual([["tuid-x", []]]);
   });
 
+  test("a kept row keeps its own level when the row above is deeper", () => {
+    const t = [
+      block("tuid-a", "a", { order_idx: orderIdxOf(0),
+        children: [block("tuid-a1", "a1")] }),
+      block("tuid-b", "b", { order_idx: orderIdxOf(1),
+        children: [block("tuid-c", "c")] }),
+    ];
+    const r = deleteSelection(t, P, [uidOf("tuid-b")]);
+    expect(shape(r.blocks)).toEqual(
+      [["tuid-a", [["tuid-a1", []], ["tuid-c", []]]]]);
+  });
+
+  test("each kept row is pulled in only as far as one level under the row above", () => {
+    // p > (q > r, s > (t > u, v), w); s and t selected, r is the row above
+    const t = [block("tuid-p", "p", { children: [
+      block("tuid-q", "q", { order_idx: orderIdxOf(0),
+        children: [block("tuid-r", "r")] }),
+      block("tuid-s", "s", { order_idx: orderIdxOf(1), children: [
+        block("tuid-t", "t", { order_idx: orderIdxOf(0),
+          children: [block("tuid-u", "u", { children: [block("tuid-u1", "u1")] })] }),
+        block("tuid-v", "v", { order_idx: orderIdxOf(1) }),
+      ] }),
+      block("tuid-w", "w", { order_idx: orderIdxOf(2) }),
+    ] })];
+    const r = deleteSelection(t, P, [uidOf("tuid-s"), uidOf("tuid-t")]);
+    expect(shape(r.blocks)).toEqual([["tuid-p", [
+      ["tuid-q", [
+        ["tuid-r", [["tuid-u", [["tuid-u1", []]]]]],
+        ["tuid-v", []],
+      ]],
+      ["tuid-w", []],
+    ]]]);
+  });
+
+  test("a kept row at the row above's own level does not expand it", () => {
+    const t = [
+      block("tuid-a", "a", { order_idx: orderIdxOf(0), children: [
+        block("tuid-a1", "a1", { collapsed: true,
+          children: [block("tuid-a1x", "a1x")] }),
+      ] }),
+      block("tuid-b", "b", { order_idx: orderIdxOf(1),
+        children: [block("tuid-c", "c")] }),
+    ];
+    const r = deleteSelection(t, P, [uidOf("tuid-b")]);
+    expect(r.ops.some((op) => op.op === "set_collapsed")).toBe(false);
+    expect(shape(r.blocks)).toEqual([["tuid-a", [
+      ["tuid-a1", [["tuid-a1x", []]]], ["tuid-c", []],
+    ]]]);
+  });
+
   test("a table row above takes the rehomed rows as its next siblings, not as cells", () => {
     const t = [
       block("tuid-t", "{{table}}", { order_idx: orderIdxOf(0),

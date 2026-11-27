@@ -17,7 +17,7 @@ import type { BlockNode } from "../../api/payloads";
 import type { EditResult } from "../../outline/edits";
 import type * as EditRefusal from "../../outline/editRefusal";
 import type * as History from "../../outline/history";
-import { applyOps } from "../../outline/tree";
+import { applyOps, findNode, selectableUids } from "../../outline/tree";
 import { expectMutantsCaught } from "../gate";
 import { PAGE_TITLE, sequenceArb } from "./arbitraries";
 import { sequenceProblems } from "./checks";
@@ -145,6 +145,22 @@ const MUTANTS: Record<string, Mutant> = {
       deleteSelection: (blocks, pageTitle, uids) =>
         mutated(blocks, REAL.deleteSelection(blocks, pageTitle, uids), (ops) =>
           ops.filter((op, i) => op.op !== "delete" || i === ops.findIndex((o) => o.op === "delete"))),
+    },
+  },
+  "deleteSelection puts every kept row one level under the row above": {
+    catches: MEANING,
+    seam: {
+      ...REAL,
+      deleteSelection: (blocks, pageTitle, uids) =>
+        mutated(blocks, REAL.deleteSelection(blocks, pageTitle, uids), (ops) => {
+          const order = selectableUids(blocks);
+          const above = findNode(blocks, order[order.indexOf(uids[0]) - 1]);
+          if (!above) return ops;
+          const last = above.children[above.children.length - 1]?.order_idx ?? -1;
+          let k = 0;
+          return ops.map((op) => op.op === "move"
+            ? { ...op, parent_uid: above.uid, order_idx: orderIdxOf(last + 1 + k++) } : op);
+        }),
     },
   },
   "deleteSelection lets the delete take unselected rows below": {

@@ -5,7 +5,8 @@
 // catches up with the edit, by an undo, or by a blur. The pending draft
 // can end without the tree catching up (a flush-and-splice command, or a
 // flush that sends nothing while a remote edit landed), and then the
-// textarea keeps showing stale text. The property must name that `adopt`.
+// textarea keeps showing stale text. The property must name that `adopt`,
+// or `pending` when a keystroke on the stale text reaches the outline first.
 import type { OutlineHandlers } from "../../outline/handlers";
 import { expectMutantsCaught } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
@@ -52,7 +53,7 @@ function ownDirtyFlag(): DraftSeam {
 
 expectMutantsCaught({
   suite: "draft property",
-  mutants: { "a textarea that keeps its own dirty flag": { catches: ["adopt"] } },
+  mutants: { "a textarea that keeps its own dirty flag": { catches: ["adopt", "pending"] } },
   arbs: [draftExampleArb],
   problems: async (_, example: DraftExample) =>
     (await runDraftExample(example, ownDirtyFlag())).problems,

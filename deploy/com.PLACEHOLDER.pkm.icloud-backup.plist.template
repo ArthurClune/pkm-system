@@ -15,7 +15,7 @@
     <string>{{PKM_HOME}}/backups/sqlite</string>
     <string>--dest</string>
     <string>{{HOME}}/Library/Mobile Documents/com~apple~CloudDocs/pkm backups</string>
-    <string>--keep-days</string>
+    <string>--keep-copies</string>
     <string>30</string>
   </array>
   <key>StartCalendarInterval</key>

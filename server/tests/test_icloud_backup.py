@@ -100,7 +100,7 @@ def test_fold_keeps_secret_out(env):
     backup(env, "2026-10-01")
     set_config(env, secret=NEW_SECRET)
     backup(env, "2026-10-02")
-    assert backup(env, "2026-10-05", ["--keep-days", "2"]) == 0
+    assert backup(env, "2026-10-05", ["--keep-copies", "2"]) == 0
     assert not (env[2] / "data/incr/2026-10-02").exists()
     assert tree_has(env[2], SECRET) == []
     assert tree_has(env[2], NEW_SECRET) == []
@@ -377,11 +377,55 @@ def test_a_second_run_on_the_day_main_was_made_succeeds(env, tmp_path):
     assert (out / "assets" / "b.txt").read_text() == "later"
 
 
-def test_a_second_run_after_a_gap_folded_today_into_main_succeeds(env):
+def test_a_second_run_after_today_folded_into_main_succeeds(env):
     backup(env, "2026-10-01")
-    assert backup(env, "2026-12-01") == 0
-    assert not (env[2] / "data/incr/2026-12-01").exists()
-    assert backup(env, "2026-12-01") == 0
+    assert backup(env, "2026-10-02", ["--keep-copies", "1"]) == 0
+    assert not (env[2] / "data/incr/2026-10-02").exists()
+    assert backup(env, "2026-10-02", ["--keep-copies", "1"]) == 0
+
+
+def _snapshot(env, day):
+    (env[1] / f"pkm-{day}.sqlite3").write_text(day)
+
+
+def _db_days(env):
+    return sorted(p.name[4:14] for p in (env[2] / "db").iterdir())
+
+
+def test_a_long_gap_loses_no_copy_of_the_database_or_the_data(env, tmp_path):
+    for day in ("2026-10-01", "2026-10-02"):
+        _snapshot(env, day)
+        (env[0] / "assets" / "a.txt").write_text(day)
+        backup(env, day)
+    # The Mac's own rotation has dropped the older snapshot by now.
+    (env[1] / "pkm-2026-10-01.sqlite3").unlink()
+    _snapshot(env, "2027-03-01")
+    (env[0] / "assets" / "a.txt").write_text("after the gap")
+    assert backup(env, "2027-03-01") == 0
+    assert _db_days(env) == ["2026-10-01", "2026-10-02", "2027-03-01"]
+    mirror = ib.DataMirror(env[2] / "data")
+    for day, text in (("2026-10-01", "2026-10-01"), ("2026-10-02", "2026-10-02"),
+                      ("2027-03-01", "after the gap")):
+        out = tmp_path / day
+        mirror.restore(ib.parse_date(day), out)
+        assert (out / "assets" / "a.txt").read_text() == text
+
+
+def test_only_the_newest_copies_are_kept(env):
+    days = [f"2026-10-{n:02}" for n in range(1, 6)]
+    for day in days:
+        _snapshot(env, day)
+        assert backup(env, day, ["--keep-copies", "3"]) == 0
+    assert _db_days(env) == days[-3:]
+    main_date = json.loads((env[2] / "data/main.manifest.json").read_text())["date"]
+    incrs = sorted(p.name for p in (env[2] / "data/incr").iterdir())
+    assert [main_date, *incrs] == days[-3:]
+
+
+def test_the_default_is_thirty_copies(env):
+    args = ib.build_parser().parse_args(
+        ["backup", "--dest", "d", "--data-dir", "x", "--sqlite-backups", "s"])
+    assert args.keep_copies == 30
 
 
 def test_a_main_newer_than_today_is_still_refused(env):

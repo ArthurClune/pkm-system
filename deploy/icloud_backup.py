@@ -7,7 +7,7 @@ the system /usr/bin/python3 — stdlib only, Python 3.9 compatible.
 Layout written under --dest:
 
     db/pkm-YYYY-MM-DD.sqlite3      the nightly sqlite snapshots, newest
-                                   --keep-days of them
+                                   --keep-copies of them
     data/main/                     plain copy of the data dir as of
                                    data/main.manifest.json["date"]
     data/incr/YYYY-MM-DD/files/    files added or changed since the previous
@@ -17,11 +17,14 @@ Layout written under --dest:
     data/incr/YYYY-MM-DD/manifest.json full listing of the tree on that day
 
 Incrementals chain forward from main: the tree on day T is main with every
-incr up to and including T applied in date order. Once main is older than
---keep-days, the oldest incr is folded into main (its files moved in, its
-deletions applied, main's manifest replaced) and removed, so the oldest
-restorable point stays ~--keep-days ago and the total size stays bounded at
-one tree plus --keep-days of churn.
+incr up to and including T applied in date order. Once main and the incrs
+together make more than --keep-copies restorable days, the oldest incr is
+folded into main (its files moved in, its deletions applied, main's manifest
+replaced) and removed, so the total size stays bounded at one tree plus
+--keep-copies of churn.
+
+Both limits count copies and never look at their age. An age limit would
+delete every older copy on the first run after a long gap.
 
 The live sqlite database (and its -wal/-shm) is excluded from the data
 mirror: copying a WAL-mode database file out from under the server is not a
@@ -313,13 +316,15 @@ def apply_incr(incr_dir: Path, target: Path) -> Tuple[int, int]:
 
 # --------------------------------------------------------------- db mirror ---
 
-def mirror_db(src_dir: Path, dest_dir: Path, today: dt.date, keep_days: int) -> Tuple[int, int]:
+def mirror_db(src_dir: Path, dest_dir: Path, today: dt.date, keep_copies: int) -> Tuple[int, int]:
     dest_dir.mkdir(parents=True, exist_ok=True)
-    cutoff = today - dt.timedelta(days=keep_days)
+    dates = {date_from_name(p.name, "pkm-", ".sqlite3")
+             for d in (src_dir, dest_dir) for p in d.glob("pkm-*.sqlite3")}
+    keep = sorted(d for d in dates if d is not None)[-keep_copies:]
     copied = pruned = 0
     for src in sorted(src_dir.glob("pkm-*.sqlite3")):
         d = date_from_name(src.name, "pkm-", ".sqlite3")
-        if d is None or d < cutoff:
+        if d not in keep:
             continue
         dst = dest_dir / src.name
         # A finished day's snapshot never changes. Today's is retaken by a
@@ -330,7 +335,7 @@ def mirror_db(src_dir: Path, dest_dir: Path, today: dt.date, keep_days: int) -> 
         copied += 1
     for old in sorted(dest_dir.glob("pkm-*.sqlite3")):
         d = date_from_name(old.name, "pkm-", ".sqlite3")
-        if d is not None and d < cutoff:
+        if d is not None and d not in keep:
             old.unlink()
             pruned += 1
     return copied, pruned
@@ -410,15 +415,13 @@ class DataMirror:
         os.replace(tmp, final)
         return len(changed), len(deleted)
 
-    def fold(self, today: dt.date, keep_days: int) -> List[dt.date]:
-        """Fold the oldest incrementals into main until main is within
-        keep_days."""
-        cutoff = today - dt.timedelta(days=keep_days)
+    def fold(self, today: dt.date, keep_copies: int) -> List[dt.date]:
+        """Fold the oldest incrementals into main until main and the rest
+        make keep_copies restorable days."""
         folded: List[dt.date] = []
         while True:
-            main_date, _ = read_manifest(self.main_manifest)
             dates = self.incr_dates()
-            if main_date >= cutoff or not dates:
+            if not dates or 1 + len(dates) <= keep_copies:
                 return folded
             oldest = dates[0]
             if oldest > today:
@@ -511,7 +514,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
         return 2
     dest.mkdir(exist_ok=True)
 
-    db_copied, db_pruned = mirror_db(Path(args.sqlite_backups), dest / "db", today, args.keep_days)
+    db_copied, db_pruned = mirror_db(Path(args.sqlite_backups), dest / "db", today, args.keep_copies)
 
     live = Path(args.data_dir)
     mirror = DataMirror(dest / "data")
@@ -528,7 +531,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
         folded: List[dt.date] = []
     else:
         changed, deleted = mirror.write_incr(live, current, today, guard)
-        folded = mirror.fold(today, args.keep_days)
+        folded = mirror.fold(today, args.keep_copies)
         data_note = "incr %s (+%d files, -%d)" % (today, changed, deleted)
     fold_note = (" folded=" + ",".join(d.strftime(DATE_FMT) for d in folded)) if folded else ""
     for rel in guard.leaks:
@@ -591,7 +594,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(b)
     b.add_argument("--data-dir", required=True)
     b.add_argument("--sqlite-backups", required=True, help="dir holding pkm-YYYY-MM-DD.sqlite3")
-    b.add_argument("--keep-days", type=int, default=30)
+    b.add_argument("--keep-copies", type=int, default=30)
     b.add_argument("--exclude", action="append", help="extra glob to skip in the data dir")
     b.add_argument("--today", help="override the date (YYYY-MM-DD), for testing")
     b.set_defaults(func=cmd_backup)

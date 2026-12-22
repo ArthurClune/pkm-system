@@ -85,7 +85,7 @@ const cases: readonly FixtureCase[] = [
   {
     file: "fc-awaited.bad.ts",
     rule: "repo/fc-awaited",
-    count: 12,
+    count: 13,
     messages: [["import * as fc"], ["await fc.assert(...)"]],
   },
   {

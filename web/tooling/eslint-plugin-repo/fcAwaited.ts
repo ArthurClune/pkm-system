@@ -3,9 +3,10 @@
 // called on the namespace import and awaited where they are called. A test
 // that drops the promise passes without checking anything, and
 // no-floating-promises sees only the bare statement: not `void`, a stored
-// promise, or one returned into `expect(() => ...).not.toThrow()`. Any other
-// way to reach the three (a named import, destructuring, a re-export) is
-// refused, so the call site is always one this rule reads.
+// promise, or one returned into `expect(() => ...).not.toThrow()`. A named
+// import, destructuring, a re-export or an import() is refused, so the call
+// site is one this rule reads. An async helper that awaits the run is a
+// promise of its own, which this rule does not follow to its caller.
 import type { TSESLint, TSESTree } from "@typescript-eslint/utils";
 
 const FC_MESSAGES = {
@@ -23,7 +24,9 @@ const FC_MESSAGES = {
 
 const RUNNERS = new Set(["assert", "sample", "statistics"]);
 const isFastCheck = (source: TSESTree.Node | null): boolean =>
-  source?.type === "Literal" && source.value === "fast-check";
+  source?.type === "TemplateLiteral"
+    ? source.quasis.length === 1 && source.quasis[0].value.cooked === "fast-check"
+    : source?.type === "Literal" && source.value === "fast-check";
 
 export const fcAwaited: TSESLint.RuleModule<keyof typeof FC_MESSAGES> = {
   meta: {

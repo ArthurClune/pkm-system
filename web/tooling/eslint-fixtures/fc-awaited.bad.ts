@@ -20,3 +20,4 @@ export async function f(): Promise<unknown> {
 
 export { sample } from "fast-check";
 export const lazy = () => import("fast-check");
+export const template = () => import(`fast-check`);

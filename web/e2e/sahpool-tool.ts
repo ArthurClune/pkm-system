@@ -14,13 +14,27 @@ import type { Page } from "@playwright/test";
 import { SAH_POOL_INSTALL_OPTIONS } from "../src/replica/openRetry";
 import { wireModel } from "./wireJson";
 
-export interface SqliteWasmSource { indexMjs: string; wasmBase64: string }
+interface ModuleSource { specifier: string; text: string }
 
-/** dist/index.mjs and dist/sqlite3.wasm of the installed package. */
+/** `modules` has each module after the ones it imports, index.mjs last. */
+export interface SqliteWasmSource { modules: ModuleSource[]; wasmBase64: string }
+
+const RELATIVE_IMPORT = /^import [^;]*? from "(\.\/[^"]+)";/gm;
+
+function readModules(dir: string, specifier: string, into: ModuleSource[] = []): ModuleSource[] {
+  if (into.some((m) => m.specifier === specifier)) return into;
+  const text = readFileSync(path.join(dir, specifier), "utf-8");
+  for (const [, imported] of text.matchAll(RELATIVE_IMPORT)) readModules(dir, imported, into);
+  into.push({ specifier, text });
+  return into;
+}
+
+/** dist/index.mjs, what it imports, and dist/sqlite3.wasm of the installed
+ * package. */
 export function readSqliteWasmSource(): SqliteWasmSource {
   const wasmPath = createRequire(import.meta.url).resolve("@sqlite.org/sqlite-wasm/sqlite3.wasm");
   return {
-    indexMjs: readFileSync(path.join(path.dirname(wasmPath), "index.mjs"), "utf-8"),
+    modules: readModules(path.dirname(wasmPath), "./index.mjs"),
     wasmBase64: readFileSync(wasmPath).toString("base64"),
   };
 }
@@ -50,15 +64,25 @@ let nextId = 0;
 export async function startSahpoolTool(
   page: Page, source: SqliteWasmSource = readSqliteWasmSource(),
 ): Promise<SahpoolTool> {
-  const index = await page.evaluate(({ toolSource, indexMjs, wasmBase64 }) => {
+  const index = await page.evaluate(({ toolSource, modules, wasmBase64 }) => {
     const blobUrl = (parts: BlobPart[], type: string) =>
       URL.createObjectURL(new Blob(parts, { type }));
     const wasmBytes = Uint8Array.from(atob(wasmBase64), (c) => c.charCodeAt(0));
+    // A blob URL is no base for a relative import, so each import is
+    // pointed at the blob made for that module.
+    const urls = new Map<string, string>();
+    let indexUrl = "";
+    for (const { specifier, text } of modules) {
+      let linked = text;
+      for (const [name, url] of urls) linked = linked.replaceAll(`from "${name}"`, `from "${url}"`);
+      indexUrl = blobUrl([linked], "text/javascript");
+      urls.set(specifier, indexUrl);
+    }
     const w = window as ToolWindow;
     w.__sahpoolTools ??= [];
     w.__sahpoolTools.push({
       worker: new Worker(blobUrl([toolSource], "text/javascript"), { type: "module" }),
-      indexUrl: blobUrl([indexMjs], "text/javascript"),
+      indexUrl,
       wasmUrl: blobUrl([wasmBytes], "application/wasm"),
     });
     return w.__sahpoolTools.length - 1;

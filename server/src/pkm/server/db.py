@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -163,7 +163,7 @@ def get_db(request: Request) -> Iterator[Db]:
 
 
 @contextmanager
-def write_txn(db: Db) -> Iterator[None]:
+def write_txn(db: Db) -> Generator[None]:
     """The write transaction of a route that advances the journal: `BEGIN
     IMMEDIATE` on entry, so the body's first read already holds the write
     lock; a lock the busy timeout could not take is a 503 with
@@ -187,7 +187,7 @@ def write_txn(db: Db) -> Iterator[None]:
 
 
 @contextmanager
-def read_txn(db: Db) -> Iterator[None]:
+def read_txn(db: Db) -> Generator[None]:
     """One read snapshot for a multi-statement read, so a write committed
     between its statements cannot reach half of a payload. The body never
     writes; the snapshot ends on exit, a raise or a `return`."""

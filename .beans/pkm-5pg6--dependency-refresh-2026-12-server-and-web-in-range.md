@@ -10,8 +10,8 @@ parent: pkm-tcca
 
 Routine refresh on one branch. pnpm audit before: 7 (cross-spawn critical/high via eslint, dompurify high/moderate via mermaid, terser moderate, minimatch low). picomatch, left open in pkm-tcca, is now clear.
 
-- [ ] uv lock --upgrade; pip-audit clean; pytest, pyrefly, ruff
-- [ ] web in-range bumps, @playwright/test and sqlite-wasm pins, jest-dom 8
-- [ ] transitive advisories cleared
-- [ ] fast-check 5
+- [x] uv lock --upgrade; pip-audit clean; pytest, pyrefly, ruff
+- [x] web in-range bumps, @playwright/test and sqlite-wasm pins, jest-dom 8
+- [x] transitive advisories cleared
+- [x] fast-check 5: assessed, moved to pkm-maxr
 - [ ] pnpm verify, proptest, perf

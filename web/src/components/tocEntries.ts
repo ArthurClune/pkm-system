@@ -58,6 +58,9 @@ function isHeading(node: BlockNode): node is BlockNode & { heading: 1 | 2 | 3 } 
  * an h1 (however many plain blocks sit between them) is a child of that h1,
  * and a heading with no heading ancestor is top level.
  *
+ * A heading block with no heading prose (empty, or only a code fence) would
+ * list as a bare number, so it is walked through like a plain block.
+ *
  * `selfUid` is the toc block, skipped as an entry -- but its subtree is still
  * walked, so a heading indented under the toc block gets listed. Collapsed
  * subtrees are walked too: the contents page describes the page, not the
@@ -67,9 +70,10 @@ export function tocEntries(blocks: BlockNode[], selfUid: BlockUid): TocEntry[] {
   const top: TocEntry[] = [];
   const walk = (nodes: BlockNode[], into: TocEntry[]) => {
     for (const node of nodes) {
-      if (node.uid !== selfUid && isHeading(node)) {
+      const text = isHeading(node) ? headingText(node.text) : "";
+      if (node.uid !== selfUid && isHeading(node) && text !== "") {
         const entry: TocEntry = {
-          uid: node.uid, text: headingText(node.text), level: node.heading, children: [],
+          uid: node.uid, text, level: node.heading, children: [],
         };
         into.push(entry);
         walk(node.children, entry.children);

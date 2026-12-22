@@ -106,6 +106,37 @@ describe("tocEntries", () => {
     ], uidOf("tuid-self"));
     expect(entries[0].children.map((e) => e.uid)).toEqual(["tuid-two"]);
   });
+
+  test.each([
+    ["a code fence", "```\n/new  # wipe context window\n```"],
+    ["nothing", ""],
+    ["whitespace", "  "],
+  ])("leaves out a heading that is only %s", (_what, text) => {
+    const entries = tocEntries([
+      block("tuid-one", "One", {
+        heading: 2, children: [block("tuid-blank", text, { heading: 3 })],
+      }),
+    ], uidOf("tuid-self"));
+    expect(entries.map((e) => e.uid)).toEqual(["tuid-one"]);
+    expect(entries[0].children).toEqual([]);
+  });
+
+  test("lists headings under a left-out heading at its own place", () => {
+    const entries = tocEntries([
+      block("tuid-one", "One", {
+        heading: 1,
+        children: [
+          block("tuid-blank", "", {
+            heading: 2, children: [block("tuid-kid", "Kid", { heading: 3 })],
+          }),
+          block("tuid-next", "Next", { heading: 2 }),
+        ],
+      }),
+    ], uidOf("tuid-self"));
+    expect(entries.map((e) => e.uid)).toEqual(["tuid-one"]);
+    expect(entries[0].children.map((e) => e.uid))
+      .toEqual(["tuid-kid", "tuid-next"]);
+  });
 });
 
 describe("firstTocUid", () => {

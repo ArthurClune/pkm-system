@@ -10,7 +10,7 @@ dependencies = [
     "websockets>=17",
     "httpx2>=2.5.0",
     "mcp>=2.3,<3",
-    "claude-agent-sdk>=0.2.183",
+    "claude-agent-sdk>=0.2.202",
     "nh3>=0.3.7",
 ]
 

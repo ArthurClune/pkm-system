@@ -1297,7 +1297,10 @@ export interface components {
         };
         /** Body_upload_asset_api_assets_post */
         Body_upload_asset_api_assets_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** ChangedGroup */

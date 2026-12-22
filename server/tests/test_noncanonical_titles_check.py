@@ -111,7 +111,7 @@ def test_startup_serves_when_a_title_cannot_be_decoded(seeded_config, caplog):
 
     [record] = _title_records(caplog)
     assert record.levelno == logging.ERROR
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
 
 
 def test_startup_serves_when_the_check_raises(seeded_config, caplog,
@@ -129,7 +129,7 @@ def test_startup_serves_when_the_check_raises(seeded_config, caplog,
 
     [record] = _title_records(caplog)
     assert record.levelno == logging.ERROR
-    assert record.exc_info is not None
+    assert isinstance(record.exc_info, tuple)
     assert "injected title check failure" in str(record.exc_info[1])
 
 

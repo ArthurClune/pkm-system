@@ -171,9 +171,7 @@ done
 
 `bootstrap` works with the switch off, so a job loaded this way still
 disappears at the next login until the switch is on. Run the local backup
-first: the iCloud job copies its snapshot. After a gap longer than the
-iCloud retention below, the first iCloud run prunes every older copy there,
-so copy out any you want to keep before running it.
+first: the iCloud job copies its snapshot.
 
 ### Off-machine copy: iCloud Drive
 
@@ -183,14 +181,15 @@ python, stdlib only, started by `bin/pkm-icloud-backup`) runs at 04:30 and mirro
 
 | Path | Contents | Retention |
 |---|---|---|
-| `db/pkm-YYYY-MM-DD.sqlite3` | the nightly sqlite snapshots | newest 30 days |
+| `db/pkm-YYYY-MM-DD.sqlite3` | the nightly sqlite snapshots | newest 30 |
 | `data/main/` | plain copy of `data/` as of `data/main.manifest.json` | rolls forward, see below |
-| `data/incr/YYYY-MM-DD/` | `files/` added or changed since the previous snapshot, `deleted.txt`, and a full `manifest.json` | newest 30 days |
+| `data/incr/YYYY-MM-DD/` | `files/` added or changed since the previous snapshot, `deleted.txt`, and a full `manifest.json` | newest 30 |
 
 `data/` on day T is `main` with every `incr/` up to T applied in date order.
-Once `main` is older than 30 days, the oldest incremental is folded into it,
-so the oldest restorable point stays about 30 days back. The data mirror
-leaves out the live `pkm.sqlite3` and its `-wal`/`-shm` files, since a copy
+Once `main` and the incrementals make more than 30 restorable days, the oldest
+incremental is folded into `main`. **Both limits count copies, whatever their
+age**, so backups that stop for months lose nothing when they start again. The
+data mirror leaves out the live `pkm.sqlite3` and its `-wal`/`-shm` files, since a copy
 taken while the server runs is not a consistent snapshot; `db/` covers the
 database.
 

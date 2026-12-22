@@ -53,7 +53,7 @@ flowchart LR
         DB[("pkm.sqlite3<br/>(WAL, FTS5)")]
         AS["assets/<br/>(content-addressed)"]
         BK["Nightly backup job<br/>snapshots + git markdown export"]
-        IC["iCloud mirror job<br/>30 days of snapshots,<br/>data/ as main + incrementals"]
+        IC["iCloud mirror job<br/>newest 30 snapshots,<br/>data/ as main + incrementals"]
     end
 
     A -- "HTTPS (tailnet)" --> TS --> S

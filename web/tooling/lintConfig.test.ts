@@ -83,6 +83,12 @@ const cases: readonly FixtureCase[] = [
     count: 10,
   },
   {
+    file: "fc-awaited.bad.ts",
+    rule: "repo/fc-awaited",
+    count: 13,
+    messages: [["import * as fc"], ["await fc.assert(...)"]],
+  },
+  {
     file: "explicit-any.bad.ts",
     rule: "@typescript-eslint/no-explicit-any",
   },

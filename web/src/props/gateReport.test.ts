@@ -19,7 +19,7 @@ describe("replayLine", () => {
 describe("failureReport", () => {
   const failure = {
     suite: "journal property", file: "journal", numRuns: 12, numShrinks: 3,
-    interrupted: false, seed: 42, path: "11:2", body: "counterexample: x",
+    shrinkCutOff: false, seed: 42, path: "11:2", body: "counterexample: x",
     error: new Error("days: lost"),
   };
 
@@ -35,7 +35,7 @@ describe("failureReport", () => {
   });
 
   test("a shrink cut off by the time limit says so", () => {
-    expect(failureReport({ ...failure, interrupted: true }).split("\n")[0])
+    expect(failureReport({ ...failure, shrinkCutOff: true }).split("\n")[0])
       .toBe("journal property failed after 12 runs and 3 shrinks (shrinking cut off at the" +
             " time limit: the smallest counterexample so far)");
   });

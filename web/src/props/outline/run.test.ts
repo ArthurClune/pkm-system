@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
@@ -336,12 +336,12 @@ describe("runSequence", () => {
     expect(run.steps[1].resolved).toEqual({ kind: "split", uid: uid("a"), caret: 0, fresh: uid("n1") });
   });
 
-  it("drop resolves depth from allowedDepths", () => {
+  it("drop resolves depth from allowedDepths", async () => {
     const dropArb = fc.record({
       kind: fc.constant("drop" as const), row: fc.nat(), span: fc.nat(3),
       boundary: fc.nat(), depth: fc.nat(),
     });
-    fc.assert(fc.property(treeArb, dropArb, (start, command) => {
+    await fc.assert(fc.property(treeArb, dropArb, (start, command) => {
       const [step] = runSequence(start, [command]).steps;
       const r = step.resolved;
       if (r?.kind !== "drop") return false;
@@ -354,12 +354,12 @@ describe("runSequence", () => {
     }));
   });
 
-  it("paste only runs when the text is an outline paste", () => {
+  it("paste only runs when the text is an outline paste", async () => {
     const pasteArb = fc.record({
       kind: fc.constant("paste" as const), row: fc.nat(), from: fc.nat(), to: fc.nat(),
       forest: forestArb, style: fc.constantFrom<IndentStyle>("two", "four", "tab", "bullet"),
     });
-    fc.assert(fc.property(treeArb, pasteArb, (start, command: Command & { kind: "paste" }) => {
+    await fc.assert(fc.property(treeArb, pasteArb, (start, command: Command & { kind: "paste" }) => {
       const [step] = runSequence(start, [command]).steps;
       const r = step.resolved;
       if (r?.kind !== "paste") return false;
@@ -375,8 +375,8 @@ describe("runSequence", () => {
     }));
   });
 
-  it("runs any generated sequence, one step per command", () => {
-    fc.assert(fc.property(sequenceArb, ({ start, commands }) => {
+  it("runs any generated sequence, one step per command", async () => {
+    await fc.assert(fc.property(sequenceArb, ({ start, commands }) => {
       const run = runSequence(start, commands);
       return run.steps.length === commands.length
         && run.steps.every((s, i) => s.command === commands[i]);
@@ -419,8 +419,8 @@ describe("runSequence", () => {
       expect(runSequence(flat(), [{ kind: "indent", row: 0 }]).batches).toEqual([]);
     });
 
-    it("every batch's ops take pre to after", () => {
-      fc.assert(fc.property(sequenceArb, (drawn) => {
+    it("every batch's ops take pre to after", async () => {
+      await fc.assert(fc.property(sequenceArb, (drawn) => {
         const run = runSequence(drawn.start, drawn.commands);
         return run.batches.every((b) => blocksEqual(applyOps(b.pre, b.ops, PAGE_TITLE), b.after));
       }), { numRuns: 200 });

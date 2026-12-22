@@ -4,7 +4,7 @@
 // {{table}} macros, headings and view modes. The model is written from
 // contracts/frontend-editor.md § Rules an edit must not break, not from
 // tree.ts.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { BlockUid } from "../../api/brands";
 import type { BlockNode } from "../../api/payloads";
 import { block, orderIdxOf, uidOf } from "../../test-helpers";

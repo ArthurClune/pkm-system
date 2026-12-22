@@ -1,5 +1,5 @@
 import { cleanup, render } from "@testing-library/react";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { MemoryRouter } from "react-router";
 import { describe, expect, test } from "vitest";
 import { InlineSegments } from "../components/InlineSegments";
@@ -23,9 +23,9 @@ const fileArb = fc
   });
 
 describe("localCopyAttribute over hostile file names", () => {
-  test("reads back as a Local copy attribute whose link is the href", () => {
+  test("reads back as a Local copy attribute whose link is the href", async () => {
     const tally = { kept: 0, swapped: 0, nfd: 0, brackets: 0 };
-    fc.assert(
+    await fc.assert(
       fc.property(fileArb, ({ path, name, href }) => {
         const text = localCopyAttribute({ path, href });
         expect(fileName(path)).toBe(name);
@@ -67,8 +67,8 @@ describe("localCopyAttribute over hostile file names", () => {
 });
 
 describe("rendered Local copy link", () => {
-  test("is an anchor with the server's href", () => {
-    fc.assert(
+  test("is an anchor with the server's href", async () => {
+    await fc.assert(
       fc.property(
         fileArb,
         fc.constantFrom("", ".pdf", ".zip"),

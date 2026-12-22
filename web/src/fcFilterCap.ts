@@ -6,7 +6,7 @@
 // retry limit, so `capFilters` replaces `Arbitrary.prototype.filter` with
 // this arbitrary, built only on the public custom-arbitrary API, which
 // throws after MAX_FILTER_REJECTIONS draws in a row.
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 // High enough that a filter accepting even one value in a hundred never
 // reaches it by chance; low enough that it fails within seconds.
@@ -37,9 +37,10 @@ export class CappedFilterArbitrary<T> extends fc.Arbitrary<T> {
     return this.arb.canShrinkWithoutContext(value) && this.predicate(value);
   }
 
-  shrink(value: T, context: unknown): fc.Stream<fc.Value<T>> {
-    return this.arb.shrink(value, context)
-      .filter((v) => this.predicate(v.value));
+  *shrink(value: T, context: unknown): Generator<fc.Value<T>, undefined> {
+    for (const v of this.arb.shrink(value, context)) {
+      if (this.predicate(v.value)) yield v;
+    }
   }
 }
 

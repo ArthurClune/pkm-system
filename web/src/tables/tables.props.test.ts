@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { matchesFilter, parseFilter } from "./filter";
 import { compareCells, sortRows } from "./sort";
@@ -21,8 +21,8 @@ describe("compareCells laws", () => {
   for (const [name, cell] of [
     ["dates", dateCell], ["numbers", numberCell], ["text", textCell],
   ] as const) {
-    it(`${name}: antisymmetric and transitive`, () => {
-      fc.assert(fc.property(
+    it(`${name}: antisymmetric and transitive`, async () => {
+      await fc.assert(fc.property(
         sameKind(cell), sameKind(cell), sameKind(cell), dir,
         (a, b, c, d) => {
           expect(Math.sign(compareCells(a, b, d)))
@@ -35,10 +35,10 @@ describe("compareCells laws", () => {
     });
   }
 
-  it("mixed kinds: antisymmetric, transitive, blanks last", () => {
+  it("mixed kinds: antisymmetric, transitive, blanks last", async () => {
     const any = fc.oneof(dateCell, numberCell, textCell, blank) as
       fc.Arbitrary<string | undefined>;
-    fc.assert(fc.property(any, any, any, dir, (a, b, c, d) => {
+    await fc.assert(fc.property(any, any, any, dir, (a, b, c, d) => {
       expect(Math.sign(compareCells(a, b, d)))
         .toBe(-Math.sign(compareCells(b, a, d)) || 0);
       if (compareCells(a, b, d) <= 0 && compareCells(b, c, d) <= 0) {
@@ -47,8 +47,8 @@ describe("compareCells laws", () => {
     }), { numRuns: 1000 });
   });
 
-  it("blanks are last in both directions", () => {
-    fc.assert(fc.property(
+  it("blanks are last in both directions", async () => {
+    await fc.assert(fc.property(
       fc.oneof(dateCell, numberCell, textCell), blank, dir,
       (v, b, d) => {
         expect(compareCells(b, v, d)).toBeGreaterThan(0);
@@ -59,8 +59,8 @@ describe("compareCells laws", () => {
 });
 
 describe("sortRows laws", () => {
-  it("is a stable permutation, in order", () => {
-    fc.assert(fc.property(
+  it("is a stable permutation, in order", async () => {
+    await fc.assert(fc.property(
       fc.array(fc.tuple(sameKind(dateCell), fc.nat()), { maxLength: 30 }),
       dir,
       (cells, d) => {
@@ -78,15 +78,15 @@ describe("sortRows laws", () => {
 });
 
 describe("filter laws", () => {
-  it("parseFilter and matchesFilter never throw", () => {
-    fc.assert(fc.property(fc.string(), (text) => {
+  it("parseFilter and matchesFilter never throw", async () => {
+    await fc.assert(fc.property(fc.string(), (text) => {
       const terms = parseFilter(text);
       matchesFilter({ A: text }, terms, ["A", "B"]);
     }));
   });
 
-  it("negating a term flips its match", () => {
-    fc.assert(fc.property(
+  it("negating a term flips its match", async () => {
+    await fc.assert(fc.property(
       fc.stringMatching(/^[a-z]{1,5}$/), fc.string(),
       (word, cell) => {
         const r = { A: cell };

@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { extractRefs } from "./refs";
 import { tokenizeBlock, type BlockSegment } from "./tokenize";
@@ -62,9 +62,9 @@ function linkKeys(segments: BlockSegment[]): Set<string> {
 }
 
 describe("render and extract agree", () => {
-  it("a token renders as a link if and only if extractRefs yields a ref", () => {
+  it("a token renders as a link if and only if extractRefs yields a ref", async () => {
     const seen = { dead: 0, live: 0 };
-    fc.assert(fc.property(
+    await fc.assert(fc.property(
       fc.array(fc.constantFrom(...FRAGMENTS), { minLength: 1, maxLength: 6 }),
       (parts) => {
         const text = parts.join(" ");

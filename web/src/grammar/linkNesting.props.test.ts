@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { linkNestingDepth, scanGrammar } from "./scan";
 import { MAX_LINK_NESTING, textLimitViolation } from "./textLimits";
@@ -30,9 +30,9 @@ function tokenDepth(text: string): number {
 describe("linkNestingDepth", () => {
   // Past the limit the scanner reports no runs at all (a legacy nest's
   // titles are quadratic to build), so the tree it reports is empty there.
-  it("is the depth of the scanner's page-ref tree, within the limit", () => {
+  it("is the depth of the scanner's page-ref tree, within the limit", async () => {
     let deep = 0;
-    fc.assert(fc.property(texts, (text) => {
+    await fc.assert(fc.property(texts, (text) => {
       const depth = linkNestingDepth(text);
       if (depth > MAX_LINK_NESTING) {
         expect(tokenDepth(text)).toBe(0);
@@ -45,9 +45,9 @@ describe("linkNestingDepth", () => {
     expect(deep).toBeGreaterThan(25);
   });
 
-  it("is over the limit exactly when the judge refuses for nesting", () => {
+  it("is over the limit exactly when the judge refuses for nesting", async () => {
     const seen = { refused: 0, fastPathMissed: 0 };
-    fc.assert(fc.property(texts, (text) => {
+    await fc.assert(fc.property(texts, (text) => {
       const over = linkNestingDepth(text) > MAX_LINK_NESTING;
       const refused = textLimitViolation(text)?.kind === "nesting";
       expect(refused).toBe(over);

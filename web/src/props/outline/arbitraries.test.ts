@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { isOutlinePaste, parseOutlineForest } from "../../outline/paste";
 import type { BlockNode } from "../../api/payloads";
@@ -13,12 +13,12 @@ function allBlocks(blocks: BlockNode[]): BlockNode[] {
 }
 
 describe("outline arbitraries", () => {
-  it("generated trees are valid", () => {
-    fc.assert(fc.property(treeArb, (t) => treeProblems(t).length === 0));
+  it("generated trees are valid", async () => {
+    await fc.assert(fc.property(treeArb, (t) => treeProblems(t).length === 0));
   });
 
-  it("tree arbitrary reaches gaps, collapsed parents and empty text", () => {
-    const trees = fc.sample(treeArb, 500);
+  it("tree arbitrary reaches gaps, collapsed parents and empty text", async () => {
+    const trees = await fc.sample(treeArb, { numRuns: 500 });
     const gap = (t: BlockNode[]): boolean => {
       const walk = (sibs: BlockNode[]): boolean =>
         sibs.some((s, i) => (i > 0 && s.order_idx - sibs[i - 1].order_idx > 1) || walk(s.children));
@@ -35,24 +35,24 @@ describe("outline arbitraries", () => {
     expect(trees.some((t) => allBlocks(t).some((b) => b.text === ""))).toBe(true);
     expect(trees.every((t) => allBlocks(t).length <= 30)).toBe(true);
     expect(trees.some((t) => allBlocks(t).length > 20)).toBe(true);
-    expect(fc.sample(sequenceArb, 500).some((q) => q.commands.length > 15)).toBe(true);
+    expect((await fc.sample(sequenceArb, { numRuns: 500 })).some((q) => q.commands.length > 15)).toBe(true);
   });
 
-  it("rendered paste forests parse back to themselves", () => {
-    fc.assert(fc.property(forestArb, fc.constantFrom(...STYLES), (f, s) => {
+  it("rendered paste forests parse back to themselves", async () => {
+    await fc.assert(fc.property(forestArb, fc.constantFrom(...STYLES), (f, s) => {
       expect(parseOutlineForest(renderForest(f, s))).toEqual(f);
     }));
   });
 
-  it("every generated forest is an outline paste", () => {
-    fc.assert(fc.property(forestArb, fc.constantFrom(...STYLES), (f, s) =>
+  it("every generated forest is an outline paste", async () => {
+    await fc.assert(fc.property(forestArb, fc.constantFrom(...STYLES), (f, s) =>
       isOutlinePaste(renderForest(f, s))));
   });
 
-  it("command kinds are weighted evenly apart from undo, redo and paste", () => {
+  it("command kinds are weighted evenly apart from undo, redo and paste", async () => {
     const counts = new Map<string, number>();
     const n = 20000;
-    for (const c of fc.sample(commandArb, n)) counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
+    for (const c of await fc.sample(commandArb, { numRuns: n })) counts.set(c.kind, (counts.get(c.kind) ?? 0) + 1);
     const share = (k: string): number => (counts.get(k) ?? 0) / n;
     const special = new Set(["undo", "redo", "paste"]);
     const edits = [...counts.keys()].filter((k) => !special.has(k));
@@ -67,9 +67,9 @@ describe("outline arbitraries", () => {
     expect(share("paste")).toBeLessThan(0.10);
   });
 
-  it("selections and drops reach small spans that change the tree", () => {
+  it("selections and drops reach small spans that change the tree", async () => {
     const seen = { selDown: [0, 0], outdentSel: [0, 0], drop: [0, 0] };
-    for (const { start, commands } of fc.sample(sequenceArb, 300)) {
+    for (const { start, commands } of await fc.sample(sequenceArb, { numRuns: 300 })) {
       for (const step of runSequence(start, commands).steps) {
         const k = step.command.kind;
         if (k !== "selDown" && k !== "outdentSel" && k !== "drop") continue;

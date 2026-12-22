@@ -8,7 +8,7 @@
 // Regenerate the file after a deliberate change with
 // UPDATE_UPLOAD_LINKS_FIXTURE=1; the sample is deterministic (fixed seed), so
 // any diff means the generator or the product code moved.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -121,15 +121,14 @@ function webHrefs(text: string, sha: Sha256Hex): string[] {
   return hrefs;
 }
 
-function generate() {
-  const cases = fc
-    .sample(caseArb, { seed: 20261021, numRuns: 120 })
+async function generate(): Promise<string> {
+  const cases = (await fc.sample(caseArb, { seed: 20261021, numRuns: 120 }))
     .map((c) => ({ ...c, hrefs: webHrefs(c.text, c.sha).length }));
   return `${JSON.stringify({ cases }, null, 2)}\n`;
 }
 
-test("shared/fixtures/upload_links_parity.json is current", () => {
-  const expected = generate();
+test("shared/fixtures/upload_links_parity.json is current", async () => {
+  const expected = await generate();
   if (process.env.UPDATE_UPLOAD_LINKS_FIXTURE === "1") writeFileSync(FIXTURE, expected);
   expect(
     readFileSync(FIXTURE, "utf8") === expected,

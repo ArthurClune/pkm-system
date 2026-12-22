@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { goodlinksIdFromHref } from "../components/goodlinks";
 import { scanMarkdownLinkAt } from "../grammar/markdown";
@@ -52,9 +52,9 @@ const embeddedArb = fc
   }));
 
 describe("goodlinksCandidates", () => {
-  test("extracts the URL with trailing punctuation stripped, in block order", () => {
+  test("extracts the URL with trailing punctuation stripped, in block order", async () => {
     const tally = { punct: 0, balanced: 0, closer: 0, many: 0 };
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.option(embeddedArb, { nil: null }), { minLength: 3, maxLength: 3 }),
         (slots) => {
@@ -92,8 +92,8 @@ describe("goodlinksCandidates", () => {
 });
 
 describe("goodlinksAttribute", () => {
-  test("reads back through the link reader to the same id", () => {
-    fc.assert(
+  test("reads back through the link reader to the same id", async () => {
+    await fc.assert(
       fc.property(fc.stringMatching(/^[0-9a-f]{32}$/), (id) => {
         const text = goodlinksAttribute(id);
         const at = text.indexOf("[");

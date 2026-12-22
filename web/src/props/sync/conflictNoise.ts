@@ -22,9 +22,17 @@
 // (conflictLane). Only that write is excused: its ack and echo bring the
 // server's text back to the replica, so a later conflict on the block by
 // the same client is noise again.
-import type { BatchId, BlockUid } from "../../api/brands";
+//
+// A conflict is also allowed once the server has forgotten the rewrite the
+// edit missed. A stale edit replays through the recorded rename or page
+// delete only while that record lasts (contracts/write-path.md
+// § Conflicts); past the retention it meets the ordinary conflict path.
+// CrossMidnight can move the clock that far while an edit is on its way.
+import type { BatchId, BlockUid, CanonicalTitle } from "../../api/brands";
+import { extractRefs } from "../../grammar/refs";
 import { uidOf } from "../../test-helpers";
-import type { ConflictRecord } from "./serverControl";
+import { RECORD_RETENTION_MS } from "./deleteWins";
+import type { ConflictRecord, DeleteRecord, RenameRecord } from "./serverControl";
 import { record } from "./wire";
 
 const OVERWRITTEN = / — overwritten by \(\(([^()\s]+)\)\)$/;
@@ -37,19 +45,22 @@ export function overwrittenTarget(header: string): BlockUid | null {
 }
 
 export interface ConflictNoiseRun {
-  /** applied_batches in commit order. */
-  applied: readonly { batch_id: BatchId }[];
+  /** applied_batches in commit order, each with the clock it ran at. */
+  applied: readonly { batch_id: BatchId; applied_at: number }[];
   /** Client name -> the request bodies its transport committed, by batch. */
   committedBy: ReadonlyMap<string, ReadonlyMap<BatchId, string>>;
   /** Batches sent from a client's in-memory lane after a failed local write. */
   lane: ReadonlySet<BatchId>;
   /** Every conflict header the run wrote, in commit order. */
   conflicts: readonly ConflictRecord[];
+  /** Every page rename and delete, each in commit order. */
+  renames: readonly RenameRecord[];
+  deletes: readonly DeleteRecord[];
 }
 
-/** One applied batch's text writes: its client and the uids it created or
- * update_text'ed. */
-interface TextWrite { batch: BatchId; client: string; uids: Set<BlockUid> }
+/** One applied batch's text writes: its client and, for each uid it
+ * created or update_text'ed, the texts it sent. */
+interface TextWrite { batch: BatchId; client: string; texts: Map<BlockUid, string[]> }
 
 function textWrites(run: Pick<ConflictNoiseRun, "applied" | "committedBy">): TextWrite[] {
   return run.applied.flatMap(({ batch_id }) => [...run.committedBy].flatMap(([client, committed]) => {
@@ -57,12 +68,15 @@ function textWrites(run: Pick<ConflictNoiseRun, "applied" | "committedBy">): Tex
     if (body === undefined) return [];
     const parsed = record(JSON.parse(body), "committed body");
     const ops: unknown[] = Array.isArray(parsed.ops) ? parsed.ops : [];
-    const uids = new Set(ops.flatMap((raw) => {
+    const texts = new Map<BlockUid, string[]>();
+    for (const raw of ops) {
       const op = record(raw, "committed op");
-      return (op.op === "create" || op.op === "update_text") && typeof op.uid === "string"
-        ? [uidOf(op.uid)] : [];
-    }));
-    return [{ batch: batch_id, client, uids }];
+      if ((op.op !== "create" && op.op !== "update_text") || typeof op.uid !== "string" ||
+          typeof op.text !== "string") continue;
+      const uid = uidOf(op.uid);
+      texts.set(uid, [...texts.get(uid) ?? [], op.text]);
+    }
+    return [{ batch: batch_id, client, texts }];
   }));
 }
 
@@ -72,7 +86,7 @@ export function textEditors(run: Pick<ConflictNoiseRun, "applied" | "committedBy
     Map<BlockUid, Set<string>> {
   const editors = new Map<BlockUid, Set<string>>();
   for (const w of textWrites(run)) {
-    for (const uid of w.uids) editors.set(uid, (editors.get(uid) ?? new Set()).add(w.client));
+    for (const uid of w.texts.keys()) editors.set(uid, (editors.get(uid) ?? new Set()).add(w.client));
   }
   return editors;
 }
@@ -120,7 +134,7 @@ function laneCaused(writes: readonly TextWrite[], lane: ReadonlySet<BatchId>,
   const client = writes.find((w) => w.batch === batch)?.client;
   let afterLane = false;
   for (const w of writes) {
-    if (w.client !== client || !w.uids.has(uid)) continue;
+    if (w.client !== client || !w.texts.has(uid)) continue;
     if (lane.has(w.batch)) {
       afterLane = true;
       continue;
@@ -131,8 +145,43 @@ function laneCaused(writes: readonly TextWrite[], lane: ReadonlySet<BatchId>,
   return false;
 }
 
+/** Whether the server may have forgotten, by the time `batch` applied, a
+ * rename or page delete that rewrote `uid`: one that touched something a
+ * text sent for the block names, with a later rename or delete run past the
+ * retention, both ahead of `batch`. The pruning must also be that long
+ * after the text the edit is based on first landed. A record that replays
+ * from a text is no older than that, and a text sent again gets no new
+ * record, so its first landing counts. */
+function rewriteExpired(run: ConflictNoiseRun, writes: readonly TextWrite[],
+                        batch: BatchId, uid: BlockUid): boolean {
+  const at = new Map(run.applied.map((r, i) => [r.batch_id, i]));
+  const landed = at.get(batch) ?? -1;
+  const ahead = (e: RenameRecord | DeleteRecord): boolean =>
+    e.after_batch_id === null || (at.get(e.after_batch_id) ?? landed) < landed;
+  const sent = writes.flatMap((w) => {
+    const row = at.get(w.batch) ?? landed;
+    return row < landed ? (w.texts.get(uid) ?? [])
+      .map((text) => ({ text, ms: run.applied[row].applied_at })) : [];
+  });
+  const base = sent.at(-1)?.text;
+  const basedAt = sent.find((s) => s.text === base)?.ms ?? Infinity;
+  const refs = sent.map((s) => extractRefs(s.text));
+  const linked = (title: CanonicalTitle): boolean =>
+    refs.some((r) => r.refs.some((ref) => ref.title === title));
+  const rewrites = [
+    ...run.renames.filter((r) => linked(r.old_title)),
+    ...run.deletes.filter((d) => linked(d.title) ||
+      refs.some((r) => r.block_refs.some((ref) => d.uids.includes(ref)))),
+  ];
+  const pruners = [...run.renames, ...run.deletes]
+    .filter((p) => ahead(p) && p.at > basedAt + RECORD_RETENTION_MS);
+  return rewrites.some((r) => pruners.some((p) =>
+    p.ord > r.ord && p.at > r.at + RECORD_RETENTION_MS));
+}
+
 /** One finding per overwritten header about a block fewer than two clients
- * wrote, unless a lane write of its client caused it. */
+ * wrote, unless a lane write of its client caused it or the rewrite its
+ * edit missed had expired. */
 export function conflictNoise(run: ConflictNoiseRun): string[] {
   const writes = textWrites(run);
   const editors = textEditors(run);
@@ -141,7 +190,8 @@ export function conflictNoise(run: ConflictNoiseRun): string[] {
     if (target === null) return [];
     const who = [...(editors.get(target) ?? [])].sort();
     if (who.length >= 2) return [];
-    if (c.batch_id !== null && laneCaused(writes, run.lane, c.batch_id, target)) return [];
+    if (c.batch_id !== null && (laneCaused(writes, run.lane, c.batch_id, target) ||
+                                rewriteExpired(run, writes, c.batch_id, target))) return [];
     return [`${c.batch_id ?? "an unrecorded batch"} overwrote ${target} as a conflict` +
             ` (header ${c.header_uid}),` +
             ` but ${who.length === 0 ? "no client" : `only ${who[0]}`} wrote its text`];

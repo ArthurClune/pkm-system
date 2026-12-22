@@ -5,7 +5,7 @@
 // as not: the DOM reports carets on character boundaries, but an offset kept
 // across an edit (an upload's insertion point, a clamp to a shorter text,
 // the caret a slash command was opened at) need not land on one.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { wellFormed } from "../replica/wellFormed";
 import { block, canonicalTitleOf, rawTitleOf, uidOf } from "../test-helpers";
@@ -103,16 +103,16 @@ function opTexts(ops: readonly { op: string; text?: string }[]): string[] {
 }
 
 describe("offset transforms never split a surrogate pair", () => {
-  test("block split at the caret", () => {
-    fc.assert(fc.property(caseArb, ({ text, selStart }) => {
+  test("block split at the caret", async () => {
+    await fc.assert(fc.property(caseArb, ({ text, selStart }) => {
       const r = splitBlock([block("tuid-a", text)], PAGE, uidOf("tuid-a"),
                            selStart, uidOf("tuid-new"));
       for (const t of opTexts(r.ops)) expect(wf(t)).toBe(true);
     }), RUNS);
   });
 
-  test("merge into the previous block", () => {
-    fc.assert(fc.property(textArb, textArb, (prev, text) => {
+  test("merge into the previous block", async () => {
+    await fc.assert(fc.property(textArb, textArb, (prev, text) => {
       const r = backspaceAtStart([block("tuid-p", prev), block("tuid-a", text)],
                                  PAGE, uidOf("tuid-a"));
       for (const t of opTexts(r.ops)) expect(wf(t)).toBe(true);
@@ -120,8 +120,8 @@ describe("offset transforms never split a surrogate pair", () => {
     }), RUNS);
   });
 
-  test("auto-pair, link wrap and emphasis toggles", () => {
-    fc.assert(fc.property(caseArb, fc.constantFrom(..."[({`\"')]}"),
+  test("auto-pair, link wrap and emphasis toggles", async () => {
+    await fc.assert(fc.property(caseArb, fc.constantFrom(..."[({`\"')]}"),
                           ({ text, selStart, selEnd }, ch) => {
       expectSelection(autoPairBracket(text, selStart, selEnd, ch));
       expectSelection(wrapLink(text, selStart, selEnd));
@@ -130,14 +130,14 @@ describe("offset transforms never split a surrogate pair", () => {
     }), RUNS);
   });
 
-  test("a keyboard-bar character typed over the selection", () => {
-    fc.assert(fc.property(caseArb, pieceArb, ({ text, selStart, selEnd }, ch) => {
+  test("a keyboard-bar character typed over the selection", async () => {
+    await fc.assert(fc.property(caseArb, pieceArb, ({ text, selStart, selEnd }, ch) => {
       expectSelection(insertTypedChar(text, selStart, selEnd, ch));
     }), RUNS);
   });
 
-  test("paste splicing into the block", () => {
-    fc.assert(fc.property(caseArb, textArb, ({ text, selStart, selEnd }, pasted) => {
+  test("paste splicing into the block", async () => {
+    await fc.assert(fc.property(caseArb, textArb, ({ text, selStart, selEnd }, pasted) => {
       let n = 0;
       const r = planOutlinePaste([block("tuid-a", text)], PAGE, uidOf("tuid-a"),
                                  selStart, selEnd, pasted,
@@ -146,16 +146,16 @@ describe("offset transforms never split a surrogate pair", () => {
     }), RUNS);
   });
 
-  test("an upload's markdown spliced at the kept caret", () => {
-    fc.assert(fc.property(caseArb, ({ text, selStart }) => {
+  test("an upload's markdown spliced at the kept caret", async () => {
+    await fc.assert(fc.property(caseArb, ({ text, selStart }) => {
       expectSelection(spliceUploadedMarkdown(text, selStart, "![x](/api/assets/a)"));
     }), RUNS);
   });
 
-  test("autocomplete queries, completions and slash commands", () => {
+  test("autocomplete queries, completions and slash commands", async () => {
     let contexts = 0;
     let midContexts = 0;
-    fc.assert(fc.property(acCaseArb, ({ text, caret }) => {
+    await fc.assert(fc.property(acCaseArb, ({ text, caret }) => {
       const ctx = detectAutocomplete(text, caret);
       if (ctx === null) return;
       contexts += 1;

@@ -18,7 +18,8 @@
 //                     it made it since (deleteWins.ts)
 //   conflict noise    every "overwritten" conflict header is about a block
 //                     at least two clients wrote, or is the one a client's
-//                     lane write causes (conflictNoise.ts)
+//                     lane write causes, or follows a rewrite the server
+//                     has forgotten (conflictNoise.ts)
 //   lease held        no recovery's renewal, commit or abort was refused as
 //                     expired, unless its life had ended or its worker had
 //                     died: progress renews the lease, however slow the
@@ -280,7 +281,7 @@ export async function checkQuiescent(clients: HarnessClient[], server: ServerCon
     ["delete wins", await evaluate(() =>
       deleteWins({ applied, committed, renames, deletes, snapshot: faulted }))],
     ["conflict noise", await evaluate(() => conflictNoise({
-      applied, conflicts,
+      applied, conflicts, renames, deletes,
       committedBy: new Map(clients.map((c) => [c.name, c.transport.committed])),
       lane: conflictLane(clients, applied, exp.good),
     }))],

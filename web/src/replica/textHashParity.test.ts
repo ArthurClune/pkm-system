@@ -12,7 +12,7 @@
 // JSON.stringify writes a lone surrogate as a `\udXXX` escape, so the file
 // stays valid UTF-8 and both loaders turn the escape back into the lone
 // code unit; the tallies below check that they do.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -69,12 +69,10 @@ interface Fixture {
   subtree_cases: { pairs: [string, string][]; hash: string }[];
 }
 
-function generate(): string {
-  const cases = fc
-    .sample(textArb, { seed: 20261021, numRuns: 160 })
+async function generate(): Promise<string> {
+  const cases = (await fc.sample(textArb, { seed: 20261021, numRuns: 160 }))
     .map((text) => ({ text, well_formed: wellFormed(text), hash: sha256Hex(text) }));
-  const subtreeCases = fc
-    .sample(pairsArb, { seed: 20261022, numRuns: 40 })
+  const subtreeCases = (await fc.sample(pairsArb, { seed: 20261022, numRuns: 40 }))
     .map((pairs) => ({ pairs, hash: subtreeHash(pairs) }));
   return `${JSON.stringify({ cases, subtree_cases: subtreeCases }, null, 2)}\n`;
 }
@@ -85,8 +83,8 @@ function tally(texts: readonly string[]): Record<Shape, number> {
   return counts;
 }
 
-test("shared/fixtures/text_hash_parity.json is current", () => {
-  const expected = generate();
+test("shared/fixtures/text_hash_parity.json is current", async () => {
+  const expected = await generate();
   if (process.env.UPDATE_TEXT_HASH_FIXTURE === "1") writeFileSync(FIXTURE, expected);
   expect(
     readFileSync(FIXTURE, "utf8") === expected,

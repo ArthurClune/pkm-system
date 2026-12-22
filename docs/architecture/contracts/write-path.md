@@ -74,6 +74,7 @@ checking in this order:
 | a step already taken | never taken again | a row is never replayed twice, however the hashes cycle |
 | `MAX_REPLAYED_REWRITES` steps taken | the walk stops, and the replayed edit meets `classify_text_edit`'s checks above as based on the hash it reached | past the bound the edit falls back to the ordinary conflict path |
 | a hash with no step left | the walk ends there | |
+| a hash whose rows were over `BLOCK_REWRITE_RETENTION_MS` old when a later rename, merge, title migration or page delete ran (`store._prune_block_rewrites`) | no step is left; the edit meets the ordinary conflict path | no offline queue is expected to outlive the retention, and pruning bounds the table |
 | a hash whose rows were too costly to read (`ops_apply.BatchReplay._read`) | the walk stops blind; the edit lands `over_limit` | |
 
 | Edit | Outcome |

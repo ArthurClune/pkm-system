@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   markdownLinkScanner, scanMarkdownLinkAt, scanMarkdownLinks, type MarkdownSpan,
@@ -138,9 +138,9 @@ const soup = fc.array(
 ).map((parts) => parts.join(""));
 
 describe("markdown links match the per-[ reference scan", () => {
-  it("at every start, from either entry point", () => {
+  it("at every start, from either entry point", async () => {
     let links = 0;
-    fc.assert(fc.property(soup, (text) => {
+    await fc.assert(fc.property(soup, (text) => {
       const at = markdownLinkScanner(text);
       for (let i = 0; i <= text.length; i += 1) {
         const want = referenceLinkAt(text, i);

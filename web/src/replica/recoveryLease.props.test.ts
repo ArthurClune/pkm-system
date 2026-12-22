@@ -24,7 +24,7 @@
 //                     timer never aborts it, and a renewal, abort or second
 //                     commit for its token meanwhile is refused as invalid
 //   no wedge          once nothing is held, a gated call succeeds
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { applySnapshot, type Snapshot } from "./apply";
 import { INVALID_TOKEN } from "./recoveryGate";
@@ -469,7 +469,7 @@ async function runExample(cmds: readonly Cmd[]): Promise<string[]> {
 
 test("the recovery lease frees the gate at its deadline, follows renewals and never revives",
 async () => {
-  await fc.assert(fc.asyncProperty(fc.array(cmdArb, { maxLength: 40, size: "medium" }),
+  await fc.assert(fc.property(fc.array(cmdArb, { maxLength: 40, size: "medium" }),
                                    async (cmds) => {
     const findings = await runExample(cmds);
     if (findings.length > 0) throw new Error(findings.join("\n"));

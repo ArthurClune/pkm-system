@@ -3,7 +3,7 @@
 // carry their fate with them: how the worker's write goes, whether the queue
 // or the replica refuses it, and whether the server rejects it. Each other
 // command answers, holds or releases one thing the queue is waiting on.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { QueueCmd, Respond } from "./queueHarness";
 import type { Mark, Persist, Refusal } from "./queueModel";
 

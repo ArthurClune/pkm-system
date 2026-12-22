@@ -11,7 +11,7 @@
 // Only the pool pages' own blocks are ever named: the reset's Proptest and
 // Second pages stay untouched, and rows the server minted (conflict headers,
 // rescued texts) are outside what the property compares.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { BlockUid, OrderIdx, Sha256Hex } from "../../api/brands";
 import type { BlockOp, SetViewTypeOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";

@@ -3,7 +3,7 @@
 // and a sequence of steps one Journal sees. A load's start and its answer are
 // separate steps, so a resync, another click or a remount can land between
 // them, and answers arrive in any order, stale ones included.
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 export type Step =
   /** The sentinel scrolled into view, or "Load older days" was clicked. */

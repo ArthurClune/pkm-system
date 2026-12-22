@@ -5,7 +5,7 @@ status: todo
 type: epic
 priority: low
 created_at: 2026-11-17T20:07:08Z
-updated_at: 2026-11-18T15:00:21Z
+updated_at: 2026-12-22T13:21:07Z
 ---
 
 Majors left out of the 2026-11-17 dependency refresh (pkm-hujh, pkm-wp0f), each its own branch. No advisory in the shipped bundle depends on any of them (pnpm audit --prod and pip-audit were clean). mcp 2.x is not here: it went in with the server refresh (pkm-cxq5, reopened).
@@ -19,4 +19,4 @@ Majors left out of the 2026-11-17 dependency refresh (pkm-hujh, pkm-wp0f), each 
 - [x] @playwright/test 1.61 to 1.65 (pkm-kyle). It is pinned exactly because 1.65 needs a newer cached browser.
 - [x] websockets 16 to 17 on the server (pkm-3n8b). It is bounded <17 in server/pyproject.toml: only uvicorn's WS transport uses it, which pytest does not reach, so the check is the Playwright suite plus a live sync session.
 - [x] picomatch (high, ReDoS, reaching lint through typescript-eslint and tinyglobby) had no patched release on 2026-11-17; take it when one ships. Clear by 2026-12-22 (pkm-5pg6).
-- [ ] fast-check 4 to 5 (pkm-maxr): an API migration of the property gate, found in the 2026-12 refresh.
+- [x] fast-check 4 to 5 (pkm-maxr): an API migration of the property gate, found in the 2026-12 refresh.

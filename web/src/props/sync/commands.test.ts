@@ -1,5 +1,6 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { runDetails } from "../runDetails";
 import { ApiError } from "../../api/client";
 import { FIXTURE_PAGE, PAGE_TITLES } from "./arbitraries";
 import { ExampleCancelled } from "./cancel";
@@ -76,25 +77,25 @@ const clientOf = (cmd: SyncCommand): string | null =>
   "client" in cmd && typeof cmd.client === "string" ? cmd.client : null;
 
 describe("commandsFor", () => {
-  it("draws commands naming only the clients it is given", () => {
+  it("draws commands naming only the clients it is given", async () => {
     const [arb] = commandsFor(["A", "B"]);
-    const named = new Set(fc.sample(arb, { numRuns: 2000, seed: 1 })
+    const named = new Set((await fc.sample(arb, { numRuns: 2000, seed: 1 }))
       .map(clientOf).filter((c) => c !== null));
     expect([...named].sort()).toEqual(["A", "B"]);
   });
 
-  it("draws one client's commands for a single name", () => {
+  it("draws one client's commands for a single name", async () => {
     const [arb] = commandsFor(["C"]);
-    const named = new Set(fc.sample(arb, { numRuns: 500, seed: 2 })
+    const named = new Set((await fc.sample(arb, { numRuns: 500, seed: 2 }))
       .map(clientOf).filter((c) => c !== null));
     expect([...named]).toEqual(["C"]);
   });
 });
 
 describe("Rename", () => {
-  it("names its titles, and never draws a rename to the same title", () => {
+  it("names its titles, and never draws a rename to the same title", async () => {
     expect(new Rename("A", 1, 2).toString()).toBe("Rename(A, Second -> Third)");
-    const renames = fc.sample(commandsFor(["A"])[0], { numRuns: 3000, seed: 6 })
+    const renames = (await fc.sample(commandsFor(["A"])[0], { numRuns: 3000, seed: 6 }))
       .filter((c): c is Rename => c instanceof Rename);
     expect(renames.length).toBeGreaterThan(0);
     for (const r of renames) expect(r.from).not.toBe(r.to);
@@ -103,9 +104,9 @@ describe("Rename", () => {
 });
 
 describe("DeletePage", () => {
-  it("names its title, and is drawn", () => {
+  it("names its title, and is drawn", async () => {
     expect(new DeletePage("A", 1).toString()).toBe("DeletePage(A, Second)");
-    const deletes = fc.sample(commandsFor(["A"])[0], { numRuns: 3000, seed: 7 })
+    const deletes = (await fc.sample(commandsFor(["A"])[0], { numRuns: 3000, seed: 7 }))
       .filter((c): c is DeletePage => c instanceof DeletePage);
     expect(deletes.length).toBeGreaterThan(0);
     expect(new Set(deletes.map((d) => d.titleIndex)).size).toBe(4);
@@ -159,8 +160,8 @@ describe("Offline", () => {
     expect(new Offline("B", 2).toString()).toBe("Offline(B, back after 2)");
   });
 
-  it("draws a return of 1, 2, 3 or 5 commands, or until quiesce", () => {
-    const drawn = new Set(fc.sample(offlineBack, { numRuns: 500, seed: 3 }));
+  it("draws a return of 1, 2, 3 or 5 commands, or until quiesce", async () => {
+    const drawn = new Set(await fc.sample(offlineBack, { numRuns: 500, seed: 3 }));
     expect([...drawn].map(String).sort()).toEqual(["1", "2", "3", "5", "quiesce"]);
   });
 });
@@ -172,8 +173,8 @@ describe("connect timing", () => {
     expect(new Reload("B", 1).toString()).toBe("Reload(B, connect at tick 1)");
   });
 
-  it("draws no timing, or a tick from 1 to 7, never 0", () => {
-    const drawn = fc.sample(connectTiming, { numRuns: 1000, seed: 4 });
+  it("draws no timing, or a tick from 1 to 7, never 0", async () => {
+    const drawn = await fc.sample(connectTiming, { numRuns: 1000, seed: 4 });
     expect(drawn).toContain(undefined);
     const timed = drawn.filter((t) => t !== undefined);
     expect(new Set(timed)).toEqual(new Set([1, 2, 3, 4, 5, 6, 7]));
@@ -188,11 +189,11 @@ describe("connect timing", () => {
 });
 
 describe("offlineBack", () => {
-  it("shrinks a drawn return to quiesce", () => {
+  it("shrinks a drawn return to quiesce", async () => {
     // Every value fails, so each counterexample shrinks as far as it can:
     // only a cross-shrink gets a number to quiesce.
     for (let seed = 1; seed <= 20; seed += 1) {
-      const result = fc.check(fc.property(offlineBack, () => false), { seed });
+      const result = await runDetails(fc.property(offlineBack, () => false), { seed });
       expect(result.counterexample?.[0]).toBe("quiesce");
     }
   });

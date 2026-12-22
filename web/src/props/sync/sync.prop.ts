@@ -19,7 +19,7 @@
 // command did in the failing run, the oracle's findings and a replay line.
 // How often each command ran or was skipped by its precondition, and how
 // often each fault was armed and fired, is printed after the property.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { beforeAll, expect, test } from "vitest";
 import { extractRefs } from "../../grammar/refs";
 import { EDIT_TARGETS, type OpDraft, PAGE_TITLES } from "./arbitraries";
@@ -140,6 +140,7 @@ const REACH: Reach = {
   //   "Pull joined under poison"
   //   "examples with an overwritten conflict on a lane write"
   //   "examples with an overwritten conflict behind an overtaking lost reply"
+  //   "examples with an overwritten conflict past the rewrite retention"
   // No floor, under ten in some run, so half of it is noise:
   //   "CrossMidnight fell back to model date"
   //   "settle: dead worker's reload drops lane batches"
@@ -450,17 +451,21 @@ async function runExample(names: readonly string[], cmds: Commands,
     if (conflicts.some((c) => overwrittenTarget(c.text) !== null)) {
       count("examples with an overwritten conflict");
     }
-    // An overwritten conflict that is noise but for the lane exemption: the
-    // one single-device cause the invariant allows.
-    const noise = { applied, conflicts,
+    // An overwritten conflict that is noise but for the lane exemption.
+    const noise = { applied, conflicts, renames: await guard.server.renames(), deletes,
                     committedBy: new Map(all().map((c) => [c.name, c.transport.committed])) };
+    const lane = conflictLane(all(), applied, model.good);
     const laneOnly = conflictNoise({ ...noise, lane: new Set(all().flatMap((c) => c.laneBatches)) });
     if (conflictNoise({ ...noise, lane: new Set() }).length > laneOnly.length) {
       count("examples with an overwritten conflict on a lane write");
     }
     if (laneOnly.length >
-        conflictNoise({ ...noise, lane: conflictLane(all(), applied, model.good) }).length) {
+        conflictNoise({ ...noise, lane }).length) {
       count("examples with an overwritten conflict behind an overtaking lost reply");
+    }
+    if (conflictNoise({ ...noise, lane, renames: [], deletes: [] }).length >
+        conflictNoise({ ...noise, lane }).length) {
+      count("examples with an overwritten conflict past the rewrite retention");
     }
     if ([...committed.values()].some((body) => leadsWithAttribute(body))) {
       count("examples with a leading attribute");

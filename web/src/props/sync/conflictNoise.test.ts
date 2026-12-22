@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 import type { BatchId } from "../../api/brands";
 import { conflictLane, conflictNoise, type ConflictNoiseRun, type LaneClient,
          overwrittenTarget, textEditors } from "./conflictNoise";
-import { batchIdOf, uidOf } from "../../test-helpers";
+import type { DeleteRecord, RenameRecord } from "./serverControl";
+import { batchIdOf, canonicalTitleOf, seqOf, uidOf } from "../../test-helpers";
 
 const id = (s: string): BatchId => batchIdOf(s);
 
@@ -31,8 +32,11 @@ describe("overwrittenTarget", () => {
   });
 });
 
+const at = (batch: string, ms = 0): ConflictNoiseRun["applied"][number] =>
+  ({ batch_id: id(batch), applied_at: ms });
+
 const run = (over: Partial<ConflictNoiseRun> = {}): ConflictNoiseRun => ({
-  applied: [{ batch_id: id("a1") }, { batch_id: id("b1") }, { batch_id: id("a2") }],
+  applied: [at("a1"), at("b1"), at("a2")],
   committedBy: new Map([
     ["A", new Map([[id("a1"), body([setText("pt_seed_1")])],
                    [id("a2"), body([setText("pt_seed_2"),
@@ -42,6 +46,8 @@ const run = (over: Partial<ConflictNoiseRun> = {}): ConflictNoiseRun => ({
   ]),
   conflicts: [],
   lane: new Set(),
+  renames: [],
+  deletes: [],
   ...over,
 });
 
@@ -59,7 +65,7 @@ describe("textEditors", () => {
   });
 
   test("a batch that never applied edits nothing", () => {
-    const editors = textEditors(run({ applied: [{ batch_id: id("a1") }] }));
+    const editors = textEditors(run({ applied: [at("a1")] }));
     expect([...editors.get(uidOf("pt_seed_1")) ?? []]).toEqual(["A"]);
   });
 });
@@ -117,7 +123,7 @@ describe("conflictNoise", () => {
   describe("a lane write", () => {
     // A writes pt_seed_2 from its lane (a1), then durably twice (a2, a3).
     const laneRun = (conflictBatch: string, lane = [id("a1")]): ConflictNoiseRun => run({
-      applied: [{ batch_id: id("a1") }, { batch_id: id("a2") }, { batch_id: id("a3") }],
+      applied: [at("a1"), at("a2"), at("a3")],
       committedBy: new Map([["A", new Map([
         [id("a1"), body([setText("pt_seed_2")])], [id("a2"), body([setText("pt_seed_2")])],
         [id("a3"), body([setText("pt_seed_2")])]])]]),
@@ -143,6 +149,89 @@ describe("conflictNoise", () => {
       const committedBy = new Map([["A", new Map([...r.committedBy.get("A") ?? [],
                                                    [id("a1"), body([setText("pt_seed_1")])]])]]);
       expect(conflictNoise({ ...r, committedBy })).toHaveLength(1);
+    });
+  });
+
+  describe("a rewrite whose record expired", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    // A links Second in pt_seed_2 (a1), the page goes, and A's next edit of
+    // the block (a2) lands as a conflict.
+    const deleted = (page: string, day: number, ord: number,
+                     over: Partial<DeleteRecord> = {}): DeleteRecord => ({
+      title: canonicalTitleOf(page), seq: seqOf(ord), after_batch_id: id("a1"), at: day * DAY, ord,
+      uids: [], ...over,
+    });
+    const renamed = (from: string, day: number, ord: number): RenameRecord => ({
+      old_title: canonicalTitleOf(from), new_title: canonicalTitleOf("Fourth"), after_batch_id: id("a1"),
+      at: day * DAY, ord,
+    });
+    const edited = (text: string, over: Partial<ConflictNoiseRun>): string[] =>
+      conflictNoise(run({
+        applied: [at("a1"), at("a2")],
+        committedBy: new Map([["A", new Map([
+          [id("a1"), body([{ op: "update_text", uid: "pt_seed_2", text }])],
+          [id("a2"), body([setText("pt_seed_2")])]])]]),
+        conflicts: [overwritten("pt_seed_2")], ...over,
+      }));
+
+    test("excuses an edit of a block that linked the deleted page", () => {
+      expect(edited("[[Second]]", { deletes: [deleted("Second", 0, 1), deleted("Third", 31, 2)] }))
+        .toEqual([]);
+    });
+
+    test("excuses one across a rename, pruned by a rename", () => {
+      expect(edited("#Second", { renames: [renamed("Second", 0, 1), renamed("Third", 31, 2)] }))
+        .toEqual([]);
+    });
+
+    test("excuses one that referred to a block of the deleted page", () => {
+      expect(edited("((pt_sec_1))", { deletes: [
+        deleted("Second", 0, 1, { uids: [uidOf("pt_sec_1")] }), deleted("Third", 31, 2)] }))
+        .toEqual([]);
+    });
+
+    test("excuses nothing within the retention", () => {
+      expect(edited("[[Second]]", { deletes: [deleted("Second", 0, 1), deleted("Third", 30, 2)] }))
+        .toHaveLength(1);
+    });
+
+    test("excuses nothing when nothing pruned since", () => {
+      expect(edited("[[Second]]", { deletes: [deleted("Second", 0, 1)] })).toHaveLength(1);
+    });
+
+    test("excuses nothing when the pruning followed the edit", () => {
+      expect(edited("[[Second]]", { deletes: [
+        deleted("Second", 0, 1), deleted("Third", 31, 2, { after_batch_id: id("a2") })] }))
+        .toHaveLength(1);
+    });
+
+    // A writes pt_seed_2 again (a2) and then once more (a3), the conflict.
+    const editedTwice = (second: string, day: number): string[] => edited("[[Second]]", {
+      applied: [at("a1"), at("a2", day * DAY), at("a3", 31 * DAY)],
+      committedBy: new Map([["A", new Map([
+        [id("a1"), body([{ op: "update_text", uid: "pt_seed_2", text: "[[Second]]" }])],
+        [id("a2"), body([{ op: "update_text", uid: "pt_seed_2", text: second }])],
+        [id("a3"), body([setText("pt_seed_2")])]])]]),
+      deletes: [deleted("Second", 0, 1),
+                deleted("Third", 31, 2, { after_batch_id: day < 31 ? id("a2") : id("a1") })],
+      conflicts: [overwritten("pt_seed_2", "a3")],
+    });
+
+    test("excuses nothing based on a text sent after the pruning", () => {
+      expect(editedTwice("[[Second]] two", 31)).toHaveLength(1);
+    });
+
+    test("excuses nothing based on a text still within the retention", () => {
+      expect(editedTwice("[[Second]] two", 20)).toHaveLength(1);
+    });
+
+    test("excuses one based on a text sent again, whose record keeps its age", () => {
+      expect(editedTwice("[[Second]]", 20)).toEqual([]);
+    });
+
+    test("excuses nothing when the rewrite did not touch the block", () => {
+      expect(edited("plain", { deletes: [deleted("Second", 0, 1), deleted("Third", 31, 2)] }))
+        .toHaveLength(1);
     });
   });
 

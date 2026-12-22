@@ -2,7 +2,7 @@
 // Generators for the upload-link property tests: the file names an upload
 // can carry, the URL the server returns for them and the markdown
 // assetMarkdown builds.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { Sha256Hex } from "../api/brands";
 import { parseSha256Hex } from "../replica/sha256";
 import { hostileNameWith } from "../outline/localLinkArbs";

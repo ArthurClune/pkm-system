@@ -1,7 +1,7 @@
 // validateOutlineFocus over generated trees, focuses and texts: the focus it
 // hands back is always one the editor can show, with a caret inside the text.
 // Written from contracts/frontend-editor.md § Rules an edit must not break.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import type { BlockUid } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
@@ -24,9 +24,9 @@ const caseArb = fc.record({
 });
 
 describe("validateOutlineFocus", () => {
-  test("names a visible block with the caret inside its text", () => {
+  test("names a visible block with the caret inside its text", async () => {
     const tally = { gone: 0, hidden: 0, past: 0, midPair: 0, kept: 0, tableCell: 0 };
-    fc.assert(fc.property(caseArb, ({ tree, pick, gone, cursor: drawn, mid }) => {
+    await fc.assert(fc.property(caseArb, ({ tree, pick, gone, cursor: drawn, mid }) => {
       const nodes = allNodes(tree);
       const target = gone ? uidOf("tuid-missing") : nodes[pick % nodes.length].uid;
       // Half the draws put the caret inside a surrogate pair when the block

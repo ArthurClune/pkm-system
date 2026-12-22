@@ -17,9 +17,11 @@ import { record } from "./wire";
  * as coming from a replaced database, stale for every recorded title. */
 export const BEYOND_ANY_SEQ = Number.MAX_SAFE_INTEGER;
 
-/** The server prunes a deletion record this long after the delete
- * (BLOCK_REWRITE_RETENTION_MS), and only when a later page delete runs. */
-const DELETION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+/** The server prunes a record of a page delete, or of what a rename or
+ * delete did to a block's text, this long after it was made
+ * (BLOCK_REWRITE_RETENTION_MS). Only a later page delete prunes the first
+ * kind; a later rename prunes the second as well. */
+export const RECORD_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 /** The seen_seq to replay `seen` with. `faulted` and `replayed` are the
  * journal seqs of the same deletes, in commit order, in the faulted run and
@@ -123,7 +125,7 @@ export function deleteWins(run: DeleteWinsRun): string[] {
       const body = parse(run.committed.get(row.batch_id));
       if (!body.ops.some((op) => names(op, title))) continue;
       if (body.seen === undefined || body.seen >= d.seq ||
-          clock > d.at + DELETION_RETENTION_MS) {
+          clock > d.at + RECORD_RETENTION_MS) {
         fresh = true;
       } else {
         stale.push(`${row.batch_id} (seen_seq ${body.seen})`);

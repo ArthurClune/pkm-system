@@ -1,5 +1,5 @@
 // @vitest-environment node
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BatchId, BlockUid, PageId } from "../api/brands";
 import { applySnapshot } from "./apply";
@@ -306,7 +306,7 @@ describe("rewind", () => {
 
   test("enqueue then rewind all restores the database exactly", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    await fc.assert(fc.asyncProperty(
+    await fc.assert(fc.property(
       replicaStateArb.chain((state) => fc.tuple(fc.constant(state), batchesArb(state))),
       async ([state, batches]) => {
         const r = await openTestDb();

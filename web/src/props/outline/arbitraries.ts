@@ -1,5 +1,5 @@
 // pattern: Functional Core
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { SetViewTypeOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import type { PastedNode } from "../../outline/paste";

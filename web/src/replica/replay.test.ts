@@ -3,7 +3,7 @@
 // replays the batches as a first apply. So the replica after a window equals
 // a fresh replica that bootstraps from the window's resulting server state
 // and enqueues the same batches at the same time.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { BatchId, BlockUid } from "../api/brands";
 import type { BlockOp, MoveOp } from "../api/ops";
@@ -201,7 +201,7 @@ describe("a window replays pending batches as a first apply", () => {
 
   test("an empty head window leaves the database exactly as it was", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    await fc.assert(fc.asyncProperty(
+    await fc.assert(fc.property(
       replicaStateArb.chain((state) => fc.tuple(fc.constant(state), batchesArb(state))),
       async ([state, batches]) => {
         const db = await replicaOf(state, batches);

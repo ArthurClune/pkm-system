@@ -1,7 +1,7 @@
 // Test-only helper (coverage-excluded like testDb.ts): fast-check arbitraries
 // for a small server state and the pending batches a replica queues over
 // it, shared by the rewind and replay properties.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { BatchId, BlockUid } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { Snapshot, SyncBlock, SyncPage } from "./apply";

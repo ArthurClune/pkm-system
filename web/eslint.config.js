@@ -8,6 +8,8 @@
 //     of bug the offline sync + concurrency shells are most exposed to:
 //     floated promises, promise-valued void callbacks (e.g. React event
 //     handlers), thrown non-Errors, and untyped caught errors.
+//     `repo/fc-awaited` holds fast-check's assert and sample to an await at
+//     the call, since a test that drops one passes without checking.
 //   * Import control: concrete JSON requests use typedClient, raw apiFetch
 //     stays at the transport boundary, only tests import test-helpers,
 //     test-mint, testDb and memReplica, and the Playwright specs, which
@@ -121,6 +123,7 @@ const rules = {
   "brands/name-carries-brand": "error",
   "brands/no-brand-assertion": "error",
   "brands/no-brand-bypass": "error",
+  "repo/fc-awaited": "error",
   "repo/select-keys-literal": "error",
   "repo/ts-expect-error-in-probe": "error",
   "@typescript-eslint/ban-ts-comment": ["error", {

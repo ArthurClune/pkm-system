@@ -17,7 +17,7 @@
 //   confirm  posts, fails, or 404s (the conversation is gone)
 // `reap` retires a conversation with no turn running, as idle reaping and
 // oldest-idle eviction do.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { AssistantModel } from "../../assistant/client";
 
 export type Action =

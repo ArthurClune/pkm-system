@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   splitMacroOptions,
@@ -192,14 +192,14 @@ describe("views and macro options", () => {
       .toEqual({ ...DEFAULTS, filter: "x", sort: { col: "A", dir: "asc" } });
   });
 
-  it("a view round-trips through its options", () => {
-    fc.assert(fc.property(viewArb, defaultsArb, (v, d) => {
+  it("a view round-trips through its options", async () => {
+    await fc.assert(fc.property(viewArb, defaultsArb, (v, d) => {
       expect(viewFromOptions(optionsFromView(v, d), d)).toEqual(v);
     }));
   });
 
-  it("a view round-trips through the macro text", () => {
-    fc.assert(fc.property(viewArb, defaultsArb, (v, d) => {
+  it("a view round-trips through the macro text", async () => {
+    await fc.assert(fc.property(viewArb, defaultsArb, (v, d) => {
       const text = formatMacroOptions(optionsFromView(v, d));
       const { options } = splitMacroOptions(`table${text}`);
       expect(viewFromOptions(options, d)).toEqual(v);

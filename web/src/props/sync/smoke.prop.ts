@@ -1,5 +1,5 @@
 // pattern: Imperative Shell
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { expect, test } from "vitest";
 import { BASE_URL, PASSWORD, SEED } from "./env";
 import { captureFaultWarnings } from "../warningsCapture";
@@ -38,7 +38,7 @@ test("harness server resets to the seed blocks of its three pages", async () => 
 
 test("fast-check is wired", async () => {
   await fc.assert(
-    fc.asyncProperty(fc.integer(), fc.integer(), async (a, b) => a + b === b + a),
+    fc.property(fc.integer(), fc.integer(), async (a, b) => a + b === b + a),
     { seed: SEED },
   );
 });

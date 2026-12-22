@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { extractRefs } from "../../grammar/refs";
 import { BAD_UID, editDrafts, EDIT_TARGETS, opsFor, PAGE_TITLES, resolveOps, showDraft,
@@ -43,8 +43,8 @@ describe("resolveOps", () => {
     expect(ops).toEqual([{ op: "update_text", uid: "pt_seed_3", text: "t" }]);
   });
 
-  it("never names the BadBatch uid, never creates a uid twice, leaves hashes unset", () => {
-    fc.assert(fc.property(
+  it("never names the BadBatch uid, never creates a uid twice, leaves hashes unset", async () => {
+    await fc.assert(fc.property(
       fc.array(editDrafts, { maxLength: 12 }), fc.constantFrom("A", "B", "C"),
       (edits, client) => {
         const model = initialModel(["A", "B", "C"]);
@@ -70,9 +70,9 @@ describe("resolveOps", () => {
       }));
   });
 
-  it("opsFor draws 1-4 ops", () => {
+  it("opsFor draws 1-4 ops", async () => {
     const model = initialModel(["A", "B"]);
-    for (const ops of fc.sample(opsFor(model, "A"), 50)) {
+    for (const ops of await fc.sample(opsFor(model, "A"), { numRuns: 50 })) {
       expect(ops.length).toBeGreaterThanOrEqual(1);
       expect(ops.length).toBeLessThanOrEqual(4);
     }
@@ -118,13 +118,13 @@ describe("resolveOps", () => {
       .toBe('create under top of Proptest at 0 "x"');
   });
 
-  it("draws every pool title, and no title for some", () => {
-    const pages = fc.sample(editDrafts, { numRuns: 300, seed: 5 }).flat().map((d) => d.page);
+  it("draws every pool title, and no title for some", async () => {
+    const pages = (await fc.sample(editDrafts, { numRuns: 300, seed: 5 })).flat().map((d) => d.page);
     expect(new Set(pages)).toEqual(new Set([null, ...PAGE_TITLES.keys()]));
   });
 
-  it("draws a leading attribute naming every pool title, in a minority of texts", () => {
-    const texts = fc.sample(text, { numRuns: 600, seed: 5 });
+  it("draws a leading attribute naming every pool title, in a minority of texts", async () => {
+    const texts = await fc.sample(text, { numRuns: 600, seed: 5 });
     const attributes = texts.map((t) => extractRefs(t).refs.find((r) => r.kind === "attribute"))
       .filter((r) => r !== undefined).map((r) => r.title);
     expect(new Set(attributes)).toEqual(new Set(PAGE_TITLES));

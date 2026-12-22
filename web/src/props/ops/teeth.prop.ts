@@ -5,7 +5,7 @@
 // of which the property must catch. A catch counts only when the problems
 // include the check the mutant breaks: a `harness:` error, or another check
 // failing alone, is not the property seeing the bug.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { expect, test } from "vitest";
 import type { BlockUid, RawTitle } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
@@ -16,6 +16,7 @@ import { rollbackToSavepoint } from "../../replica/db";
 import { applyLocalOps } from "../../replica/localOps";
 import { allBatches, enqueueBatch } from "../../replica/queue";
 import { expectMutantsCaught } from "../gate";
+import { runDetails } from "../runDetails";
 import { SEED } from "../sync/env";
 import { connectServer } from "../sync/serverControl";
 import { type Example, exampleArb } from "./arbitraries";
@@ -162,12 +163,14 @@ test("a seed the server refuses at a limit is a rejection, not a harness fault",
 });
 
 test("the real operations pass the same run", async () => {
-  const details = await fc.check(fc.asyncProperty(exampleArb, async (ex) => {
+  const details = await runDetails(fc.property(exampleArb, async (ex) => {
     const problems = await runExample(server, ex, { seam: REAL_OPS });
     if (problems.length > 0) throw new Error(problems.join("\n"));
   }), {
-    numRuns: CLEAN_RUNS, seed: SEED, interruptAfterTimeLimit: CLEAN_LIMIT_MS,
-    markInterruptAsFailure: true,
+    numRuns: CLEAN_RUNS, seed: SEED, limitMs: CLEAN_LIMIT_MS,
   });
-  expect(details.failed, String((details.errorInstance as Error | null)?.message)).toBe(false);
+  expect(details.failed, `clean run failed (seed ${details.seed}):` +
+    ` ${String(details.errorInstance)}`).toBe(false);
+  expect(details.interrupted, `the time limit cut the clean run off after` +
+    ` ${details.numRuns} of ${CLEAN_RUNS} runs`).toBe(false);
 }, CLEAN_LIMIT_MS + 30_000);

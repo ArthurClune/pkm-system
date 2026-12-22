@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { goodlinksIdFromHref } from "./goodlinks";
 
@@ -33,9 +33,9 @@ const hrefArb = fc.oneof(
 );
 
 describe("goodlinksIdFromHref", () => {
-  test("accepts exactly the prefix plus 32 lowercase hex digits", () => {
+  test("accepts exactly the prefix plus 32 lowercase hex digits", async () => {
     const tally = new Map<string, number>();
-    fc.assert(
+    await fc.assert(
       fc.property(hrefArb, ({ kind, href }) => {
         tally.set(kind, (tally.get(kind) ?? 0) + 1);
         const id = goodlinksIdFromHref(href);

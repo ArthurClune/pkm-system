@@ -14,7 +14,7 @@
 //   running kept     a running repair's banner survives the replica's loss
 //   stall lost       a poison problem that ends while the replica is stalled
 //                    leaves no banner, not the stalled one
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { SyncProblem, SyncState } from "../../sync/syncState";
 import { BadBatch, Discard, Fault, Pull, Reload, RotateGeneration, type SyncCommand,

@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-22T12:57:58Z
-updated_at: 2026-12-22T13:06:06Z
+updated_at: 2026-12-22T13:15:40Z
 ---
 
 `proptest/check.sh web --file sync` fails the conflict-noise invariant on
@@ -40,7 +40,9 @@ failed 4 of 8.
 
 - `props/sync/conflictNoise.ts`: excuses a conflict only when a rename or
   delete of something the block's sent texts name was followed, ahead of the
-  conflicting batch, by another rename or delete past the retention.
+  conflicting batch, by another rename or delete past the retention. It
+  also has to be that long after the edit's base text first landed, so the
+  excuse ends once the block is written afresh. sync.prop.ts tallies its use.
 - `props/sync/teeth.prop.ts`: the shape as a scenario that fails every time
   without the excuse. The rewrite-teeth scenario still trips the invariant.
 - `contracts/write-path.md` § Conflicts: a row for the expired record. The

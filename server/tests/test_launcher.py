@@ -2,6 +2,8 @@
 forwarding, status passthrough."""
 
 import os
+import plistlib
+import re
 import shutil
 import signal
 import subprocess
@@ -171,3 +173,22 @@ def test_rebuilding_unchanged_source_gives_the_same_code_hash(tmp_path: Path) ->
         subprocess.run([str(BUILD), str(out)], check=True, timeout=300,
                        capture_output=True)
     assert _cdhash(first) == _cdhash(second)
+
+
+@pytest.mark.parametrize("job", ["server", "backup", "icloud-backup"])
+def test_each_job_starts_through_a_launcher_named_after_it(job: str) -> None:
+    """Login Items lists a job by its program's file name, so a job that
+    starts uv or python3 directly is listed as "uv" or "python3"."""
+    template = REPO / "deploy" / f"com.PLACEHOLDER.pkm.{job}.plist.template"
+    plist = plistlib.loads(template.read_bytes())
+    assert plist["ProgramArguments"][0] == f"{{{{PKM_HOME}}}}/bin/pkm-{job}"
+    assert len(plist["ProgramArguments"]) > 1
+
+
+def test_the_signing_identifier_follows_the_job_name(tmp_path: Path) -> None:
+    out = tmp_path / "pkm-icloud-backup"
+    subprocess.run([str(BUILD), str(out)], check=True, timeout=300,
+                   capture_output=True)
+    r = subprocess.run(["codesign", "-dvvv", str(out)], capture_output=True,
+                       text=True, check=True)
+    assert re.search(r"^Identifier=com\..+\.pkm\.icloud-backup$", r.stderr, re.M)

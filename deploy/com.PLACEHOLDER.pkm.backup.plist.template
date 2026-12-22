@@ -6,6 +6,7 @@
   <key>Label</key><string>com.{{USER}}.pkm.backup</string>
   <key>ProgramArguments</key>
   <array>
+    <string>{{PKM_HOME}}/bin/pkm-backup</string>
     <string>{{UV}}</string>
     <string>run</string>
     <string>--project</string>

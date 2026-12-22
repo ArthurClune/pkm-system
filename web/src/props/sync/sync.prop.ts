@@ -450,9 +450,8 @@ async function runExample(names: readonly string[], cmds: Commands,
     if (conflicts.some((c) => overwrittenTarget(c.text) !== null)) {
       count("examples with an overwritten conflict");
     }
-    // An overwritten conflict that is noise but for the lane exemption: the
-    // one single-device cause the invariant allows.
-    const noise = { applied, conflicts,
+    // An overwritten conflict that is noise but for the lane exemption.
+    const noise = { applied, conflicts, renames: await guard.server.renames(), deletes,
                     committedBy: new Map(all().map((c) => [c.name, c.transport.committed])) };
     const laneOnly = conflictNoise({ ...noise, lane: new Set(all().flatMap((c) => c.laneBatches)) });
     if (conflictNoise({ ...noise, lane: new Set() }).length > laneOnly.length) {

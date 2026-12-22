@@ -1,5 +1,5 @@
 {
-  "commit": "ccb32e55+dirty",
+  "commit": "e4155ead",
   "env": {
     "chromium": "161.0.8219.4"
   },
@@ -65,7 +65,7 @@
     "H/cold": {
       "api_bytes": {
         "class": "exact",
-        "value": 1800082
+        "value": 1800093
       },
       "changes_requests": {
         "class": "exact",
@@ -73,11 +73,11 @@
       },
       "replica_ready_ms": {
         "class": "timing",
-        "value": 3384
+        "value": 3491
       },
       "requests": {
         "class": "exact",
-        "value": 13
+        "value": 14
       },
       "snapshot_requests": {
         "class": "exact",
@@ -142,7 +142,7 @@
       },
       "handler_ms": {
         "class": "timing",
-        "value": 13
+        "value": 15.1
       },
       "not_prevented": {
         "class": "exact",
@@ -245,7 +245,7 @@
       },
       "results_ms": {
         "class": "timing",
-        "value": 168
+        "value": 171
       },
       "search_requests": {
         "class": "exact",
@@ -259,11 +259,11 @@
       },
       "first_outline_ms": {
         "class": "timing",
-        "value": 217
+        "value": 212
       },
       "requests": {
         "class": "exact",
-        "value": 16
+        "value": 17
       },
       "snapshot_requests": {
         "class": "exact",

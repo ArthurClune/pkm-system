@@ -45,8 +45,8 @@ export function overwrittenTarget(header: string): BlockUid | null {
 }
 
 export interface ConflictNoiseRun {
-  /** applied_batches in commit order. */
-  applied: readonly { batch_id: BatchId }[];
+  /** applied_batches in commit order, each with the clock it ran at. */
+  applied: readonly { batch_id: BatchId; applied_at: number }[];
   /** Client name -> the request bodies its transport committed, by batch. */
   committedBy: ReadonlyMap<string, ReadonlyMap<BatchId, string>>;
   /** Batches sent from a client's in-memory lane after a failed local write. */
@@ -148,15 +148,24 @@ function laneCaused(writes: readonly TextWrite[], lane: ReadonlySet<BatchId>,
 /** Whether the server may have forgotten, by the time `batch` applied, a
  * rename or page delete that rewrote `uid`: one that touched something a
  * text sent for the block names, with a later rename or delete run past the
- * retention, both ahead of `batch`. */
+ * retention, both ahead of `batch`. The pruning must also be that long
+ * after the text the edit is based on first landed. A record that replays
+ * from a text is no older than that, and a text sent again gets no new
+ * record, so its first landing counts. */
 function rewriteExpired(run: ConflictNoiseRun, writes: readonly TextWrite[],
                         batch: BatchId, uid: BlockUid): boolean {
   const at = new Map(run.applied.map((r, i) => [r.batch_id, i]));
   const landed = at.get(batch) ?? -1;
   const ahead = (e: RenameRecord | DeleteRecord): boolean =>
     e.after_batch_id === null || (at.get(e.after_batch_id) ?? landed) < landed;
-  const refs = writes.filter((w) => (at.get(w.batch) ?? landed) < landed)
-    .flatMap((w) => w.texts.get(uid) ?? []).map((text) => extractRefs(text));
+  const sent = writes.flatMap((w) => {
+    const row = at.get(w.batch) ?? landed;
+    return row < landed ? (w.texts.get(uid) ?? [])
+      .map((text) => ({ text, ms: run.applied[row].applied_at })) : [];
+  });
+  const base = sent.at(-1)?.text;
+  const basedAt = sent.find((s) => s.text === base)?.ms ?? Infinity;
+  const refs = sent.map((s) => extractRefs(s.text));
   const linked = (title: CanonicalTitle): boolean =>
     refs.some((r) => r.refs.some((ref) => ref.title === title));
   const rewrites = [
@@ -164,7 +173,8 @@ function rewriteExpired(run: ConflictNoiseRun, writes: readonly TextWrite[],
     ...run.deletes.filter((d) => linked(d.title) ||
       refs.some((r) => r.block_refs.some((ref) => d.uids.includes(ref)))),
   ];
-  const pruners = [...run.renames, ...run.deletes].filter(ahead);
+  const pruners = [...run.renames, ...run.deletes]
+    .filter((p) => ahead(p) && p.at > basedAt + RECORD_RETENTION_MS);
   return rewrites.some((r) => pruners.some((p) =>
     p.ord > r.ord && p.at > r.at + RECORD_RETENTION_MS));
 }

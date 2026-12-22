@@ -6,6 +6,7 @@ import type { BlockUid, RawTitle } from "./api/brands";
 import type { SeedTemplateState } from "./templates/pageTemplates";
 import { asRawTitle } from "./replica/titles";
 import { AssistantPanel } from "./assistant/AssistantPanel";
+import { BackupNotice } from "./components/BackupNotice";
 import { ExternalLinkInterceptor } from "./components/ExternalLinkInterceptor";
 import { MenuIcon } from "./components/icons";
 import { NavPageLink } from "./components/NavPageLink";
@@ -212,6 +213,7 @@ export function App() {
               <OfflineIndicator />
               <DroppedDraftNotice />
               <StaleBuildNotice />
+              <BackupNotice />
             </div>
             <div className={"app"
               + (sidebarCollapsed ? " nav-collapsed" : "")

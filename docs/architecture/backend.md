@@ -347,6 +347,7 @@ that still matches its files, and the banner never sticks.
 | **Export** ([import-export-and-backup.md](import-export-and-backup.md)) | | |
 | GET | `/api/export/page/{title}` | One page as markdown ([Single-page export](import-export-and-backup.md#single-page-export)) |
 | GET | `/api/export.zip` | Whole-graph markdown export |
+| GET | `/api/backup-status` | When each nightly backup job last succeeded, and whether that is stale ([Backup job](import-export-and-backup.md#backup-job)) |
 
 The sync snapshot and changes routes encode their own body
 (`_encoded_json`, `http_encoding.py`) rather than through a middleware, which

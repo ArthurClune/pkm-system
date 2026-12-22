@@ -56,6 +56,9 @@ class Config:
     # Where the GoodLinks app listens. Only the e2e server points this
     # anywhere but the documented localhost port.
     goodlinks_api_url: str = "http://localhost:9428/api/v1"
+    # Where the nightly backup jobs write (see routes_backup.py). A server
+    # with no such directory has no backups to watch.
+    backups_dir: Path = Path("../backups")
 
 
 def _serve_origins(raw: object) -> tuple[str, ...]:
@@ -86,8 +89,8 @@ _CONVERT: Mapping[str, Callable[..., object]] = MappingProxyType({
 _OPTIONAL_DIRS = ("web_dist", "local_docs_root")
 # Always passed: a default here is relative to config.json's directory, and
 # Config's own default would resolve against the process's working directory.
-_KEY_FILES = ("openai_api_key_file", "zai_api_key_file",
-              "goodlinks_api_key_file")
+_HOME_PATHS = ("openai_api_key_file", "zai_api_key_file",
+               "goodlinks_api_key_file", "backups_dir")
 
 
 def _field_default(name: str) -> object:
@@ -104,7 +107,7 @@ def load_config(path: Path) -> Config:
     given |= {name: base / raw[name] if raw[name] else None
               for name in _OPTIONAL_DIRS if name in raw}
     given |= {name: base / raw.get(name, _field_default(name))
-              for name in _KEY_FILES}
+              for name in _HOME_PATHS}
     return Config(
         db_path=base / raw["db_file"],
         assets_dir=base / raw["assets_dir"],

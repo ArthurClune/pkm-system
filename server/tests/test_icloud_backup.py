@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -364,3 +365,53 @@ def test_skipped_symlink_is_reported(env, capsys):
     (env[0] / "assets/ln").symlink_to(env[0] / "assets/a.txt")
     assert backup(env, "2026-10-01") == 0
     assert "skipping symlink assets/ln" in capsys.readouterr().err
+
+
+def test_a_second_run_on_the_day_main_was_made_succeeds(env, tmp_path):
+    backup(env, "2026-10-01")
+    (env[0] / "assets" / "b.txt").write_text("later")
+    assert backup(env, "2026-10-01") == 0
+    assert backup(env, "2026-10-02") == 0
+    out = tmp_path / "r"
+    restore(env, "2026-10-01", out)
+    assert (out / "assets" / "b.txt").read_text() == "later"
+
+
+def test_a_second_run_after_a_gap_folded_today_into_main_succeeds(env):
+    backup(env, "2026-10-01")
+    assert backup(env, "2026-12-01") == 0
+    assert not (env[2] / "data/incr/2026-12-01").exists()
+    assert backup(env, "2026-12-01") == 0
+
+
+def test_a_main_newer_than_today_is_still_refused(env):
+    backup(env, "2026-10-02")
+    with pytest.raises(SystemExit, match="clock went backwards"):
+        backup(env, "2026-10-01")
+
+
+def test_a_rerun_refreshes_todays_database_copy_even_at_the_same_size(env):
+    snap = env[1] / "pkm-2026-10-01.sqlite3"
+    snap.write_text("early")
+    backup(env, "2026-10-01")
+    snap.write_text("later")
+    backup(env, "2026-10-01")
+    assert (env[2] / "db" / snap.name).read_text() == "later"
+
+
+def _record(env):
+    return env[1].parent / "last-success" / "icloud-backup"
+
+
+def test_a_complete_run_records_when_it_succeeded(env):
+    before = int(time.time() * 1000)
+    assert backup(env, "2026-10-01") == 0
+    assert before <= int(_record(env).read_text()) <= int(time.time() * 1000)
+
+
+def test_a_partial_run_keeps_the_previous_record(env):
+    backup(env, "2026-10-01")
+    _record(env).write_text("123")
+    (env[0] / "config.json").write_text("not json")
+    assert backup(env, "2026-10-02") == 1
+    assert _record(env).read_text() == "123"

@@ -1862,6 +1862,25 @@
         }
       }
     },
+    "/api/backup-status": {
+      "get": {
+        "summary": "Backup Status",
+        "description": "When each backup job last succeeded; no jobs without a backups\ndirectory.",
+        "operationId": "backup_status_api_backup_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupStatusPayload"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/migrations/title-canonicalization": {
       "get": {
         "summary": "Audit Title Canonicalization",
@@ -2614,6 +2633,56 @@
           "limit"
         ],
         "title": "Backlinks"
+      },
+      "BackupJobStatus": {
+        "properties": {
+          "job": {
+            "type": "string",
+            "enum": [
+              "backup",
+              "icloud-backup"
+            ],
+            "title": "Job"
+          },
+          "last_success": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job",
+          "last_success",
+          "stale"
+        ],
+        "title": "BackupJobStatus"
+      },
+      "BackupStatusPayload": {
+        "properties": {
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/BackupJobStatus"
+            },
+            "type": "array",
+            "title": "Jobs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "jobs"
+        ],
+        "title": "BackupStatusPayload"
       },
       "BlockBacklinksPayload": {
         "properties": {

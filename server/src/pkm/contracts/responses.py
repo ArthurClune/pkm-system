@@ -22,6 +22,7 @@ from pkm.contracts.strict import StrictModel
 from pkm.contracts.text import WellFormedModel
 
 from pkm.changed import ChangeStatus
+from pkm.backup.staleness import BackupJob
 from pkm.contracts.brands import brand
 from pkm.contracts.ops import (BatchId, BlockUid, HeadingLevel, OpKind, OrderIdx,
                                PageId, Sha256Hex, SidebarEntryId,
@@ -461,6 +462,16 @@ class AssetSearchPayload(StrictModel):
 class DescribeStatusPayload(StrictModel):
     enabled: bool
     reason: str | None
+
+
+class BackupJobStatus(StrictModel):
+    job: BackupJob
+    last_success: int | None  # epoch ms
+    stale: bool
+
+
+class BackupStatusPayload(StrictModel):
+    jobs: list[BackupJobStatus]
 
 
 class ScanPayload(StrictModel):

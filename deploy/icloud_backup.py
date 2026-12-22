@@ -322,7 +322,9 @@ def mirror_db(src_dir: Path, dest_dir: Path, today: dt.date, keep_days: int) -> 
         if d is None or d < cutoff:
             continue
         dst = dest_dir / src.name
-        if dst.exists() and dst.stat().st_size == src.stat().st_size:
+        # A finished day's snapshot never changes. Today's is retaken by a
+        # second run, often at the same size.
+        if d != today and dst.exists() and dst.stat().st_size == src.stat().st_size:
             continue
         copy_file(src, dst)
         copied += 1
@@ -371,7 +373,9 @@ class DataMirror:
 
     def previous_manifest(self, today: dt.date) -> Tuple[dt.date, Manifest]:
         """The latest snapshot strictly before today (so a rerun today
-        rebuilds today's incr)."""
+        rebuilds today's incr), or main. Main can carry today's date: the run
+        that creates it, or that folds today into it after a long gap, leaves
+        it so, and a rerun's incr then holds what changed since."""
         earlier = [d for d in self.incr_dates() if d < today]
         if earlier:
             return read_manifest(self.incr_dir(earlier[-1]) / "manifest.json")
@@ -380,8 +384,8 @@ class DataMirror:
     def write_incr(self, live: Path, current: Manifest, today: dt.date,
                    guard: Guard) -> Tuple[int, int]:
         prev_date, prev = self.previous_manifest(today)
-        if prev_date >= today:
-            raise SystemExit("main snapshot (%s) is not older than today (%s); clock went backwards?"
+        if prev_date > today:
+            raise SystemExit("main snapshot (%s) is newer than today (%s); clock went backwards?"
                              % (prev_date, today))
         later = [d for d in self.incr_dates() if d > today]
         if later:
@@ -488,6 +492,16 @@ class DataMirror:
 
 # -------------------------------------------------------------------- main ---
 
+def record_success(sqlite_backups: Path) -> None:
+    """The iCloud half of the server's pkm.backup.success records, in the
+    same place and format, which the app's backup warning reads."""
+    path = sqlite_backups.parent / "last-success" / "icloud-backup"
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(str(int(time.time() * 1000)))
+    os.replace(str(tmp), str(path))
+
+
 def cmd_backup(args: argparse.Namespace) -> int:
     today = parse_date(args.today) if args.today else dt.date.today()
     dest = Path(args.dest)
@@ -522,7 +536,10 @@ def cmd_backup(args: argparse.Namespace) -> int:
               file=sys.stderr)
     print("icloud backup %s: db copied=%d pruned=%d data: %s%s"
           % ("PARTIAL" if guard.problems else "ok", db_copied, db_pruned, data_note, fold_note))
-    return 1 if guard.problems else 0
+    if guard.problems:
+        return 1
+    record_success(Path(args.sqlite_backups))
+    return 0
 
 
 def restore_db(python: str, snapshot: Path, out: Path) -> int:

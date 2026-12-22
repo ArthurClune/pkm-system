@@ -63,6 +63,7 @@ def make_config(root: Path) -> Config:
         openai_api_key_file=root / "openai_key",
         zai_api_key_file=root / "zai_key",
         goodlinks_api_key_file=root / "goodlinks_key",
+        backups_dir=root / "backups",
     )
 
 

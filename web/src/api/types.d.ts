@@ -905,6 +905,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/backup-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Backup Status
+         * @description When each backup job last succeeded; no jobs without a backups
+         *     directory.
+         */
+        get: operations["backup_status_api_backup_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/migrations/title-canonicalization": {
         parameters: {
             query?: never;
@@ -1215,6 +1236,23 @@ export interface components {
             offset: number;
             /** Limit */
             limit: number;
+        };
+        /** BackupJobStatus */
+        BackupJobStatus: {
+            /**
+             * Job
+             * @enum {string}
+             */
+            job: "backup" | "icloud-backup";
+            /** Last Success */
+            last_success: number | null;
+            /** Stale */
+            stale: boolean;
+        };
+        /** BackupStatusPayload */
+        BackupStatusPayload: {
+            /** Jobs */
+            jobs: components["schemas"]["BackupJobStatus"][];
         };
         /**
          * BlockBacklinksPayload
@@ -3614,6 +3652,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    backup_status_api_backup_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupStatusPayload"];
                 };
             };
         };

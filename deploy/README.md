@@ -10,7 +10,8 @@ Everything lives under `$PKM_HOME` (default `~/.config/pkm`):
 
 ```
 ~/.config/pkm/
-  bin/        pkm-server, the launcher binary (built by install.sh)
+  bin/        pkm-server, pkm-backup, pkm-icloud-backup: one launcher
+              binary per job (built by install.sh)
   app/        git clone of the local dev checkout (made by install.sh)
   data/       config.json, pkm.sqlite3, assets/ — the live database
   backups/    nightly sqlite snapshots + markdown/asset export
@@ -32,8 +33,8 @@ existing `config.json` or database.
 
 1. Run `deploy/install.sh` from any checkout of this repo or its worktrees.
    If `$PKM_HOME/app` doesn't exist, it clones the main checkout there, so the
-   clone's `origin` is that local path. It builds the launcher into
-   `$PKM_HOME/bin/pkm-server` if missing, runs `uv sync` so the venv exists,
+   clone's `origin` is that local path. It builds each job's launcher into
+   `$PKM_HOME/bin/` if missing, runs `uv sync` so the venv exists,
    and renders the three launchd
    plists from the templates in this directory, loads them with
    `launchctl bootstrap`, and configures Tailscale Serve to forward HTTPS on
@@ -69,7 +70,9 @@ existing `config.json` or database.
    `launchctl kickstart -k "gui/$UID/com.$USER.pkm.server"`.
 6. After the first start, open a Local copy file (or run `pkm local check`)
    and click **Allow** for "pkm-server" at the Mac's screen.
-7. Run `deploy/smoke.sh` to verify the install end-to-end.
+7. Run both backups once, and click **Allow** for "pkm-icloud-backup" when
+   macOS asks about iCloud Drive ([Backups](#backups) has the commands).
+8. Run `deploy/smoke.sh` to verify the install end-to-end.
 
 ## Updating
 
@@ -107,6 +110,11 @@ re-renders and reloads every job.
 
 ## The launcher
 
+Each job starts through its own build of one launcher source, named
+`pkm-<job>`, because System Settings lists a background job by its program's
+file name. What follows describes the server's; the other two work the same
+way.
+
 The server job runs `$PKM_HOME/bin/pkm-server <venv python> -m pkm.server.run
 ...` (source: `deploy/launcher/pkm-server.swift`, built and ad-hoc signed by
 `deploy/launcher/build.sh`). macOS grants iCloud file access to the launchd
@@ -119,8 +127,8 @@ same toolchain. A source change, a Swift toolchain change or a moved
 screen.
 `update.sh` never rebuilds the launcher: a change under `deploy/launcher/`
 reaches prod only through `install.sh --rebuild-launcher` followed by Allow.
-`install.sh` records the built source's SHA-256 in
-`$PKM_HOME/bin/pkm-server.source-sha256`, and `update.sh` warns when the
+`install.sh` records the built source's SHA-256 beside each binary
+(`bin/pkm-<job>.source-sha256`), and `update.sh` warns when the
 deployed source no longer matches it.
 To re-grant, click Allow on the prompt, or use System Settings → Privacy &
 Security → Files and Folders → pkm-server → iCloud Drive.
@@ -139,10 +147,35 @@ The nightly `pkm.backup` launchd job (03:30) writes to `$PKM_HOME/backups/`:
 cloud sync). `app/` is reproducible and `data/` can be rebuilt from
 `backups/`.
 
+### Keeping the backup jobs running
+
+macOS has a switch for each job in System Settings → General → Login Items &
+Extensions, under `pkm-server`, `pkm-backup` and `pkm-icloud-backup`. **A job
+whose switch is off keeps running until the next login, and then is never
+loaded.** The server is a separate switch, so the app can look healthy while no
+backup runs.
+
+`launchctl list | grep pkm` lists the loaded jobs. When a backup job is
+missing, turn its switch on, then load it and run it now:
+
+```bash
+for job in backup icloud-backup; do
+  launchctl bootstrap "gui/$UID" \
+    "$HOME/Library/LaunchAgents/com.$USER.pkm.$job.plist"
+  launchctl kickstart "gui/$UID/com.$USER.pkm.$job"
+done
+```
+
+`bootstrap` works with the switch off, so a job loaded this way still
+disappears at the next login until the switch is on. Run the local backup
+first: the iCloud job copies its snapshot. After a gap longer than the
+iCloud retention below, the first iCloud run prunes every older copy there,
+so copy out any you want to keep before running it.
+
 ### Off-machine copy: iCloud Drive
 
 The `pkm.icloud-backup` launchd job (`deploy/icloud_backup.py`, system
-python, stdlib only) runs at 04:30 and mirrors into
+python, stdlib only, started by `bin/pkm-icloud-backup`) runs at 04:30 and mirrors into
 `~/Library/Mobile Documents/com~apple~CloudDocs/pkm backups/`:
 
 | Path | Contents | Retention |
@@ -237,6 +270,7 @@ Known symptoms and their fixes:
 
 | Symptom | Fix |
 |---|---|
+| No new files in `backups/sqlite/`, and `launchctl list` shows only the server | The job's Login Items switch is off ([Keeping the backup jobs running](#keeping-the-backup-jobs-running)) |
 | The server restarts every 10 s; `server.err.log` says `cannot run …/.venv/bin/python` | The venv's uv-managed interpreter was removed. `uv sync` in `$PKM_HOME/app/server`, then `launchctl kickstart -k` the server |
 | The server crash-loops with `OSError 49` after Tailscale is reinstalled | The node's Tailscale IP changed: update `bind_hosts`, and re-run the `tailscale serve` line from `install.sh` |
 | `install.sh` stops at `Bootstrap failed: 5: Input/output error` and leaves the server unloaded | Re-run the `launchctl bootstrap` line |

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install/refresh the PKM launchd services on this machine. Idempotent:
 # re-running updates plists and Tailscale Serve config; it never touches
-# data/, backups/, or an existing config.json. The launcher binary is built
+# data/, backups/, or an existing config.json. A launcher binary is built
 # only when missing: --rebuild-launcher forces it. A rebuild after a source or
 # Swift toolchain change gives the binary a new identity, and macOS then asks
 # for iCloud file access again.
@@ -30,18 +30,20 @@ if [ ! -e "$PKM_HOME/app" ]; then
   git clone "$SRC" "$PKM_HOME/app"
 fi
 
-LAUNCHER="$PKM_HOME/bin/pkm-server"
-if [ "$REBUILD_LAUNCHER" = 1 ] || [ ! -x "$LAUNCHER" ]; then
-  if [ "$REBUILD_LAUNCHER" = 1 ]; then
-    echo "WARNING: if the launcher source or Swift toolchain changed, the rebuilt" >&2
-    echo "binary has a new identity and macOS will ask for iCloud file access" >&2
-    echo "again (click Allow at the Mac's screen)." >&2
-  fi
-  # Build from the deployed checkout so the binary matches deployed main.
-  "$PKM_HOME/app/deploy/launcher/build.sh" "$LAUNCHER"
-  shasum -a 256 "$PKM_HOME/app/deploy/launcher/pkm-server.swift" |
-    cut -d' ' -f1 > "$LAUNCHER.source-sha256"
+if [ "$REBUILD_LAUNCHER" = 1 ]; then
+  echo "WARNING: if the launcher source or Swift toolchain changed, the rebuilt" >&2
+  echo "binaries have a new identity and macOS will ask for iCloud file access" >&2
+  echo "again (click Allow at the Mac's screen)." >&2
 fi
+for svc in server backup icloud-backup; do
+  LAUNCHER="$PKM_HOME/bin/pkm-$svc"
+  if [ "$REBUILD_LAUNCHER" = 1 ] || [ ! -x "$LAUNCHER" ]; then
+    # Build from the deployed checkout so the binary matches deployed main.
+    "$PKM_HOME/app/deploy/launcher/build.sh" "$LAUNCHER"
+    shasum -a 256 "$PKM_HOME/app/deploy/launcher/pkm-server.swift" |
+      cut -d' ' -f1 > "$LAUNCHER.source-sha256"
+  fi
+done
 
 # The server runs from the venv directly (the launcher does not go through
 # uv run, which used to create it on first start).

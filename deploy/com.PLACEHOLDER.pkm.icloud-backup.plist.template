@@ -6,6 +6,7 @@
   <key>Label</key><string>com.{{USER}}.pkm.icloud-backup</string>
   <key>ProgramArguments</key>
   <array>
+    <string>{{PKM_HOME}}/bin/pkm-icloud-backup</string>
     <string>/usr/bin/python3</string>
     <string>{{PKM_HOME}}/app/deploy/icloud_backup.py</string>
     <string>--data-dir</string>

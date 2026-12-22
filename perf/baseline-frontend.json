@@ -1,7 +1,7 @@
 {
-  "commit": "bbf4407c+dirty",
+  "commit": "ccb32e55+dirty",
   "env": {
-    "chromium": "159.0.8154.6"
+    "chromium": "161.0.8219.4"
   },
   "fixture_hash": "37204a284003e70d",
   "scenarios": {
@@ -73,11 +73,11 @@
       },
       "replica_ready_ms": {
         "class": "timing",
-        "value": 3556
+        "value": 3384
       },
       "requests": {
         "class": "exact",
-        "value": 14
+        "value": 13
       },
       "snapshot_requests": {
         "class": "exact",
@@ -122,7 +122,7 @@
       },
       "handler_ms": {
         "class": "timing",
-        "value": 53.9
+        "value": 52.8
       },
       "not_prevented": {
         "class": "exact",
@@ -142,7 +142,7 @@
       },
       "handler_ms": {
         "class": "timing",
-        "value": 15.5
+        "value": 13
       },
       "not_prevented": {
         "class": "exact",
@@ -221,12 +221,12 @@
       },
       "react_commits": {
         "class": "band",
-        "max": 23,
+        "max": 22,
         "min": 22
       },
       "results_ms": {
         "class": "timing",
-        "value": 259
+        "value": 252
       },
       "search_requests": {
         "class": "exact",
@@ -240,12 +240,12 @@
       },
       "react_commits": {
         "class": "band",
-        "max": 25,
+        "max": 24,
         "min": 24
       },
       "results_ms": {
         "class": "timing",
-        "value": 170
+        "value": 168
       },
       "search_requests": {
         "class": "exact",
@@ -259,11 +259,11 @@
       },
       "first_outline_ms": {
         "class": "timing",
-        "value": 215
+        "value": 217
       },
       "requests": {
         "class": "exact",
-        "value": 17
+        "value": 16
       },
       "snapshot_requests": {
         "class": "exact",

@@ -16,10 +16,13 @@ export const EXAMPLES = "examples";
 
 type Arbs<Ts extends unknown[]> = { [K in keyof Ts]: fc.Arbitrary<Ts[K]> };
 
-/** The drawn values alone: fast-check passes a predicate its execution
- * context after them. */
-const drawnOf = <Ts extends unknown[]>(args: [...Ts, fc.PredicateExecutionContext]): Ts =>
-  args.slice(0, -1) as Ts;
+/** A property over `arbs` drawn as one tuple. fast-check passes a predicate
+ * its execution context after the drawn values, and one argument keeps the
+ * two apart. The draws and the replay paths are those of the arbitraries
+ * passed singly. */
+const propertyOf = <Ts extends [unknown, ...unknown[]]>(
+  arbs: Arbs<Ts>, predicate: (drawn: Ts) => Promise<void>,
+): fc.Property<[Ts]> => fc.property(fc.tuple<Ts>(...arbs), (drawn) => predicate(drawn));
 
 interface GateRun<Ts extends [unknown, ...unknown[]]> {
   /** "journal property": leads every message. */
@@ -53,12 +56,12 @@ export type GateProperty<Ts extends [unknown, ...unknown[]]> = GateRun<Ts> & Cou
 
 export async function checkGateProperty<Ts extends [unknown, ...unknown[]]>(
   p: GateProperty<Ts>,
-): Promise<fc.RunDetails<Ts>> {
+): Promise<fc.RunDetails<[Ts]>> {
   const tally = p.tally;
   tally?.clear();
-  const details = await runDetails(fc.property<Ts>(...p.arbs, async (...args) => {
+  const details = await runDetails(propertyOf(p.arbs, async (drawn) => {
     if (tally) bump(tally, EXAMPLES);
-    await p.predicate(...drawnOf<Ts>(args));
+    await p.predicate(...drawn);
   }), { numRuns: p.numRuns, seed: SEED, path: PATH, limitMs: p.limitMs });
   await p.settle?.();
   if (tally) console.log(p.showTally?.(tally) ?? showTally(p.suite, tally, EXAMPLES));
@@ -67,7 +70,7 @@ export async function checkGateProperty<Ts extends [unknown, ...unknown[]]>(
     shrinkCutOff: details.interrupted && details.counterexample !== null, seed: details.seed,
     path: details.counterexamplePath ?? null, error: details.errorInstance,
     body: details.counterexample === null ? "counterexample: none"
-      : p.show(details.counterexample),
+      : p.show(details.counterexample[0]),
   });
   // Failed first: fast-check sets interrupted as well when the time limit
   // cuts a failure's shrinking off (the counterexample is the smallest so
@@ -137,10 +140,10 @@ export async function assertMutantCaught<Ts extends [unknown, ...unknown[]],
 ): Promise<void> {
   const caughtBy = p.caughtBy ?? ((line, c) => line.startsWith(`${c}: `));
   await mutant.arm?.();
-  let details: fc.RunDetails<Ts>;
+  let details: fc.RunDetails<[Ts]>;
   try {
-    details = await runDetails(fc.property<Ts>(...p.arbs, async (...args) => {
-      const problems = await p.problems(mutant, ...drawnOf<Ts>(args));
+    details = await runDetails(propertyOf(p.arbs, async (drawn) => {
+      const problems = await p.problems(mutant, ...drawn);
       if (problems.length > 0) throw new PropertyReport(problems.join("\n"));
     }), { numRuns: p.numRuns, seed: SEED, endOnFailure: true, limitMs: p.limitMs });
   } finally {

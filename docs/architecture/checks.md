@@ -21,7 +21,7 @@ convention plus review.
 | row check | every `Db.select` row fits its `Row` keys and brand shapes | pytest (`PKM_ROW_CHECK=1`) | `pkm.database`, `pkm.rows` | `RowCheckError` names the column |
 | pyrefly, ruff | server types; no implicit `Any` in `server/src`; `ANN`, `ANN401`, `E501` | `uv run pyrefly check`, `uv run ruff check` | `pyrefly.toml`, `[tool.ruff]`, whose comments give the policy | |
 | typecheck | `tsc` on `src`, the generated API types, all of `tooling`, and `web/e2e` with `playwright.config.ts` | `pnpm verify`, `pnpm build` | `typecheck` in `web/package.json`, which names each tsconfig | |
-| eslint | hooks, promises, no `any`, import bans, web brand rules, no unchecked `@ts-` suppression; `web/e2e` and `playwright.config.ts` too, without the hooks rules | `pnpm verify` (`lint`) | `web/eslint.config.js`, `web/tooling/eslint-plugin-brands` | fixtures in `web/tooling/eslint-fixtures`, pinned by `lintConfig.test.ts` |
+| eslint | hooks, promises, fast-check runs awaited, no `any`, import bans, web brand rules, no unchecked `@ts-` suppression; `web/e2e` and `playwright.config.ts` too, without the hooks rules | `pnpm verify` (`lint`) | `web/eslint.config.js`, `web/tooling/eslint-plugin-brands`, `web/tooling/eslint-plugin-repo` | fixtures in `web/tooling/eslint-fixtures`, pinned by `lintConfig.test.ts` |
 | FCIS check | a Functional Core web module never imports an Imperative Shell or Mixed one, and every runtime module carries a valid header | `pnpm verify` (`check:fcis`) | `web/tooling/fcis.ts` | [overview.md](overview.md#functional-core--imperative-shell) |
 | vitest | unit tests pass over `coverage.thresholds` | `pnpm verify` (`test:coverage`) | `web/vite.config.ts` | |
 | unit-test guards | replica rows fit `Columns`; no unsilenced `console.warn`/`error`; no runaway fast-check filter; no orphaned vitest worker; `types.d.ts` matches `openapi.json` | every vitest run (the console guard: unit suite only) | `replica/rowCheck.ts`, `src/test-setup.ts` (the console guard), `src/fcFilterCap.ts` and `src/orphanWatchdog.ts` (wired by `src/test-guards.ts`), `genTypes.drift.test.ts` | each guard's test shows its teeth |
@@ -274,5 +274,8 @@ Rules a change to the gate must keep:
   scaled in the real constants' proportions. A `lease held` failure whose
   counterexample has no paced fault is first a load question: rerun it alone
   on a quiet machine.
-- A web property is an `fc.asyncProperty`; `props/setup.ts` says why and
-  makes fast-check refuse a synchronous `fc.property`.
+- A web suite that judges a run's outcome itself reads it through
+  `runDetails` (`props/runDetails.ts`), and judges `failed` before
+  `interrupted`. fast-check sets both when the time limit cuts shrinking
+  short, and when `fc.pre` skips too many examples. Only `interrupted` alone
+  is a budget problem.

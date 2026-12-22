@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 import type { BatchId } from "../../api/brands";
 import { conflictLane, conflictNoise, type ConflictNoiseRun, type LaneClient,
          overwrittenTarget, textEditors } from "./conflictNoise";
-import { batchIdOf, uidOf } from "../../test-helpers";
+import type { DeleteRecord, RenameRecord } from "./serverControl";
+import { batchIdOf, canonicalTitleOf, seqOf, uidOf } from "../../test-helpers";
 
 const id = (s: string): BatchId => batchIdOf(s);
 
@@ -42,6 +43,8 @@ const run = (over: Partial<ConflictNoiseRun> = {}): ConflictNoiseRun => ({
   ]),
   conflicts: [],
   lane: new Set(),
+  renames: [],
+  deletes: [],
   ...over,
 });
 
@@ -143,6 +146,65 @@ describe("conflictNoise", () => {
       const committedBy = new Map([["A", new Map([...r.committedBy.get("A") ?? [],
                                                    [id("a1"), body([setText("pt_seed_1")])]])]]);
       expect(conflictNoise({ ...r, committedBy })).toHaveLength(1);
+    });
+  });
+
+  describe("a rewrite whose record expired", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    // A links Second in pt_seed_2 (a1), the page goes, and A's next edit of
+    // the block (a2) lands as a conflict.
+    const deleted = (page: string, day: number, ord: number,
+                     over: Partial<DeleteRecord> = {}): DeleteRecord => ({
+      title: canonicalTitleOf(page), seq: seqOf(ord), after_batch_id: id("a1"), at: day * DAY, ord,
+      uids: [], ...over,
+    });
+    const renamed = (from: string, day: number, ord: number): RenameRecord => ({
+      old_title: canonicalTitleOf(from), new_title: canonicalTitleOf("Fourth"), after_batch_id: id("a1"),
+      at: day * DAY, ord,
+    });
+    const edited = (text: string, over: Partial<ConflictNoiseRun>): string[] =>
+      conflictNoise(run({
+        applied: [{ batch_id: id("a1") }, { batch_id: id("a2") }],
+        committedBy: new Map([["A", new Map([
+          [id("a1"), body([{ op: "update_text", uid: "pt_seed_2", text }])],
+          [id("a2"), body([setText("pt_seed_2")])]])]]),
+        conflicts: [overwritten("pt_seed_2")], ...over,
+      }));
+
+    test("excuses an edit of a block that linked the deleted page", () => {
+      expect(edited("[[Second]]", { deletes: [deleted("Second", 0, 1), deleted("Third", 31, 2)] }))
+        .toEqual([]);
+    });
+
+    test("excuses one across a rename, pruned by a rename", () => {
+      expect(edited("#Second", { renames: [renamed("Second", 0, 1), renamed("Third", 31, 2)] }))
+        .toEqual([]);
+    });
+
+    test("excuses one that referred to a block of the deleted page", () => {
+      expect(edited("((pt_sec_1))", { deletes: [
+        deleted("Second", 0, 1, { uids: [uidOf("pt_sec_1")] }), deleted("Third", 31, 2)] }))
+        .toEqual([]);
+    });
+
+    test("excuses nothing within the retention", () => {
+      expect(edited("[[Second]]", { deletes: [deleted("Second", 0, 1), deleted("Third", 30, 2)] }))
+        .toHaveLength(1);
+    });
+
+    test("excuses nothing when nothing pruned since", () => {
+      expect(edited("[[Second]]", { deletes: [deleted("Second", 0, 1)] })).toHaveLength(1);
+    });
+
+    test("excuses nothing when the pruning followed the edit", () => {
+      expect(edited("[[Second]]", { deletes: [
+        deleted("Second", 0, 1), deleted("Third", 31, 2, { after_batch_id: id("a2") })] }))
+        .toHaveLength(1);
+    });
+
+    test("excuses nothing when the rewrite did not touch the block", () => {
+      expect(edited("plain", { deletes: [deleted("Second", 0, 1), deleted("Third", 31, 2)] }))
+        .toHaveLength(1);
     });
   });
 

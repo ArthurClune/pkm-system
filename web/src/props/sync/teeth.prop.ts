@@ -11,6 +11,7 @@ import { startClient, type HarnessClient } from "./harnessClient";
 import { checkQuiescent, CursorWatch, OracleError, type Expectation,
          type Invariant } from "./oracle";
 import { quiesce, QuiesceError } from "./quiesce";
+import { START_MS } from "./model";
 import { connectServer, type ServerControl } from "./serverControl";
 import type { Broken } from "./transport";
 import { captureFaultWarnings } from "../warningsCapture";
@@ -341,6 +342,30 @@ test("a chain that loses the replay's rewrite rows trips conflict noise", async 
     ["[[conflict]] [[Proptest]] — overwritten by ((pt_seed_1))"]);
   expect(await failures("rewrite teeth", checkQuiescent([a, b], server, exp)))
     .toContain("conflict noise");
+});
+
+test("an edit older than the server's rewrite history is not conflict noise", async () => {
+  // B's offline edit is hashed against the text before A's delete unlinked
+  // it. The clock then passes the retention, and A's second delete prunes
+  // the record that would have replayed the edit.
+  const a = await start("A");
+  const b = await start("B");
+  const a1 = await a.edit(setText("pt_seed_2", "[[Third]]"));
+  await a.queue.drain();
+  const b1 = await b.edit(setText("pt_seed_1", "[[Second]]"));
+  await b.queue.drain();
+  b.offline();
+  const b2 = await b.edit(setText("pt_seed_1", "[[Second]] two"));
+  await a.transport.fetchJson("/api/page/Second", { method: "DELETE" });
+  await server.setClock(START_MS + 31 * 24 * 60 * 60 * 1000);
+  await a.transport.fetchJson("/api/page/Third", { method: "DELETE" });
+  await b.online();
+  await b.queue.drain();
+  await quiesce([a, b], server);
+  expect((await server.conflicts()).map((c) => c.text)).toEqual(
+    ["[[conflict]] [[Proptest]] — overwritten by ((pt_seed_1))"]);
+  const exp: Expectation = { good: new Map([["A", [a1]], ["B", [b1, b2]]]), bad: new Set() };
+  expect(await failures("expired rewrite", checkQuiescent([a, b], server, exp))).toEqual([]);
 });
 
 test("a client's own edit after its lane write is not conflict noise", async () => {

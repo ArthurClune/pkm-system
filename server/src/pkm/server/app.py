@@ -31,6 +31,7 @@ from pkm.server.origin_core import allowed_origins
 from pkm.server.origin_guard import OriginGuardMiddleware
 from pkm.server.request_log import RequestLogMiddleware
 from pkm.server.routes_assets import router as assets_router
+from pkm.server.routes_backup import router as backup_router
 from pkm.server.routes_export import router as export_router
 from pkm.server.routes_goodlinks import router as goodlinks_router
 from pkm.server.routes_local import router as local_router
@@ -187,6 +188,7 @@ def create_app(
     app.include_router(goodlinks_router)
     app.include_router(describe_router)
     app.include_router(export_router)
+    app.include_router(backup_router)
     app.include_router(migrations_router)
     app.include_router(ws_router)
     app.include_router(assistant_router)

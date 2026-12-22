@@ -137,6 +137,7 @@ def test_an_empty_config_resolves_to_these_values(tmp_path):
         local_docs_root=None,
         goodlinks_api_key_file=tmp_path / "../goodlinks_key",
         goodlinks_api_url="http://localhost:9428/api/v1",
+        backups_dir=tmp_path / "../backups",
     )
 
 
@@ -183,6 +184,7 @@ def test_every_optional_key_is_converted(tmp_path):
         "local_docs_root": "docs",
         "goodlinks_api_key_file": "g",
         "goodlinks_api_url": 8080,
+        "backups_dir": "b",
     }))
     assert cfg == Config(
         db_path=tmp_path / "pkm.sqlite3",
@@ -202,6 +204,7 @@ def test_every_optional_key_is_converted(tmp_path):
         local_docs_root=tmp_path / "docs",
         goodlinks_api_key_file=tmp_path / "g",
         goodlinks_api_url="8080",
+        backups_dir=tmp_path / "b",
     )
     assert isinstance(cfg.bind_hosts, tuple)
     assert type(cfg.image_descriptions) is bool

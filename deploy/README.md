@@ -155,6 +155,9 @@ whose switch is off keeps running until the next login, and then is never
 loaded.** The server is a separate switch, so the app can look healthy while no
 backup runs.
 
+After two missed nights the app shows "Backups have stopped" with the date
+each late job last succeeded. The bar goes when the job next succeeds.
+
 `launchctl list | grep pkm` lists the loaded jobs. When a backup job is
 missing, turn its switch on, then load it and run it now:
 
@@ -270,7 +273,7 @@ Known symptoms and their fixes:
 
 | Symptom | Fix |
 |---|---|
-| No new files in `backups/sqlite/`, and `launchctl list` shows only the server | The job's Login Items switch is off ([Keeping the backup jobs running](#keeping-the-backup-jobs-running)) |
+| The app says "Backups have stopped" | If `launchctl list` lacks the job, its Login Items switch is off ([Keeping the backup jobs running](#keeping-the-backup-jobs-running)). If the job is loaded, it runs and fails: read its `.err.log` |
 | The server restarts every 10 s; `server.err.log` says `cannot run …/.venv/bin/python` | The venv's uv-managed interpreter was removed. `uv sync` in `$PKM_HOME/app/server`, then `launchctl kickstart -k` the server |
 | The server crash-loops with `OSError 49` after Tailscale is reinstalled | The node's Tailscale IP changed: update `bind_hosts`, and re-run the `tailscale serve` line from `install.sh` |
 | `install.sh` stops at `Bootstrap failed: 5: Input/output error` and leaves the server unloaded | Re-run the `launchctl bootstrap` line |

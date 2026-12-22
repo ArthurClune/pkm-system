@@ -14,6 +14,18 @@ writing. `rotation.py` prunes the snapshots. The job then runs the markdown
 export from that same snapshot and git-commits it. Any failure exits
 non-zero.
 
+This job and `deploy/icloud_backup.py` each write a success record,
+`backups/last-success/<job>`. **It is a run's last act, written only when every
+step succeeded**, because the record is all `GET /api/backup-status` reads: one
+written earlier would hide a job that fails halfway every night. The files'
+own dates cannot stand in for it, for the same reason. The server never looks
+in the iCloud folder, where a read can hang on a consent prompt or an evicted
+file.
+
+`staleness.py` judges a record (`STALE_AFTER_MS`), and `BackupNotice` shows
+the result in every open client. A server with no `backups_dir` reports no
+jobs, so a scratch or test server shows no warning.
+
 ## Restore
 
 `python -m pkm.backup.restore --data-dir DATA SNAPSHOT` is the one way a

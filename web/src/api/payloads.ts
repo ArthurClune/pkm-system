@@ -43,6 +43,7 @@ export type SidebarNavEntry = Schemas["SidebarNavEntry"];
 export type SidebarNavPayload = Schemas["SidebarNavPayload"];
 
 export type DescribeStatusPayload = Schemas["DescribeStatusPayload"];
+export type BackupJobStatus = Schemas["BackupJobStatus"];
 
 export type AssetRef = Schemas["AssetRef"];
 export type AssetSearchItem = Schemas["AssetSearchItem"];

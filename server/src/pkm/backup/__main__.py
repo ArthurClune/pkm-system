@@ -6,6 +6,8 @@
 2. Markdown + assets export FROM THE FRESH SNAPSHOT (sqlite copy and
    export always describe the same instant) -> backups/export/, with a
    local git auto-commit of everything except assets/.
+3. The success record, last, so a run that fails at any step leaves the
+   previous one and the app's backup warning still comes.
 Never opens the live database for writing. Any failure exits nonzero
 (launchd surfaces it via last-exit-status and the error log)."""
 from __future__ import annotations
@@ -13,10 +15,12 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
+import time
 from datetime import date
 from pathlib import Path
 
 from pkm.backup.rotation import backup_name, prune_list
+from pkm.backup.success import record_success
 from pkm.database import Db, connect
 from pkm.export.writer import export_graph
 from pkm.server.config import load_config
@@ -77,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         snapshot.close()
     outcome = git_commit_export(backups / "export", today)
+    record_success(backups, "backup", int(time.time() * 1000))
     print(f"backup ok: {dated.name} export={counts} git={outcome}")
     return 0
 

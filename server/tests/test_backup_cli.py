@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import subprocess
+import time
 from datetime import date
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 from rawread import read
 from pkm.backup.__main__ import main
 from pkm.backup.rotation import backup_name
+from pkm.backup.success import last_success, record_success
 from pkm.schema import DDL
 
 
@@ -88,3 +90,27 @@ def test_live_db_is_untouched(data_dir, tmp_path):
     before = live.stat().st_mtime_ns
     main(["--data-dir", str(data_dir), "--backups-dir", str(tmp_path / "b")])
     assert live.stat().st_mtime_ns == before
+
+
+def test_a_complete_run_records_when_it_succeeded(data_dir, tmp_path):
+    backups = tmp_path / "backups"
+    before = int(time.time() * 1000)
+    main(["--data-dir", str(data_dir), "--backups-dir", str(backups)])
+    recorded = last_success(backups, "backup")
+    assert recorded is not None
+    assert before <= recorded <= int(time.time() * 1000)
+
+
+def test_a_run_that_fails_after_its_snapshot_keeps_the_previous_record(
+        data_dir, tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    record_success(backups, "backup", 123)
+
+    def broken(*_: object) -> str:
+        raise subprocess.CalledProcessError(69, "git")
+
+    monkeypatch.setattr("pkm.backup.__main__.git_commit_export", broken)
+    with pytest.raises(subprocess.CalledProcessError):
+        main(["--data-dir", str(data_dir), "--backups-dir", str(backups)])
+    assert (backups / "sqlite" / backup_name(date.today())).is_file()
+    assert last_success(backups, "backup") == 123

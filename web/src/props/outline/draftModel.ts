@@ -16,7 +16,7 @@
 //
 // The server here is the one block's text, applying what the editor sends in
 // order. A send whose base hash is not the server's text is a conflict.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { BlockOp } from "../../api/ops";
 import { sha256Hex } from "../../replica/sha256";
 

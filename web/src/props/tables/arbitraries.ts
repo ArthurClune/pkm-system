@@ -5,7 +5,7 @@
 // remounts. Pools are small so steps often land back on the saved view, a
 // sort click often hits the column already sorted, and a filter often
 // differs from the saved one by padding alone.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { ViewEvent, ViewFields } from "../../tables/viewState";
 
 export const COLUMNS = ["Author", "Published", "Format"] as const;

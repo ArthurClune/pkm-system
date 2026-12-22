@@ -4,7 +4,7 @@
 // claim: when it reports no hit, the batch added no violation key. States
 // include dangling baselines, FKs on (deferred) and off, NULL and
 // comma-bearing uids, and a batch id shared with earlier records.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import type { BlockUid } from "../api/brands";
 import type { BlockOp } from "../api/ops";
@@ -167,11 +167,11 @@ afterAll(() => t.close());
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe("targetedFkHit is a sound pre-check for the whole-database comparison", () => {
-  test("no hit implies the batch added no foreign_key_check key", () => {
+  test("no hit implies the batch added no foreign_key_check key", async () => {
     // the engine logs every constraint failure the random ops provoke
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const db = t.db;
-    fc.assert(fc.property(scenarioArb, (s) => {
+    await fc.assert(fc.property(scenarioArb, (s) => {
       if (s.fksOff) db.exec("PRAGMA foreign_keys=OFF");
       try {
         inTxn(db, () => {

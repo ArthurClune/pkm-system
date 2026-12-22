@@ -3,17 +3,23 @@
 // gate's seed, path and time budget and judge the result, and register one
 // teeth test per mutant. Fixed scenarios, server setup and the per-file
 // constants stay in the driver files.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { appendFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { PATH, SEED } from "./env";
 import { budgetReport, failureReport } from "./gateReport";
+import { runDetails } from "./runDetails";
 import { bump, type Reach, reachProblems, showTally, type Tally } from "./reach";
 
 /** The label the gate counts once per example run. */
 export const EXAMPLES = "examples";
 
 type Arbs<Ts extends unknown[]> = { [K in keyof Ts]: fc.Arbitrary<Ts[K]> };
+
+/** The drawn values alone: fast-check passes a predicate its execution
+ * context after them. */
+const drawnOf = <Ts extends unknown[]>(args: [...Ts, fc.PredicateExecutionContext]): Ts =>
+  args.slice(0, -1) as Ts;
 
 interface GateRun<Ts extends [unknown, ...unknown[]]> {
   /** "journal property": leads every message. */
@@ -50,32 +56,28 @@ export async function checkGateProperty<Ts extends [unknown, ...unknown[]]>(
 ): Promise<fc.RunDetails<Ts>> {
   const tally = p.tally;
   tally?.clear();
-  const details = await fc.check(fc.asyncProperty<Ts>(...p.arbs, async (...args: Ts) => {
+  const details = await runDetails(fc.property<Ts>(...p.arbs, async (...args) => {
     if (tally) bump(tally, EXAMPLES);
-    await p.predicate(...args);
-  }), {
-    numRuns: p.numRuns, seed: SEED, path: PATH,
-    interruptAfterTimeLimit: p.limitMs, markInterruptAsFailure: false,
-  });
+    await p.predicate(...drawnOf<Ts>(args));
+  }), { numRuns: p.numRuns, seed: SEED, path: PATH, limitMs: p.limitMs });
   await p.settle?.();
   if (tally) console.log(p.showTally?.(tally) ?? showTally(p.suite, tally, EXAMPLES));
   const report = (): string => failureReport({
     suite: p.suite, file: p.file, numRuns: details.numRuns, numShrinks: details.numShrinks,
-    interrupted: details.interrupted, seed: details.seed,
+    shrinkCutOff: details.interrupted && details.counterexample !== null, seed: details.seed,
     path: details.counterexamplePath ?? null, error: details.errorInstance,
     body: details.counterexample === null ? "counterexample: none"
       : p.show(details.counterexample),
   });
-  // A failure keeps failed set when the time limit cuts its shrinking off,
-  // with the smallest counterexample so far. Cut off before any failure,
-  // fast-check reports interrupted, and failed as well if no example had
-  // finished, but with no counterexample: either way that is the budget.
-  if (details.failed && details.counterexample !== null) fail(report());
+  // Failed first: fast-check sets interrupted as well when the time limit
+  // cuts a failure's shrinking off (the counterexample is the smallest so
+  // far) and when fc.pre skipped too many examples (there is none).
+  // Interrupted alone is the time limit reached before any failure.
+  if (details.failed) fail(report());
   if (details.interrupted) {
     fail(budgetReport({ suite: p.suite, numRuns: details.numRuns, wanted: p.numRuns,
                         seed: details.seed }));
   }
-  if (details.failed) fail(report());
   if (p.reach) judgeReach(p.suite, p.tally, p.reach, details.seed);
   return details;
 }
@@ -116,52 +118,61 @@ export interface MutantCase {
   readonly disarm?: () => void | Promise<void>;
 }
 
-/** Registers one test per mutant: the property, run against the mutant,
- * must fail with a problem line that `caughtBy` accepts for one of its
- * `catches`. A crash, or another invariant failing alone, is not the
- * property seeing the bug. */
-export function expectMutantsCaught<Ts extends [unknown, ...unknown[]], M extends MutantCase>(p: {
-  /** "journal property": test names read "the journal property catches: …". */
-  suite: string;
-  mutants: Readonly<Record<string, M>>;
+interface MutantRun<Ts extends [unknown, ...unknown[]], M extends MutantCase> {
   arbs: Arbs<Ts>;
   problems: (mutant: M, ...args: Ts) => Promise<readonly string[]>;
   numRuns: number;
   limitMs: number;
   /** By default a line names a catch by leading with "<catch>: ". */
   caughtBy?: (line: string, catches: string) => boolean;
-}): void {
+}
+
+/** Runs the property against one armed mutant and throws unless it fails
+ * with a problem line that `caughtBy` accepts for one of the mutant's
+ * `catches`. A crash, or another invariant failing alone, is not the
+ * property seeing the bug. */
+export async function assertMutantCaught<Ts extends [unknown, ...unknown[]],
+                                         M extends MutantCase>(
+  p: MutantRun<Ts, M>, name: string, mutant: M,
+): Promise<void> {
   const caughtBy = p.caughtBy ?? ((line, c) => line.startsWith(`${c}: `));
+  await mutant.arm?.();
+  let details: fc.RunDetails<Ts>;
+  try {
+    details = await runDetails(fc.property<Ts>(...p.arbs, async (...args) => {
+      const problems = await p.problems(mutant, ...drawnOf<Ts>(args));
+      if (problems.length > 0) throw new PropertyReport(problems.join("\n"));
+    }), { numRuns: p.numRuns, seed: SEED, endOnFailure: true, limitMs: p.limitMs });
+  } finally {
+    await mutant.disarm?.();
+  }
+  const cutOff = details.interrupted
+    ? ` (cut off by the ${p.limitMs / 1000}s time limit, not a full run)` : "";
+  expect(details.failed, `mutant survived ${details.numRuns} runs${cutOff}` +
+    ` (seed ${details.seed}): ${name}`).toBe(true);
+  const error = details.errorInstance;
+  if (!(error instanceof PropertyReport)) {
+    throw new Error(`mutant caught by a thrown error, not a property report` +
+      ` (seed ${details.seed}): ${name}: ${String(error)}`);
+  }
+  const lines = error.message.split("\n");
+  expect(lines.some((line) => mutant.catches.some((c) => caughtBy(line, c))),
+         `mutant caught, but not by ${mutant.catches.join(" or ")}` +
+         ` (seed ${details.seed}): ${name}:\n${lines.join("\n")}`).toBe(true);
+  console.log(`teeth: ${name}: caught after ${details.numRuns} runs` +
+    ` (seed ${details.seed}, path ${details.counterexamplePath ?? "none"})`);
+}
+
+/** Registers one test per mutant: assertMutantCaught must pass for it. */
+export function expectMutantsCaught<Ts extends [unknown, ...unknown[]], M extends MutantCase>(
+  p: MutantRun<Ts, M> & {
+    /** "journal property": a test is "the journal property catches: …". */
+    suite: string;
+    mutants: Readonly<Record<string, M>>;
+  },
+): void {
   for (const [name, mutant] of Object.entries(p.mutants)) {
-    test(`the ${p.suite} catches: ${name}`, async () => {
-      await mutant.arm?.();
-      let details: fc.RunDetails<Ts>;
-      try {
-        details = await fc.check(fc.asyncProperty<Ts>(...p.arbs, async (...args: Ts) => {
-          const problems = await p.problems(mutant, ...args);
-          if (problems.length > 0) throw new PropertyReport(problems.join("\n"));
-        }), {
-          numRuns: p.numRuns, seed: SEED, endOnFailure: true,
-          interruptAfterTimeLimit: p.limitMs,
-        });
-      } finally {
-        await mutant.disarm?.();
-      }
-      const cutOff = details.interrupted
-        ? ` (cut off by the ${p.limitMs / 1000}s time limit, not a full run)` : "";
-      expect(details.failed, `mutant survived ${details.numRuns} runs${cutOff}` +
-        ` (seed ${details.seed}): ${name}`).toBe(true);
-      const error = details.errorInstance;
-      if (!(error instanceof PropertyReport)) {
-        throw new Error(`mutant caught by a thrown error, not a property report` +
-          ` (seed ${details.seed}): ${name}: ${String(error)}`);
-      }
-      const lines = error.message.split("\n");
-      expect(lines.some((line) => mutant.catches.some((c) => caughtBy(line, c))),
-             `mutant caught, but not by ${mutant.catches.join(" or ")}` +
-             ` (seed ${details.seed}): ${name}:\n${lines.join("\n")}`).toBe(true);
-      console.log(`teeth: ${name}: caught after ${details.numRuns} runs` +
-        ` (seed ${details.seed}, path ${details.counterexamplePath ?? "none"})`);
-    }, p.limitMs + 30_000);
+    test(`the ${p.suite} catches: ${name}`,
+         () => assertMutantCaught(p, name, mutant), p.limitMs + 30_000);
   }
 }

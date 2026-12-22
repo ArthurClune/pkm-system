@@ -1,6 +1,6 @@
 // clampPopoverPosition over any measured rect and viewport: a popover that
 // fits lands inside the margins, one that does not pins to the start edge.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { clampPopoverPosition } from "./popoverPosition";
 
@@ -11,9 +11,9 @@ const axisArb = fc.record({
 });
 
 describe("clampPopoverPosition", () => {
-  test("clamps each axis inside the margins, or pins to the start edge", () => {
+  test("clamps each axis inside the margins, or pins to the start edge", async () => {
     const tally = { fits: 0, tooBig: 0, moved: 0, untouched: 0 };
-    fc.assert(fc.property(axisArb, axisArb, fc.integer({ min: 0, max: 40 }),
+    await fc.assert(fc.property(axisArb, axisArb, fc.integer({ min: 0, max: 40 }),
       (h, v, margin) => {
         const out = clampPopoverPosition({
           x: h.at, y: v.at, width: h.size, height: v.size,

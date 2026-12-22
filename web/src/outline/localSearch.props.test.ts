@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { type LocalFile } from "./localFiles";
 import { hostileName, localHref } from "./localLinkArbs";
@@ -88,12 +88,12 @@ const fold = (s: string) =>
   s.normalize("NFD").replace(/\p{M}/gu, "").replaceAll("\u00DF", "s").toLowerCase();
 
 describe("searchLocalFiles over hostile paths", () => {
-  test("results, containment and highlights", () => {
+  test("results, containment and highlights", async () => {
     const tally = {
       runs: 0, multiWord: 0, nfd: 0, astralBefore: 0, inFolder: 0,
       inName: 0, slashWord: 0, caseFold: 0, hits: 0,
     };
-    fc.assert(
+    await fc.assert(
       fc.property(scenario, ({ files, words }) => {
         tally.runs += 1;
         if (words.length > 1) tally.multiWord += 1;

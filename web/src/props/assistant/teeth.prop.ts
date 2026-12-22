@@ -10,8 +10,8 @@
 // while the conversation is being created, a confirm failure after Stop
 // showing an error, and the picker following the server's default (or
 // staying locked) when no conversation runs that model.
-import fc from "fast-check";
-import { expect, test } from "vitest";
+import * as fc from "fast-check";
+import { test } from "vitest";
 import {
   answerFailed, turnBusy, type ChatEvent, type ChatState, type Step,
 } from "../../assistant/chatMachine";
@@ -162,10 +162,8 @@ expectMutantsCaught({
 });
 
 test("the real machine passes the same runs", async () => {
-  const details = await fc.check(fc.asyncProperty(actionsArb, async (actions) => {
+  await fc.assert(fc.property(actionsArb, async (actions) => {
     const { problems } = runActions(actions, REAL);
     if (problems.length > 0) throw new Error(problems.join("\n"));
   }), { numRuns: CLEAN_RUNS, seed: SEED });
-  expect(details.failed, `clean run failed (seed ${details.seed}):` +
-    ` ${String(details.errorInstance)}`).toBe(false);
 });

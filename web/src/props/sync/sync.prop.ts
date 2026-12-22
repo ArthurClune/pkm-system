@@ -19,7 +19,7 @@
 // command did in the failing run, the oracle's findings and a replay line.
 // How often each command ran or was skipped by its precondition, and how
 // often each fault was armed and fired, is printed after the property.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { beforeAll, expect, test } from "vitest";
 import { extractRefs } from "../../grammar/refs";
 import { EDIT_TARGETS, type OpDraft, PAGE_TITLES } from "./arbitraries";

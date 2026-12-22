@@ -4,7 +4,7 @@
 // its answer are separate steps, so a refresh, another walk or the panel can
 // land between them, answers arrive in any order, and the server's list
 // changes underneath.
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 export type Step =
   /** Show more (one batch) or the filter panel's load-all walk. */

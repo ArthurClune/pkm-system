@@ -17,7 +17,7 @@
 // clients and op drafts; an Edit resolves its drafts against the model when
 // it runs. Every run appends a resolved line to the world's transcript, which
 // a failing example prints.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { BlockOp } from "../../api/ops";
 import { ApiError } from "../../api/client";
 import { BAD_UID, editDrafts, FIXTURE_PAGE, PAGE_TITLES, pageTitle, resolveOps, showDraft,

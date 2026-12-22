@@ -28,7 +28,8 @@ export interface Failure {
   readonly file: string;
   readonly numRuns: number;
   readonly numShrinks: number;
-  readonly interrupted: boolean;
+  /** The time limit ended the shrinking, not the failure. */
+  readonly shrinkCutOff: boolean;
   readonly seed: number;
   readonly path: string | null;
   /** The shown counterexample, one or more lines. */
@@ -42,7 +43,7 @@ const REPLAY_PATH = /replayPath="([^"]*)"/;
 export function failureReport(f: Failure): string {
   return [
     `${f.suite} failed after ${f.numRuns} runs and ${f.numShrinks} shrinks` +
-      (f.interrupted ? " (shrinking cut off at the time limit: the smallest" +
+      (f.shrinkCutOff ? " (shrinking cut off at the time limit: the smallest" +
                        " counterexample so far)" : ""),
     `seed: ${f.seed}`,
     `path: ${f.path ?? "none"}`,

@@ -10,7 +10,7 @@
 // requested title with the replica's canonicalizeTitle, which
 // shared/fixtures/title_parity.json pins to the server's.
 import { cleanup, render, renderHook, type RenderResult, waitFor } from "@testing-library/react";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { MainRoutes } from "../App";
@@ -192,7 +192,7 @@ async function forEachCell(body: (c: TitleCase) => Promise<void>) {
   const tally = new Map<string, number>();
   const bump = (label: string) => tally.set(label, (tally.get(label) ?? 0) + 1);
   for (const cell of CELLS) {
-    await fc.assert(fc.asyncProperty(titleCase(cell), async (c) => {
+    await fc.assert(fc.property(titleCase(cell), async (c) => {
       bump(c.kind);
       if (refused(c)) bump("refused");
       for (const name of FOLD_CLASS_NAMES) {

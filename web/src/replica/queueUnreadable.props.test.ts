@@ -14,7 +14,7 @@
 //              read
 //   no carry   no carry is left once a handler succeeds
 //   carry      when a file is discarded, the carry holds every model row
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BatchId } from "../api/brands";
 import type { Snapshot } from "./apply";
@@ -359,7 +359,7 @@ async function runExample(cmds: readonly Cmd[]): Promise<string[]> {
 }
 
 test("an unreadable queue never wedges the worker and keeps every readable row", async () => {
-  await fc.assert(fc.asyncProperty(fc.array(cmdArb, { maxLength: 25 }), async (cmds) => {
+  await fc.assert(fc.property(fc.array(cmdArb, { maxLength: 25 }), async (cmds) => {
     const findings = await runExample(cmds);
     if (findings.length > 0) throw new Error(findings.join("\n"));
   }), { numRuns: 300 });

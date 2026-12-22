@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { BlockNode } from "../../api/payloads";
 import type { BlockOp } from "../../api/ops";
@@ -57,8 +57,8 @@ const subtreeHashOf = (op: BlockOp | undefined): string | null | undefined =>
 
 const uidOf = (op: BlockOp): string | null => (op.op === "create_page" ? null : op.uid);
 
-describe("ops start states", () => {
-  const samples = fc.sample(startStateArb, { numRuns: 200, seed: SEED });
+describe("ops start states", async () => {
+  const samples = await fc.sample(startStateArb, { numRuns: 200, seed: SEED });
 
   it("draws unique server-valid uids from the pool into well-formed trees", () => {
     for (const s of samples) {
@@ -129,8 +129,8 @@ describe("ops start states", () => {
 });
 
 describe("resolveRaw", () => {
-  it("names only the pool pages' blocks", () => {
-    for (const drafts of fc.sample(rawBatchArb, { numRuns: 300, seed: SEED })) {
+  it("names only the pool pages' blocks", async () => {
+    for (const drafts of await fc.sample(rawBatchArb, { numRuns: 300, seed: SEED })) {
       for (const op of resolve(drafts)) {
         expect(JSON.stringify(op)).not.toContain("pt_seed_1");
       }
@@ -268,8 +268,8 @@ describe("rawUidMinter", () => {
   });
 });
 
-describe("raw batches", () => {
-  const batches = fc.sample(rawBatchArb, { numRuns: 2000, seed: SEED });
+describe("raw batches", async () => {
+  const batches = await fc.sample(rawBatchArb, { numRuns: 2000, seed: SEED });
   const share = (pred: (d: RawDraft[]) => boolean): number =>
     batches.filter(pred).length / batches.length;
 
@@ -382,8 +382,8 @@ describe("raw batches", () => {
   });
 });
 
-describe("examples", () => {
-  const examples = fc.sample(exampleArb, { numRuns: 500, seed: SEED });
+describe("examples", async () => {
+  const examples = await fc.sample(exampleArb, { numRuns: 500, seed: SEED });
 
   it("mix raw and command examples about 3 to 2", () => {
     const raw = examples.filter((e) => e.kind === "raw").length / examples.length;

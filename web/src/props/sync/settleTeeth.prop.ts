@@ -10,7 +10,7 @@
 //   held by a repair    a poison claim that a running repair holds is not
 //                       the exempt case: settle fails on it
 //   unanswered mark     the exempt case: settle passes the start by
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { BadBatch, type SyncCommand, type World } from "./commands";
 import { type HarnessClient, startClient } from "./harnessClient";

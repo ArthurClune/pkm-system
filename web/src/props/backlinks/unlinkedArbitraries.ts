@@ -2,7 +2,7 @@
 // What the Unlinked references property draws: a sequence of attempted
 // status moves on a handful of blocks, any move from any status, so the
 // lifecycle's refusals are drawn as often as its steps.
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 export type Target = "pending" | "queued" | "delivered" | "error a" | "error b";
 

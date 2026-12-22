@@ -9,7 +9,7 @@
 // A failure prints the seed, the path, the shrunk example, every problem at
 // the first failing step and a replay line. The tally of what the examples
 // reached is printed after the reach run.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { test } from "vitest";
 import { SEED } from "../env";
 import { checkGateProperty, EXAMPLES, judgeReach } from "../gate";
@@ -79,7 +79,7 @@ const REACH: Reach = {
 // sits inside the property under test, where shrinking would recount.
 test("query view reach", async () => {
   const tally: Tally = new Map();
-  await fc.assert(fc.asyncProperty(queryExampleArb, async (example) => {
+  await fc.assert(fc.property(queryExampleArb, async (example) => {
     bump(tally, EXAMPLES);
     for (const label of runQueryExample(example).reached) bump(tally, label);
   }), { numRuns: NUM_RUNS / 10, seed: SEED });

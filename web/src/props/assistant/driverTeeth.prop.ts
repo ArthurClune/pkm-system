@@ -3,8 +3,8 @@
 // or dispatch, each change a bug in the shell's I/O order the property must
 // catch. A catch counts only when a problem names the invariant the bug
 // breaks (driverRun.ts lists them).
-import fc from "fast-check";
-import { expect, test } from "vitest";
+import * as fc from "fast-check";
+import { test } from "vitest";
 import { ApiError } from "../../api/client";
 import type { ConversationId } from "../../api/brands";
 import {
@@ -235,10 +235,8 @@ expectMutantsCaught({
 });
 
 test("the real driver passes the same runs", async () => {
-  const details = await fc.check(fc.asyncProperty(driverActionsArb, async (actions) => {
+  await fc.assert(fc.property(driverActionsArb, async (actions) => {
     const { problems } = await runDriverActions(actions, REAL_DRIVER);
     if (problems.length > 0) throw new Error(problems.join("\n"));
   }), { numRuns: CLEAN_RUNS, seed: SEED });
-  expect(details.failed, `clean run failed (seed ${details.seed}):` +
-    ` ${String(details.errorInstance)}`).toBe(false);
 });

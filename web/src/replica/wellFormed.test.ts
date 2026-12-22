@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { expect, test } from "vitest";
 import { canonicalTitleOf, orderIdxOf, rawTitleOf, uidOf } from "../test-helpers";
 import type { BlockOp } from "../api/ops";
@@ -23,11 +23,11 @@ const unitsArb = fc
   ), { maxLength: 12 })
   .map((units) => String.fromCharCode(...units));
 
-test("matches String.prototype.toWellFormed on any code-unit string", () => {
+test("matches String.prototype.toWellFormed on any code-unit string", async () => {
   const native = Reflect.get(String.prototype, "toWellFormed") as
     ((this: string) => string) | undefined;
   expect(native).toBeTypeOf("function");
-  fc.assert(fc.property(unitsArb, (text) => {
+  await fc.assert(fc.property(unitsArb, (text) => {
     expect(wellFormed(text)).toBe(native!.call(text));
   }), { numRuns: 500 });
 });

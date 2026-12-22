@@ -2,7 +2,7 @@
 // Generators for the local-docs and GoodLinks link property tests: file
 // names as the iCloud folder really has them (decomposed, punctuation-heavy,
 // emoji) and the hrefs the server builds for them.
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 // Python's urllib.parse.quote(path, safe="/"): everything but letters,
 // digits, `_.-~` and `/` is percent-encoded as UTF-8.

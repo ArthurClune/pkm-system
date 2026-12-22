@@ -8,7 +8,7 @@
 // drops a key the last answer had, and now and then holds no `::` line at
 // all, which makes blocks the default. A key differs from its label, as a
 // canonical title does, so a column found by label alone misses its cells.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type {
   KeyStat, QueryRecordModel, QueryRecordsPayload, RecordCell,
 } from "../../api/payloads";

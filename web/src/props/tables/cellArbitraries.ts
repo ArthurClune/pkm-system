@@ -3,7 +3,7 @@
 // of its cells are editable, and the reader's steps. Values and drafts share
 // one pool with padded twins, so a draft often equals its original, or
 // differs from it by outer whitespace alone.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { CellRef } from "../../tables/cellEditor";
 
 const ROWS = ["r1", "r2"] as const;

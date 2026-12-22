@@ -1,11 +1,11 @@
 ---
 # pkm-maxr
 title: fast-check 4 to 5 for the property suites
-status: todo
+status: in-progress
 type: task
 priority: low
 created_at: 2026-12-22T11:29:46Z
-updated_at: 2026-12-22T11:29:46Z
+updated_at: 2026-12-22T12:40:29Z
 parent: pkm-tcca
 ---
 

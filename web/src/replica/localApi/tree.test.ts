@@ -1,5 +1,5 @@
 // @vitest-environment node
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, test } from "vitest";
 import type { BlockUid } from "../../api/brands";
 import { MAX_OUTLINE_DEPTH } from "../../outline/depthCap";
@@ -233,7 +233,7 @@ describe("fetchAncestors against the path-string walk", () => {
   test("matches over random graphs with cycles and dangling parents", async () => {
     await openGraphDb();
     const seen = { cycle: 0, missing: 0 };
-    fc.assert(fc.property(graphs, ({ parents, starts }) => {
+    await fc.assert(fc.property(graphs, ({ parents, starts }) => {
       storeBlocks(parents);
       for (const start of starts) {
         const trail = new Set<string>([start]);

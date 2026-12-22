@@ -5,7 +5,7 @@
 // deliberate change with UPDATE_LOCAL_LINKS_FIXTURE=1; the sample is
 // deterministic (fixed seed), so any diff means the generator or the product
 // code moved.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -41,15 +41,14 @@ function webHrefs(text: string): string[] {
   return hrefs;
 }
 
-function generate() {
-  const cases = fc
-    .sample(textArb, { seed: 20260421, numRuns: 80 })
+async function generate(): Promise<string> {
+  const cases = (await fc.sample(textArb, { seed: 20260421, numRuns: 80 }))
     .map((text) => ({ text, hrefs: webHrefs(text) }));
   return `${JSON.stringify({ cases }, null, 2)}\n`;
 }
 
-test("shared/fixtures/local_links_parity.json is current", () => {
-  const expected = generate();
+test("shared/fixtures/local_links_parity.json is current", async () => {
+  const expected = await generate();
   if (process.env.UPDATE_LOCAL_LINKS_FIXTURE === "1") writeFileSync(FIXTURE, expected);
   expect(
     readFileSync(FIXTURE, "utf8") === expected,

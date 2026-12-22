@@ -4,7 +4,7 @@
 // request's start and its answer are separate steps, so a keystroke, a
 // reload or another click can land between them, and answers arrive in any
 // order, stale ones included.
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 export type Step =
   /** A keystroke in a filter: the generation bumps now, the reload later. */

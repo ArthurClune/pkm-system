@@ -19,7 +19,7 @@
 //   confirm  posts, fails, or 404s
 // `tick` fires the driver's next timer, or moves the clock on by the stop
 // fallback's whole bound.
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 export type DriverAction =
   | { a: "send"; blank: boolean }

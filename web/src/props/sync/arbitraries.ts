@@ -18,7 +18,7 @@
 // moves a title from one page to another, so a drawn title may name the
 // page it named at the start, another page, or no page at all, when the
 // server get_or_creates one under it.
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { BlockUid, RawTitle } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import type { SyncModel } from "./model";

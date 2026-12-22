@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import { isPdfHref } from "../components/externalMedia";
 import { scanMarkdownLinkAt } from "../grammar/markdown";
@@ -27,8 +27,8 @@ const tally = {
 };
 
 describe("upload markdown", () => {
-  test("reads back as one link or image with the exact href, whatever the name", () => {
-    fc.assert(
+  test("reads back as one link or image with the exact href, whatever the name", async () => {
+    await fc.assert(
       fc.property(uploadTextArb, ({ name, mime, href, text }) => {
         const link = scanMarkdownLinkAt(text, 0);
         expect(link).not.toBeNull();
@@ -74,8 +74,8 @@ describe("upload markdown", () => {
     floor(tally.image, 0.2);
   });
 
-  test("a bare URL is one asset link whose name decodes to the file name", () => {
-    fc.assert(
+  test("a bare URL is one asset link whose name decodes to the file name", async () => {
+    await fc.assert(
       fc.property(uploadNameArb, shaArb, (raw, sha) => {
         // the route never stores a name ending in a dot or space
         const name = raw.replace(/[. ]+$/, "") || "file";
@@ -91,8 +91,8 @@ describe("upload markdown", () => {
     );
   });
 
-  test("links written with a raw legacy name still read back", () => {
-    fc.assert(
+  test("links written with a raw legacy name still read back", async () => {
+    await fc.assert(
       fc.property(legacyNameArb, shaArb, fc.boolean(), (name, sha, image) => {
         const href = `/assets/${sha}/${name}`;
         const text = `${image ? "!" : ""}[${name}](${href})`;

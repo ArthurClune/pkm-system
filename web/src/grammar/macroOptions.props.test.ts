@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { splitMacroOptions, type MacroOptions } from "./macroOptions";
 import {
@@ -18,8 +18,8 @@ const OPTIONS: fc.Arbitrary<MacroOptions> = fc.record({
 }, { requiredKeys: [] }) as fc.Arbitrary<MacroOptions>;
 
 describe("macro options", () => {
-  it("accepted options round-trip to their normal form", () => {
-    fc.assert(fc.property(OPTIONS, (opts) => {
+  it("accepted options round-trip to their normal form", async () => {
+    await fc.assert(fc.property(OPTIONS, (opts) => {
       fc.pre(optionsRefusal(opts) === null);
       const head = "{and: [[A]]}";
       expect(splitMacroOptions(head + formatMacroOptions(opts)))

@@ -3,7 +3,7 @@
 // from contracts/frontend-editor.md § Rules an edit must not break, is the
 // other, so neither tree.ts nor the component can drift alone.
 import { cleanup, render } from "@testing-library/react";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { MemoryRouter } from "react-router";
 import { describe, expect, test } from "vitest";
 import type { BlockUid } from "../api/brands";
@@ -32,12 +32,12 @@ function renderedRows(blocks: BlockNode[], focus: BlockUid | null): BlockUid[] {
 const caseArb = fc.record({ tree: treeArb, pick: fc.nat(), focused: fc.boolean() });
 
 describe("visibleUids", () => {
-  test("is the block rows the editor renders, in order", () => {
+  test("is the block rows the editor renders, in order", async () => {
     const tally = {
       collapsedTable: 0, collapsedPlain: 0, invalidMacro: 0, tableFocus: 0,
       hiddenFocus: 0, noFocus: 0, nested: 0, heading: 0, numbered: 0, direct: 0,
     };
-    fc.assert(fc.property(caseArb, ({ tree, pick, focused }) => {
+    await fc.assert(fc.property(caseArb, ({ tree, pick, focused }) => {
       const nodes = allNodes(tree);
       const uids = nodes.map((n) => n.uid);
       const everything = modelRows(tree, () => true);

@@ -477,6 +477,202 @@
       "without_due": "{{TODO}} x"
     },
     {
+      "text": "{{TODO | due: 2026-01-01 | due: 2026-02-02}} x",
+      "state": "TODO",
+      "due": "2026-02-02",
+      "with_state": {
+        "TODO": "{{TODO | due: 2026-01-01 | due: 2026-02-02}} x",
+        "DOING": "{{DOING | due: 2026-01-01 | due: 2026-02-02}} x",
+        "WAITING": "{{WAITING | due: 2026-01-01 | due: 2026-02-02}} x",
+        "DONE": "{{DONE | due: 2026-01-01 | due: 2026-02-02}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25}} x",
+      "without_due": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | a: b | due: 2026-01-01}} x",
+      "state": "TODO",
+      "due": "2026-01-01",
+      "with_state": {
+        "TODO": "{{TODO | a: b | due: 2026-01-01}} x",
+        "DOING": "{{DOING | a: b | due: 2026-01-01}} x",
+        "WAITING": "{{WAITING | a: b | due: 2026-01-01}} x",
+        "DONE": "{{DONE | a: b | due: 2026-01-01}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | a: b | due: 2026-12-25}} x",
+      "without_due": "{{TODO | a: b}} x"
+    },
+    {
+      "text": "{{TODO | due: 2026-12-25x}} x",
+      "state": "TODO",
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO | due: 2026-12-25x}} x",
+        "DOING": "{{DOING | due: 2026-12-25x}} x",
+        "WAITING": "{{WAITING | due: 2026-12-25x}} x",
+        "DONE": "{{DONE | due: 2026-12-25x}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25}} x",
+      "without_due": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | due: 12026-12-25}} x",
+      "state": "TODO",
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO | due: 12026-12-25}} x",
+        "DOING": "{{DOING | due: 12026-12-25}} x",
+        "WAITING": "{{WAITING | due: 12026-12-25}} x",
+        "DONE": "{{DONE | due: 12026-12-25}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25}} x",
+      "without_due": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | due: 0999-01-01}} x",
+      "state": "TODO",
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO | due: 0999-01-01}} x",
+        "DOING": "{{DOING | due: 0999-01-01}} x",
+        "WAITING": "{{WAITING | due: 0999-01-01}} x",
+        "DONE": "{{DONE | due: 0999-01-01}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25}} x",
+      "without_due": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO\t| due: 2026-12-25}} x",
+      "state": null,
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO}} {{TODO\t| due: 2026-12-25}} x",
+        "DOING": "{{DOING}} {{TODO\t| due: 2026-12-25}} x",
+        "WAITING": "{{WAITING}} {{TODO\t| due: 2026-12-25}} x",
+        "DONE": "{{DONE}} {{TODO\t| due: 2026-12-25}} x",
+        "plain": "{{TODO\t| due: 2026-12-25}} x"
+      },
+      "with_due": "{{TODO\t| due: 2026-12-25}} x",
+      "without_due": "{{TODO\t| due: 2026-12-25}} x"
+    },
+    {
+      "text": "{{TODO | a: `b` | due: 2026-12-25}} x",
+      "state": null,
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO}} {{TODO | a: `b` | due: 2026-12-25}} x",
+        "DOING": "{{DOING}} {{TODO | a: `b` | due: 2026-12-25}} x",
+        "WAITING": "{{WAITING}} {{TODO | a: `b` | due: 2026-12-25}} x",
+        "DONE": "{{DONE}} {{TODO | a: `b` | due: 2026-12-25}} x",
+        "plain": "{{TODO | a: `b` | due: 2026-12-25}} x"
+      },
+      "with_due": "{{TODO | a: `b` | due: 2026-12-25}} x",
+      "without_due": "{{TODO | a: `b` | due: 2026-12-25}} x"
+    },
+    {
+      "text": "{{TODO | a: b\nc | due: 2026-12-25}} x",
+      "state": null,
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO}} {{TODO | a: b\nc | due: 2026-12-25}} x",
+        "DOING": "{{DOING}} {{TODO | a: b\nc | due: 2026-12-25}} x",
+        "WAITING": "{{WAITING}} {{TODO | a: b\nc | due: 2026-12-25}} x",
+        "DONE": "{{DONE}} {{TODO | a: b\nc | due: 2026-12-25}} x",
+        "plain": "{{TODO | a: b\nc | due: 2026-12-25}} x"
+      },
+      "with_due": "{{TODO | a: b\nc | due: 2026-12-25}} x",
+      "without_due": "{{TODO | a: b\nc | due: 2026-12-25}} x"
+    },
+    {
+      "text": "{{TODO | a: { | due: 2026-12-25}} x",
+      "state": null,
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO}} {{TODO | a: { | due: 2026-12-25}} x",
+        "DOING": "{{DOING}} {{TODO | a: { | due: 2026-12-25}} x",
+        "WAITING": "{{WAITING}} {{TODO | a: { | due: 2026-12-25}} x",
+        "DONE": "{{DONE}} {{TODO | a: { | due: 2026-12-25}} x",
+        "plain": "{{TODO | a: { | due: 2026-12-25}} x"
+      },
+      "with_due": "{{TODO | a: { | due: 2026-12-25}} x",
+      "without_due": "{{TODO | a: { | due: 2026-12-25}} x"
+    },
+    {
+      "text": "{{todo}} x",
+      "state": null,
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO}} {{todo}} x",
+        "DOING": "{{DOING}} {{todo}} x",
+        "WAITING": "{{WAITING}} {{todo}} x",
+        "DONE": "{{DONE}} {{todo}} x",
+        "plain": "{{todo}} x"
+      },
+      "with_due": "{{todo}} x",
+      "without_due": "{{todo}} x"
+    },
+    {
+      "text": ">{{TODO}} x",
+      "state": null,
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO}} >{{TODO}} x",
+        "DOING": "{{DOING}} >{{TODO}} x",
+        "WAITING": "{{WAITING}} >{{TODO}} x",
+        "DONE": "{{DONE}} >{{TODO}} x",
+        "plain": ">{{TODO}} x"
+      },
+      "with_due": ">{{TODO}} x",
+      "without_due": ">{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | a|due: 2026-12-25}} x",
+      "state": "TODO",
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO | a|due: 2026-12-25}} x",
+        "DOING": "{{DOING | a|due: 2026-12-25}} x",
+        "WAITING": "{{WAITING | a|due: 2026-12-25}} x",
+        "DONE": "{{DONE | a|due: 2026-12-25}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | a|due: 2026-12-25}} x",
+      "without_due": "{{TODO | a|due: 2026-12-25}} x"
+    },
+    {
+      "text": "{{TODO | due\u0085: 2026-12-25}} x",
+      "state": "TODO",
+      "due": "2026-12-25",
+      "with_state": {
+        "TODO": "{{TODO | due\u0085: 2026-12-25}} x",
+        "DOING": "{{DOING | due\u0085: 2026-12-25}} x",
+        "WAITING": "{{WAITING | due\u0085: 2026-12-25}} x",
+        "DONE": "{{DONE | due\u0085: 2026-12-25}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25}} x",
+      "without_due": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | due\ufeff: 2026-12-25}} x",
+      "state": "TODO",
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO | due\ufeff: 2026-12-25}} x",
+        "DOING": "{{DOING | due\ufeff: 2026-12-25}} x",
+        "WAITING": "{{WAITING | due\ufeff: 2026-12-25}} x",
+        "DONE": "{{DONE | due\ufeff: 2026-12-25}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | due\ufeff: 2026-12-25}} x",
+      "without_due": "{{TODO | due\ufeff: 2026-12-25}} x"
+    },
+    {
       "text": "> quoted",
       "state": null,
       "due": null,

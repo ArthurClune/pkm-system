@@ -121,7 +121,8 @@ example:
 """
 
 _TODOS_EPILOG = """\
-lists every {{TODO}} block (not {{DONE}}), grouped by page.
+lists every open todo block ({{TODO}}, {{DOING}} or {{WAITING}}, not
+{{DONE}}), grouped by page.
 
 example:
   pkm todos -p "Project Alpha"
@@ -687,7 +688,7 @@ def build_parser() -> argparse.ArgumentParser:
                         " itself references X (one hop)")
     _common(p)
 
-    p = _add("todos", "list {{TODO}} blocks", _TODOS_EPILOG)
+    p = _add("todos", "list open todo blocks", _TODOS_EPILOG)
     p.add_argument("-p", "--page", default=None)
     _common(p)
 

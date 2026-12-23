@@ -48,6 +48,16 @@ def test_parse_marker(text, marker):
     assert parse_marker(text) == marker
 
 
+def test_the_last_valid_due_wins():
+    marker = parse_marker("{{TODO | due: 2026-01-01 | due: 2026-12-25}} x")
+    assert marker == TodoMarker("TODO", XMAS)
+
+
+def test_with_due_replaces_the_date_where_it_stands():
+    assert (with_due("{{TODO | a: b | due: 2026-01-01 | c: d}} x", XMAS)
+            == "{{TODO | a: b | due: 2026-12-25 | c: d}} x")
+
+
 @pytest.mark.parametrize("state", ["TODO", "DOING", "WAITING"])
 def test_is_open_for_every_state_but_done(state):
     assert is_open(f"{{{{{state}}}}} x")

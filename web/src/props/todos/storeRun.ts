@@ -15,7 +15,8 @@
 //   now      a start, a mount, Retry and a resync load at once exactly when
 //            their rows say so
 //   wait     nothing else loads at once, and a reload waits RELOAD_DELAY_MS
-//            from the last news, or from the end of the load it came during
+//            from the last news, or from the end of the load it came during,
+//            so none begins while a load is live
 //   late     news is loaded for by then
 //   done     a load reads finished todos exactly when a view needs them
 //   stale    only the live load's last answer, or its first failure, changes
@@ -278,6 +279,7 @@ class StoreWorld {
 
   async wait(ms: number): Promise<void> {
     const news = this.news;
+    const wasLive = this.live !== null;
     const first = Math.max(this.newsAt, this.endedAt) + RELOAD_DELAY_MS;
     const last = Math.max(this.toldAt, this.endedAt) + RELOAD_DELAY_MS;
     const before = this.loads;
@@ -294,6 +296,9 @@ class StoreWorld {
       this.checkLate();
     }
     await flush();
+    if (wasLive && this.loads > before) {
+      this.problem("wait: a reload began while a load was live");
+    }
     if (this.loads > before + 1) this.problem("wait: one timer, two loads");
   }
 
@@ -617,7 +622,10 @@ class StoreWorld {
   }
 
   async answerAll(ok: boolean): Promise<void> {
-    while (this.requests.length > 0) await this.answer(this.requests[0], ok);
+    // A store that asks again at every answer would keep this going for ever.
+    while (this.requests.length > 0 && this.problems.length === 0) {
+      await this.answer(this.requests[0], ok);
+    }
   }
 
   async finish(healthy: boolean): Promise<void> {

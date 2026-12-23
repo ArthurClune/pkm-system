@@ -66,6 +66,10 @@ const inCore = (catches: readonly string[], core: Core): Mutant => ({
 const MUTANTS: Record<string, Mutant> = {
   "a failed load is tried again after the wait": inCore(
     ["cause", "quiet"], { failureCause: () => "change" }),
+  "a failed load is tried again at once": inCore(["cause", "wait"], {
+    plan: (real, cause, feed, done) =>
+      cause === "failure" ? "now" : real(cause, feed, done),
+  }),
   "news told during a load that fails is not loaded for": inCore(
     ["late"], { failureCause: () => "failure" }),
   "news told during a load that lands is not loaded for": inCore(
@@ -100,6 +104,10 @@ const MUTANTS: Record<string, Mutant> = {
       const plan = real(...args);
       return plan === "soon" ? "now" : plan;
     },
+  }),
+  "news replaces a live load after the wait": inCore(["wait"], {
+    plan: (real, cause, feed, done) =>
+      real(cause, cause === "change" ? { ...feed, load: null } : feed, done),
   }),
   "finished todos are read and not listed": inCore(["equal"], { answers: 1 }),
   "the waiting reload survives the stop": {

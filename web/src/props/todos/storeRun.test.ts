@@ -62,4 +62,14 @@ describe("the todo feed store property's runner", () => {
     const { problems } = await run([fails, wait], stubborn);
     expect(problems.some((p) => p.startsWith("cause: "))).toBe(true);
   });
+
+  it("ends, with a problem, on a store that asks again at once", async () => {
+    const eager: MakeStore = (connected) => {
+      const store = createFeedStore(connected);
+      store.subscribe(() => { if (store.error() !== null) store.ask(); });
+      return store;
+    };
+    const { problems } = await run([], eager, { healthy: false });
+    expect(problems.some((p) => p.startsWith("cause: "))).toBe(true);
+  });
 });

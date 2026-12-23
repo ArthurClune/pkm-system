@@ -123,7 +123,7 @@ list: `/py` narrows to the Python code block and `/query-o` to the OR query.
 | Command | Action |
 |---|---|
 | `/text` | Turn the block into a plain text block (shown verbatim, no formatting) |
-| `/todo` | Make the block a TODO due today |
+| `/todo` | Make the block a TODO due today and offer other dates; keep typing or press Escape to leave it at today. On a block that is already a todo, offer a new date |
 | `/table` | Turn an empty block into a `{{table}}`: the block's children become the table's rows, the first row being the header |
 | `/toc` | Turn an empty block into a `{{toc}}`: a table of contents of the page's headings, nested by outline and kept up to date; each entry jumps to its heading |
 | `/python`, `/shell`, `/javascript` | Turn the block into a highlighted code block |

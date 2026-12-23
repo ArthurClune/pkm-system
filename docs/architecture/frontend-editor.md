@@ -191,6 +191,7 @@ cannot emit the batch, so its hidden target stays hidden.
 | Rule | What breaks without it |
 |---|---|
 | A programmatic text change rides the draft or key-edit path | the textarea's draft overwrites it at the next flush |
+| A command that rewrites a todo's marker places the caret with `caretAfterEdit` (`grammar/todo.ts`), which moves a caret in or before the marker to the start of the text | a caret shifted by the change in length can land between the closing braces, where the next key breaks the marker |
 | A growing text selection escalates to a block selection at the block's edge | it falls through to arrow navigation and drops the selection |
 | Every mutating selection branch gates on `!readOnly`; a gated key resolves to `"none"`, left uncancelled | `useOutline`'s handlers do not re-check editability; a cancelled read-only Tab traps focus |
 | Authoritative text lands on the tree even for the focused block, while the textarea keeps its draft | the flush overwrites the remote text with no conflict copy ([below](#drafts-and-commit-points)) |
@@ -352,7 +353,35 @@ carries no modifiers, so the chord is recorded on keydown without
 ([files-and-assets.md](files-and-assets.md#goodlinks-copies)) and
 `/link-local-file` give up the block before their picker opens.
 `LocalFilePicker` is a cached `import()` chunk, which keeps fzf out of the
-entry.
+entry. `/date` and `/todo` keep the block, because their picker never takes
+focus.
+
+### The date picker
+
+`DatePicker` (`components/DatePickerPopup.tsx`) is one month grid with two
+hosts. In the editor, a press that took focus would blur the block, which
+unmounts `BlockInput` and the picker with it.
+
+| | `DatePickerPopup`, in `BlockInput` | `DuePopover`, in `TodoMeta.tsx` |
+|---|---|---|
+| Opened by | `/date`, `/todo` | a todo's due chip |
+| Focus | stays in the textarea: a press acts on `mousedown` and cancels it (`press="keep-focus"`) | moves into the popover, so Tab and Enter work (`press="focusable"`) |
+| Escape | `decideEditorKey` closes it | the popover's own handler ([frontend.md](frontend.md#popovers-and-menus) says why) |
+| A pick writes to | the draft | the block's text at that moment (`BlockEditApi.text`), so another device's edit made while it was open survives |
+
+`/todo` writes today's date before its picker opens. Typing on or Escape
+closes the picker and leaves that date.
+
+`DatePickerPopup` goes above the block when it does not fit under it. Writing
+down a long page keeps the block at the foot of the window, because the
+browser scrolls only far enough for the caret. A picker under it would be out
+of sight. `visibleArea` measures the fit against the visual viewport and the
+top of `KeyboardBar`, since an on-screen keyboard shrinks nothing else. Where
+neither side fits, the picker stays under the block and is scrolled to, so it
+never covers what is being written.
+
+The chip is a button inside a row whose click opens the editor, so it spreads
+`island` ([Tables](#tables)), as does its popover.
 
 ### Page templates
 

@@ -68,7 +68,7 @@ and the only place a segment becomes a component.
 | `math` | `MathSpan` |
 | `code-block` | `MermaidDiagram` when `lang` is `mermaid`, else `CodeBlock` |
 | `query` | `QueryBlock` |
-| `todo` | `TodoCheckbox` |
+| `todo`, `todo-meta` | `TodoCheckbox` before the text, `TodoMeta` after it ([Todo markers](#todo-markers)) |
 | `pdf-embed` | `PdfEmbed` when `isPdfHref`, else the last two rows below |
 | `link` | the first row below that applies |
 
@@ -133,9 +133,10 @@ never uses `data-uid`, which `useOutline`, `useDropZone` and `FindBar` read
 as a block row. Row titles (`RecordLink`) keep media inert instead, under
 `InertMediaContext`.
 
-`TodoCheckbox`, a query's cell editor and its "Save this view" act on the host
-block through `BlockEditContext`. Only an editable row provides it, so a
-backlink, a sidebar panel or a read-only outline renders them inert.
+`TodoCheckbox`, a todo's due chip, a query's cell editor and its "Save this
+view" act on the host block through `BlockEditContext`. Only an editable row
+provides it, so a backlink, a sidebar panel or a read-only outline renders
+them inert.
 `QueryResults` and `BlockRef` provide null beneath themselves: what they
 render is other blocks' text, and a TODO or query in it must never act on
 the host.
@@ -189,6 +190,31 @@ refs. Requests from one render pass batch into one call, chunked at the
 server's per-request cap (`CHUNK` in `BlockRefProvider.tsx`). `claimRequest` is
 the fetch-once guard, and keeps claims only for uids the server could not
 resolve.
+
+## Todo markers
+
+A todo is a block that starts with a marker, after an optional exact `> `:
+`{{WAITING | due: 2026-12-25}}`. The marker's word is the status (`TodoState`)
+and the due date is an option, so both move with the text.
+`grammar/todo.ts` and `server/src/pkm/todo.py` read and rewrite one alike, and
+`todo_parity.json` holds them together
+([backend.md](backend.md#generated-artifacts-and-parity-fixtures)). `scan.ts`
+reads these options, not the [macro options](#macro-options) code.
+
+| Rule | Reason |
+|---|---|
+| DOING and WAITING are written without inner brackets; TODO and DONE keep the ones they were found with | `[[DOING]]` is a link, so storing it would create a page |
+| An option holds no brace, bracket, backtick or newline; a marker with one is plain text | ref extraction and the code pass read the whole block, marker included, and would find a link or a code span in it |
+| A `due` that names no real day reads as no date, and an unknown option as nothing; both stay as typed | reading never repairs what was written |
+| A new `due` goes before the other options | after an option that ends in ` \|`, the separator would be read one character early and the date lost |
+| In the app, only an action that makes a todo dates it (`newTodo`); a marker typed by hand stays undated | having no date is a choice the app must not overrule |
+
+`tokenizeBlock` puts the `todo-meta` segment last, whatever the text ends in.
+It holds the date as written, never "Today", because segments are cached by
+text. Core files such as `dueLabel.ts` take today as an argument. The chip
+gets it from `useToday`, which reads the device's day again when the window is
+next looked at. So a page left open overnight does not keep calling yesterday
+"Today".
 
 ## Query and table macros
 

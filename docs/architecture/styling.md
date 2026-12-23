@@ -142,6 +142,8 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   `outline-offset: -2px`. The table's scroll box clips a ring drawn outside
   an edge column, and a cell's ring outside its collapsed border would sit
   under the neighbouring cells.
+- `.due-popover` sets `outline: none`. It takes focus only from a press
+  inside it, never by Tab.
 - `.cell-editor` sets `outline: none`. It exists only while focused, so its
   border is the focus signal.
 - `.bullet` uses the standard ring inside a `4px solid transparent` border

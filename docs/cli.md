@@ -54,8 +54,8 @@ before it (`pkm get -- -abc123`), with `pkm update`'s flags before the `--`.
 
 ### Writing
 
-`pkm save` with no `-p` writes to today's daily note. Missing pages are
-created.
+`pkm save` with no `-p` writes to today's daily note, or to the page `TODO`
+with `--todo`. Missing pages are created.
 
 `pkm update` sends the hash of the text it read. If another writer changed
 the block in the meantime, the new text still lands. The text it replaced is
@@ -105,7 +105,7 @@ A todo is a block that starts with a marker: `{{TODO}}`, `{{DOING}}`,
 
 | Command | Effect |
 |---|---|
-| `pkm save --todo "text"` | each top-level item becomes a `{{TODO}}` due today |
+| `pkm save --todo "text"` | each top-level item becomes a `{{TODO}}` due today, on the page `TODO` unless `-p` names another |
 | `pkm save --todo --due DATE "text"` | the same, due on `DATE` |
 | `pkm update <uid> -D`, `-T`, `--doing`, `--waiting` | sets the status to `{{DONE}}`, `{{TODO}}`, `{{DOING}}` or `{{WAITING}}`, and keeps the date |
 | `pkm update <uid> --due DATE` | sets the date and keeps the status |

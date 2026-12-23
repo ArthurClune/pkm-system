@@ -120,11 +120,33 @@ def test_save_todo_flag(run, pkm_client, text, flags, stored):
 
 
 @pytest.mark.usefixtures("a_day_per_read")
-def test_a_save_past_midnight_is_due_on_the_day_of_its_page(run, pkm_client):
-    code, _, _ = run("save", "--todo", "--due", "today", "x")
+@pytest.mark.parametrize("flags", [[], ["--due", "today"]])
+def test_a_todo_with_no_page_goes_to_the_end_of_the_todo_page(
+        run, pkm_client, flags):
+    run("save", "-p", "TODO", "already here")
+    code, _, _ = run("save", "--todo", *flags, "x")
     assert code == 0
-    assert "{{TODO | due: 2026-12-23}} x" in _page_texts(
-        pkm_client, "December 23rd, 2026")
+    # dated on the command's own first reading of the clock, the 24th
+    assert _page_texts(pkm_client, "TODO") == [
+        "already here", "{{TODO | due: 2026-12-24}} x"]
+    assert pkm_client.get_page_blocks("December 24th, 2026") == ([], True)
+
+
+def test_a_todo_with_no_page_creates_the_todo_page_and_its_heading(
+        run, pkm_client):
+    assert pkm_client.get_page_blocks("TODO") == ([], True)
+    code, _, _ = run("save", "--todo", "--parent", "## Home", "x")
+    assert code == 0
+    (heading,) = pkm_client.get_page("TODO").blocks
+    assert (heading.text, heading.heading) == ("Home", 2)
+    assert len(heading.children) == 1
+
+
+@pytest.mark.usefixtures("a_day_per_read")
+def test_a_marker_typed_into_a_note_stays_on_the_daily_note(run, pkm_client):
+    code, _, _ = run("save", "{{TODO}} x")
+    assert code == 0
+    assert "{{TODO}} x" in _page_texts(pkm_client, "December 23rd, 2026")
 
 
 def test_a_save_reads_the_day_after_its_stdin(
@@ -134,10 +156,9 @@ def test_a_save_reads_the_day_after_its_stdin(
             a_day_per_read()
             return super().read(*args)
     monkeypatch.setattr("sys.stdin", Slow("x"))
-    code, _, _ = run("save", "-", "--todo", "--due", "today")
+    code, _, _ = run("save", "-")
     assert code == 0
-    assert "{{TODO | due: 2026-12-24}} x" in _page_texts(
-        pkm_client, "December 24th, 2026")
+    assert "x" in _page_texts(pkm_client, "December 24th, 2026")
 
 
 @pytest.mark.usefixtures("no_requests")

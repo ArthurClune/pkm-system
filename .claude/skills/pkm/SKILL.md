@@ -70,8 +70,8 @@ option. Use `--` to end option parsing, flags before it: `pkm get --
     pkm batch < commands.json                # atomic multi-op transaction
     pkm rename "Old Title" "New Title" [--allow-merge] [--json]
 
-- `save` defaults to today's daily note; pages and `"## Heading"` parents
-  are created if missing. Multi-line text (or `-` stdin) is an outline:
+- `save` defaults to today's daily note, or to the page `TODO` with
+  `--todo`; pages and `"## Heading"` parents are created if missing. Multi-line text (or `-` stdin) is an outline:
   2-space indent = nesting.
 - A line beginning `# `, `## `, or `### ` becomes a real heading block at
   that level (1-3) — on `save`, on `batch` create/todo/outline, and on
@@ -126,7 +126,7 @@ A todo is a block starting `{{TODO}}`, `{{DOING}}`, `{{WAITING}}` or
 
     pkm todos --due overdue                 # WHEN: overdue, today, week, none, YYYY-MM-DD
     pkm todos --due week --status waiting   # S: todo, doing, waiting, done, open
-    pkm save --todo "Ring the plumber"      # due today
+    pkm save --todo "Ring the plumber"      # due today, on the page TODO
     pkm save --todo --due none "Learn to juggle"   # DATE: YYYY-MM-DD, today, tomorrow, a weekday, none
     pkm update <uid> --due friday           # keeps the status
     pkm update <uid> --waiting              # keeps the date

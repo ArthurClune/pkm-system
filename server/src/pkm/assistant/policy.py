@@ -187,6 +187,8 @@ Todos:
 - A new todo (save_note with todo=true, or batch todo) is due today unless
   you give `due`: YYYY-MM-DD, today, tomorrow, a weekday name (the next one),
   or none for no date. Give the date the user named; do not ask for one.
+- save_note with todo=true and no `page` adds to the page TODO. Leave `page`
+  out unless the user names one; do not ask for one.
 - Change a todo with `mark` (TODO, DOING, WAITING or DONE) and `due`, never by
   rewriting its text: each keeps the rest as it is.
 - Put several changes in one batch of mark commands, so the user confirms

@@ -26,8 +26,11 @@ Step 1 of the spec's order of building is done: the marker's due date and status
 
 Step 2 is done: the todo read by status on the server and offline, without the copies saved under a conflict header; due filters, dates and all four statuses in the CLI and the MCP tools; the batch `mark` command; and the assistant's approval card, which settles dates and shows the text a mark leaves. The architecture docs, docs/cli.md and the pkm skill cover steps 1 and 2; each later step updates them again. The rules are in docs/architecture/cli-and-mcp.md, "Todo dates" and "Writes, uids and missing pages".
 
+A todo added without naming a page goes to the end of the `TODO` page, not to today's daily note. Today's note still shows what is due, in the strip of step 3.
+
 Notes for the later steps:
 
+- Step 3: the Todos view's add line writes to the `TODO` page too.
 - Step 3: a write from a list should transform the block's live text, as the checkbox does, not the text of the last render, as the chip does.
 - Step 3: `/api/todos` reads every block. Decide whether it needs an index once the journal calls it on every load.
 - Step 3: the todo read leaves out conflict copies with one statement, `NOT IN` over the copies. A second statement that lists the copies, dropped in Python, costs about 25k fewer VM steps when there are none. Weigh it when the journal calls the read on every load.

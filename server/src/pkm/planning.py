@@ -26,17 +26,30 @@ from pkm.contracts.ops import (BlockOp, BlockUid, CreateOp, CreatePageOp,
                                HeadingLevel, OrderIdx, SetHeadingOp,
                                UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockNode, walk_blocks
-from pkm.contracts.titles import RawTitle
+from pkm.contracts.titles import RawTitle, as_raw_title
 from pkm.echo import echo
-from pkm.refs import parse_block_uid
+from pkm.refs import canonical_daily_title, parse_block_uid
 from pkm.todo import Due, TodoState, change_todo
 
 _HEADING_SPEC = re.compile(r"^(#{1,3}) (.+)\Z")
 _UID_SPEC = re.compile(r"^\(\((.+)\)\)\Z")
 
+TODO_PAGE = as_raw_title("TODO")
+
 
 class BuildError(ValueError):
     pass
+
+
+def default_page_title(page: RawTitle | None, today: date, *,
+                       todo: bool) -> RawTitle:
+    """The page a save writes to: `page`, or when none was given the TODO
+    page for a `todo` and `today`'s daily note for anything else. The
+    tools and the approval card both ask here, so the card names the page
+    the tool writes to."""
+    if page is not None:
+        return page
+    return TODO_PAGE if todo else canonical_daily_title(today)
 
 
 @dataclass(frozen=True)

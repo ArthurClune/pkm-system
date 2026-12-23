@@ -188,7 +188,7 @@ if more than one matches, the first in document order; created at
 page top level first if no heading at that level and text exists) or
 "((uid))" (an existing block's uid). Without --parent, blocks are
 appended at page top level. Without -p/--page, the target is today's
-daily note.
+daily note or, with --todo, the page "TODO".
 
 --todo makes only the top-level item(s) todos, due today:
 {{TODO | due: YYYY-MM-DD}}. --due DATE sets another date. An item that
@@ -799,7 +799,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="?", default=None,
                    help='block text, or "-" for stdin (multi-line = outline)')
     p.add_argument("-p", "--page", default=None,
-                   help="target page (default: today's daily note)")
+                   help="target page (default: today's daily note, or TODO "
+                        "with --todo)")
     p.add_argument("--parent", default=None,
                    help='"## Heading" (created if missing) or "((uid))"')
     p.add_argument("--todo", action="store_true",

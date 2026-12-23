@@ -399,11 +399,13 @@ def test_save_note_dates_a_todo(tools, pkm_client, due, stored):
 
 
 @pytest.mark.usefixtures("a_day_per_read")
-def test_a_note_past_midnight_is_due_on_the_day_of_its_page(
-        tools, pkm_client):
+def test_a_todo_with_no_page_goes_to_the_todo_page(tools, pkm_client):
     tools.save_note("x", todo=True, due="today")
-    assert "{{TODO | due: 2026-12-23}} x" in [
-        n.text for n in pkm_client.get_page("December 23rd, 2026").blocks]
+    assert [n.text for n in pkm_client.get_page("TODO").blocks] == [
+        "{{TODO | due: 2026-12-23}} x"]
+    tools.save_note("a note")
+    assert [n.text for n in pkm_client.get_page(
+        "December 24th, 2026").blocks] == ["a note"]
 
 
 @pytest.mark.usefixtures("no_requests")

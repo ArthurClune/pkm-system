@@ -682,7 +682,7 @@ def test_preview_matches_what_the_tool_receives(monkeypatch):
             assert (command.command == "mark") == ("becomes" in shown)
             shown.pop("becomes", None)
             assert shown == params
-    assert rec.calls["save_note"]["page"] == _TODAYS_NOTE
+    assert rec.calls["save_note"]["page"] == "TODO"
     assert rec.calls["rename_page"]["allow_merge"] is True
 
 
@@ -1501,10 +1501,10 @@ def test_a_mark_of_a_block_the_batch_deleted_says_it_marks_nothing(spec):
 def test_a_new_todo_shows_and_runs_its_date(args, due):
     text = "milk\n  the blue one\n## Eggs"
     card, allowed = _pinned("save_note", {"text": text, "todo": True, **args})
-    assert card.ops[0].targets == [("page", _TODAYS_NOTE), ("parent", None),
+    assert card.ops[0].targets == [("page", "TODO"), ("parent", None),
                                    ("todo", True), ("due", due)]
     assert card.ops[0].content == [("text", text, len(text))]
-    assert allowed == {"text": text, "page": _TODAYS_NOTE, "todo": True,
+    assert allowed == {"text": text, "page": "TODO", "todo": True,
                        "due": due}
 
     card, allowed = _pinned("batch", {"commands": [
@@ -1539,7 +1539,7 @@ def test_items_that_are_todos_already_show_as_they_are_stored(
     card, allowed = _pinned("save_note", {"text": sent, "todo": True, **args})
     assert dict(card.ops[0].targets)["due"] == due
     assert card.ops[0].content == [("text", text, len(text))]
-    assert allowed == {"text": text, "page": _TODAYS_NOTE, "todo": True,
+    assert allowed == {"text": text, "page": "TODO", "todo": True,
                        **({} if due is None else {"due": due})}
 
 

@@ -26,14 +26,13 @@ from pkm.batch import (BatchCommand, check_uids, mark_uids, page_keys,
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError
 from pkm.contracts.titles import RawTitle, as_raw_title
-from pkm.refs import canonical_daily_title
 from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp,
                                ExpectedBlock, new_uid)
 from pkm.contracts.responses import BlockNode, OpsAck
 from pkm.planning import (NewTodo, asset_block_text, check_edit,
                           check_new_todo, check_uid, create_page_ops,
-                          find_block, plan_mark, plan_save, plan_update,
-                          resolve_parent)
+                          default_page_title, find_block, plan_mark,
+                          plan_save, plan_update, resolve_parent)
 from pkm.todo import Due, TodoState
 
 
@@ -43,13 +42,6 @@ def _uids() -> Iterator[BlockUid]:
 
 def _batch_id() -> BatchId:
     return BatchId(uuid.uuid4().hex)
-
-
-def default_page_title(page: RawTitle | None, today: date) -> RawTitle:
-    """`page`, or `today`'s daily note when none was given -- the default
-    target for every write the CLI and MCP server can perform without an
-    explicit page."""
-    return page if page is not None else canonical_daily_title(today)
 
 
 def raw_page(page: str | None) -> RawTitle | None:
@@ -71,13 +63,14 @@ def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
     were applied so the caller can report their uids. `todo` makes the
     top-level ones todos, due `due` or, when that is None, as `NewTodo`
     says. `today` must be the reading `due` was worked out from: it also
-    names the default page, and a second reading could be the next day's.
+    dates a todo with no `due` and names a note's default page, and a second
+    reading could be the next day's.
 
     A missing page is created by an op *inside* the same batch rather than
     by a separate request, so a plan that fails validation later leaves no
     empty page behind."""
     check_new_todo(todo, due)
-    title = default_page_title(page, today)
+    title = default_page_title(page, today, todo=todo)
     blocks, missing = client.get_page_blocks(title)
     save_ops = plan_save(blocks, title, parent, text,
                          NewTodo(due, today) if todo else None,
@@ -230,7 +223,7 @@ def upload_and_link(client: PkmClient, path: Path, page: RawTitle | None = None,
     batch fails afterwards, the asset is deleted again -- but only when
     this call is what created it, since the same bytes may already be
     referenced by an older block."""
-    title = default_page_title(page, date.today())
+    title = default_page_title(page, date.today(), todo=False)
     blocks, missing = client.get_page_blocks(title)
     resolve_parent(blocks, parent)
     asset = client.upload(path)

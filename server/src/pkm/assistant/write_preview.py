@@ -31,8 +31,8 @@ CLI's batch is not checked: its user wrote the batch.
 
 A todo's date is settled when the card is made (`_settle`): a word such as
 "friday" becomes its ISO date, and so does the default of today, in the
-card and in the input Allow runs alike. So does the daily note a save goes
-to when no page is given. An Allow pressed after midnight then writes the
+card and in the input Allow runs alike. So does the page a save goes to
+when none is given. An Allow pressed after midnight then writes the
 date, on the page, that the card showed. A write that sets a status or date
 also shows, as `becomes`, the whole text the block will have, which is what
 the tool's own planner makes of the text read.
@@ -74,9 +74,9 @@ from pkm.contracts.titles import CanonicalTitle
 from pkm.echo import echo, loc_text
 from pkm.mcp import tools as mcp_tools
 from pkm.planning import (BuildError, NewTodo, check_edit, check_new_todo,
-                          created_text, parse_outline, parse_uid_spec,
-                          plan_mark, split_heading)
-from pkm.refs import canonical_daily_title, parse_block_uid
+                          created_text, default_page_title, parse_outline,
+                          parse_uid_spec, plan_mark, split_heading)
+from pkm.refs import parse_block_uid
 from pkm.todo import (Due, NoDate, TodoWordError, given_due, parse_marker,
                       settled_due)
 
@@ -716,7 +716,7 @@ def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
             ) -> _Settled | Refusal:
     """`checked` with every date word, and every date left to the default,
     as the ISO date it means on `checked.today`, and a save with no page
-    given that day's note by title. A default date depends on the text of
+    given its default page by title. A default date depends on the text of
     the block marked, so it waits for `blocks`. Refused when a batch
     marks a block that does not exist, over which the tool fails the whole
     batch, or when a text it would leave is too long for the card."""
@@ -742,7 +742,8 @@ def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
                     given_due(params["due"], today), today)
             if params["page"] is None:
                 changed[i] = {**changed.get(i, {}),
-                              "page": canonical_daily_title(today)}
+                              "page": default_page_title(
+                                  None, today, todo=params["todo"])}
         elif entry == "batch:todo":
             changed[i] = _settled_todo([(0, params["text"])],
                                        given_due(params["due"], today), today)

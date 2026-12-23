@@ -421,16 +421,22 @@ def test_a_new_todo_allowed_after_midnight_has_the_cards_date(
     assert after == [*before, *stored]
 
 
-@pytest.mark.parametrize(("todo", "stored"), [
-    ({}, "milk"), ({"page": None}, "milk"),
-    ({"todo": True}, "{{TODO | due: 2026-12-23}} milk")])
+@pytest.mark.parametrize("page", [{}, {"page": None}])
 def test_a_note_with_no_page_allowed_after_midnight_is_on_the_cards_day(
-        overnight, pkm_client, todo, stored):
-    overnight("save_note", {"text": "milk", **todo})
+        overnight, pkm_client, page):
+    overnight("save_note", {"text": "milk", **page})
     card_day, allow_day = (raw_title_of(canonical_daily_title(day))
                            for day in (_CARD_DAY, _ALLOW_DAY))
-    assert _page_texts(pkm_client, card_day) == [stored]
+    assert _page_texts(pkm_client, card_day) == ["milk"]
     assert _page_texts(pkm_client, allow_day) == []
+
+
+@pytest.mark.parametrize("page", [{}, {"page": None}])
+def test_a_todo_with_no_page_is_on_the_todo_page_with_the_cards_date(
+        overnight, pkm_client, page):
+    overnight("save_note", {"text": "milk", "todo": True, **page})
+    assert _page_texts(pkm_client, raw_title_of("TODO")) == [
+        "{{TODO | due: 2026-12-23}} milk"]
 
 
 @pytest.mark.parametrize("before", [

@@ -178,13 +178,14 @@ def save_note(text: str, page: str | None = None,
     indent = nesting). A line beginning '# ', '## ' or '### ' becomes a
     real heading at that level (1-3) with the hashes stripped; '#Tag' (no
     space) and '#### ' or deeper stay literal text. `page` defaults to
-    today's daily note and is created if missing. `parent` is '## Heading'
-    (created if missing) or '((uid))'. todo=True makes each top-level
-    item a todo due today, as in {{TODO | due: 2026-12-25}}; an item that
-    already starts with a todo marker, whatever its status, becomes
-    {{TODO}} and keeps the date it has, or its lack of one. `due`, only
-    with todo=True, sets another date: 'YYYY-MM-DD', 'today', 'tomorrow',
-    a weekday name (the next one, never today), or 'none' for no date.
+    today's daily note, or to 'TODO' with todo=True, and is created if
+    missing. `parent` is '## Heading' (created if missing) or '((uid))'.
+    todo=True makes each top-level item a todo due today, as in
+    {{TODO | due: 2026-12-25}}; an item that already starts with a todo
+    marker, whatever its status, becomes {{TODO}} and keeps the date it
+    has, or its lack of one. `due`, only with todo=True, sets another date:
+    'YYYY-MM-DD', 'today', 'tomorrow', a weekday name (the next one, never
+    today), or 'none' for no date.
     Markdown pipe tables do not render; a table is a
     '{{table}}' block whose children are rows (first = header), each
     row's cells a chain of single children nested one level per column."""

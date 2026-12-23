@@ -20,6 +20,8 @@ export interface FeedStore {
   subscribe(fn: () => void): () => void;
   entries(): readonly TodoEntry[] | null;
   error(): string | null;
+  /** Whether the last load to land read the finished todos too. */
+  holdsDone(): boolean;
   /** Loads, and keeps loading as needed until the returned stop. */
   start(): () => void;
   /** Loads unless a live load will serve. */
@@ -51,6 +53,7 @@ export function createFeedStore(connected: () => boolean): FeedStore {
   let lastLoad = 0;
   let liveReadsDone = false;
   let doneNeeds = 0;
+  let holdsDone = false;
   const changed = listeners<void>();
 
   const load = () => {
@@ -60,8 +63,13 @@ export function createFeedStore(connected: () => boolean): FeedStore {
     // Before the request: what is told once it has left may be missing from
     // its answer, so must not count as covered by it.
     feed = stepFeed(feed, { type: "load-started", load: id });
-    void readTodos(liveReadsDone).then(
-      (entries) => tell({ type: "loaded", load: id, entries }),
+    const done = liveReadsDone;
+    void readTodos(done).then(
+      (entries) => {
+        // Before the listeners hear of it. A superseded load lands nothing.
+        if (id === lastLoad) holdsDone = done;
+        tell({ type: "loaded", load: id, entries });
+      },
       (e: unknown) => tell(
         { type: "load-failed", load: id, message: String(e) },
         failureCause(feed)));
@@ -98,6 +106,7 @@ export function createFeedStore(connected: () => boolean): FeedStore {
     subscribe: changed.add,
     entries: () => feedEntries(feed),
     error: () => feed.error,
+    holdsDone: () => holdsDone,
     start: () => {
       running = true;
       plan("ask");

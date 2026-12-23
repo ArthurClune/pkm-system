@@ -63,6 +63,15 @@ describe("the todo feed store property's runner", () => {
     expect(problems.some((p) => p.startsWith("cause: "))).toBe(true);
   });
 
+  it("sees a store that claims finished todos it never read", async () => {
+    const boastful: MakeStore = (connected) => {
+      const store = createFeedStore(connected);
+      return { ...store, holdsDone: () => store.entries() !== null };
+    };
+    const { problems } = await run([lands], boastful);
+    expect(problems.some((p) => p.startsWith("holds: "))).toBe(true);
+  });
+
   it("ends, with a problem, on a store that asks again at once", async () => {
     const eager: MakeStore = (connected) => {
       const store = createFeedStore(connected);

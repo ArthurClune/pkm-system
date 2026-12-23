@@ -127,6 +127,10 @@ load is **live** from its start until it lands, fails or is superseded.
 | a mounted view needs them | the open and the finished todos, in two requests; either one failing fails the load. A todo changed between the two can be in both answers, and is listed as the later `updated_at` has it |
 | made before the last such view went | the finished todos stay listed until the next load |
 
+`holdsDone` is whether the last load to land read the finished todos. A view
+says there are none only then: opened from another page, it starts with a list
+that leaves them out.
+
 ## The add line
 
 The Todos page's add line (`todos/addDraft.ts`) holds what is typed, the day
@@ -148,6 +152,9 @@ throughout:
 | The same words typed again: at another place, after a change to the kept ones, or in a new line once this one is emptied or pasted over | They are a date again | what was kept is that place in the line, not the word |
 | × twice in one line | Both are kept | the end of the line can come back to the first |
 | Different date words around kept ones ("the sun" to "the sunday", "jan" to "3 jan") | They are a date | |
+| Enter, and the todo is queued | The line, the picked day and the kept words go, in the same task | the next key typed starts the next line |
+| Enter, and the add is refused on the spot | All three stay as they are | |
+| The server refuses the todo later | The notice quotes its whole text and its date; the line is left alone | another todo may be in it by then |
 | A day picked, or No date | It wins until the todo is added or another is picked, and date words stay in the text | |
 
 ## The chat machine

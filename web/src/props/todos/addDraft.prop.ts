@@ -32,7 +32,8 @@ const REACH: Reach = {
 test("todos add line property", async () => {
   const tally: Tally = new Map();
   await checkGateProperty({
-    suite: "todos add line property", file: "todos", arbs: [draftStepsArb],
+    suite: "todos add line property", file: "todos/addDraft.prop.ts",
+    arbs: [draftStepsArb],
     predicate: async (steps: Step[]) => {
       const { problems, reached } = runDraft(steps);
       for (const label of reached) bump(tally, label);

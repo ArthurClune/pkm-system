@@ -252,8 +252,7 @@ export function useTodoWrites() {
   /** Adds `line` as a todo at the end of TODO: due today when `due` is left
    * out, undated when it is null. False when nothing was sent, with a notice
    * unless the line was blank. */
-  const add = useCallback(async (line: string,
-                                 due?: IsoDate | null): Promise<boolean> => {
+  const add = useCallback((line: string, due?: IsoDate | null): boolean => {
     if (line.trim() === "") return false;
     const text = planAdd(line, due, today);
     const uid = newUid();
@@ -262,8 +261,10 @@ export function useTodoWrites() {
       show(refusal);
       return false;
     }
-    const onFailed = (error: unknown) => show(addFailedMessage(text, error));
-    // Nothing is awaited: the todo is queued before the key press ends.
+    const onFailed = (error: unknown) => 
+      show(addFailedMessage(text, today, error));
+    // Not async: the todo is queued, or known not to be, before another key
+    // can be typed.
     const key = nextAddKey(sessionBlocks(TODO_PAGE),
                            lastAddKey.get(sync) ?? null, Date.now());
     try {

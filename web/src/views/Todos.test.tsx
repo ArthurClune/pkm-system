@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BlockOp } from "../api/ops";
 import type { TodosPayload } from "../api/payloads";
 import { todoOf } from "../grammar/todo";
+import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { SyncContext } from "../sync/SyncProvider";
-import { canonicalTitleOf, clientIdOf, jsonResponse, makeSync, pageIdOf,
-         pagePayload, uidOf, type SyncFake } from "../test-helpers";
+import { canonicalTitleOf, clientIdOf, defer, jsonResponse, makeSync,
+         pageIdOf, pagePayload, ticketIdOf, uidOf, type SyncFake } from "../test-helpers";
 import { TodoFeedProvider } from "../todos/TodoFeedProvider";
 import { Todos } from "./Todos";
 
@@ -17,7 +19,9 @@ interface Stored { text: string; page: string; updated: number }
 
 /** Answers /api/todos with `todos` and what the tab sent applied. */
 function serve(sync: SyncFake, todos: Record<string, Stored>) {
-  const server = { down: false, asked: 0 };
+  const server = { down: false, asked: 0,
+                   /** Keeps the answer with finished todos back. */
+                   holdDone: null as Promise<void> | null };
   const now = () => {
     const all = new Map(Object.entries(todos));
     for (const op of sync.sent.flat()) {
@@ -46,40 +50,75 @@ function serve(sync: SyncFake, todos: Record<string, Stored>) {
       })),
     };
   };
-  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://app.test");
     if (url.pathname === "/api/block-refs") {
-      return Promise.resolve(jsonResponse({ block_ref_texts: {
+      return jsonResponse({ block_ref_texts: {
         "tuid-ref": { text: "the plan", page_title: "Plans" },
-      } }));
+      } });
     }
     if (url.pathname !== "/api/todos") {
-      return Promise.resolve(
-        jsonResponse(pagePayload(canonicalTitleOf("TODO"), [])));
+      return jsonResponse(pagePayload(canonicalTitleOf("TODO"), []));
     }
     server.asked += 1;
-    return Promise.resolve(server.down
-      ? jsonResponse({ detail: "down" }, 500)
-      : jsonResponse(answer(url.searchParams.get("status") === "done")));
+    const done = url.searchParams.get("status") === "done";
+    const response = server.down ? jsonResponse({ detail: "down" }, 500)
+      : jsonResponse(answer(done));
+    if (done && server.holdDone) await server.holdDone;
+    return response;
   }));
   return server;
 }
 
 const wait = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 
+const tree = (sync: SyncFake, page: ReactNode = <Todos />) => (
+  <SyncContext.Provider value={sync}>
+    <MemoryRouter><TodoFeedProvider>{page}</TodoFeedProvider></MemoryRouter>
+  </SyncContext.Provider>
+);
+
 async function mount(todos: Record<string, Stored>,
                      { canEdit = true, down = false } = {}) {
   const sync = makeSync("connected", { canEdit });
   const server = serve(sync, todos);
   server.down = down;
-  render(
-    <SyncContext.Provider value={sync}>
-      <MemoryRouter>
-        <TodoFeedProvider><Todos /></TodoFeedProvider>
-      </MemoryRouter>
-    </SyncContext.Provider>);
+  render(tree(sync));
   await wait();
   return { sync, server };
+}
+
+/** The page opened from another one, whose feed holds only open todos.
+ * `before` runs in between. */
+async function open(todos: Record<string, Stored>,
+                    before: (server: ReturnType<typeof serve>) => void) {
+  const sync = makeSync("connected", { canEdit: true });
+  const server = serve(sync, todos);
+  const { rerender } = render(tree(sync, null));
+  await wait();
+  before(server);
+  rerender(tree(sync));
+  await wait();
+  return server;
+}
+
+/** The next write is refused once `refuse` is called. */
+function refuseNext(sync: SyncFake) {
+  const out = defer<DeliveryOutcome>();
+  const enqueue = sync.enqueue;
+  sync.enqueue = (ops, scope = []) => {
+    sync.enqueue = enqueue;
+    const ticket: WriteTicket = {
+      id: ticketIdOf("refused"), scope, delivered: out.promise,
+      settled: Promise.resolve({ status: "persisted", pending: 1 }),
+    };
+    sync.emitLocal({ ticket, ops });
+    return ticket;
+  };
+  return () => act(async () => {
+    out.resolve({ status: "failed", error: "no room" });
+    await out.promise;
+  });
 }
 
 const todo = (text: string, page = "Alpha", updated = NOON): Stored =>
@@ -172,6 +211,25 @@ describe("sections", () => {
     expect(headings()).toEqual([]);
     expect(screen.getByText("No open todos, and none done this week."))
       .toBeInTheDocument();
+  });
+
+  it("the line waits until the finished ones were read", async () => {
+    const held = defer<void>();
+    await open({ "tuid-done": EVERY["tuid-done"] },
+               (server) => { server.holdDone = held.promise; });
+    expect(screen.queryByText(/^No open todos/)).toBeNull();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    held.resolve();
+    await wait();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(headings()).toEqual(["Done this week 1"]);
+  });
+
+  it("the line is not shown beside a failure to read them", async () => {
+    await open({}, (server) => { server.down = true; });
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByText(/^No open todos/)).toBeNull();
+    expect(screen.queryByText("Loading…")).toBeNull();
   });
 
   it("shows what a block ref points to", async () => {
@@ -273,6 +331,19 @@ describe("changes", () => {
     ]);
   });
 
+  it("Move all to today leaves a todo finished meanwhile", async () => {
+    const { sync } = await mount(EVERY);
+    const all = screen.getByRole("button", { name: "Move all to today" });
+    act(() => {
+      // In the click's own task, so before the list shows it.
+      sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops: [
+        { op: "update_text", uid: uidOf("tuid-late"),
+          text: due("2026-12-20", "late", "DONE") }] });
+      all.click();
+    });
+    expect(sentTexts(sync)).toEqual([[due("2026-12-23", "also late")]]);
+  });
+
   it("the add line adds to the list", async () => {
     await mount(EVERY);
     const input = screen.getByRole("textbox", { name: "Add a todo" });
@@ -317,6 +388,61 @@ describe("focus after a change by keyboard", () => {
     await mount(EVERY);
     press(screen.getByRole("button", { name: "Move all to today" }));
     expect(isOn(screen.getByRole("heading", { level: 1 }))).toBe(true);
+  });
+
+  it("Undo and Dismiss go to the row they were about", async () => {
+    await mount(EVERY);
+    press(box("late"));
+    press(screen.getByRole("button", { name: "Undo" }));
+    expect(section("Overdue").getByText("late")).toBeInTheDocument();
+    expect(isOn(box("late"))).toBe(true);
+
+    press(button("someday", "Tomorrow"));
+    press(screen.getByRole("button", { name: "Dismiss" }));
+    expect(isOn(button("someday", /change date$/))).toBe(true);
+  });
+
+  it("Undo of Move all goes to the first row moved back", async () => {
+    await mount(EVERY);
+    press(screen.getByRole("button", { name: "Move all to today" }));
+    press(screen.getByRole("button", { name: "Undo" }));
+    expect(isOn(button("late", /change date$/))).toBe(true);
+  });
+
+  it.each(["Undo", "Dismiss"])("%s of an add goes to the add line",
+    async (name) => {
+      await mount(EVERY);
+      const input = screen.getByRole("textbox", { name: "Add a todo" });
+      fireEvent.change(input, { target: { value: "ring Sam" } });
+      fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
+      press(screen.getByRole("button", { name }));
+      await wait();
+      expect(isOn(input)).toBe(true);
+    });
+
+  it("goes back with a row whose change is refused", async () => {
+    const { sync } = await mount(EVERY);
+    const refuse = refuseNext(sync);
+    press(box("late"));
+    expect(section("Done this week").getByText("late")).toBeInTheDocument();
+    await refuse();
+    expect(section("Overdue").getByText("late")).toBeInTheDocument();
+    expect(isOn(box("late"))).toBe(true);
+  });
+
+  it("is not taken later when the change altered nothing", async () => {
+    const { sync } = await mount(EVERY);
+    press(button("now", /change date$/));
+    press(within(screen.getByRole("dialog"))
+      .getByRole("button", { name: "Today" }));
+    expect(sync.sent).toEqual([]);
+    // A press on the page itself.
+    fireEvent.pointerDown(document.body);
+    act(() => { (document.activeElement as HTMLElement).blur(); });
+    act(() => sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops: [
+      { op: "update_text", uid: uidOf("tuid-now"), text: "{{TODO}} now" }] }));
+    expect(section("No date").getByText("now")).toBeInTheDocument();
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("stays out of it after a click", async () => {

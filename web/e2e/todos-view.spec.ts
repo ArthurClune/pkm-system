@@ -28,6 +28,7 @@ async function todoPage(page: Page): Promise<PagePayload | null> {
   return res.ok() ? await serverJson<PagePayload>(res) : null;
 }
 
+/** The badge's count; none also while the feed has yet to load. */
 async function overdue(page: Page): Promise<number> {
   const count = nav(page).locator(".nav-count");
   return await count.count() === 0 ? 0 : Number(await count.innerText());
@@ -71,7 +72,12 @@ async function write(page: Page, lines: string[]) {
 
 test("tick, undo and date a page's todos from the list",
   async ({ page, ownPage }) => {
+    // The page's list and the badge come from one feed, in one commit.
+    await nav(page).getByRole("link", { name: /^Todos/ }).click();
+    await expect(addLine(page)).toBeVisible();
+    await expect(page.locator(".todos-page .loading")).toHaveCount(0);
     const before = await overdue(page);
+    await page.goBack();
     const late = `{{TODO | due: ${addDays(today(), -1)}}} late ${mine}`;
     const undated = `{{TODO}} someday ${mine}`;
     await write(page, [late, undated]);
@@ -128,6 +134,11 @@ test("by keyboard, the focus goes with the row", async ({ page, ownPage }) => {
   await expect(section(page, "Done this week")).toContainText(mine);
   await expect(mineRow.getByRole("checkbox")).toBeFocused();
   await expect(mineRow.getByRole("checkbox")).toBeChecked();
+
+  await notice(page).getByRole("button", { name: "Undo" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(section(page, "No date")).toContainText(mine);
+  await expect(mineRow.getByRole("checkbox")).toBeFocused();
 });
 
 test("added todos go to the end of TODO in the order typed",

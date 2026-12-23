@@ -58,6 +58,13 @@ export function useTodoFeedError(): string | null {
   return useSyncExternalStore(store.subscribe, store.error);
 }
 
+/** Whether the entries were read with the finished todos: false on a page
+ * that has just asked for them. */
+export function useTodoFeedHoldsDone(): boolean {
+  const store = useContext(FeedContext);
+  return useSyncExternalStore(store.subscribe, store.holdsDone);
+}
+
 /** Refreshes on mount; with `done`, the feed also holds finished todos while
  * mounted. */
 export function useTodoFeedRefresh({ done }: { done: boolean }): void {

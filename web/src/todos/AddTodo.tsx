@@ -12,30 +12,23 @@ import { EMPTY_DRAFT, keepWords, readDraft, typeLine,
 const replace = (_: Draft, next: Draft): Draft => next;
 
 export function AddTodo({ onAdd }: {
-  /** False when the todo was not added; says why itself. */
-  onAdd: (line: string, due?: IsoDate | null) => Promise<boolean>;
+  /** False when the todo was not added, which leaves the line as it is; says
+   * why itself. */
+  onAdd: (line: string, due?: IsoDate | null) => boolean;
 }) {
   const { canEdit } = useSyncEditability();
   const today = useToday();
   const { state: draft, current, dispatch } =
     useReducerRef(replace, () => EMPTY_DRAFT);
-  /** Lines not added while another was being typed. */
-  const failed = useRef<Draft[]>([]);
   const input = useRef<HTMLInputElement>(null);
   // Hidden here, not by the page, so that a lost connection keeps the line.
   if (!canEdit) return null;
 
   const { shown, words } = readDraft(draft, today);
 
-  const submit = async () => {
-    const sent = current();
-    const { text, due } = readDraft(sent, today);
-    if (text === "") return;
-    // Not after the answer: the next todo may be typed by then.
-    dispatch(failed.current.shift() ?? EMPTY_DRAFT);
-    if (await onAdd(text, due)) return;
-    if (current().line === "") dispatch(sent);
-    else failed.current.push(sent);
+  const submit = () => {
+    const { text, due } = readDraft(current(), today);
+    if (text !== "" && onAdd(text, due)) dispatch(EMPTY_DRAFT);
   };
 
   return (
@@ -51,7 +44,7 @@ export function AddTodo({ onAdd }: {
                if (e.key !== "Enter" || e.nativeEvent.isComposing
                    || e.keyCode === 229) return;
                e.preventDefault();
-               void submit();
+               submit();
              }} />
       <DueButton state="TODO" due={shown}
                  onPick={(picked) => {

@@ -4,9 +4,9 @@
 import { type ReactNode } from "react";
 import { NavLink } from "react-router";
 
-/** A left-nav link to a route that *isn't* a page — Daily Notes, Todos,
- * Files, Settings. `NavPageLink` is the counterpart for the ones that
- * name a page.
+/** A left-nav link to a route that *isn't* a page — Daily Notes, Current
+ * Work, Todos, Files, Settings. `NavPageLink` is the counterpart for the ones
+ * that name a page.
  *
  * Shift-click is trapped and does nothing at all. react-router ignores
  * modified clicks (`shouldProcessLinkClick` bails on `shiftKey`), so an

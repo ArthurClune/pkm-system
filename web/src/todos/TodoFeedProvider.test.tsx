@@ -12,7 +12,7 @@ import { canonicalTitleOf, clientIdOf, defer, jsonResponse, makeSync,
          orderIdxOf, pageIdOf, rawTitleOf, ticketIdOf, uidOf,
          type SyncFake } from "../test-helpers";
 import { TodoFeedProvider, useOverdueCount, useTodoEntries, useTodoFeedError,
-         useTodoFeedRefresh, useTodoFeedRetry,
+         useTodoFeedHoldsDone, useTodoFeedRefresh, useTodoFeedRetry,
          useTodoText } from "./TodoFeedProvider";
 
 const RELOAD_MS = 300;
@@ -93,6 +93,7 @@ const DELIVERED: DeliveryOutcome = { status: "delivered" };
 const wait = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 let texts: string[] | undefined;
+let holdsDone: boolean;
 let error: string | null;
 let overdue: number;
 let renders: number;
@@ -101,6 +102,7 @@ let retry: () => void;
 
 function Probe() {
   texts = useTodoEntries()?.map((e) => e.text);
+  holdsDone = useTodoFeedHoldsDone();
   error = useTodoFeedError();
   textOf = useTodoText();
   retry = useTodoFeedRetry();
@@ -484,6 +486,28 @@ describe("views", () => {
     await wait();
     expect(since()).toEqual(["open", "open", "done"]);
     expect(texts).toContain("{{DONE}} eggs");
+  });
+
+  it("the feed says whether it holds the finished todos", async () => {
+    const { server, show } = await mounted();
+    expect(holdsDone).toBe(false);
+    const held = defer<void>();
+    server.hold = held.promise;
+    show(<View done />);
+    await wait();
+    expect(holdsDone).toBe(false);
+    held.resolve();
+    await wait();
+    expect(holdsDone).toBe(true);
+  });
+
+  it("a load of finished todos that failed gave none", async () => {
+    const { server, show } = await mounted();
+    server.fail = true;
+    show(<View done />);
+    await wait();
+    expect(error).not.toBeNull();
+    expect(holdsDone).toBe(false);
   });
 
   it("a component reading an unchanged value does not re-render", async () => {

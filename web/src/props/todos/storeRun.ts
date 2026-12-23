@@ -21,6 +21,8 @@
 //   done     a load reads finished todos exactly when a view needs them
 //   stale    only the live load's last answer, or its first failure, changes
 //            what the store shows
+//   holds    the store says it holds the finished todos exactly when the last
+//            load to land read them
 //   error    the error is set exactly when the last load to end failed
 //   equal    with everything told and delivered, nothing loading or waiting
 //            and no error, the list is the server's, finished todos included
@@ -153,6 +155,7 @@ class StoreWorld {
   /** When the live load last ended. */
   endedAt = 0;
   failed = false;
+  holdsDone = false;
   /** A load failed, and nothing was told since. */
   untoldFailure = false;
 
@@ -331,12 +334,16 @@ class StoreWorld {
                     || this.store.error() !== error)) {
       this.problem(`stale: load ${load.n} changed what is shown`);
     }
+    if (this.store.holdsDone() !== this.holdsDone) {
+      this.problem(`holds: ${this.store.holdsDone()} after load ${load.n}`);
+    }
   }
 
   ended(load: Load, ok: boolean): void {
     this.live = null;
     this.endedAt = Date.now();
     this.failed = !ok;
+    if (ok) this.holdsDone = load.needsDone;
     this.untoldFailure = !ok;
     if (!ok) {
       this.reached.add(this.news ? "load fails with news told during it"

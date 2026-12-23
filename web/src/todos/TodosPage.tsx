@@ -10,11 +10,11 @@ import { WriteNotice } from "../tables/WriteNotice";
 import { AddTodo } from "./AddTodo";
 import { todoSections, type SectionId, type TodoEntry,
          type TodoSection } from "./sections";
-import { useTodoEntries, useTodoFeedError,
+import { useTodoEntries, useTodoFeedError, useTodoFeedHoldsDone,
          useTodoFeedRetry } from "./TodoFeedProvider";
 import { TodoRow } from "./TodoRow";
 import type { TodoChange } from "./todoWrites";
-import { ROW_ATTR, useRowFocus } from "./useRowFocus";
+import { CONTROL_OF, useRowFocus } from "./useRowFocus";
 import { useTodoWrites } from "./useTodoWrites";
 import { useToday } from "../useToday";
 
@@ -24,6 +24,7 @@ const NAMES: Record<SectionId, string> = {
 };
 
 const NO_REFS = {};
+const ADD_LINE = ".add-todo input";
 
 export function TodosPage() {
   const entries = useTodoEntries();
@@ -31,12 +32,16 @@ export function TodosPage() {
   const retry = useTodoFeedRetry();
   const { change, add, notice, noticeRef, dismiss } = useTodoWrites();
   const heading = useRef<HTMLHeadingElement>(null);
-  const { listProps, follow } = useRowFocus(heading);
+  const { pageProps, rowProps, noticeProps, noticeIsAbout } =
+    useRowFocus(heading);
 
   return (
-    <article className="todos-page">
+    <article className="todos-page" {...pageProps}>
       <h1 className="page-title" ref={heading} tabIndex={-1}>Todos</h1>
-      <AddTodo onAdd={add} />
+      <AddTodo onAdd={(line, due) => {
+        noticeIsAbout({ uids: [], control: ADD_LINE });
+        return add(line, due);
+      }} />
       {error !== null && (
         <p className="error upload-error" role="alert">
           {entries === null ? "Could not load todos" : "Could not refresh todos"}
@@ -49,19 +54,18 @@ export function TodosPage() {
         <p className="loading">Loading…</p>
       )}
       {entries !== null && (
-        <div {...listProps}>
-          <BlockRefProvider seed={NO_REFS}>
-            <Sections entries={entries}
-                      onChange={(targets, asked, focus) => {
-                        follow(focus.map((e) => e.uid), asked.kind);
-                        change(targets, asked);
-                      }} />
-          </BlockRefProvider>
-        </div>
+        <BlockRefProvider seed={NO_REFS}>
+          <Sections entries={entries} rowProps={rowProps}
+                    onChange={(targets, asked) => {
+                      noticeIsAbout({ uids: targets.map((e) => e.uid),
+                                      control: CONTROL_OF[asked.kind] });
+                      change(targets, asked);
+                    }} />
+        </BlockRefProvider>
       )}
       {/* After the rows, so that a notice moves none of them */}
       {notice && (
-        <div className="todos-notice" ref={noticeRef}>
+        <div className="todos-notice" ref={noticeRef} {...noticeProps}>
           <WriteNotice key={notice.id} message={notice.message}
                        onUndo={notice.undo} onDismiss={dismiss} />
         </div>
@@ -70,31 +74,35 @@ export function TodosPage() {
   );
 }
 
-/** Makes `change` to `targets`; `focus` is the rows the keyboard goes to
- * after it, in order of preference. */
-type OnChange = (targets: readonly TodoEntry[], change: TodoChange,
-                 focus: readonly TodoEntry[]) => void;
+interface ListProps {
+  onChange: (targets: readonly TodoEntry[], change: TodoChange) => void;
+  rowProps: ReturnType<typeof useRowFocus>["rowProps"];
+}
 
-function Sections({ entries, onChange }: {
-  entries: readonly TodoEntry[]; onChange: OnChange;
+function Sections({ entries, ...list }: ListProps & {
+  entries: readonly TodoEntry[];
 }) {
   const today = useToday();
+  const holdsDone = useTodoFeedHoldsDone();
+  const failed = useTodoFeedError() !== null;
   // Read when rendering: a finished todo leaves with the first render after
   // its week, which is at midnight at the latest.
   const sections = todoSections(entries, today, Date.now());
   if (sections.length === 0) {
+    // Opened from another page, the feed holds only open todos at first.
+    if (!holdsDone) return failed ? null : <p className="loading">Loading…</p>;
     return <p className="empty">No open todos, and none done this week.</p>;
   }
   return sections.map((section) => (
     <Section key={section.id} section={section} today={today}
-             onChange={onChange} />
+             {...list} />
   ));
 }
 
-function Section({ section: { id, entries }, today, onChange }: {
-  section: TodoSection; today: IsoDate; onChange: OnChange;
-}) {
+function Section({ section: { id, entries }, today, onChange, rowProps }:
+                 ListProps & { section: TodoSection; today: IsoDate }) {
   const { canEdit } = useSyncEditability();
+  const uids = entries.map((e) => e.uid);
   return (
     <section className="todo-section" aria-label={NAMES[id]}>
       <div className="todo-section-header">
@@ -104,17 +112,16 @@ function Section({ section: { id, entries }, today, onChange }: {
         {id === "overdue" && canEdit && (
           <button type="button" className="btn-secondary btn-compact"
                   onClick={() => onChange(
-                    entries, { kind: "due", due: today }, [])}>
+                    entries, { kind: "due", due: today, dueBefore: today })}>
             Move all to today
           </button>
         )}
       </div>
       <ul>
-        {entries.map((entry, i) => {
-          const ask = (change: TodoChange) =>
-            onChange([entry], change, entries.slice(i));
+        {entries.map((entry) => {
+          const ask = (change: TodoChange) => onChange([entry], change);
           return (
-            <li key={entry.uid} {...{ [ROW_ATTR]: entry.uid }}>
+            <li key={entry.uid} {...rowProps(entry.uid, uids)}>
               <TodoRow entry={entry} onChange={ask}>
                 {id === "none" && canEdit && quickDays(today).map(
                   ([label, due]) => (

@@ -1282,7 +1282,7 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
 .todo-row-page a { display: block; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 .todo-row-when { min-width: 0; display: flex; flex-wrap: wrap;
-  align-items: baseline; justify-content: flex-end; gap: 6px; }
+  align-items: baseline; gap: 6px; }
 /* Stays in view, since the row that made it may be far down a long list.
  * After the rows in the document, so it paints over their chips. */
 .todos-notice { position: sticky; margin-top: 20px; padding: 0 12px;
@@ -1290,7 +1290,9 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   background: var(--color-bg-surface);
   border: 1px solid var(--color-border-input);
   border-radius: var(--radius-panel);
-  box-shadow: 0 4px 14px rgba(var(--shadow-rgb), 0.15); }
+  box-shadow: 0 4px 14px rgba(var(--shadow-rgb), 0.15);
+  /* a todo that was refused is quoted whole */
+  max-height: 40vh; overflow-y: auto; }
 .todos-notice .editor-notice { margin: 8px 0; overflow-wrap: anywhere; }
 .todos-notice button { flex: none; overflow-wrap: normal; }
 /* clear of the notice when the keyboard goes to a row behind it */

@@ -1,53 +1,104 @@
 // pattern: Imperative Shell
-// Keeps the keyboard's place in a list whose rows move when they are changed.
-// A row that goes to another section is mounted anew there, which drops the
-// focus it had.
-import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+// Keeps the keyboard's place on a page of rows that move when they change. A
+// row that goes to another section is mounted anew there, which drops the
+// focus it had, whoever changed it and however long ago.
+import { useCallback, useEffect, useLayoutEffect, useRef, type FocusEvent,
+         type RefObject, type SyntheticEvent } from "react";
 import type { BlockUid } from "../api/brands";
-import type { TodoChange } from "./todoWrites";
 
 /** On the element that holds a row. */
-export const ROW_ATTR = "data-todo-uid";
+const ROW_ATTR = "data-todo-uid";
 
-const CONTROL: Record<TodoChange["kind"], string> = {
-  toggle: ".todo-checkbox",
-  due: ".todo-row-when button",
-};
+const CHECKBOX = ".todo-checkbox";
+const DATE = ".todo-row-when button";
+const CONTROLS = [CHECKBOX, DATE, ".todo-row-page a"];
 
-interface Move { uids: readonly BlockUid[]; kind: TodoChange["kind"] }
+export const CONTROL_OF = { toggle: CHECKBOX, due: DATE };
 
+/** A control by what it is, so that it can be found again. */
+export interface Place {
+  /** Its row, and the rows to try when that is gone; none when it is in no
+   * row. */
+  uids: readonly BlockUid[];
+  /** Selects it in its row, else in the page. */
+  control?: string;
+}
+
+function find(page: HTMLElement, { uids, control }: Place): HTMLElement | null {
+  const within = (el: Element | undefined, selector: string | undefined) =>
+    selector === undefined ? null
+      : el?.querySelector<HTMLElement>(selector) ?? null;
+  if (uids.length === 0) return within(page, control);
+  const rows = [...page.querySelectorAll(`[${ROW_ATTR}]`)];
+  const row = uids
+    .map((uid) => rows.find((el) => el.getAttribute(ROW_ATTR) === uid))
+    .find((el) => el !== undefined);
+  return within(row, control) ?? within(row, CHECKBOX);
+}
+
+/** The control the keyboard is on gets the focus back when a commit takes it
+ * off the page; `fallback` gets it when its place is gone too. */
 export function useRowFocus(fallback: RefObject<HTMLElement | null>) {
-  const list = useRef<HTMLDivElement>(null);
+  const page = useRef<HTMLElement>(null);
   const pointer = useRef(false);
-  const move = useRef<Move | null>(null);
+  const held = useRef<(Place & { el: Element }) | null>(null);
+  const noticed = useRef<Place>({ uids: [] });
 
-  // On every commit: the change's own is the first after `follow`.
+  useEffect(() => {
+    const down = () => { pointer.current = true; held.current = null; };
+    const key = () => { pointer.current = false; };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("keydown", key, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("keydown", key, true);
+    };
+  }, []);
+
   useLayoutEffect(() => {
-    const made = move.current;
-    move.current = null;
-    if (made === null || document.activeElement !== document.body) return;
-    const rows = [...list.current?.querySelectorAll(`[${ROW_ATTR}]`) ?? []];
-    const row = made.uids
-      .map((uid) => rows.find((el) => el.getAttribute(ROW_ATTR) === uid))
-      .find((el) => el !== undefined);
-    const control = row?.querySelector<HTMLElement>(CONTROL[made.kind])
-      ?? row?.querySelector<HTMLElement>(CONTROL.toggle);
+    const lost = held.current;
+    if (lost === null || lost.el.isConnected) return;
+    held.current = null;
+    if (page.current === null
+        || document.activeElement !== document.body) return;
+    const control = find(page.current, lost);
     (control ?? fallback.current)?.focus();
+    if (control) held.current = { ...lost, el: control };
   });
 
-  /** Call right before a change. If the change was not made with a pointer
-   * and loses the focus, it goes to the first of `uids` still listed. */
-  const follow = useCallback(
-    (uids: readonly BlockUid[], kind: TodoChange["kind"]) => {
-      if (!pointer.current) move.current = { uids, kind };
-    }, []);
-
-  /** `listProps` goes on the element around the rows. React sends it what
-   * happens in a row's date picker too, wherever that is in the DOM. */
-  const listProps = {
-    ref: list,
-    onPointerDownCapture: () => { pointer.current = true; },
-    onKeyDownCapture: () => { pointer.current = false; },
+  /** React sends these what happens in a row's date picker too, wherever
+   * that is in the DOM. A key as well as the focus, since a control that was
+   * clicked may then be used by keyboard. */
+  const holds = (placeOf: (el: Element) => Place) => {
+    const hold = (e: SyntheticEvent<Element>) => {
+      if (pointer.current || !(e.target instanceof Element)) return;
+      held.current = { ...placeOf(e.target), el: e.target };
+    };
+    return { onFocusCapture: hold, onKeyDownCapture: hold };
   };
-  return { listProps, follow };
+
+  /** For the element around everything; what is in it overrides its place. */
+  const pageProps = {
+    ref: page,
+    ...holds(() => ({ uids: [] })),
+    // A control that is taken off the page has nowhere the focus went.
+    onBlurCapture: (e: FocusEvent) => {
+      if (e.relatedTarget !== null) held.current = null;
+    },
+  };
+  /** `list` is the uids of the row's list, in order. */
+  const rowProps = (uid: BlockUid, list: readonly BlockUid[]) => ({
+    [ROW_ATTR]: uid,
+    ...holds((el) => ({
+      uids: list.slice(list.indexOf(uid)),
+      control: CONTROLS.find((selector) => el.matches(selector)),
+    })),
+  });
+  const noticeProps = holds(() => noticed.current);
+
+  /** Says what the notice is about: where the keyboard goes from it. */
+  const noticeIsAbout = useCallback((place: Place) => {
+    noticed.current = place;
+  }, []);
+  return { pageProps, rowProps, noticeProps, noticeIsAbout };
 }

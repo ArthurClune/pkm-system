@@ -1,10 +1,13 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { lazyLoader, useLazy, type Loader } from "./lazyComponent";
 
 function Probe({ load, seen }: { load: Loader<string>; seen: string[] }) {
   const state = useLazy(load);
   seen.push(state.status);
+  if (state.status === "error") {
+    return <button type="button" onClick={state.retry}>error</button>;
+  }
   return <span>{state.status === "ok" ? state.value : state.status}</span>;
 }
 
@@ -49,5 +52,16 @@ describe("useLazy", () => {
     const loader = lazyLoader(() => Promise.reject(new Error("offline")));
     render(<Probe load={loader as Loader<string>} seen={[]} />);
     expect(await screen.findByText("error")).toBeInTheDocument();
+  });
+
+  it("loads again on retry", async () => {
+    const loader = lazyLoader(vi.fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce("chunk"));
+    const seen: string[] = [];
+    render(<Probe load={loader} seen={seen} />);
+    fireEvent.click(await screen.findByRole("button", { name: "error" }));
+    expect(screen.getByText("loading")).toBeInTheDocument();
+    expect(await screen.findByText("chunk")).toBeInTheDocument();
   });
 });

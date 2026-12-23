@@ -18,7 +18,13 @@ export function Todos() {
     <article className="todos-page">
       <h1 className="page-title">Todos</h1>
       {loaded.status === "error"
-        ? <p className="error">Could not load the page: {loaded.message}</p>
+        ? (
+          <p className="error upload-error" role="alert">
+            Could not load the page: {loaded.message}
+            <button type="button" className="btn-secondary btn-compact"
+                    onClick={loaded.retry}>Retry</button>
+          </p>
+        )
         : <p className="loading">Loading…</p>}
     </article>
   );

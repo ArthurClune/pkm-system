@@ -110,6 +110,13 @@ const MUTANTS: Record<string, Mutant> = {
       real(cause, cause === "change" ? { ...feed, load: null } : feed, done),
   }),
   "finished todos are read and not listed": inCore(["equal"], { answers: 1 }),
+  "any list counts as holding the finished todos": {
+    catches: ["holds"],
+    make: (connected) => {
+      const store = createFeedStore(connected);
+      return { ...store, holdsDone: () => store.entries() !== null };
+    },
+  },
   "the waiting reload survives the stop": {
     catches: ["stopped"],
     make: (connected) => {

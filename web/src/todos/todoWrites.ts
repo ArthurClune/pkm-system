@@ -20,7 +20,8 @@ export const TODO_PAGE = titleReaderFor(false)("TODO");
 
 export type TodoChange =
   | { kind: "toggle" }
-  | { kind: "due"; due: IsoDate | null };
+  /** With `dueBefore`, only for a todo still open and due before that day. */
+  | { kind: "due"; due: IsoDate | null; dueBefore?: IsoDate };
 
 export interface TodoEdit {
   uid: BlockUid;
@@ -33,6 +34,11 @@ export interface TodoEdit {
 export function planChange(
   uid: BlockUid, title: CanonicalTitle, live: string, change: TodoChange,
 ): TodoEdit | null {
+  if (change.kind === "due" && change.dueBefore !== undefined) {
+    const now = todoOf(live);
+    if (!now || now.state === "DONE" || now.due === null
+        || now.due >= change.dueBefore) return null;
+  }
   const after = change.kind === "toggle"
     ? toggleTodo(live) : withDue(live, change.due);
   return after === null || after === live
@@ -140,14 +146,23 @@ export function planAdd(
   return todoOf(text) ? text : withTodoState(text, "TODO");
 }
 
-export function addMessage(text: string, today: IsoDate): string {
+function whenDue(text: string, today: IsoDate): string {
   const due = todoOf(text)?.due ?? null;
-  const when = due === null ? "" : `, due ${dueWords(due, today)}`;
-  return `Added to ${TODO_PAGE}${when}: ${quoted(text)}`;
+  return due === null ? "" : `, due ${dueWords(due, today)}`;
 }
 
-export function addFailedMessage(text: string, error: unknown): string {
-  return `${quoted(text)} was not added: ${String(error)}`;
+export function addMessage(text: string, today: IsoDate): string {
+  return `Added to ${TODO_PAGE}${whenDue(text, today)}: ${quoted(text)}`;
+}
+
+/** Has the whole text: once the server refuses a todo, this may be the only
+ * place that still holds the words. */
+export function addFailedMessage(
+  text: string, today: IsoDate, error: unknown,
+): string {
+  const when = whenDue(text, today);
+  return `"${withTodoState(text, null)}"${when}${when && ","} was not added: `
+    + String(error);
 }
 
 export function addKeptMessage(text: string): string {

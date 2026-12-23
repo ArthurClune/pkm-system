@@ -3,7 +3,7 @@ import { sha256Hex } from "../replica/sha256";
 import { subtreeHash } from "../replica/subtreeHash";
 import { canonicalTitleOf, isoDateOf as iso, orderIdxOf,
          uidOf } from "../test-mint";
-import { addMessage, addOp, changeMessage, deleteAddedOp, editOps,
+import { addFailedMessage, addMessage, addOp, changeMessage, deleteAddedOp, editOps,
          failureMessage, nextAddKey, planAdd, planChange, planUndo,
          type TodoChange } from "./todoWrites";
 
@@ -14,6 +14,9 @@ const FRIDAY = iso("2026-12-25");
 const TOGGLE: TodoChange = { kind: "toggle" };
 const due = (day: string | null): TodoChange =>
   ({ kind: "due", due: day === null ? null : iso(day) });
+
+/** Every overdue todo to today. */
+const OVERDUE: TodoChange = { kind: "due", due: TODAY, dueBefore: TODAY };
 
 const plan = (live: string, change: TodoChange) =>
   planChange(A, ALPHA, live, change);
@@ -32,11 +35,28 @@ describe("planChange", () => {
      "> {{[[TODO]]}} milk"],
     ["{{TODO | due: 2026-12-25}} milk", due("2026-12-25"), null],
     ["{{TODO}} milk", due(null), null],
+    ["{{TODO | due: 2026-12-20}} milk", OVERDUE,
+     "{{TODO | due: 2026-12-23}} milk"],
+    ["{{DONE | due: 2026-12-20}} milk", OVERDUE, null],
+    ["{{TODO | due: 2026-12-25}} milk", OVERDUE, null],
+    ["{{TODO}} milk", OVERDUE, null],
     ["milk", TOGGLE, null],
     ["milk", due("2026-12-25"), null],
   ])("%j %j gives %j", (live, change, after) => {
     expect(plan(live, change)).toEqual(
       after === null ? null : edit(live, after));
+  });
+});
+
+describe("addFailedMessage", () => {
+  it.each([
+    ["{{TODO}} " + "a long line ".repeat(20) + "end",
+     `"${"a long line ".repeat(20)}end" was not added: no room`],
+    ["{{TODO | due: 2026-12-25}} milk",
+     '"milk", due Fri 25 Dec, was not added: no room'],
+    ["> {{TODO}} milk", '"> milk" was not added: no room'],
+  ])("has every word of %j", (text, message) => {
+    expect(addFailedMessage(text, TODAY, "no room")).toBe(message);
   });
 });
 

@@ -637,7 +637,7 @@ describe("Undo", () => {
       act(() => writes.change(entries, TOGGLE));
       const button = screen.getByRole("button", { name: "Undo" });
       fireEvent.mouseDown(button);
-      await act(() => writes.add("bread", null));
+      act(() => { writes.add("bread", null); });
       fireEvent.mouseUp(button);
       fireEvent.click(button);
       expect(sync.sent.at(-1)).toEqual([
@@ -656,9 +656,9 @@ describe("add", () => {
   const last = (text: string, n: number) => ({
     op: "create", page_title: "TODO", parent_uid: null, order_idx: n, text });
   const KEPT = [at("tuid-x", "one", 0), at("tuid-y", "two", 6)];
-  const add = async (line: string, due?: IsoDate | null) => {
+  const add = (line: string, due?: IsoDate | null) => {
     let ok: boolean | undefined;
-    await act(async () => { ok = await writes.add(line, due); });
+    act(() => { ok = writes.add(line, due); });
     return ok;
   };
 
@@ -670,7 +670,7 @@ describe("add", () => {
   ])("puts the todo last on a TODO page that is %s",
     async (_, pages, open) => {
       const { sync } = await mount(pages, open);
-      expect(await add("milk")).toBe(true);
+      expect(add("milk")).toBe(true);
       expect(added(sync)).toEqual([last("{{TODO | due: 2026-12-23}} milk", NOW)]);
       expect(sync.tickets[0].scope).toEqual(["page", "TODO"]);
       expect(entries.map((e) => e.text))
@@ -693,7 +693,7 @@ describe("add", () => {
       it("is queued before the key press ends", async () => {
         const { sync, server } = await mount({ TODO: KEPT });
         server.hold = never;
-        act(() => { void writes.add("milk", null); });
+        act(() => { writes.add("milk", null); });
         expect(added(sync)).toEqual([last("{{TODO}} milk", NOW)]);
         expect(notice()).toBe('Added to TODO: "milk"');
       });
@@ -702,8 +702,8 @@ describe("add", () => {
         const { sync, server } = await mount({ TODO: KEPT });
         server.hold = never;
         act(() => {
-          void writes.add("first", null);
-          void writes.add("second", null);
+          writes.add("first", null);
+          writes.add("second", null);
         });
         expect(added(sync)).toEqual(
           [last("{{TODO}} first", NOW), last("{{TODO}} second", NOW + 1)]);
@@ -714,7 +714,7 @@ describe("add", () => {
     async () => {
       const { sync, server } = await mount({ TODO: KEPT }, [TODO]);
       server.pages.set("TODO", [...KEPT, at("tuid-z", "theirs", 30)]);
-      await add("milk", null);
+      add("milk", null);
       expect(applyOps(server.pages.get("TODO")!, sync.sent[0], TODO)
         .map((b) => b.text)).toEqual(["one", "two", "theirs", "{{TODO}} milk"]);
     });
@@ -723,7 +723,7 @@ describe("add", () => {
     async () => {
       const { sync } = await mount(
         { TODO: [...KEPT, at("tuid-z", "ahead", NOW + 500)] }, [TODO]);
-      await add("milk", null);
+      add("milk", null);
       expect(added(sync)).toEqual([last("{{TODO}} milk", NOW + 501)]);
     });
 
@@ -732,18 +732,18 @@ describe("add", () => {
     vi.spyOn(sync, "enqueue").mockImplementationOnce(() => {
       throw new Error("no queue");
     });
-    expect(await add("milk", null)).toBe(false);
+    expect(add("milk", null)).toBe(false);
     expect(notice()).toMatch(/^"milk" was not added: .*no queue/);
-    expect(await add("milk", null)).toBe(true);
+    expect(add("milk", null)).toBe(true);
     expect(added(sync)).toEqual([last("{{TODO}} milk", NOW)]);
   });
 
   it("sends nothing for a text over the limit or an empty line", async () => {
     const { sync, server } = await mount({ TODO: KEPT });
     server.asked.length = 0;
-    expect(await add("x".repeat(1_100_000))).toBe(false);
+    expect(add("x".repeat(1_100_000))).toBe(false);
     expect(notice()).toBe(TEXT_LENGTH_NOTICE);
-    expect(await add("  ")).toBe(false);
+    expect(add("  ")).toBe(false);
     expect(server.asked).toEqual([]);
     expect(sync.sent).toEqual([]);
   });
@@ -751,14 +751,14 @@ describe("add", () => {
   it("names itself when it is refused", async () => {
     const { sync, server } = await mount({ TODO: KEPT });
     deliverAs(sync, server, failed("no room"));
-    expect(await add("milk", null)).toBe(true);
+    expect(add("milk", null)).toBe(true);
     await wait();
     expect(notice()).toBe('"milk" was not added: no room');
   });
 
   it("Undo deletes the block, guarded by its text", async () => {
     const { sync } = await mount({ TODO: KEPT }, [TODO]);
-    await add("milk", null);
+    add("milk", null);
     const [created] = sync.sent[0];
     if (created.op !== "create") throw new Error("no create");
     undo();
@@ -772,7 +772,7 @@ describe("add", () => {
 
   it("Undo keeps words being typed into the added todo", async () => {
     const { sync } = await mount({ TODO: KEPT }, [TODO]);
-    await add("milk", null);
+    add("milk", null);
     fireEvent.click(within(page(TODO)).getByText("milk"));
     fireEvent.change(textarea(), { target: { value: "{{TODO}} oat milk" } });
     undo();
@@ -784,7 +784,7 @@ describe("add", () => {
 
   it("an Undo that is refused can be tried again", async () => {
     const { sync, server } = await mount({ TODO: KEPT });
-    await add("milk", null);
+    add("milk", null);
     await wait();
     server.pages.set("TODO", applyOps(KEPT, sync.sent[0], TODO));
     sync.sent.length = 0;
@@ -802,7 +802,7 @@ describe("add", () => {
   it.each(["edited", "given a line under it"])(
     "Undo leaves an added todo that was %s since", async (how) => {
       const { sync, server } = await mount({ TODO: KEPT }, [TODO]);
-      await add("milk", null);
+      add("milk", null);
       const [created] = sync.sent[0];
       if (created.op !== "create") throw new Error("no create");
       server.pages.set("TODO", applyOps(KEPT, sync.sent[0], TODO));

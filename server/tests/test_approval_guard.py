@@ -421,6 +421,36 @@ def test_a_new_todo_allowed_after_midnight_has_the_cards_date(
     assert after == [*before, *stored]
 
 
+@pytest.mark.parametrize(("todo", "stored"), [
+    ({}, "milk"), ({"page": None}, "milk"),
+    ({"todo": True}, "{{TODO | due: 2026-12-23}} milk")])
+def test_a_note_with_no_page_allowed_after_midnight_is_on_the_cards_day(
+        overnight, pkm_client, todo, stored):
+    overnight("save_note", {"text": "milk", **todo})
+    card_day, allow_day = (raw_title_of(canonical_daily_title(day))
+                           for day in (_CARD_DAY, _ALLOW_DAY))
+    assert _page_texts(pkm_client, card_day) == [stored]
+    assert _page_texts(pkm_client, allow_day) == []
+
+
+@pytest.mark.parametrize("before", [
+    [("delete", {"uid": _B4})],
+    [("delete", {"uid": _B2}),
+     ("create", {"page": "Machine Learning", "parent": f"(({_B2}))",
+                 "text": "new", "as": "x"})],
+], ids=["deleted", "created under a deleted block"])
+def test_a_mark_the_server_skips_puts_its_text_on_a_daily_note(
+        overnight, pkm_client, before):
+    # what the card's warnings say of these two batches
+    spec = _B4 if len(before) == 1 else "{{x}}"
+    text = _B4_TEXT if len(before) == 1 else "new"
+    overnight("batch", _batch(*before, ("mark", {"uid": spec,
+                                                 "mark": "DOING"})))
+    today = raw_title_of(canonical_daily_title(date.today()))
+    assert "{{DOING | due: 2026-12-23}} " + text in _page_texts(
+        pkm_client, today)
+
+
 @pytest.mark.parametrize("commands", [
     [("update", {"uid": _B4, "text": "## Errands"}),
      ("mark", {"uid": _B4, "mark": "DOING"}),

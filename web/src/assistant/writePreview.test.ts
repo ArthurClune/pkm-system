@@ -16,7 +16,7 @@ const validOp = {
 const deleteOp = (current: unknown) => ({ action: "delete block",
   targets: [["uid", "VICTIMUID01"]], content: [], warnings: [], current });
 
-const saveOp = { action: "save note", targets: [["page", null]],
+const saveOp = { action: "save note", targets: [["page", "Inbox"]],
   content: [["text", "hi", 2]], warnings: [], current: null };
 
 describe("quoteValue", () => {
@@ -93,11 +93,7 @@ describe("quoteValue", () => {
 });
 
 describe("formatTarget", () => {
-  test("a null page is today's daily note", () => {
-    expect(formatTarget("page", null)).toBe("today's daily note");
-  });
-
-  test("any other null is none", () => {
+  test("a null is none", () => {
     expect(formatTarget("parent", null)).toBe("none");
   });
 
@@ -320,7 +316,7 @@ describe("parseWritePreview", () => {
     ["an action named __proto__", { ...validOp, action: "__proto__" }],
     ["an action spelling an escape", { ...saveOp, action: "save\\u0020note" }],
     ["a save note carrying a uid target",
-      { ...saveOp, targets: [["page", null], ["uid", "VICTIMUID01"]] }],
+      { ...saveOp, targets: [["page", "Inbox"], ["uid", "VICTIMUID01"]] }],
     ["a target key with a bidi override", { ...validOp, targets: [["uid‮", "x"]] }],
     ["a target key spelling an escape", { ...validOp, targets: [["uid\\u0022", "x"]] }],
     ["a target key named constructor", { ...validOp, targets: [["constructor", "x"]] }],

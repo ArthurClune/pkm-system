@@ -19,7 +19,6 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import get_args
 
 from pkm.batch import (BatchCommand, mark_uids, page_keys, plan_batch,
                        referenced_pages, subtree_uids, title_flag_needed,
@@ -31,9 +30,9 @@ from pkm.refs import canonical_daily_title
 from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp,
                                ExpectedBlock, new_uid)
 from pkm.contracts.responses import BlockNode, OpsAck
-from pkm.planning import (NewTodo, asset_block_text, create_page_ops,
-                          find_block, plan_mark, plan_save, plan_update,
-                          resolve_parent)
+from pkm.planning import (NewTodo, asset_block_text, check_edit,
+                          check_new_todo, create_page_ops, find_block,
+                          plan_mark, plan_save, plan_update, resolve_parent)
 from pkm.todo import Due, TodoState
 
 
@@ -76,8 +75,7 @@ def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
     A missing page is created by an op *inside* the same batch rather than
     by a separate request, so a plan that fails validation later leaves no
     empty page behind."""
-    if due is not None and not todo:
-        raise ValueError("due needs todo: only a todo has a due date")
+    check_new_todo(todo, due)
     title = default_page_title(page, today)
     blocks, missing = client.get_page_blocks(title)
     save_ops = plan_save(blocks, title, parent, text,
@@ -105,12 +103,7 @@ def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
     the API already returned bare. The same fetch also hands both paths
     the block's page title, which rides along as the `update_text` op's
     conflict-label hint (`page_title`) for the edit-vs-delete race."""
-    if (text is None) == (mark is None and due is None):
-        raise ValueError("provide exactly one of text, or a todo change"
-                         " (mark, due or both)")
-    states = get_args(TodoState)
-    if mark is not None and mark not in states:
-        raise ValueError(f"mark must be one of {', '.join(states)}")
+    check_edit(text, mark, due)
     fetched = client.get_block(uid)
     block = fetched.block
     page_title = fetched.page.title

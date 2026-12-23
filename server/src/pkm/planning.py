@@ -19,7 +19,7 @@ import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Literal, cast
+from typing import Literal, cast, get_args
 
 from pkm.assets_core import asset_label
 from pkm.contracts.ops import (BlockOp, BlockUid, CreateOp, CreatePageOp,
@@ -44,6 +44,25 @@ class NewTodo:
     todo keeps the date it has, or its lack of one."""
     due: Due | None
     today: date
+
+
+def check_new_todo(todo: bool, due: Due | None) -> None:
+    """Raise `BuildError` for a save whose `todo` and `due` do not go
+    together. The save workflow and the approval card both ask here, so
+    the card refuses what the tool would, in the same words."""
+    if due is not None and not todo:
+        raise BuildError("due needs todo: only a todo has a due date")
+
+
+def check_edit(text: str | None, mark: TodoState | None,
+               due: Due | None) -> None:
+    """`check_new_todo`, for an edit: a new text or a todo change."""
+    if (text is None) == (mark is None and due is None):
+        raise BuildError("provide exactly one of text, or a todo change"
+                         " (mark, due or both)")
+    states = get_args(TodoState)
+    if mark is not None and mark not in states:
+        raise BuildError(f"mark must be one of {', '.join(states)}")
 
 
 def parse_outline(text: str) -> list[tuple[int, str]]:
@@ -532,7 +551,8 @@ def create_page_ops(titles: Iterable[RawTitle]) -> list[CreatePageOp]:
 
 
 __all__ = [
-    "BuildError", "NewTodo", "Planner", "parse_outline",
+    "BuildError", "NewTodo", "check_new_todo", "check_edit", "Planner",
+    "parse_outline",
     "order_idx_at_position", "resolve_parent", "parse_uid_spec",
     "split_heading", "created_text", "plan_save", "plan_update", "plan_mark",
     "asset_block_text", "create_page_ops",

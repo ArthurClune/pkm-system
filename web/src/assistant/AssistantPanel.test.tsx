@@ -445,13 +445,13 @@ describe("ConfirmCard", () => {
 
   test("targets show in order with their values formatted", () => {
     showConfirm(previewOf(op({ action: "save note",
-      targets: [["page", null], ["parent", "P1"], ["todo", false]],
+      targets: [["page", "Inbox"], ["parent", "P1"], ["todo", false]],
       content: [], current: null })));
     render(<AssistantPanel open onClose={() => {}} />);
     const rows = [...card().querySelectorAll(".assistant-confirm-target")]
       .map((el) => el.textContent);
     expect(rows).toEqual(
-      ["page: today's daily note", 'parent: "P1"', "todo: false"]);
+      ['page: "Inbox"', 'parent: "P1"', "todo: false"]);
     expect(card().querySelector(".assistant-confirm-action"))
       .toHaveTextContent(/^save note$/);
   });

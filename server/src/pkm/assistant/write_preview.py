@@ -31,8 +31,9 @@ CLI's batch is not checked: its user wrote the batch.
 
 A todo's date is settled when the card is made (`_settle`): a word such as
 "friday" becomes its ISO date, and so does the default of today, in the
-card and in the input Allow runs alike. An Allow pressed after midnight
-then writes the date the card showed. A write that sets a status or date
+card and in the input Allow runs alike. So does the daily note a save goes
+to when no page is given. An Allow pressed after midnight then writes the
+date, on the page, that the card showed. A write that sets a status or date
 also shows, as `becomes`, the whole text the block will have, which is what
 the tool's own planner makes of the text read.
 
@@ -72,9 +73,10 @@ from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import CanonicalTitle
 from pkm.echo import echo, loc_text
 from pkm.mcp import tools as mcp_tools
-from pkm.planning import (NewTodo, created_text, parse_outline,
-                          parse_uid_spec, plan_mark, split_heading)
-from pkm.refs import parse_block_uid
+from pkm.planning import (BuildError, NewTodo, check_edit, check_new_todo,
+                          created_text, parse_outline, parse_uid_spec,
+                          plan_mark, split_heading)
+from pkm.refs import canonical_daily_title, parse_block_uid
 from pkm.todo import (Due, NoDate, TodoWordError, given_due, parse_marker,
                       settled_due)
 
@@ -282,7 +284,8 @@ def _missing_uid_warning(entry: str, spec: object,
 
 
 def _warnings(entry: str, validated: Mapping[str, Any],
-              aliases: Mapping[str, int], after_delete: bool) -> list[str]:
+              aliases: Mapping[str, int],
+              deletes: Mapping[str, int]) -> list[str]:
     """Fixed text around JSON-quoted values, so no value can write the
     rest of a sentence."""
     out = _merge_warning(validated) if entry == "rename_page" else []
@@ -290,12 +293,18 @@ def _warnings(entry: str, validated: Mapping[str, Any],
     if entry in ("batch:update", "batch:move"):
         out += _missing_uid_warning(entry, validated.get("uid"),
                                     validated.get("text"))
-    if entry == "batch:mark" and after_delete:
-        # the deleted block may be one above this one, which the card has
-        # not read, so it cannot say whether this is the case
-        out.append("if an earlier write here deletes this block, nothing is "
-                   "marked and the text is added to today's daily note "
-                   "instead")
+    if entry == "batch:mark" and deletes:
+        write = deletes.get(validated["uid"])
+        if write is not None:
+            out.append(f"write {write + 1} deletes this block first, so "
+                       "nothing is marked and the text, with this change, is "
+                       "added to today's daily note instead")
+        else:
+            # A deleted block may be one above this one, which the card has
+            # not read, so it cannot say whether this is the case.
+            out.append("if an earlier write here deletes this block, or the "
+                       "one it was to be created under, nothing is marked "
+                       "and the text is added to today's daily note instead")
     return out
 
 
@@ -337,12 +346,13 @@ def _current(entry: str, validated: Mapping[str, Any],
 def _op(entry: str, validated: Mapping[str, Any],
         aliases: Mapping[str, int],
         blocks: Mapping[BlockUid, StoredBlock],
-        after_delete: bool = False) -> PreviewOp:
+        deletes: Mapping[str, int]) -> PreviewOp:
     """One card entry: the table's targets, then any field the argument
     model declares and the table does not name (fail safe: a new field
     shows rather than vanishes), then the content, every value as
     validated. A content value of None is an absent argument and is left
-    out."""
+    out. `deletes` maps the uid spec of each block an earlier write of the
+    batch deletes to that write's index."""
     label, target_keys, content_keys = WRITE_PREVIEW_FIELDS[entry]
     named = set(target_keys) | set(content_keys)
     targets: list[tuple[str, object]] = [
@@ -356,8 +366,7 @@ def _op(entry: str, validated: Mapping[str, Any],
         text = _content_text(key, value)
         content.append((key, text, len(text)))
     return PreviewOp(action=label, targets=targets, content=content,
-                     warnings=_warnings(entry, validated, aliases,
-                                        after_delete),
+                     warnings=_warnings(entry, validated, aliases, deletes),
                      current=_current(entry, validated, aliases, blocks))
 
 
@@ -666,9 +675,12 @@ def build_write_preview(checked: CheckedWrite,
     return _bounded(out) if isinstance(out, Refusal) else out
 
 
-def _due_word(due: Due) -> str:
-    """`due` as a tool argument that reads the same on every day."""
-    return due.value if isinstance(due, NoDate) else due.isoformat()
+def _due_param(due: Due | None) -> dict[str, str]:
+    """`due` as a tool argument that reads the same on every day; empty for
+    no date given."""
+    if due is None:
+        return {}
+    return {"due": due.value if isinstance(due, NoDate) else due.isoformat()}
 
 
 def _settled_todo(items: Sequence[tuple[int, str]], due: Due | None,
@@ -679,7 +691,6 @@ def _settled_todo(items: Sequence[tuple[int, str]], due: Due | None,
     get, so `text` spells each item as it is stored instead; storing that
     again changes nothing."""
     tops = [split_heading(text)[0] for depth, text in items if depth == 0]
-    out: dict[str, str] = {}
     if any(parse_marker(body) is not None for body in tops):
         lines: list[str] = []
         for depth, text in items:
@@ -687,12 +698,10 @@ def _settled_todo(items: Sequence[tuple[int, str]], due: Due | None,
                 body, level = created_text(text, NewTodo(due, today))
                 text = f"{'#' * level} {body}" if level else body
             lines.append("  " * depth + text)
-        out["text"] = "\n".join(lines)
-    elif tops:
+        return {"text": "\n".join(lines), **_due_param(due)}
+    if tops:
         due = settled_due(tops[0], "TODO", due, today)
-    if due is not None:
-        out["due"] = _due_word(due)
-    return out
+    return _due_param(due)
 
 
 @dataclass(frozen=True)
@@ -706,52 +715,57 @@ class _Settled:
 def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
             ) -> _Settled | Refusal:
     """`checked` with every date word, and every date left to the default,
-    as the ISO date it means on `checked.today`: the default depends on the
-    text of the block marked, so it waits for `blocks`. Refused when a batch
+    as the ISO date it means on `checked.today`, and a save with no page
+    given that day's note by title. A default date depends on the text of
+    the block marked, so it waits for `blocks`. Refused when a batch
     marks a block that does not exist, over which the tool fails the whole
     batch, or when a text it would leave is too long for the card."""
     today = checked.today
     changed: dict[int, dict[str, str]] = {}
     becomes: dict[int, str] = {}
 
-    def mark(i: int, before: str, after: str) -> str | None:
+    def mark(i: int, before: str, after: str, due: Due | None) -> str | None:
         """Record one todo change, or say why the card cannot show it."""
         if len(after) > CONTENT_LIMIT_CHARS:
             return (f"the block's new text is {len(after)} characters, more "
                     "than the card can show; it can only be changed in the "
                     "app")
-        params = checked.ops[i][1]
         becomes[i] = after
-        due = settled_due(before, params["mark"],
-                          given_due(params["due"], today), today)
-        if due is not None:
-            changed[i] = {"due": _due_word(due)}
+        changed[i] = _due_param(settled_due(
+            before, checked.ops[i][1]["mark"], due, today))
         return None
 
     for i, (entry, params) in enumerate(checked.ops):
-        if entry == "save_note" and params["todo"]:
-            changed[i] = _settled_todo(parse_outline(params["text"]),
-                                       given_due(params["due"], today), today)
+        if entry == "save_note":
+            if params["todo"]:
+                changed[i] = _settled_todo(
+                    parse_outline(params["text"]),
+                    given_due(params["due"], today), today)
+            if params["page"] is None:
+                changed[i] = {**changed.get(i, {}),
+                              "page": canonical_daily_title(today)}
         elif entry == "batch:todo":
             changed[i] = _settled_todo([(0, params["text"])],
                                        given_due(params["due"], today), today)
         elif entry == "update_block" and params["text"] is None:
             due = given_due(params["due"], today)
-            if due is not None:
-                changed[i] = {"due": _due_word(due)}
             uid = _target_uid(entry, params)
             stored = blocks.get(uid) if uid is not None else None
-            if uid is not None and stored is not None:
-                (op,) = plan_mark(uid, stored.text, params["mark"], due, today)
-                problem = mark(i, stored.text, op.text)
-                if problem is not None:
-                    return Refusal(f"{entry}: {problem}")
+            if uid is None or stored is None:
+                changed[i] = _due_param(due)
+                continue
+            (op,) = plan_mark(uid, stored.text, params["mark"], due, today)
+            problem = mark(i, stored.text, op.text, due)
+            if problem is not None:
+                return Refusal(f"{entry}: {problem}")
     try:
         for change in mark_changes(
                 checked.commands,
                 {uid: BlockRefText(text=b.text, page_title=b.page_title)
                  for uid, b in blocks.items()}, today):
-            problem = mark(change.index, change.before, change.after)
+            problem = mark(
+                change.index, change.before, change.after,
+                given_due(checked.ops[change.index][1]["due"], today))
             if problem is not None:
                 return Refusal(f"batch item {change.index}: {problem}")
     except BatchItemError as exc:
@@ -780,22 +794,19 @@ def _argument_problem(short: str, validated: Mapping[str, Any],
                       today: date) -> str | None:
     """Why the tool would refuse arguments its model accepts, or None: a
     date word that names nothing, or todo arguments that do not go
-    together. `save_blocks` and `edit_block` refuse the same."""
+    together."""
     if short not in ("save_note", "update_block"):
         return None
     try:
-        given_due(validated["due"], today)
+        due = given_due(validated["due"], today)
+        if short == "save_note":
+            check_new_todo(validated["todo"], due)
+        else:
+            check_edit(validated["text"], validated["mark"], due)
     except TodoWordError as exc:
         return f"due: {exc}"
-    if short == "save_note":
-        if validated["due"] is not None and not validated["todo"]:
-            return "due needs todo: only a todo has a due date"
-        return None
-    todo_change = (validated["mark"] is not None
-                   or validated["due"] is not None)
-    if (validated["text"] is not None) == todo_change:
-        return ("give text, or a todo change (mark, due or both), and not "
-                "both")
+    except BuildError as exc:
+        return str(exc)
     return None
 
 
@@ -857,13 +868,14 @@ def _build(checked: CheckedWrite,
     if isinstance(settled, Refusal):
         return settled
     ops: list[PreviewOp] = []
-    after_delete = False
+    deletes: dict[str, int] = {}
     for i, (entry, validated) in enumerate(settled.checked.ops):
-        if i in settled.becomes:
+        # a block already deleted never holds the text a mark would leave
+        if i in settled.becomes and validated["uid"] not in deletes:
             validated = {**validated, "becomes": settled.becomes[i]}
-        ops.append(_op(entry, validated, checked.aliases, blocks,
-                       after_delete))
-        after_delete = after_delete or entry == "batch:delete"
+        ops.append(_op(entry, validated, checked.aliases, blocks, deletes))
+        if entry == "batch:delete":
+            deletes.setdefault(validated["uid"], i)
     for i, op in enumerate(ops):
         problem = _limit_problem(op)
         if problem is not None:

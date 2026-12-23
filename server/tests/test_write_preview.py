@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic.fields import FieldInfo
+from tool_runner import run_tool
 
 from pkm import batch as batch_module
 from pkm.assistant import write_preview as wp_module
@@ -35,6 +36,7 @@ from pkm.test_data.ids import (canonical_title_of, malformed_uid,
                                raw_title_of, sha_of, uid_of)
 
 _TODAY = date(2026, 12, 23)
+_TODAYS_NOTE = "December 23rd, 2026"
 
 
 def _checked(short: str, raw: Mapping[str, object]) -> CheckedWrite:
@@ -174,7 +176,7 @@ def test_fake_argument_list_stays_one_value():
     p = _preview("save_note", {"text": text})
     op = p.ops[0]
     assert op.content == [("text", text, len(text))]
-    assert op.targets == [("page", None), ("parent", None), ("todo", False),
+    assert op.targets == [("page", _TODAYS_NOTE), ("parent", None), ("todo", False),
                           ("due", None)]
 
 
@@ -204,7 +206,7 @@ def test_allow_merge_unreadable_value_is_refused():
 
 def test_page_null_string_previews_as_received():
     p = _preview("save_note", {"text": "t", "page": "null"})
-    assert p.ops[0].targets[0] == ("page", None)
+    assert p.ops[0].targets[0] == ("page", _TODAYS_NOTE)
     r = _refusal("save_note", {"text": "t", "page": "[1]"})
     assert "page" in r.message
 
@@ -263,7 +265,7 @@ def test_a_declared_field_the_table_misses_is_still_a_target(monkeypatch):
     monkeypatch.setitem(write_preview.WRITE_PREVIEW_FIELDS, "save_note",
                         ("save note", ("page",), ("text",)))
     p = _preview("save_note", {"text": "t", "parent": "## Log"})
-    assert p.ops[0].targets == [("page", None), ("parent", "## Log"),
+    assert p.ops[0].targets == [("page", _TODAYS_NOTE), ("parent", "## Log"),
                                 ("todo", False), ("due", None)]
 
 
@@ -680,7 +682,7 @@ def test_preview_matches_what_the_tool_receives(monkeypatch):
             assert (command.command == "mark") == ("becomes" in shown)
             shown.pop("becomes", None)
             assert shown == params
-    assert rec.calls["save_note"]["page"] is None
+    assert rec.calls["save_note"]["page"] == _TODAYS_NOTE
     assert rec.calls["rename_page"]["allow_merge"] is True
 
 
@@ -1466,8 +1468,28 @@ def test_a_mark_after_a_delete_warns_where_its_text_may_go():
     mark = _cmd("mark", uid=_A, mark="DONE")
     card = _preview("batch", {"commands": [mark, _delete(_B), mark]}, blocks)
     assert [op.warnings for op in card.ops] == [[], [], [
-        "if an earlier write here deletes this block, nothing is marked and "
-        "the text is added to today's daily note instead"]]
+        "if an earlier write here deletes this block, or the one it was to "
+        "be created under, nothing is marked and the text is added to "
+        "today's daily note instead"]]
+    assert _becomes(card.ops[2]) == "{{DONE}} a"
+
+
+@pytest.mark.parametrize("spec", [_A, "{{x}}"])
+def test_a_mark_of_a_block_the_batch_deleted_says_it_marks_nothing(spec):
+    blocks = {_A: StoredBlock(_INBOX, "a", 0, subtree_hash=_SUB)}
+    made = _cmd("create", page="P", text="x", **{"as": "x"})
+    card, allowed = _pinned("batch", {"commands": [
+        made, _delete(spec), _cmd("mark", uid=spec, mark="DOING")]}, blocks)
+    op = card.ops[2]
+    assert op.warnings == [
+        "write 2 deletes this block first, so nothing is marked and the "
+        "text, with this change, is added to today's daily note instead"]
+    assert op.content == []
+    # that text is dated too
+    assert dict(op.targets)["due"] == "2026-12-23"
+    commands = allowed["commands"]
+    assert isinstance(commands, list)
+    assert commands[2]["params"]["due"] == "2026-12-23"
 
 
 @pytest.mark.parametrize(("args", "due"), [
@@ -1476,10 +1498,11 @@ def test_a_mark_after_a_delete_warns_where_its_text_may_go():
 def test_a_new_todo_shows_and_runs_its_date(args, due):
     text = "milk\n  the blue one\n## Eggs"
     card, allowed = _pinned("save_note", {"text": text, "todo": True, **args})
-    assert card.ops[0].targets == [("page", None), ("parent", None),
+    assert card.ops[0].targets == [("page", _TODAYS_NOTE), ("parent", None),
                                    ("todo", True), ("due", due)]
     assert card.ops[0].content == [("text", text, len(text))]
-    assert allowed == {"text": text, "todo": True, "due": due}
+    assert allowed == {"text": text, "page": _TODAYS_NOTE, "todo": True,
+                       "due": due}
 
     card, allowed = _pinned("batch", {"commands": [
         _cmd("todo", page="P", text="milk", **args)]})
@@ -1490,7 +1513,7 @@ def test_a_new_todo_shows_and_runs_its_date(args, due):
 
 
 def test_a_note_that_is_no_todo_gets_no_date():
-    raw = {"text": "{{TODO}} milk"}
+    raw = {"text": "{{TODO}} milk", "page": "P"}
     card, allowed = _pinned("save_note", raw)
     assert dict(card.ops[0].targets)["due"] is None
     assert allowed == raw
@@ -1513,7 +1536,7 @@ def test_items_that_are_todos_already_show_as_they_are_stored(
     card, allowed = _pinned("save_note", {"text": sent, "todo": True, **args})
     assert dict(card.ops[0].targets)["due"] == due
     assert card.ops[0].content == [("text", text, len(text))]
-    assert allowed == {"text": text, "todo": True,
+    assert allowed == {"text": text, "page": _TODAYS_NOTE, "todo": True,
                        **({} if due is None else {"due": due})}
 
 
@@ -1568,18 +1591,23 @@ def test_a_due_of_another_type_is_refused(short, where, make, due):
 @pytest.mark.parametrize(("short", "raw", "message"), [
     ("save_note", {"text": "t", "due": "friday"},
      "save_note: due needs todo: only a todo has a due date"),
-    ("update_block", {"uid": _A}, "update_block: give text, or a todo "
-     "change (mark, due or both), and not both"),
+    ("update_block", {"uid": _A}, "update_block: provide exactly one of "
+     "text, or a todo change (mark, due or both)"),
     ("update_block", {"uid": _A, "text": "t", "mark": "DONE"},
-     "update_block: give text, or a todo change (mark, due or both), and "
-     "not both"),
+     "update_block: provide exactly one of text, or a todo change (mark, "
+     "due or both)"),
     ("update_block", {"uid": _A, "text": "t", "due": "none"},
-     "update_block: give text, or a todo change (mark, due or both), and "
-     "not both"),
+     "update_block: provide exactly one of text, or a todo change (mark, "
+     "due or both)"),
 ])
 def test_todo_arguments_the_tool_would_refuse_make_no_card(
-        short, raw, message):
+        monkeypatch, short, raw, message):
+    monkeypatch.setattr(mcp_tools, "_client", lambda: None)
     assert check_write(short, raw, _TODAY) == Refusal(message)
+    # in the tool's own words, before it sends anything
+    with pytest.raises(ValueError) as caught:
+        run_tool(short, raw)
+    assert f"{short}: {caught.value}" == message
 
 
 @pytest.mark.parametrize("short", ["update_block", "batch"])

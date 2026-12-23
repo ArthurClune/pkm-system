@@ -149,16 +149,19 @@ def test_a_marker_typed_into_a_note_stays_on_the_daily_note(run, pkm_client):
     assert "{{TODO}} x" in _page_texts(pkm_client, "December 23rd, 2026")
 
 
+@pytest.mark.parametrize("flags, page, stored", [
+    ([], "December 24th, 2026", "x"),
+    (["--todo", "--due", "today"], "TODO", "{{TODO | due: 2026-12-24}} x")])
 def test_a_save_reads_the_day_after_its_stdin(
-        run, pkm_client, monkeypatch, a_day_per_read):
+        run, pkm_client, monkeypatch, a_day_per_read, flags, page, stored):
     class Slow(io.StringIO):
         def read(self, *args):
             a_day_per_read()
             return super().read(*args)
     monkeypatch.setattr("sys.stdin", Slow("x"))
-    code, _, _ = run("save", "-")
+    code, _, _ = run("save", "-", *flags)
     assert code == 0
-    assert "x" in _page_texts(pkm_client, "December 24th, 2026")
+    assert _page_texts(pkm_client, page) == [stored]
 
 
 @pytest.mark.usefixtures("no_requests")

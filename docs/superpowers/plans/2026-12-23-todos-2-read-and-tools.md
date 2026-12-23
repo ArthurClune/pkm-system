@@ -235,8 +235,12 @@ def test_parse_due_refuses_other_words(word):
   - `save_blocks(..., todo: bool = False, due: Due | None = None)`
   - `edit_block(client, uid, text=None, mark: TodoState | None = None, due: Due | None = None, expect=())`
   - `plan_mark(uid, current_text, mark: TodoState | None, due: Due | None, today: date, page_title=None)`
-  - `Planner.creates`/`create_at` take `todo: date | NoDate | None` in place
-    of the boolean: the date a new todo gets, or `None` for "not a todo".
+  - `NewTodo{due: Due | None, today: date}`, a frozen dataclass.
+    `Planner.creates`, `create_at` and `plan_save` take `todo: NewTodo | None`
+    in place of the boolean, `None` for "not a todo". It keeps "no date
+    given" apart from a date, since text that is already a todo is only
+    re-dated by a date that was given.
+  - `plan_batch(..., today: date)`, which Task 5 extends.
   - CLI `pkm save --todo [--due DATE]`,
     `pkm update <uid> [-D | -T | --doing | --waiting] [--due DATE]`.
   - MCP `save_note(..., todo, due)`, `update_block(uid, text, mark, due, expect)`
@@ -249,6 +253,7 @@ def test_parse_due_refuses_other_words(word):
     items of an outline are marked, as now. `--due` without `--todo` exits 1
     and sends nothing.
   - `save --todo "{{TODO}} x"` stores `{{TODO}} x`: it was a todo already.
+    With `--due friday` it stores the Friday.
   - `update <uid> --waiting` on `{{TODO | due: 2026-12-25}} x` keeps the date;
     `--due tomorrow` alone on a plain block makes it a todo due tomorrow;
     `-D --due none` does both.

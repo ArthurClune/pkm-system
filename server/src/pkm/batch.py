@@ -362,13 +362,16 @@ def _stored_uids(specs: Iterable[str]) -> list[BlockUid]:
                               if alias_name(spec) is None))
 
 
-def delete_uids(commands: Sequence[BatchCommand]) -> list[BlockUid]:
-    """The uids a batch's `delete` commands name (first-seen order), so the
-    shell knows which subtrees to fetch before planning. An `{{alias}}` is
-    left out: it names a block this batch creates, which the server cannot
-    have edited, so its delete needs no hash."""
-    return _stored_uids(cmd.params.uid_spec for cmd in commands
-                        if isinstance(cmd, DeleteCommand))
+def subtree_uids(commands: Sequence[BatchCommand]) -> list[BlockUid]:
+    """The uids whose subtrees the shell must fetch before planning, so that
+    each `delete` can hash what it removes (first-seen order): every block a
+    `delete` names, and every block a `move` before one of them names, since
+    the move may carry it into the deleted block. None without a delete. An
+    `{{alias}}` is left out: the batch itself knows that block."""
+    last = max((i for i, cmd in enumerate(commands)
+                if isinstance(cmd, DeleteCommand)), default=-1)
+    return _stored_uids(cmd.params.uid_spec for cmd in commands[:last + 1]
+                        if isinstance(cmd, DeleteCommand | MoveCommand))
 
 
 def mark_uids(commands: Sequence[BatchCommand]) -> list[BlockUid]:
@@ -383,72 +386,95 @@ PageBlocks = Mapping[str, Sequence[BlockNode]]
 
 
 @dataclass
-class _SubtreeModel:
-    """One fetched block's subtree as (uid -> parent uid, text), advanced
-    through the batch's ops in order, so a later `delete` of `root` hashes
-    the tree the server will hold when that delete applies -- not the tree
-    as fetched. `known` goes False once a block from outside moves in:
-    its own subtree was never fetched, so no hash can describe it, and the
-    delete goes hashless (a plain delete, never a false conflict)."""
-    root: str
-    nodes: dict[str, tuple[str | None, str]]
-    known: bool = True
+class _TreeModel:
+    """The stored blocks the shell fetched for this batch's deletes, and the
+    blocks the batch created, as uid -> parent and text, advanced through
+    the batch's ops in order. A `delete` hashes the blocks under its own as
+    they will be when it applies, whatever was moved in or out by then.
+
+    It leaves alone what the server skips: an op on a block that is not
+    there or is gone, a move under the block itself or one below it, and a
+    move or create under a block that is gone. A parent it does not hold
+    and that is not gone is a stored block outside every tree a delete or a
+    move names.
+
+    A deleted block keeps the subtree it had. Another device may have moved
+    it out of a deleted parent by the time the batch lands, and then a later
+    `delete` of it is no skip and still needs a hash."""
+    parents: dict[BlockUid, BlockUid | None] = field(default_factory=dict)
+    texts: dict[BlockUid, str] = field(default_factory=dict)
+    kids: dict[BlockUid, set[BlockUid]] = field(default_factory=dict)
+    gone: set[BlockUid] = field(default_factory=set)
 
     @classmethod
-    def of(cls, node: BlockNode,
-           marked: Mapping[BlockUid, BlockRefText]) -> _SubtreeModel:
-        """`node`'s subtree, with the text of each block in `marked` as
-        read there. That read is the older one, so an edit between the two
-        leaves the delete's hash stale and the server keeps the edit; hashed
-        from the page, the delete would take it unseen."""
-        def text(n: BlockNode) -> str:
-            return marked[n.uid].text if n.uid in marked else n.text
+    def of(cls, roots: Iterable[BlockNode],
+           marked: Mapping[BlockUid, BlockRefText]) -> _TreeModel:
+        """The subtrees of `roots`, which may overlap, with the text of each
+        block in `marked` as read there. That read is the older one, so an
+        edit between the two leaves the delete's hash stale and the server
+        keeps the edit; hashed from the page, the delete would take it
+        unseen."""
+        model = cls()
 
-        nodes: dict[str, tuple[str | None, str]] = {
-            node.uid: (None, text(node))}
-        for n in walk_blocks([node]):
-            for c in n.children:
-                nodes[c.uid] = (n.uid, text(c))
-        return cls(root=node.uid, nodes=nodes)
+        def add(n: BlockNode, parent: BlockUid | None) -> None:
+            model._place(n.uid, parent)
+            model.texts[n.uid] = (marked[n.uid].text if n.uid in marked
+                                  else n.text)
 
-    def _drop(self, uid: BlockUid) -> None:
-        """Remove `uid` and every block below it."""
-        doomed = {uid}
-        grew = True
-        while grew:
-            below = {u for u, (parent, _) in self.nodes.items()
-                     if parent in doomed and u not in doomed}
-            doomed |= below
-            grew = bool(below)
-        for u in doomed:
-            del self.nodes[u]
+        for root in roots:
+            # another root's subtree may have given it a parent already
+            add(root, model.parents.get(root.uid))
+            for n in walk_blocks([root]):
+                for c in n.children:
+                    add(c, n.uid)
+        return model
+
+    def _place(self, uid: BlockUid, parent: BlockUid | None) -> None:
+        old = self.parents.get(uid)
+        if old is not None:
+            self.kids[old].discard(uid)
+        self.parents[uid] = parent
+        if parent is not None:
+            self.kids.setdefault(parent, set()).add(uid)
+
+    def _subtree(self, uid: BlockUid) -> list[BlockUid]:
+        """`uid` and every block below it, each once: pages read either
+        side of another device's moves can put two blocks under each
+        other."""
+        found = [uid]
+        seen = {uid}
+        for u in found:
+            below = self.kids.get(u, set()) - seen
+            seen |= below
+            found.extend(below)
+        return found
 
     def apply(self, op: BlockOp) -> None:
-        if isinstance(op, UpdateTextOp) and op.uid in self.nodes:
-            self.nodes[op.uid] = (self.nodes[op.uid][0], op.text)
-        elif isinstance(op, CreateOp) and op.parent_uid in self.nodes:
-            self.nodes[op.uid] = (op.parent_uid, op.text)
-        elif isinstance(op, MoveOp):
-            inside = op.parent_uid in self.nodes
-            if op.uid not in self.nodes:
-                if inside:
-                    self.known = False
-            elif op.uid == self.root:
-                # The root carries its subtree wherever it goes; a move
-                # under its own descendant is a cycle the server skips.
-                pass
-            elif inside:
-                self.nodes[op.uid] = (op.parent_uid, self.nodes[op.uid][1])
+        if isinstance(op, CreateOp):
+            if op.parent_uid in self.gone:
+                self.gone.add(op.uid)
             else:
-                self._drop(op.uid)
-        elif isinstance(op, DeleteOp) and op.uid in self.nodes:
-            self._drop(op.uid)
+                self._place(op.uid, op.parent_uid)
+                self.texts[op.uid] = op.text
+            return
+        if (not isinstance(op, UpdateTextOp | MoveOp | DeleteOp)
+                or op.uid not in self.parents or op.uid in self.gone):
+            return
+        if isinstance(op, UpdateTextOp):
+            self.texts[op.uid] = op.text
+        elif isinstance(op, DeleteOp):
+            self.gone.update(self._subtree(op.uid))
+            self._place(op.uid, None)
+        elif (op.parent_uid not in self.gone
+                and op.parent_uid not in self._subtree(op.uid)):
+            self._place(op.uid, op.parent_uid)
 
-    def hash(self) -> Sha256Hex | None:
-        if not self.known or self.root not in self.nodes:
+    def hash(self, uid: BlockUid) -> Sha256Hex | None:
+        """The hash of `uid`'s subtree, or None for a block never held: the
+        fetch found none, or it was a create the server skips."""
+        if uid not in self.parents:
             return None
-        return subtree_hash((uid, text)
-                            for uid, (_, text) in self.nodes.items())
+        return subtree_hash((u, self.texts[u]) for u in self._subtree(uid))
 
 
 @dataclass(frozen=True)
@@ -484,17 +510,16 @@ class _BatchCtx:
     one `Planner` they share (sibling model and heading memo), the pages
     the shell fetched, the `{{alias}}` -> uid map that `as` params fill in,
     and the uids created so far in this batch -- which are on none of those
-    fetched pages; and, as the batch has changed them so far, the subtree
-    of each `delete` uid the shell fetched and the texts a `mark` can
-    change."""
+    fetched pages; and, as the batch has changed them so far, the tree a
+    `delete` hashes and the texts a `mark` can change."""
     planner: Planner
     pages: PageBlocks
     today: date
     texts: _TextModel
+    tree: _TreeModel
     keys: Mapping[RawTitle, RawTitle] = field(default_factory=dict)
     aliases: dict[str, BlockUid] = field(default_factory=dict)
     created: set[BlockUid] = field(default_factory=set)
-    subtrees: dict[str, _SubtreeModel] = field(default_factory=dict)
 
     def page(self, title: RawTitle) -> RawTitle:
         """The spelling `title`'s page is fetched and planned under
@@ -509,13 +534,12 @@ class _BatchCtx:
     def record(self, ops: Sequence[BlockOp]) -> None:
         """Remember the uids `ops` create, so a later command's `((uid))`
         parent or move target resolves against them, and advance the
-        texts and every fetched subtree through `ops`, so a later mark or
-        delete hashes what the server will hold by then."""
+        texts and the tree through `ops`, so a later mark or delete hashes
+        what the server will hold by then."""
         self.created.update(o.uid for o in ops if isinstance(o, CreateOp))
         for op in ops:
             self.texts.apply(op)
-            for model in self.subtrees.values():
-                model.apply(op)
+            self.tree.apply(op)
 
     def resolve_parent(
         self, blocks: Sequence[BlockNode], page: RawTitle, spec: str | None
@@ -622,9 +646,8 @@ def _batch_move(cmd: MoveCommand, ctx: _BatchCtx) -> list[MoveOp]:
 def _batch_delete(cmd: DeleteCommand, ctx: _BatchCtx) -> list[DeleteOp]:
     uid = _alias_uid(cmd.params.uid_spec, ctx.aliases)
     ctx.planner.delete(uid)
-    model = ctx.subtrees.get(uid)
     return [DeleteOp(op="delete", uid=uid,
-                     base_subtree_hash=model.hash() if model else None)]
+                     base_subtree_hash=ctx.tree.hash(uid))]
 
 
 def plan_batch(commands: Sequence[object], pages: PageBlocks,
@@ -645,12 +668,14 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
     Those in-batch uids live in `_BatchCtx.created`, since they don't exist
     on the fetched pages that `resolve_parent`/`Planner.seed_page` consult.
 
-    `subtrees` maps each `delete` uid the shell fetched (see `delete_uids`)
-    to that block's subtree, or None when the fetch found no block. A
-    delete with a subtree carries `base_subtree_hash`, so the server keeps
-    the texts as a conflict copy if another device edited them since the
-    fetch; one without (None, never fetched, or an alias) is a plain
-    delete, as is every delete when `subtrees` is omitted.
+    `subtrees` maps each uid of `subtree_uids` to that block's subtree, or
+    None when the fetch found no block. A delete of a block fetched there,
+    or created by the batch, carries `base_subtree_hash`, so the server
+    keeps the texts as a conflict copy if another device edited them since
+    the fetch. Only one that names no block the batch knows of is a plain
+    delete: a uid the fetch found nothing for, or any stored block when
+    `subtrees` is omitted. A moved block left out of `subtrees` is taken to
+    be missing.
 
     `marked` maps each `mark` uid the shell fetched (see `mark_uids`) to
     that block's text and page. A `mark` applies to the text the batch has
@@ -680,10 +705,10 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
                     texts=_TextModel({
                         uid: _HeldText(ref.text, ref.page_title)
                         for uid, ref in stored.items()}),
-                    keys=keys or {},
-                    subtrees={uid: _SubtreeModel.of(node, stored)
-                              for uid, node in (subtrees or {}).items()
-                              if node is not None})
+                    tree=_TreeModel.of(
+                        [node for node in (subtrees or {}).values()
+                         if node is not None], stored),
+                    keys=keys or {})
     ops: list[BlockOp] = []
 
     for cmd in parsed:
@@ -708,5 +733,5 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
 __all__ = [
     "NestedItem", "BatchCommand", "PageBlocks", "validate_batch", "alias_name",
     "batch_aliases",
-    "referenced_pages", "delete_uids", "mark_uids", "plan_batch",
+    "referenced_pages", "subtree_uids", "mark_uids", "plan_batch",
 ]

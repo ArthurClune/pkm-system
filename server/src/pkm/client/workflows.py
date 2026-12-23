@@ -21,8 +21,8 @@ from datetime import date
 from pathlib import Path
 from typing import get_args
 
-from pkm.batch import (BatchCommand, delete_uids, mark_uids, page_keys,
-                       plan_batch, referenced_pages, title_flag_needed,
+from pkm.batch import (BatchCommand, mark_uids, page_keys, plan_batch,
+                       referenced_pages, subtree_uids, title_flag_needed,
                        validate_batch)
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError
@@ -141,10 +141,11 @@ def apply_batch(client: PkmClient, commands: object,
     its plain-space flag only when boundary spaces alone tell them apart.
     Then every page the batch names is fetched once up front -- planning
     needs each page's existing blocks to compute append positions -- and so
-    is the subtree of every block a `delete` names, which the planner hashes
-    so the server can keep the texts if another device edited them since. A
-    delete whose block is not found (404) goes unhashed and is skipped and
-    reported like any other missing uid.
+    is the subtree of every block a `delete` names, and of every block moved
+    before one, which the move may carry into it. The planner hashes what
+    each delete removes, so the server can keep the texts if another device
+    edited them since. A delete whose block is not found (404) goes unhashed
+    and is skipped and reported like any other missing uid.
 
     Delete subtrees are cut from those same fetched pages wherever
     possible, so fetch count scales with the pages a batch touches, not
@@ -179,15 +180,16 @@ def _delete_subtrees(
     client: PkmClient, parsed: Sequence[BatchCommand],
     pages: dict[str, list[BlockNode]],
 ) -> dict[str, BlockNode | None]:
-    """The subtree for every uid `delete_uids` names.
+    """The subtree for every uid `subtree_uids` names: the blocks the batch
+    deletes, and those it moves before a delete.
 
     Pages the batch already fetched (for its `create`/`outline`/`move`
     targets) are searched first, at no extra cost. A uid not on any of
     those is looked up once with `get_block`, which names its page; that
     page is then fetched with `get_page_blocks` and cached, so every later
-    delete uid that turns out to live on it is found without another
-    request -- one `get_page_blocks` per page a delete touches, not one
-    `get_block` per delete. A 404 from `get_block` maps the uid to None
+    uid that turns out to live on it is found without another request --
+    one `get_page_blocks` per page these blocks live on, not one `get_block`
+    per block. A 404 from `get_block` maps the uid to None
     (unchanged: skipped and reported like any other missing uid); any
     other `ApiError` propagates and fails the batch closed.
 
@@ -197,7 +199,7 @@ def _delete_subtrees(
     subtree is used instead."""
     cached: dict[str, Sequence[BlockNode]] = dict(pages)
     subtrees: dict[str, BlockNode | None] = {}
-    for uid in delete_uids(parsed):
+    for uid in subtree_uids(parsed):
         found: BlockNode | None = None
         for blocks in cached.values():
             found = find_block(blocks, uid)

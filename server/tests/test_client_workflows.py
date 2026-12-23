@@ -409,6 +409,163 @@ def test_an_edit_between_a_batchs_reads_survives_its_mark_and_delete(
     assert _under_a_conflict_header(seeded_config, "typed on the iPad")
 
 
+def _seed_two_trees(pkm_client) -> None:
+    """On Moves: movehostX > movekidX1 > movelowX1, and movehostY >
+    movekidY1. On Elsewhere: moveblockB > movekidB1. Each text is its
+    uid."""
+    pkm_client.post_ops([
+        {"op": "create", "uid": uid, "page_title": page, "parent_uid": parent,
+         "order_idx": i, "text": uid}
+        for i, (uid, page, parent) in enumerate([
+            ("movehostX", "Moves", None), ("movekidX1", "Moves", "movehostX"),
+            ("movelowX1", "Moves", "movekidX1"),
+            ("movehostY", "Moves", None), ("movekidY1", "Moves", "movehostY"),
+            ("moveblockB", "Elsewhere", None),
+            ("movekidB1", "Elsewhere", "moveblockB")])],
+        batch_id=batch_id_of("two-trees"))
+
+
+def _move(spec: str, parent: str | None = None) -> dict:
+    return {"command": "move", "params": {"uid": spec, "page": "Moves",
+                                          "parent": parent}}
+
+
+def _delete(spec: str) -> dict:
+    return {"command": "delete", "params": {"uid": spec}}
+
+
+def _edit_before(monkeypatch, pkm_client, edited: str, text: str,
+                 before: str, *also: dict) -> None:
+    """Another device writes `text` to `edited` and sends the ops `also`, once,
+    just before the batch's first request to a path starting with
+    `before`."""
+    done: list[str] = []
+    real = pkm_client._http.request
+
+    def _wrapped(method, path, **kw):
+        if not done and path.startswith(before):
+            done.append(path)
+            r = real("POST", "/api/ops", headers=pkm_client._headers, json={
+                "client_id": "other", "batch_id": "other-device",
+                "ops": [{"op": "update_text", "uid": edited, "text": text},
+                        *also]})
+            assert r.status_code == 200
+        return real(method, path, **kw)
+
+    monkeypatch.setattr(pkm_client._http, "request", _wrapped)
+
+
+_MARK_B = {"command": "mark", "params": {"uid": "moveblockB",
+                                         "mark": "DONE"}}
+_CREATE_A = {"command": "create", "params": {"page": "Moves", "text": "made",
+                                             "as": "a"}}
+
+
+@pytest.mark.parametrize("commands, edited, before", [
+    ([_move("moveblockB", "((movehostX))"), _delete("movehostX"), _MARK_B],
+     "moveblockB", "/api/page/"),
+    ([_move("moveblockB", "((movehostX))"), _delete("movehostX"), _MARK_B],
+     "moveblockB", "/api/ops"),
+    ([_move("moveblockB", "((movehostX))"), _delete("movehostX")],
+     "moveblockB", "/api/ops"),
+    ([_move("moveblockB", "((movehostX))"), _delete("movehostX")],
+     "movekidB1", "/api/ops"),
+    ([_move("moveblockB", "((movehostX))"), _delete("movehostX")],
+     "movekidX1", "/api/ops"),
+    ([_CREATE_A, _move("moveblockB", "{{a}}"), _delete("{{a}}")],
+     "movekidB1", "/api/ops"),
+    ([_CREATE_A, _move("{{a}}", "((movehostX))"),
+      _move("moveblockB", "{{a}}"), _delete("movehostX")],
+     "movekidB1", "/api/ops"),
+    ([_move("movehostX", "((movekidY1))"), _delete("movehostX"),
+      _delete("movehostY")], "movekidX1", "/api/ops"),
+], ids=["marked-between-reads", "marked", "moved-block", "its-child",
+        "the-hosts-child", "into-a-created-block", "through-a-created-block",
+        "moved-host"])
+def test_an_edit_to_a_block_moved_into_a_deleted_one_survives(
+        pkm_client, seeded_config, monkeypatch, commands, edited, before):
+    _seed_two_trees(pkm_client)
+    _edit_before(monkeypatch, pkm_client, edited, "typed on the iPad", before)
+    apply_batch(pkm_client, commands)
+    assert _under_a_conflict_header(seeded_config, "typed on the iPad")
+
+
+def test_an_edit_to_a_block_rescued_from_a_deleted_parent_survives(
+        pkm_client, seeded_config, monkeypatch):
+    _seed_two_trees(pkm_client)
+    _edit_before(monkeypatch, pkm_client, "movekidX1", "typed on the iPad",
+                 "/api/ops", {"op": "move", "uid": "movekidX1",
+                              "parent_uid": None, "order_idx": 9})
+    ack = apply_batch(pkm_client, [_delete("movehostX"),
+                                   _delete("movekidX1")])
+    assert ack.skipped == []
+    assert _under_a_conflict_header(seeded_config, "typed on the iPad")
+
+
+@pytest.mark.parametrize("commands, skipped", [
+    ([_move("moveblockB", "((movehostX))"), _delete("movehostX")], []),
+    # the server skips a move under the block itself or one below it
+    ([_move("movehostX", "((movekidX1))"), _delete("movehostX")], ["cycle"]),
+    ([_move("movekidX1", "((movelowX1))"), _delete("movelowX1"),
+      _delete("movehostX")], ["cycle"]),
+    # a parent the batch has deleted: the moved block stays where it was
+    ([_delete("movekidY1"), _move("movekidX1", "((movekidY1))"),
+      _delete("movehostX")], ["parent_not_found"]),
+    ([_CREATE_A, _move("{{a}}", "((movehostX))"), _delete("movehostX")], []),
+    ([_move("movekidY1", "((movekidX1))"), _delete("movekidX1"),
+      _delete("movehostX"), _delete("movehostY")], []),
+    ([_move("movekidX1", "((movehostY))"), _delete("movehostX"),
+      _delete("movehostY")], []),
+], ids=["moved-in", "cycle", "cycle-below", "gone-parent",
+        "created-then-moved-in", "overlapping", "moved-between-two"])
+def test_a_move_and_delete_nobody_raced_makes_no_copy(
+        pkm_client, seeded_config, commands, skipped):
+    _seed_two_trees(pkm_client)
+    ack = apply_batch(pkm_client, commands)
+    assert [skip.reason for skip in ack.skipped] == skipped
+    con = open_db(seeded_config.db_path)
+    try:
+        copies = con.select("SELECT text FROM blocks WHERE text LIKE ?",
+                            ("%deleted while edited elsewhere%",))
+    finally:
+        con.close()
+    assert [row["text"] for row in copies] == []
+
+
+def test_a_moved_uid_no_block_has_is_left_out_of_the_deletes_hash(
+        pkm_client, seeded_config, monkeypatch):
+    _seed_two_trees(pkm_client)
+    posted = _spy(monkeypatch, pkm_client, "post_ops")
+    ack = apply_batch(pkm_client, [_move("nosuchuid1", "((movehostX))"),
+                                   _delete("movehostX")])
+    assert [(skip.op, skip.reason) for skip in ack.skipped] == [
+        ("move", "block_not_found")]
+    [(ops,)] = posted
+    assert ops[1] == DeleteOp(
+        op="delete", uid=uid_of("movehostX"), base_subtree_hash=subtree_hash(
+            [(uid, uid) for uid in ("movehostX", "movekidX1", "movelowX1")]))
+
+
+@pytest.mark.parametrize("commands, reads", [
+    # without a delete to hash, or with none after it, a move reads only
+    # the page it names
+    ([_move("moveblockB", "((movehostX))")], ["/api/page/Moves"]),
+    ([_delete("movehostY"), _move("moveblockB", "((movehostX))")],
+     ["/api/page/Moves"]),
+    ([_move("movekidY1", "((movehostX))"), _delete("movehostX")],
+     ["/api/page/Moves"]),
+    ([_move("moveblockB", "((movehostX))"), _move("movekidB1"),
+      _delete("movehostX")],
+     ["/api/page/Moves", "/api/block/moveblockB", "/api/page/Elsewhere"]),
+], ids=["no-delete", "delete-first", "page-named", "page-fetched"])
+def test_a_move_costs_a_read_only_when_a_later_delete_needs_it(
+        pkm_client, monkeypatch, commands, reads):
+    _seed_two_trees(pkm_client)
+    sent = _requests(monkeypatch, pkm_client)
+    apply_batch(pkm_client, commands)
+    assert [path for method, path in sent if method == "GET"] == reads
+
+
 def test_block_texts_holds_only_the_blocks_asked_for(pkm_client):
     a, b = uid_of("reftext001"), uid_of("reftext002")
     pkm_client.post_ops([

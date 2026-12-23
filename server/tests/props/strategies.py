@@ -419,6 +419,10 @@ _MARKS = ("TODO", "DOING", "WAITING", "DONE")
 DUE_WORDS = ("today", "Tomorrow", "fri", "2027-02-01", "none")
 
 
+# Shaped like a uid, and never a block's.
+MISSING_UID = "missing00001"
+
+
 @st.composite
 def todo_tree(draw: st.DrawFn, uids: Sequence[BlockUid]) -> list[MBlock]:
     """A `seed_tree` whose texts and levels come from `TODO_TEXTS`."""
@@ -431,16 +435,42 @@ def todo_tree(draw: st.DrawFn, uids: Sequence[BlockUid]) -> list[MBlock]:
 
 @st.composite
 def mark_batch(draw: st.DrawFn, blocks: list[MBlock], page: str) -> list[dict]:
-    """2-8 `pkm batch` items (`create`, `todo`, `update`, `mark`, `delete`)
-    over the stored `blocks`, creates landing on `page`. Every create has an
-    alias, and half the commands go back to a block the batch has written,
-    so a mark often follows an update, a create or a mark. About one target
-    in four is a block the batch has deleted, where there is one."""
+    """2-10 `pkm batch` items (`create`, `todo`, `update`, `mark`, `move`,
+    `delete`) over the stored `blocks`, creates and moves landing on `page`.
+    Every create has an alias, and half the commands go back to a block the
+    batch has written, so a mark often follows an update, a create or a
+    mark. About one mark or update in four is of a block the batch has
+    deleted, where there is one. Most deletes after a move are of a block at
+    or above the place it named, or above a block that stayed put, so a
+    delete's subtree often holds what a move changed or failed to change.
+    Some moves are cycles, name no block, or go under a deleted one: the
+    server skips those, and a create under a deleted block."""
     # each block's parent, by the spec a command would name the block with
     parents: dict[str, str | None] = {b.uid: b.parent for b in blocks}
     on_page = {b.uid for b in blocks if b.page == page}
     dead: list[str] = []
     written: list[str] = []
+    destinations: list[str] = []
+
+    def spec(key: str | None) -> str | None:
+        return key if key is None or key.startswith("{{") else f"(({key}))"
+
+    def place() -> str | None:
+        """A parent for a create or move: the top level, or a block the
+        page or an alias names, sometimes one that is deleted."""
+        nests = [k for k in parents if k in on_page or k.startswith("{{")]
+        buried = [k for k in dead if k in on_page or k.startswith("{{")]
+        return draw(st.sampled_from(_weighted(draw, [
+            (2, [None]), (5 if nests else 0, nests),
+            (3 if buried else 0, buried)])))
+
+    def above(key: str) -> list[str]:
+        found: list[str] = []
+        at: str | None = key
+        while at is not None:
+            found.append(at)
+            at = parents[at]
+        return found
 
     def target() -> str:
         live = list(parents)
@@ -454,27 +484,43 @@ def mark_batch(draw: st.DrawFn, blocks: list[MBlock], page: str) -> list[dict]:
         return [key, *(u for kid in kids for u in under(kid))]
 
     items: list[dict] = []
-    for i in range(draw(st.integers(2, 8))):
+    for i in range(draw(st.integers(2, 10))):
         named = bool(parents or dead)
         command = _weighted(draw, [
             (2, "create"), (1, "todo"), (3 if named else 0, "update"),
-            (5 if named else 0, "mark"), (2 if parents else 0, "delete")])
+            (5 if named else 0, "mark"), (4 if parents else 0, "move"),
+            (3 if parents else 0, "delete")])
         if command in ("create", "todo"):
-            nests = [k for k in parents if k in on_page or k.startswith("{{")]
-            parent = (draw(st.none() | st.sampled_from(nests)) if nests
-                      else None)
+            parent = place()
             key = f"{{{{a{i}}}}}"
             params: dict[str, Any] = {
                 "page": page, "as": f"a{i}",
                 "text": draw(st.sampled_from(TODO_TEXTS))[0],
-                "parent": (parent if parent is None or parent.startswith("{{")
-                           else f"(({parent}))")}
+                "parent": spec(parent)}
             if command == "todo":
                 params["due"] = draw(st.none() | st.sampled_from(DUE_WORDS))
-            parents[key] = parent
+            if parent in dead:
+                dead.append(key)
+            else:
+                parents[key] = parent
             written.append(key)
+        elif command == "move":
+            key = _weighted(draw, [(5, draw(st.sampled_from(list(parents)))),
+                                   (1, MISSING_UID)])
+            parent = place()
+            params = {"uid": key, "page": page, "parent": spec(parent)}
+            if parent in parents:
+                destinations.append(parent)
+            if key in parents:
+                if parent in dead or parent in under(key):
+                    destinations.append(key)
+                else:
+                    parents[key] = parent
         elif command == "delete":
-            key = draw(st.sampled_from(list(parents)))
+            hosts = [k for d in destinations if d in parents
+                     for k in above(d)]
+            key = draw(st.sampled_from(_weighted(draw, [
+                (2 if hosts else 0, hosts), (1, list(parents))])))
             params = {"uid": key}
             for gone in under(key):
                 del parents[gone]

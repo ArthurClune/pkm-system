@@ -16,8 +16,10 @@ The second applies the planned ops to `props.model.Model`: a `mark` changes
 the text the batch has left by then, so each block ends with the text
 `change_todo` gives folded over the same commands, at the heading level its
 last create or update gave it. The model keeps a text only when a guarded
-op did not match what it held, or its block was gone, so the batch must
-keep none but the texts it sent to blocks it had deleted."""
+op did not match what it held, or its block or parent was gone, so the
+batch must keep none but the texts it sent to blocks it had deleted. Each
+`delete` of a live block carries the hash of the subtree the model holds by
+then, whatever the batch moved in or out of it."""
 from __future__ import annotations
 
 import re
@@ -32,13 +34,13 @@ import time_machine
 from hypothesis import given, settings, strategies as st
 
 from hostile import count, event
-from pkm.batch import delete_uids, mark_uids, plan_batch, validate_batch
+from pkm.batch import mark_uids, plan_batch, subtree_uids, validate_batch
 from pkm.client.api import PkmClient
 from pkm.client.core import CliConfig
 from pkm.client.workflows import apply_batch
 from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp, CreatePageOp,
                                DeleteOp, ExpectedBlock, HeadingLevel, MoveOp,
-                               UpdateTextOp)
+                               UpdateTextOp, subtree_hash)
 from pkm.contracts.responses import (BlockNode, BlockRefText, OpsAck,
                                      walk_blocks)
 from pkm.planning import BuildError
@@ -47,8 +49,9 @@ from props.harness import (FROZEN_NOW, FreshApp, assert_unique_keys,
                            assert_well_formed, examples, fresh_app,
                            merge_floors, seed_ops, template_db_path)
 from props.model import Groups, MBlock, Model, Outcome, positions_after
-from props.strategies import (DUE_WORDS, PAGES, TODO_TEXTS, cli_batch,
-                              mark_batch, seed_tree, todo_tree, uid_pool)
+from props.strategies import (DUE_WORDS, MISSING_UID, PAGES, TODO_TEXTS,
+                              cli_batch, mark_batch, seed_tree, todo_tree,
+                              uid_pool)
 from pkm.test_data.ids import (batch_id_of, canonical_title_of, raw_title_of,
                                uid_of)
 
@@ -324,6 +327,35 @@ class _Folded:
     labels: set[str] = field(default_factory=set)
 
 
+def _named(spec: str | None, names: Mapping[str, BlockUid]
+           ) -> BlockUid | None:
+    """The block a `parent` spec names, None for the top level."""
+    if spec is None:
+        return None
+    return names.get(spec) or uid_of(spec.strip("()"))
+
+
+def _under(parents: Mapping[BlockUid, BlockUid | None],
+           uid: BlockUid) -> set[BlockUid]:
+    """`uid` and every block below it."""
+    found = {uid}
+    while below := {u for u, p in parents.items()
+                    if p in found and u not in found}:
+        found |= below
+    return found
+
+
+def _over(parents: Mapping[BlockUid, BlockUid | None],
+          uid: BlockUid) -> set[BlockUid]:
+    """Every block above `uid`."""
+    found: set[BlockUid] = set()
+    at = parents[uid]
+    while at is not None:
+        found.add(at)
+        at = parents[at]
+    return found
+
+
 def _fold(rows: Sequence[MBlock], commands: Sequence[dict],
           minted: Iterator[BlockUid]) -> _Folded:
     """The commands read one at a time, each on the text the last left.
@@ -332,6 +364,10 @@ def _fold(rows: Sequence[MBlock], commands: Sequence[dict],
     names: dict[str, BlockUid] = {}
     last: dict[BlockUid, str] = {}
     parents = {b.uid: b.parent for b in rows}
+    # each move that applied, with the blocks above it before; and each one
+    # the server skips, by the block whose subtree a wrong reading changes
+    moved: list[tuple[BlockUid, set[BlockUid]]] = []
+    odd: list[tuple[BlockUid, str]] = []
     for command in commands:
         kind, params = command["command"], command["params"]
         due = _DUES[params["due"]] if params.get("due") else None
@@ -341,18 +377,34 @@ def _fold(rows: Sequence[MBlock], commands: Sequence[dict],
             if kind == "todo":
                 text = change_todo(text, "TODO", due, TODAY)
             out.blocks[uid] = text, level
-            parent = params["parent"]
-            parents[uid] = (None if parent is None else names.get(parent)
-                            or uid_of(parent.strip("()")))
+            parent = _named(params["parent"], names)
+            if parent is None or parent in parents:
+                parents[uid] = parent
             continue
         uid = names.get(params["uid"]) or uid_of(params["uid"])
+        if kind == "move":
+            parent = _named(params["parent"], names)
+            if uid not in parents:
+                if uid == MISSING_UID and parent in parents:
+                    odd.append((parent, "a move of a missing uid into it"))
+            elif parent is not None and parent not in parents:
+                odd.append((uid, "a move under a deleted block"))
+            elif parent in _under(parents, uid):
+                odd.append((uid, "a move under itself"))
+            else:
+                was_under = _over(parents, uid)
+                parents[uid] = parent
+                moved.append((uid, was_under))
+            continue
         if kind == "delete":
             if last.get(uid) == "mark":
                 out.labels.add("delete: of a marked block")
-            gone = {uid}
-            while below := {u for u, p in parents.items()
-                            if p in gone and u not in gone}:
-                gone |= below
+            gone = _under(parents, uid) if uid in parents else set()
+            if any(u in gone and u != uid and uid not in was_under
+                   for u, was_under in moved):
+                out.labels.add("delete: after a move into it")
+            out.labels.update(f"delete: after {what}" for u, what in odd
+                              if u in gone)
             for u in gone:
                 del parents[u]
             continue
@@ -408,7 +460,19 @@ def every_mark_is_guarded(commands: Sequence[dict],
 def no_live_text_is_kept(outcome: Outcome, ops: Sequence[BlockOp]) -> None:
     gone = [ops[index] for index, _, _, _ in outcome.skipped]
     assert outcome.kept_texts == tuple(
-        op.text for op in gone if isinstance(op, UpdateTextOp))
+        op.text for op in gone if isinstance(op, CreateOp | UpdateTextOp))
+
+
+def every_delete_is_guarded(rows: Sequence[MBlock],
+                            ops: Sequence[BlockOp]) -> None:
+    """A delete of a live block carries the hash the server compares it
+    with, when nobody else has written."""
+    model = Model.from_rows(PAGES, rows)
+    for op in ops:
+        if isinstance(op, DeleteOp) and op.uid in model.blocks:
+            assert op.base_subtree_hash == subtree_hash(
+                (u, model.blocks[u].text) for u in model.subtree(op.uid))
+        model.apply([op.model_dump(mode="json")])
 
 
 def batch_marks(data: st.DataObject) -> None:
@@ -422,7 +486,7 @@ def batch_marks(data: st.DataObject) -> None:
     minted = [uid_of(f"made{i:04d}") for i in range(len(commands))]
     ops = plan_batch(
         commands, {PAGE: _nodes(rows, PAGE)}, iter(minted),
-        subtrees={uid: trees[uid] for uid in delete_uids(parsed)},
+        subtrees={uid: trees.get(uid) for uid in subtree_uids(parsed)},
         marked={uid: BlockRefText(
                     text=stored[uid].text,
                     page_title=canonical_title_of(stored[uid].page))
@@ -434,19 +498,23 @@ def batch_marks(data: st.DataObject) -> None:
     folded = _fold(rows, commands, iter(minted))
     every_mark_is_guarded(commands, ops)
     marked_text_is_the_fold(folded, model, ops)
+    every_delete_is_guarded(rows, ops)
     no_live_text_is_kept(outcome, ops)
     for label in sorted(folded.labels):
         event(label)
 
 
-# Floors: half the lowest share over 30 unseeded merge runs, 2026-12-23.
+# Floors: half the lowest share over 30 unseeded merge runs, 2026-12-23. The
+# three labels for a delete after a move the server skips have none: each
+# fell under ten events in some run. test_client_workflows.py pins them.
 @merge_floors({
-    "delete: of a marked block": 0.015,
-    "mark: after its block was deleted": 0.012,
-    "mark: after mark": 0.062,
-    "mark: after update": 0.055,
-    "mark: on a heading": 0.086,
-    "mark: on an alias": 0.065,
+    "delete: after a move into it": 0.011,
+    "delete: of a marked block": 0.016,
+    "mark: after its block was deleted": 0.029,
+    "mark: after mark": 0.047,
+    "mark: after update": 0.044,
+    "mark: on a heading": 0.072,
+    "mark: on an alias": 0.06,
 }, "example")
 @settings(max_examples=examples("marks"))
 @given(data=st.data())

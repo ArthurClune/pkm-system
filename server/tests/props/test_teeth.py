@@ -18,7 +18,7 @@ from hypothesis.stateful import run_state_machine_as_test
 
 from pkm import batch, planning, unlink
 from pkm.assistant.claude_engine import ClaudeConversation
-from pkm.contracts.ops import BlockOp, BlockUid, UpdateTextOp, text_hash
+from pkm.contracts.ops import BlockOp, BlockUid, MoveOp, UpdateTextOp, text_hash
 from pkm.contracts.titles import RawTitle
 from pkm.server import ops_core
 from pkm.todo import Due, TodoState
@@ -126,6 +126,23 @@ def test_planner_guards_every_mark(monkeypatch: pytest.MonkeyPatch) -> None:
     expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(batch_marks)),
         "every_mark_is_guarded")
+
+
+def test_planner_hashes_what_was_moved_into_a_delete(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A block moved under one the batch deletes is left out of the
+    delete's hash. As few as one example in forty reaches it, hence the
+    count."""
+    real = batch._TreeModel.apply
+
+    def no_moves_in(self: batch._TreeModel, op: BlockOp) -> None:
+        if not isinstance(op, MoveOp) or op.parent_uid not in self.parents:
+            real(self, op)
+
+    monkeypatch.setattr(batch._TreeModel, "apply", no_moves_in)
+    expect_caught(settings(TEETH, max_examples=1000)(
+        given(st.data())(batch_marks)),
+        "every_delete_is_guarded")
 
 
 def test_unlink_keeps_other_refs(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5,8 +5,8 @@ from functools import partial
 import pytest
 
 from pkm import batch
-from pkm.batch import (BatchItemError, batch_aliases, delete_uids,
-                       referenced_pages)
+from pkm.batch import (BatchItemError, batch_aliases, referenced_pages,
+                       subtree_uids)
 from pkm.contracts.ops import (BlockUid, CreateOp, CreatePageOp, DeleteOp,
                                MoveOp, OrderIdx, SetHeadingOp, UpdateTextOp,
                                subtree_hash, text_hash)
@@ -862,7 +862,7 @@ def test_batch_delete_is_stamped_from_its_fetched_subtree():
                                         ("c0000001", "child")]))]
 
 
-def test_batch_delete_of_an_alias_is_unhashed():
+def test_batch_delete_of_an_alias_hashes_what_the_batch_created():
     cmds = [
         {"command": "create",
          "params": {"page": "Machine Learning", "text": "x", "as": "n"}},
@@ -870,7 +870,9 @@ def test_batch_delete_of_an_alias_is_unhashed():
     ]
     ops = plan_batch(cmds, {"Machine Learning": BLOCKS}, uid_gen(),
                      subtrees={"r0000001": SUBTREE})
-    assert ops[1] == DeleteOp(op="delete", uid=as_create(ops[0]).uid)
+    made = as_create(ops[0]).uid
+    assert ops[1] == DeleteOp(op="delete", uid=made,
+                              base_subtree_hash=subtree_hash([(made, "x")]))
 
 
 def test_batch_delete_without_a_fetched_subtree_is_unhashed():
@@ -904,16 +906,47 @@ def test_batch_create_under_then_delete_includes_the_created_block():
         [("r0000001", "root"), ("c0000001", "child"), (created.uid, "new")])
 
 
-def test_batch_move_into_the_subtree_leaves_the_delete_unhashed():
-    # tuid-u1's own subtree was never fetched, so the delete cannot know what
-    # the server's copy of it holds: no stamp, a plain delete as before.
+def test_batch_move_into_the_subtree_brings_the_moved_blocks_subtree():
     cmds = [{"command": "move",
-             "params": {"uid": "tuid-u1", "page": "Machine Learning",
+             "params": {"uid": "tuid-u2", "page": "Machine Learning",
                         "parent": "((r0000001))", "index": 0}},
             {"command": "delete", "params": {"uid": "r0000001"}}]
     ops = plan_batch(cmds, {"Machine Learning": [*BLOCKS, SUBTREE]},
-                     uid_gen(), subtrees={"r0000001": SUBTREE})
-    assert _delete_of(ops, uid_of("r0000001")).base_subtree_hash is None
+                     uid_gen(), subtrees={"tuid-u2": BLOCKS[1],
+                                          "r0000001": SUBTREE})
+    assert _delete_of(ops, uid_of("r0000001")).base_subtree_hash == subtree_hash(
+        [("r0000001", "root"), ("c0000001", "child"),
+         ("tuid-u2", "Papers"), ("tuid-u3", "existing child")])
+
+
+@pytest.mark.parametrize("order", [("r0000001", "c0000001"),
+                                   ("c0000001", "r0000001")])
+def test_batch_overlapping_subtrees_are_one_tree(order):
+    # the child leaves its parent, whichever of the two was fetched first
+    trees = {"r0000001": SUBTREE, "c0000001": SUBTREE.children[0]}
+    cmds = [{"command": "move", "params": {"uid": "c0000001",
+                                           "page": "Machine Learning"}},
+            {"command": "delete", "params": {"uid": "r0000001"}},
+            {"command": "delete", "params": {"uid": "c0000001"}}]
+    ops = plan_batch(cmds, {"Machine Learning": [SUBTREE]}, uid_gen(),
+                     subtrees={uid: trees[uid] for uid in order})
+    assert [o.base_subtree_hash for o in ops if isinstance(o, DeleteOp)] == [
+        subtree_hash([("r0000001", "root")]),
+        subtree_hash([("c0000001", "child")])]
+
+
+def test_batch_subtrees_that_contradict_each_other_still_plan():
+    # two reads either side of another device's moves, each block under the
+    # other: whatever hash is sent, planning must end
+    one = _node(uid_of("loop0001"), "one", children=[
+        _node(uid_of("loop0002"), "two")])
+    two = _node(uid_of("loop0002"), "two", children=[
+        _node(uid_of("loop0001"), "one")])
+    ops = plan_batch([{"command": "delete", "params": {"uid": "loop0001"}},
+                      {"command": "delete", "params": {"uid": "loop0002"}}],
+                     {}, uid_gen(),
+                     subtrees={"loop0001": one, "loop0002": two})
+    assert [type(o) for o in ops] == [DeleteOp, DeleteOp]
 
 
 def test_batch_move_out_of_the_subtree_drops_it_from_the_hash():
@@ -974,27 +1007,39 @@ def test_batch_delete_of_a_child_then_its_parent_hashes_without_the_child():
                  base_subtree_hash=subtree_hash([("r0000001", "root")]))]
 
 
-def test_batch_second_delete_of_the_same_uid_is_unhashed():
+def test_batch_delete_of_a_block_already_deleted_keeps_its_last_hash():
+    # the server skips it, unless another device took it out of the parent
     cmds = [{"command": "delete", "params": {"uid": "r0000001"}},
-            {"command": "delete", "params": {"uid": "r0000001"}}]
-    ops = plan_batch(cmds, {}, uid_gen(), subtrees={"r0000001": SUBTREE})
-    assert ops == [
+            {"command": "update", "params": {"uid": "c0000001", "text": "y"}},
+            {"command": "delete", "params": {"uid": "c0000001"}}]
+    ops = plan_batch(cmds, {}, uid_gen(),
+                     subtrees={"r0000001": SUBTREE,
+                               "c0000001": SUBTREE.children[0]})
+    assert [o for o in ops if isinstance(o, DeleteOp)] == [
         DeleteOp(op="delete", uid=uid_of("r0000001"),
                  base_subtree_hash=subtree_hash([("r0000001", "root"),
                                                  ("c0000001", "child")])),
-        DeleteOp(op="delete", uid=uid_of("r0000001"))]
+        DeleteOp(op="delete", uid=uid_of("c0000001"),
+                 base_subtree_hash=subtree_hash([("c0000001", "child")]))]
 
 
-def test_delete_uids_skips_aliases():
-    parsed = validate_batch([
-        {"command": "create", "params": {"page": "P", "text": "x", "as": "n"}},
-        {"command": "delete", "params": {"uid": "{{n}}"}},
-        {"command": "delete", "params": {"uid": "b0000002"}},
-        {"command": "update", "params": {"uid": "b0000009", "text": "y"}},
-        {"command": "delete", "params": {"uid": "b0000001"}},
-        {"command": "delete", "params": {"uid": "b0000002"}},
-    ])
-    assert delete_uids(parsed) == ["b0000002", "b0000001"]
+def test_subtree_uids_are_the_deleted_blocks_and_those_moved_before():
+    def move(spec: str) -> dict:
+        return {"command": "move", "params": {"uid": spec, "page": "P"}}
+
+    def delete(spec: str) -> dict:
+        return {"command": "delete", "params": {"uid": spec}}
+
+    create = {"command": "create", "params": {"page": "P", "text": "x",
+                                              "as": "n"}}
+    update = {"command": "update", "params": {"uid": "b0000009", "text": "y"}}
+    assert subtree_uids(validate_batch([
+        create, move("{{n}}"), delete("{{n}}"), move("b0000003"),
+        delete("b0000002"), update, move("b0000002"), delete("b0000001"),
+        delete("b0000002"), move("b0000004")])) == [
+        "b0000003", "b0000002", "b0000001"]
+    assert subtree_uids(validate_batch([create, update,
+                                        move("b0000003")])) == []
 
 
 # -- validate_batch: schema validation of the raw envelope, before any page

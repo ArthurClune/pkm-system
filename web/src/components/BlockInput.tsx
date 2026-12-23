@@ -14,6 +14,7 @@ import { apiPost } from "../api/typedClient";
 import type { BlockUid, NormalizedTitle } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
 import { SidebarContext } from "../contexts";
+import { isoDate } from "../grammar/isoDate";
 import { editsAsCode } from "../grammar/tokenize";
 import { applyCompletion, detectAutocomplete,
          holdsDraftFlush } from "../outline/autocomplete";
@@ -193,6 +194,9 @@ export function BlockInput({ node, cursor, handlers, readOnly,
           handlers.onSetHeading(node.uid, plan.heading);
         }
         return;
+      case "todo":
+        setText(plan.text, plan.cursor);
+        return;
       case "date-picker":
         setText(plan.text, plan.at);
         setDatePickerAt(plan.at);
@@ -278,6 +282,7 @@ export function BlockInput({ node, cursor, handlers, readOnly,
       draft: draft.text, readOnly,
       acRowsLength: acLive ? acRows.length : 0, acSelected,
       datePickerOpen: datePickerAt !== null,
+      today: isoDate(new Date()),
     });
   };
 

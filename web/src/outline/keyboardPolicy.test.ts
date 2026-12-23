@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isoDateOf } from "../test-mint";
 import { autocompleteKeyAction, decideEditorKey, decideSelectionKey,
          type EditorKeyInput, type SelectionKeyInput } from "./keyboardPolicy";
 
@@ -17,6 +18,7 @@ const input = (over: Partial<EditorKeyInput>): EditorKeyInput => ({
   acSelected: 0,
   composing: false,
   datePickerOpen: false,
+  today: isoDateOf("2026-12-25"),
   ...over,
 });
 
@@ -85,6 +87,7 @@ describe("decideEditorKey autocomplete precedence", () => {
   // modified keys perform native selection/navigation or editor commands,
   // never autocomplete navigation/pick/close.
   it("never lets a modified Arrow/Enter/Tab/Escape reach the popup", () => {
+    const DUE = "{{TODO | due: 2026-12-25}} ";
     const cases: Array<[string, Partial<EditorKeyInput>, ReturnType<typeof decideEditorKey>]> = [
       ["ArrowUp", { altKey: true }, { type: "none" }],
       ["ArrowUp", { ctrlKey: true }, { type: "none" }],
@@ -98,10 +101,10 @@ describe("decideEditorKey autocomplete precedence", () => {
 
       ["Enter", { altKey: true }, { type: "split", cursor: 0 }],
       ["Enter", { ctrlKey: true },
-        { type: "key-edit", edit: { text: "{{TODO}} ", selStart: 9, selEnd: 9 } }],
+        { type: "key-edit", edit: { text: DUE, selStart: 27, selEnd: 27 } }],
       ["Enter", { shiftKey: true }, { type: "none" }],
       ["Enter", { metaKey: true },
-        { type: "key-edit", edit: { text: "{{TODO}} ", selStart: 9, selEnd: 9 } }],
+        { type: "key-edit", edit: { text: DUE, selStart: 27, selEnd: 27 } }],
 
       ["Tab", { altKey: true }, { type: "indent" }],
       ["Tab", { ctrlKey: true }, { type: "indent" }],
@@ -285,14 +288,15 @@ describe("decideEditorKey subtree move", () => {
 
 describe("decideEditorKey read-only cutoff", () => {
   it("suppresses editing chords when read-only", () => {
-    for (const over of [
+    const chords: Partial<EditorKeyInput>[] = [
       { key: "Enter" },
       { key: "Tab" },
       { key: "Backspace", selStart: 0, selEnd: 0 },
       { key: "k", metaKey: true },
       { key: "[" },
       { key: "1", code: "Digit1", metaKey: true, altKey: true },
-    ] as Partial<EditorKeyInput>[]) {
+    ];
+    for (const over of chords) {
       expect(decideEditorKey(input({ ...over, readOnly: true })))
         .toEqual({ type: "none" });
     }
@@ -381,13 +385,15 @@ describe("decideEditorKey structural keys", () => {
   });
 
   it("cycles the TODO marker on Cmd-Enter or Ctrl-Enter, as a key-edit on the live draft", () => {
-    // "buy milk" -> "{{TODO}} buy milk": the 9-char prefix shifts the caret
-    // by the same amount, so it stays next to the same character (after "buy").
+    // The 27-char prefix shifts the caret by the same amount, so it stays
+    // next to the same character (after "buy").
     expect(decideEditorKey(input({
       key: "Enter", metaKey: true, draft: "buy milk", selStart: 3, selEnd: 3,
     }))).toEqual({
       type: "key-edit",
-      edit: { text: "{{TODO}} buy milk", selStart: 12, selEnd: 12 },
+      edit: {
+        text: "{{TODO | due: 2026-12-25}} buy milk", selStart: 30, selEnd: 30,
+      },
     });
     // TODO -> DONE keeps the same length, so the caret does not move.
     expect(decideEditorKey(input({

@@ -33,6 +33,13 @@ function handlers(): OutlineHandlers {
   };
 }
 
+/** Fixes the day a new todo is due, leaving timers real. */
+function freezeToday() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 25));
+}
+afterEach(() => { vi.useRealTimers(); });
+
 const NODE = block("tuid-u1", "hello [[World]]", { order_idx: orderIdxOf(0) });
 
 function inputElement(
@@ -320,6 +327,7 @@ test("typing / opens the command menu; Enter wraps the block in a code fence", (
 });
 
 test("/t filters to text+todo; ArrowDown+Enter picks /todo", () => {
+  freezeToday();
   const h = handlers();
   mount(h, 0);
   const ta = focusedTextarea();
@@ -329,10 +337,12 @@ test("/t filters to text+todo; ArrowDown+Enter picks /todo", () => {
   expect(screen.getByRole("option", { name: "to-do" })).toBeInTheDocument();
   fireEvent.keyDown(ta, { key: "ArrowDown" }); // "text" -> "to-do"
   fireEvent.keyDown(ta, { key: "Enter" });
-  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO}} ");
+  expect(h.onDraftChange).toHaveBeenLastCalledWith(
+    "tuid-u1", "{{TODO | due: 2026-12-25}} ");
 });
 
 test("Option/Alt+Arrow stays unhandled while autocomplete is open", () => {
+  freezeToday();
   const h = handlers();
   mount(h, 0);
   const ta = focusedTextarea();
@@ -350,7 +360,8 @@ test("Option/Alt+Arrow stays unhandled while autocomplete is open", () => {
   fireEvent.keyDown(ta, { key: "ArrowDown" });
   expect(fireEvent.keyDown(ta, { key: "ArrowUp", altKey: true })).toBe(true);
   fireEvent.keyDown(ta, { key: "Enter" });
-  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO}} ");
+  expect(h.onDraftChange).toHaveBeenLastCalledWith(
+    "tuid-u1", "{{TODO | due: 2026-12-25}} ");
 
   expect(h.onArrow).not.toHaveBeenCalled();
   expect(h.onMoveSubtreeUp).not.toHaveBeenCalled();
@@ -983,22 +994,24 @@ test("Ctrl-K is left alone (mac kill-line, not link)", () => {
 });
 
 test("Cmd-Enter cycles the block's TODO state, updating the textarea immediately", () => {
+  freezeToday();
   const h = handlers();
   mount(h, 0);
   const ta = focusedTextarea();
   fireEvent.keyDown(ta, { key: "Enter", metaKey: true });
-  expect(ta).toHaveValue("{{TODO}} hello [[World]]");
-  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO}} hello [[World]]");
+  expect(ta).toHaveValue("{{TODO | due: 2026-12-25}} hello [[World]]");
+  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO | due: 2026-12-25}} hello [[World]]");
   expect(h.onSplit).not.toHaveBeenCalled();
 });
 
 test("Ctrl-Enter also cycles the block's TODO state", () => {
+  freezeToday();
   const h = handlers();
   mount(h, 0);
   const ta = focusedTextarea();
   fireEvent.keyDown(ta, { key: "Enter", ctrlKey: true });
-  expect(ta).toHaveValue("{{TODO}} hello [[World]]");
-  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO}} hello [[World]]");
+  expect(ta).toHaveValue("{{TODO | due: 2026-12-25}} hello [[World]]");
+  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO | due: 2026-12-25}} hello [[World]]");
 });
 
 test("Cmd-Shift-Enter does not cycle the TODO state", () => {

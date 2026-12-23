@@ -174,34 +174,39 @@ describe("query", () => {
   });
 });
 
-describe("applySlashCommand: /todo", () => {
-  test("prefixes the block with the TODO marker", () => {
-    expect(applySlashCommand("/todo", 5, { kind: "command", start: 1, query: "todo" }, "todo", NOW))
-      .toEqual({ text: "{{TODO}} ", cursor: 9 });
-    expect(applySlashCommand("buy milk /todo", 14,
-                             { kind: "command", start: 10, query: "todo" }, "todo", NOW))
-      .toEqual({ text: "{{TODO}} buy milk ", cursor: 18 });
+describe("planPick: /todo", () => {
+  // The caret sits just after the "/todo" typed into `text`.
+  const todo = (text: string) => {
+    const at = text.indexOf("/todo");
+    const ctx: AcContext = { kind: "command", start: at + 1, query: "todo" };
+    return planPick("todo", text, at + 5, ctx, null, new Date(2026, 11, 25));
+  };
+  const MARK = "{{TODO | due: 2026-12-25}} ";
+
+  test.each([
+    ["/todo", MARK, MARK.length],
+    ["buy /todo milk", `${MARK}buy  milk`, `${MARK}buy `.length],
+    ["> call /todo", `> ${MARK}call `, `> ${MARK}call `.length],
+    ["{{TODO}} x /todo", "{{TODO}} x ", 11],
+    ["{{DONE | due: 2026-01-01}} /todo",
+     "{{DONE | due: 2026-01-01}} ", 27],
+    ["{{[[TODO]]}} x /todo", "{{[[TODO]]}} x ", 15],
+  ])("%s", (typed, text, cursor) => {
+    expect(todo(typed)).toEqual({ kind: "todo", text, cursor });
   });
 
-  test("does not double-prefix an already-TODO block", () => {
-    const content = "{{TODO}} buy milk /todo";
-    expect(applySlashCommand(content, content.length,
-                             { kind: "command", start: content.length - 4, query: "todo" }, "todo", NOW))
-      .toEqual({ text: "{{TODO}} buy milk ", cursor: 18 });
-  });
-
-  test("does not double-prefix the long [[ ]] marker spelling either", () => {
-    const content = "{{[[TODO]]}} buy milk /todo";
-    expect(applySlashCommand(content, content.length,
-                             { kind: "command", start: content.length - 4, query: "todo" }, "todo", NOW))
-      .toEqual({ text: "{{[[TODO]]}} buy milk ", cursor: 22 });
+  test("applySlashCommand rewrites the text the same way", () => {
+    expect(applySlashCommand("/todo", 5,
+             { kind: "command", start: 1, query: "todo" }, "todo",
+             new Date(2026, 11, 25)))
+      .toEqual({ text: MARK, cursor: MARK.length });
   });
 
   test("/todo output is recognized by the tokenizer and the toggler", () => {
     const { text } = applySlashCommand("buy milk /todo", 14,
-                                       { kind: "command", start: 10, query: "todo" }, "todo", NOW);
+      { kind: "command", start: 10, query: "todo" }, "todo", NOW);
     expect(tokenizeBlock(text)[0]).toEqual({ kind: "todo", done: false });
-    expect(toggleTodo(text)).toBe("{{DONE}} buy milk ");
+    expect(toggleTodo(text)).toBe("{{DONE | due: 2026-07-29}} buy milk ");
   });
 });
 
@@ -325,8 +330,8 @@ describe("planPick", () => {
   });
 
   test("a command that is not a heading leaves the heading alone", () => {
-    expect(pick("todo")).toEqual(
-      { kind: "text", text: "{{TODO}} ", cursor: 9, heading: undefined });
+    expect(pick("table")).toEqual(
+      { kind: "text", text: "{{table}}", cursor: 9, heading: undefined });
   });
 
   typeProbe(() => {

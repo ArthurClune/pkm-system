@@ -4,7 +4,7 @@ import fixture from "../../../shared/fixtures/todo_parity.json";
 import { isoDateOf } from "../test-mint";
 import type { TodoState } from "./scan";
 import {
-  caretAfterEdit, cycleTodo, hasTodoMarker, newTodo, todoOf, toggleTodo,
+  caretAfterEdit, cycleTodo, newTodo, todoOf, toggleTodo,
   withDue, withTodoState,
 } from "./todo";
 
@@ -40,8 +40,10 @@ test("toggleTodo sends any open state to DONE, keeping the date", () => {
 });
 
 test("cycleTodo sends an open state to DONE rather than stripping it", () => {
-  expect(cycleTodo("{{DOING}} x")).toBe("{{DONE}} x");
-  expect(cycleTodo("> {{WAITING | due: 2026-12-25}} x"))
+  expect(cycleTodo("{{DOING}} x", D)).toBe("{{DONE}} x");
+  expect(cycleTodo("{{DOING | due: 2026-01-01}} x", D))
+    .toBe("{{DONE | due: 2026-01-01}} x");
+  expect(cycleTodo("> {{WAITING | due: 2026-12-25}} x", D))
     .toBe("> {{DONE | due: 2026-12-25}} x");
 });
 
@@ -90,43 +92,38 @@ test("double toggle is byte-identical for every spelling and quote prefix", () =
   }
 });
 
-test("hasTodoMarker detects only a block-start marker (no quote prefix)", () => {
-  expect(hasTodoMarker("{{TODO}} x")).toBe(true);
-  expect(hasTodoMarker("{{[[DONE]]}}")).toBe(true);
-  expect(hasTodoMarker("> {{TODO}} x")).toBe(false);
-  expect(hasTodoMarker(" {{TODO}} x")).toBe(false);
-  expect(hasTodoMarker("plain")).toBe(false);
-});
-
 test("code at the start of a block is never a marker", () => {
   expect(toggleTodo("`{{TODO}}` x")).toBeNull();
-  expect(hasTodoMarker("`{{TODO}}` x")).toBe(false);
+  expect(todoOf("`{{TODO}}` x")).toBeNull();
 });
 
-test("cycleTodo cycles plain -> TODO -> DONE -> plain", () => {
-  expect(cycleTodo("buy milk")).toBe("{{TODO}} buy milk");
-  expect(cycleTodo("{{TODO}} buy milk")).toBe("{{DONE}} buy milk");
-  expect(cycleTodo("{{DONE}} buy milk")).toBe("buy milk");
+test("cycleTodo cycles plain -> TODO due today -> DONE -> plain", () => {
+  expect(cycleTodo("buy milk", D))
+    .toBe("{{TODO | due: 2026-12-25}} buy milk");
+  expect(cycleTodo("{{TODO}} x", D)).toBe("{{DONE}} x");
+  expect(cycleTodo("{{DONE | due: 2026-01-01}} x", D)).toBe("x");
 });
 
 test("cycleTodo preserves an exact quote prefix at every step", () => {
-  expect(cycleTodo("> quoted task")).toBe("> {{TODO}} quoted task");
-  expect(cycleTodo("> {{TODO}} quoted task")).toBe("> {{DONE}} quoted task");
-  expect(cycleTodo("> {{DONE}} quoted task")).toBe("> quoted task");
+  expect(cycleTodo("> quoted task", D))
+    .toBe("> {{TODO | due: 2026-12-25}} quoted task");
+  expect(cycleTodo("> {{TODO}} quoted task", D))
+    .toBe("> {{DONE}} quoted task");
+  expect(cycleTodo("> {{DONE}} quoted task", D)).toBe("> quoted task");
 });
 
-test("cycleTodo preserves the bracket variant from plain to TODO to DONE", () => {
-  expect(cycleTodo("{{[[TODO]]}} buy milk")).toBe("{{[[DONE]]}} buy milk");
+test("cycleTodo preserves the bracket variant from TODO to DONE", () => {
+  expect(cycleTodo("{{[[TODO]]}} buy milk", D)).toBe("{{[[DONE]]}} buy milk");
 });
 
 test("cycleTodo strips a bracket-variant DONE marker back to plain", () => {
-  expect(cycleTodo("{{[[DONE]]}} buy milk")).toBe("buy milk");
+  expect(cycleTodo("{{[[DONE]]}} buy milk", D)).toBe("buy milk");
 });
 
-test("cycleTodo on an empty string produces a bare TODO marker", () => {
-  expect(cycleTodo("")).toBe("{{TODO}} ");
+test("cycleTodo on an empty string produces a dated TODO marker", () => {
+  expect(cycleTodo("", D)).toBe("{{TODO | due: 2026-12-25}} ");
 });
 
 test("cycleTodo strips a DONE marker with no trailing space", () => {
-  expect(cycleTodo("{{DONE}}buy milk")).toBe("buy milk");
+  expect(cycleTodo("{{DONE}}buy milk", D)).toBe("buy milk");
 });

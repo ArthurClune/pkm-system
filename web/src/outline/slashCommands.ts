@@ -3,8 +3,8 @@
 // lives in autocomplete.ts's "command" AcContext kind). Each command consumes
 // the "/query" trigger text and rewrites the surrounding block content; the
 // fence format matches tokenize.ts's parseFence (```lang\ncode\n```) and TODO
-// markers are detected via the shared grammar scanner (grammar/todo.ts's
-// hasTodoMarker), so round-tripping through the renderer stays consistent.
+// markers are read and written by grammar/todo.ts, so round-tripping through
+// the renderer stays consistent.
 //
 // /text inserts a "text block": a fence with no language tag. parseFence
 // turns a lang-less fence (```\n...\n```) into a code-block with lang null,
@@ -12,7 +12,8 @@
 // block. If the content is already a whole fence (any language, e.g. a
 // Python block), /text unwraps it first so the result isn't double-fenced.
 import type { HeadingLevel } from "../api/ops";
-import { hasTodoMarker } from "../grammar/todo";
+import { isoDate } from "../grammar/isoDate";
+import { caretAfterEdit, newTodo } from "../grammar/todo";
 import { titleForDate } from "../replica/daily";
 import type { AcContext } from "./autocomplete";
 import { snapCaret } from "./keyEdits";
@@ -94,9 +95,11 @@ function wrapFence(content: string, lang: string): { text: string; cursor: numbe
   return { text, cursor: text.length - 4 }; // right before the closing "\n```"
 }
 
-function applyTodoPrefix(content: string): { text: string; cursor: number } {
-  const text = hasTodoMarker(content) ? content : "{{TODO}} " + content;
-  return { text, cursor: text.length };
+/** `content` as a todo due on `now`'s day, the caret staying beside what
+ * followed it at `at`. */
+function dueTodo(content: string, at: number, now: Date): { text: string; cursor: number } {
+  const text = newTodo(content, isoDate(now));
+  return { text, cursor: caretAfterEdit(content, text, at) };
 }
 
 /** {{query: ...}} expression skeletons per command, operands left as bare
@@ -167,7 +170,7 @@ export function applySlashCommand(
   const content = stripTrigger(text, cursor, ctx).text;
   switch (command) {
     case "text": return textBlock(content);
-    case "todo": return applyTodoPrefix(content);
+    case "todo": return dueTodo(content, ctx.start - 1, now);
     case "table": return macro(content, "{{table}}");
     case "toc": return macro(content, "{{toc}}");
     case "python": case "shell": case "javascript": case "mermaid":
@@ -195,6 +198,7 @@ export function applySlashCommand(
 export type SlashPick =
   | { kind: "text"; text: string; cursor: number;
       heading: HeadingLevel | null | undefined }
+  | { kind: "todo"; text: string; cursor: number }
   | { kind: "date-picker"; text: string; at: number }
   | { kind: "hand-off"; text: string; at: number;
       to: "upload" | "goodlinks" | "local-file" };
@@ -209,6 +213,8 @@ export function planPick(
       return { kind: "hand-off", ...stripTrigger(text, caret, ctx), to: "goodlinks" };
     case "link-local-file":
       return { kind: "hand-off", ...stripTrigger(text, caret, ctx), to: "local-file" };
+    case "todo":
+      return { kind: "todo", ...applySlashCommand(text, caret, ctx, command, now) };
     case "date": return { kind: "date-picker", ...stripTrigger(text, caret, ctx) };
     default:
       return { kind: "text", ...applySlashCommand(text, caret, ctx, command, now),

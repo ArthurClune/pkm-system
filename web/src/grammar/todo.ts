@@ -2,11 +2,11 @@
 // Reads and rewrites the block-start todo marker `{{STATE | due: date}}` on
 // top of the grammar scanner (scan.ts): the web twin of
 // server/src/pkm/todo.py, held to it by shared/fixtures/todo_parity.json.
-// Every function here but hasTodoMarker sees past an exact `> ` quote prefix
-// and leaves all text outside the marker as it was. A TODO or DONE marker is
-// written back with the bracket variant it was read with: the scanner
-// accepts each side independently (documented leniency; Roam only emits
-// {{[[TODO]]}} / {{TODO}}).
+// Every function here sees past an exact `> ` quote prefix and leaves all
+// text outside the marker as it was. A TODO or DONE marker is written back
+// with the bracket variant it was read with: the scanner accepts each side
+// independently (documented leniency; Roam only emits {{[[TODO]]}} /
+// {{TODO}}).
 
 import type { IsoDate } from "../api/brands";
 import {
@@ -43,12 +43,6 @@ function render(
   const open = bracketed && marker.openBrackets ? "[[" : "";
   const close = bracketed && marker.closeBrackets ? "]]" : "";
   return `{{${open}${state}${close}${options}}}`;
-}
-
-/** True when the block text itself starts with a todo marker (no
- * quote-prefix handling — mirrors the tokenizer's block-start rule). */
-export function hasTodoMarker(text: string): boolean {
-  return todoMarker(text) !== undefined;
 }
 
 export function todoOf(
@@ -104,11 +98,11 @@ export function toggleTodo(text: string): string | null {
   return withTodoState(text, todo.state === "DONE" ? "TODO" : "DONE");
 }
 
-/** Cycles a block's task state for Cmd/Ctrl-Enter: plain -> TODO, any open
- * state -> DONE, DONE -> plain. */
-export function cycleTodo(text: string): string {
+/** Cycles a block's task state for Cmd/Ctrl-Enter: plain -> TODO due
+ * `today`, any open state -> DONE, DONE -> plain. */
+export function cycleTodo(text: string, today: IsoDate): string {
   const todo = todoOf(text);
-  if (!todo) return withTodoState(text, "TODO");
+  if (!todo) return newTodo(text, today);
   return withTodoState(text, todo.state === "DONE" ? null : "DONE");
 }
 

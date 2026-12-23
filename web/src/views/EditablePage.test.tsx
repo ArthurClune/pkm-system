@@ -334,6 +334,7 @@ test("clicking a TODO checkbox queues the toggled text op", () => {
 
 test("Cmd-Enter shows the cycled TODO marker immediately and survives the next flush", () => {
   vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 25));
   stubFetch([["/api/titles", { titles: [] }]]);
   const sync = mount(makeSync(), [block("tuid-u1", "first", { order_idx: orderIdxOf(0) })]);
   const ta = focusBlock("first");
@@ -344,16 +345,16 @@ test("Cmd-Enter shows the cycled TODO marker immediately and survives the next f
 
   // Cmd-Enter fires before the debounce timer does.
   fireEvent.keyDown(ta, { key: "Enter", metaKey: true });
-  expect(screen.getByRole("textbox")).toHaveValue("{{TODO}} first edited");
+  expect(screen.getByRole("textbox")).toHaveValue("{{TODO | due: 2026-12-25}} first edited");
 
   // Keep typing on top of the (now-marked) draft, then let the debounce
   // flush: the marker must still be there, not silently reverted.
   fireEvent.change(screen.getByRole("textbox"),
-                    { target: { value: "{{TODO}} first edited more" } });
+                    { target: { value: "{{TODO | due: 2026-12-25}} first edited more" } });
   act(() => { vi.advanceTimersByTime(500); });
 
   expect(sync.sent).toEqual([
-    [{ op: "update_text", uid: "tuid-u1", text: "{{TODO}} first edited more",
+    [{ op: "update_text", uid: "tuid-u1", text: "{{TODO | due: 2026-12-25}} first edited more",
       base_text_hash: sha256Hex("first"), page_title: "Page" }],
   ]);
 });

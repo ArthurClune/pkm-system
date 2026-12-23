@@ -55,7 +55,7 @@ export interface OutlineHistoryHooks {
 }
 
 let state: HistoryState = emptyHistory();
-const hooks = new Map<string, Set<OutlineHistoryHooks>>();
+const hooks = new Map<CanonicalTitle, Set<OutlineHistoryHooks>>();
 // A refusal's notice for a page no outline showed when it was refused,
 // handed to the next outline that registers for that page.
 const pendingNotices = new Map<string, string>();
@@ -190,13 +190,24 @@ export function resetHistory(): void {
   queued = 0;
 }
 
+/** Saves the draft an outline of `title` holds, for a write made outside
+ * the outline: a draft saved after that write would put back the text it was
+ * typed over. False when an outline kept a draft it may not save. */
+export function flushOutlineDrafts(title: CanonicalTitle): boolean {
+  let flushed = true;
+  for (const h of [...hooks.get(title) ?? []]) {
+    flushed = h.flushPending() && flushed;
+  }
+  return flushed;
+}
+
 /** False when an outline kept a draft it may not save. */
 function flushAll(): boolean {
   // Only the focused outline can hold a pending draft; flushing the rest is
   // a no-op (pendingTextOps returns [] for unchanged text).
   let flushed = true;
-  for (const set of [...hooks.values()]) {
-    for (const h of [...set]) flushed = h.flushPending() && flushed;
+  for (const title of [...hooks.keys()]) {
+    flushed = flushOutlineDrafts(title) && flushed;
   }
   return flushed;
 }

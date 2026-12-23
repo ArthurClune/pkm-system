@@ -7,7 +7,6 @@ import { useContext, useEffect, useRef, useState,
 import type { IsoDate } from "../api/brands";
 import { BlockEditContext, type BlockEditApi } from "../contexts";
 import type { TodoState } from "../grammar/scan";
-import { withDue } from "../grammar/todo";
 import { Popover } from "../Popover";
 import { island } from "../tables/island";
 import { useToday } from "../useToday";
@@ -79,7 +78,7 @@ function DueButton({ state, due, edit }: {
       </button>
       {anchor && (
         <DuePopover anchor={anchor} today={today} due={due} chip={chip}
-                    onPick={(day) => edit.setText(withDue(edit.text, day))}
+                    onPick={edit.setDue}
                     onClose={() => setAnchor(null)} />
       )}
     </span>

@@ -293,7 +293,8 @@ function stubBooks(records: QueryRecordsPayload = BOOKS) {
 }
 
 function editApi(text: string): BlockEditApi {
-  return { toggleTodo: vi.fn(), text, setText: vi.fn(() => true), editAsText: vi.fn() };
+  return { toggleTodo: vi.fn(), setDue: vi.fn(), text,
+           setText: vi.fn(() => true), editAsText: vi.fn() };
 }
 
 /** The query as a block's text renders it, inside an editable block unless

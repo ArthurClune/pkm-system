@@ -5,7 +5,7 @@ import { useContext } from "react";
 import { BlockEditContext } from "../contexts";
 import { island } from "../tables/island";
 
-/** Clickable where an edit context exists (the editable outline); read-only
+/** Clickable where an edit context exists (BlockEditContext); read-only
  * everywhere else (backlinks, query results, sidebar panels). */
 export function TodoCheckbox({ done }: { done: boolean }) {
   const edit = useContext(BlockEditContext);

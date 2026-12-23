@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IsoDate } from "../api/brands";
 import { BlockEditContext } from "../contexts";
 import { tokenizeBlock } from "../grammar/tokenize";
 import { isoDateOf as iso } from "../test-mint";
@@ -72,14 +73,15 @@ describe("TodoMeta", () => {
 });
 
 describe("the chip where the block can be edited", () => {
-  const setText = vi.fn<(next: string) => boolean>();
-  beforeEach(() => { setText.mockReset().mockReturnValue(true); });
+  const setDue = vi.fn<(due: IsoDate | null) => void>();
+  beforeEach(() => { setDue.mockReset(); });
 
   function Block({ text, paused = false }: {
     text: string; paused?: boolean;
   }) {
     const edit = {
-      text, setText, toggleTodo: () => undefined, editAsText: () => undefined,
+      text, setDue, toggleTodo: () => undefined, setText: () => false,
+      editAsText: () => undefined,
     };
     return (
       <BlockEditContext.Provider value={paused ? null : edit}>
@@ -131,15 +133,11 @@ describe("the chip where the block can be edited", () => {
   });
 
   it.each([
-    ["Tomorrow", "{{TODO | due: 2026-12-25}} buy  milk ",
-     "{{TODO | due: 2026-12-24}} buy  milk "],
-    ["28", "> {{DOING | due: 2026-12-25}} **quoted**",
-     "> {{DOING | due: 2026-12-28}} **quoted**"],
-    ["No date", "{{[[TODO]] | due: 2026-12-25}} task", "{{[[TODO]]}} task"],
-  ])("%s changes only the date in %j", (name, before, after) => {
-    open(before);
+    ["Tomorrow", "2026-12-24"], ["28", "2026-12-28"], ["No date", null],
+  ])("%s sets the date to %s", (name, day) => {
+    open("> {{DOING | due: 2026-12-25}} **quoted**");
     fireEvent.click(choice(name));
-    expect(setText.mock.calls).toEqual([[after]]);
+    expect(setDue.mock.calls).toEqual([[day]]);
     expectClosed();
   });
 
@@ -164,13 +162,6 @@ describe("the chip where the block can be edited", () => {
       .toHaveFocus();
   });
 
-  it("closes when the pick could not be written", () => {
-    setText.mockReturnValue(false);
-    open("{{TODO | due: 2026-12-25}} task");
-    fireEvent.click(choice("Tomorrow"));
-    expectClosed();
-  });
-
   it("leaves focus alone when it has already left the popover", () => {
     render(<input aria-label="elsewhere" />);
     open("{{TODO | due: 2026-12-25}} task");
@@ -186,7 +177,7 @@ describe("the chip where the block can be edited", () => {
     expect(fireEvent.keyDown(choice("Today"), { key: "Escape" })).toBe(false);
     expectClosed();
     expect(chipButton()).toHaveFocus();
-    expect(setText).not.toHaveBeenCalled();
+    expect(setDue).not.toHaveBeenCalled();
   });
 
   it("closes on Escape once a press on a gap has dropped focus", () => {
@@ -235,7 +226,7 @@ describe("the chip where the block can be edited", () => {
     fireEvent.click(chipButton());
     expectClosed();
     expect(chipButton()).toHaveFocus();
-    expect(setText).not.toHaveBeenCalled();
+    expect(setDue).not.toHaveBeenCalled();
     fireEvent.click(chipButton());
     expect(choice("Today")).toHaveFocus();
   });
@@ -266,25 +257,20 @@ describe("the chip where the block can be edited", () => {
     fireEvent.mouseDown(document.body);
     expectClosed();
     expect(focus).not.toHaveBeenCalled();
-    expect(setText).not.toHaveBeenCalled();
+    expect(setDue).not.toHaveBeenCalled();
     vi.restoreAllMocks();
   });
 
-  it.each([
-    ["plain words", "{{TODO | due: 2026-12-25}} new words",
-     "{{TODO | due: 2026-12-24}} new words"],
+  it("stays open when the block's text changes under it", () => {
+    const view = render(<Block text="{{TODO | due: 2026-12-25}} old" />,
+      { wrapper: MemoryRouter });
+    fireEvent.click(chipButton());
     // more segments than before, so the chip is no longer the third
-    ["a link", "{{TODO | due: 2026-12-25}} new [[Page]] **words**",
-     "{{TODO | due: 2026-12-24}} new [[Page]] **words**"],
-  ])("dates the text as it is now when it became %s while open",
-    (_, now, after) => {
-      const view = render(<Block text="{{TODO | due: 2026-12-25}} old" />,
-        { wrapper: MemoryRouter });
-      fireEvent.click(chipButton());
-      view.rerender(<Block text={now} />);
-      fireEvent.click(choice("Tomorrow"));
-      expect(setText.mock.calls).toEqual([[after]]);
-    });
+    view.rerender(
+      <Block text="{{TODO | due: 2026-12-25}} new [[Page]] **words**" />);
+    fireEvent.click(choice("Tomorrow"));
+    expect(setDue.mock.calls).toEqual([["2026-12-24"]]);
+  });
 
   it("goes back to plain text when editing pauses, and stays shut after",
     () => {

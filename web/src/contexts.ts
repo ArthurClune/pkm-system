@@ -4,7 +4,7 @@
 // context here exists purely to carry mutable app state/callbacks across
 // the tree -- there's no pure decision to extract.
 import { createContext } from "react";
-import type { BlockUid, RawTitle } from "./api/brands";
+import type { BlockUid, IsoDate, RawTitle } from "./api/brands";
 import type { SeedTemplateState } from "./templates/pageTemplates";
 import type { BlockNode, BlockRefText } from "./api/payloads";
 import { createBlockRefStore } from "./components/blockRefStore";
@@ -40,13 +40,16 @@ export const BlockRefStoreContext = createContext(createBlockRefStore());
 export const BlockRefRequestContext =
   createContext<(uid: BlockUid) => void>(() => undefined);
 
-/** Present only inside the editable outline, while editing is allowed: lets
- * deep segment renders (TODO checkboxes, a query's Save) reach the block's
- * edit handlers. A surface that renders other blocks' text inside a block
- * (query results) provides null below itself, so their segments never act
- * on the host. */
+/** Present only in the editable outline and a todo list's rows, while editing
+ * is allowed: lets deep segment renders (a todo's checkbox and due chip, a
+ * query's Save) reach the block's edit handlers. A surface that renders other
+ * blocks' text inside a block (query results) provides null below itself, so
+ * their segments never act on the host. */
 export interface BlockEditApi {
   toggleTodo: () => void;
+  /** Sets or clears the due date on the block's live text, which can be newer
+   * than `text`. */
+  setDue: (due: IsoDate | null) => void;
   /** The host block's text as stored, quote prefix included. */
   text: string;
   /** False when nothing was written (see OutlineHandlers.onSetText). */

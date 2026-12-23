@@ -97,15 +97,15 @@ def with_state(text: str, state: TodoState | None) -> str:
 def with_due(text: str, due: datetime.date | None) -> str:
     """Return `text` with its marker's date set, or cleared when due is None;
     text with no marker comes back unchanged. Other options keep their
-    bytes."""
+    bytes. A new `due` goes first: after a segment ending in " |" the
+    separator would be read one character early and the date lost."""
     m = _MARKER_RE.match(text)
     if m is None:
         return text
     lead, segments = _split_options(m.group("options") or "")
     kept = [s for s in segments if not _is_due(s)]
     if due is not None:
-        first = next((i for i, s in enumerate(segments) if _is_due(s)),
-                     len(kept))
+        first = next((i for i, s in enumerate(segments) if _is_due(s)), 0)
         kept.insert(first, f"due: {due.isoformat()}")
     return _render(m, m.group("state"),
                    lead + " | ".join(kept) if kept else "")

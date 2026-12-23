@@ -43,6 +43,8 @@ TEXTS = (
     "{{TODO | due: nope | a: b | due: x}} x",
     "> {{[[DONE]] | due: 2026-12-25}} x",
     "{{TODO   |   a: b}} x",
+    "{{TODO | a: b}} x",
+    "{{TODO | x |}} y",
     "{{[[TODO}} x",
     "{{TODO]]}} x",
     "{{DONE}}x",

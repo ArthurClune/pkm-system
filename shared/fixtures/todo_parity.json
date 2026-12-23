@@ -151,7 +151,7 @@
         "DONE": "{{DONE | colour: red}} x",
         "plain": "x"
       },
-      "with_due": "{{TODO | colour: red | due: 2026-12-25}} x",
+      "with_due": "{{TODO | due: 2026-12-25 | colour: red}} x",
       "without_due": "{{TODO | colour: red}} x"
     },
     {
@@ -165,7 +165,7 @@
         "DONE": "{{DONE | }} x",
         "plain": "x"
       },
-      "with_due": "{{TODO |  | due: 2026-12-25}} x",
+      "with_due": "{{TODO | due: 2026-12-25 | }} x",
       "without_due": "{{TODO | }} x"
     },
     {
@@ -235,7 +235,7 @@
         "DONE": "{{[[DONE]] | a: b}} x",
         "plain": "x"
       },
-      "with_due": "{{[[TODO]] | a: b | due: 2026-12-25}} x",
+      "with_due": "{{[[TODO]] | due: 2026-12-25 | a: b}} x",
       "without_due": "{{[[TODO]] | a: b}} x"
     },
     {
@@ -361,8 +361,36 @@
         "DONE": "{{DONE   |   a: b}} x",
         "plain": "x"
       },
-      "with_due": "{{TODO   |   a: b | due: 2026-12-25}} x",
+      "with_due": "{{TODO   | due: 2026-12-25 |   a: b}} x",
       "without_due": "{{TODO   |   a: b}} x"
+    },
+    {
+      "text": "{{TODO | a: b}} x",
+      "state": "TODO",
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO | a: b}} x",
+        "DOING": "{{DOING | a: b}} x",
+        "WAITING": "{{WAITING | a: b}} x",
+        "DONE": "{{DONE | a: b}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | a: b}} x",
+      "without_due": "{{TODO | a: b}} x"
+    },
+    {
+      "text": "{{TODO | x |}} y",
+      "state": "TODO",
+      "due": null,
+      "with_state": {
+        "TODO": "{{TODO | x |}} y",
+        "DOING": "{{DOING | x |}} y",
+        "WAITING": "{{WAITING | x |}} y",
+        "DONE": "{{DONE | x |}} y",
+        "plain": "y"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | x |}} y",
+      "without_due": "{{TODO | x |}} y"
     },
     {
       "text": "{{[[TODO}} x",

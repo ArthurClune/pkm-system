@@ -96,6 +96,16 @@ def test_with_due():
     assert with_due("plain", XMAS) == "plain"
 
 
+@pytest.mark.parametrize("text,dated", [
+    ("{{TODO | x |}} y", "{{TODO | due: 2026-12-25 | x |}} y"),
+    ("{{TODO | a: b}} x", "{{TODO | due: 2026-12-25 | a: b}} x"),
+])
+def test_with_due_puts_a_new_date_before_the_other_options(text, dated):
+    assert with_due(text, XMAS) == dated
+    assert parse_marker(dated) == TodoMarker("TODO", XMAS)
+    assert with_due(dated, None) == text
+
+
 def test_with_due_never_writes_brackets_on_doing_or_waiting():
     assert (with_due("{{[[DOING]]}} x", XMAS)
             == "{{DOING | due: 2026-12-25}} x")
@@ -107,7 +117,8 @@ _QUOTES = st.sampled_from(["", "> "])
 _BRACKETS = st.sampled_from([("", ""), ("[[", "]]"), ("[[", ""), ("", "]]")])
 _STATES: st.SearchStrategy[TodoState] = st.sampled_from(
     ["TODO", "DOING", "WAITING", "DONE"])
-_NOT_DUE = ["a: b", "colour: red", "note", "", "due"]
+# the pipes at a segment's edge sit against the " | " that separates segments
+_NOT_DUE = ["a: b", "colour: red", "note", "", "due", "x |", "| y", "|"]
 _DUE = ["due: 2026-12-25", "DUE:2026-01-31  ", "due: 2026-02-30",
         "due: nope", "due:"]
 _TAILS = st.sampled_from(["", " x", "x", "  two  spaces", " {{TODO}} later",

@@ -155,15 +155,15 @@ def _page_filter(title: CanonicalTitle) -> tuple[str, CanonicalTitle]:
 def todos(page: str | None = None,
           db: Db = Depends(get_db)) -> GroupsPayload:
     """Blocks whose text starts with an open todo marker (TODO, DOING or
-    WAITING), grouped by page. SQL narrows to candidates holding one of those
-    words; the shared pkm.todo matcher (the grammar's block-start rule, both
-    bracket variants, '> ' quote prefix) decides. Marker-based rather than
-    refs-based: the editor emits the bracket-less {{TODO}}, which creates no
-    ref row to query."""
+    WAITING), grouped by page. SQL narrows to blocks holding `{{`, which
+    every marker does; the shared pkm.todo matcher (the grammar's block-start
+    rule, both bracket variants, '> ' quote prefix) decides. One test rather
+    than one per word: every block is read, and most fail each test.
+    Marker-based rather than refs-based: the editor emits the bracket-less
+    {{TODO}}, which creates no ref row to query."""
     sql = ("SELECT b.uid, b.text, p.id AS page_id, p.title AS page_title"
            "  FROM blocks b JOIN pages p ON p.id = b.page_id"
-           " WHERE (instr(b.text, 'TODO') > 0 OR instr(b.text, 'DOING') > 0"
-           "        OR instr(b.text, 'WAITING') > 0)")
+           " WHERE instr(b.text, '{{') > 0")
     params: list[str] = []
     if page is not None:
         clause, bound = _page_filter(read_title(db, page))

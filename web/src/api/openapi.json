@@ -839,7 +839,7 @@
     "/api/todos": {
       "get": {
         "summary": "Todos",
-        "description": "Blocks whose text starts with an open todo marker (TODO, DOING or\nWAITING), grouped by page. SQL narrows to candidates holding one of those\nwords; the shared pkm.todo matcher (the grammar's block-start rule, both\nbracket variants, '> ' quote prefix) decides. Marker-based rather than\nrefs-based: the editor emits the bracket-less {{TODO}}, which creates no\nref row to query.",
+        "description": "Blocks whose text starts with an open todo marker (TODO, DOING or\nWAITING), grouped by page. SQL narrows to blocks holding `{{`, which\nevery marker does; the shared pkm.todo matcher (the grammar's block-start\nrule, both bracket variants, '> ' quote prefix) decides. One test rather\nthan one per word: every block is read, and most fail each test.\nMarker-based rather than refs-based: the editor emits the bracket-less\n{{TODO}}, which creates no ref row to query.",
         "operationId": "todos_api_todos_get",
         "parameters": [
           {

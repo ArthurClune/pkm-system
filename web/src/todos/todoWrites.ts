@@ -10,7 +10,7 @@ import { dueLabel } from "../components/dueLabel";
 import { addDays } from "../grammar/isoDate";
 import { newTodo, todoOf, toggleTodo, withDue,
          withTodoState } from "../grammar/todo";
-import { orderIdxAfter, orderIdxAfterLast } from "../outline/orderIdx";
+import { orderIdxAfter, orderIdxAfterLast, orderIdxFromClock } from "../outline/orderIdx";
 import { sha256Hex } from "../replica/sha256";
 import { subtreeHash } from "../replica/subtreeHash";
 import { titleReaderFor } from "../replica/titles";
@@ -154,13 +154,17 @@ export function addKeptMessage(text: string): string {
   return `${quoted(text)} has changed since it was added, so it stays.`;
 }
 
-/** The key that puts a new todo last. `last` is the one this tab used before,
- * which a read of the page may not show yet: reusing it would put the new
- * todo in front of that one. */
+/** The key that puts a new todo last without reading the page, so that a slow
+ * network cannot hold up a todo. The clock is past every line this device has
+ * not heard of; `siblings`, the lines it holds, and `last`, the key it used
+ * before, count only when a clock was ahead or two adds share a moment. */
 export function nextAddKey(
   siblings: readonly { order_idx: OrderIdx }[], last: OrderIdx | null,
+  nowMs: number,
 ): OrderIdx {
-  const key = orderIdxAfterLast(siblings);
+  let key = orderIdxFromClock(nowMs);
+  const held = orderIdxAfterLast(siblings);
+  if (held > key) key = held;
   return last !== null && key <= last ? orderIdxAfter(last) : key;
 }
 

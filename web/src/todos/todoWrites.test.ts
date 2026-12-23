@@ -152,14 +152,13 @@ describe("an added todo's place", () => {
   const at = (n: number) => ({ order_idx: orderIdxOf(n) });
 
   it.each([
-    [[], null, 0],
-    [[at(0), at(7)], null, 8],
-    // a read that does not show this tab's last add yet
-    [[at(0), at(7)], orderIdxOf(8), 9],
-    [[], orderIdxOf(0), 1],
-    [[at(0), at(20)], orderIdxOf(8), 21],
-  ])("after %j with %j used is %j", (siblings, last, key) => {
-    expect(nextAddKey(siblings, last)).toBe(key);
+    ["the clock", [], null, 1000],
+    ["the clock, past the lines held", [at(0), at(7)], null, 1000],
+    ["after a line from a clock that is ahead", [at(0), at(1020)], null, 1021],
+    ["after an add of the same moment", [], orderIdxOf(1000), 1001],
+    ["after both", [at(1020)], orderIdxOf(1008), 1021],
+  ])("is %s", (_, siblings, last, key) => {
+    expect(nextAddKey(siblings, last, 1000)).toBe(key);
   });
 
   it("is the top level of TODO", () => {

@@ -47,8 +47,6 @@ const at = (raw: string, text: string, n: number, children: BlockNode[] = []) =>
 interface Server {
   pages: Map<string, BlockNode[]>;
   refused: Set<BlockOp[]>;
-  /** Page reads leave out what the tab sent. */
-  stale: boolean;
   /** Page reads answer 500. */
   down: boolean;
   /** Runs before each page or block read answers. */
@@ -58,7 +56,7 @@ interface Server {
 
 function serve(sync: SyncFake, pages: Record<string, BlockNode[]>): Server {
   const server: Server = {
-    pages: new Map(Object.entries(pages)), refused: new Set(), stale: false,
+    pages: new Map(Object.entries(pages)), refused: new Set(),
     down: false, hold: null, asked: [],
   };
   const now = () => {
@@ -99,7 +97,7 @@ function serve(sync: SyncFake, pages: Record<string, BlockNode[]>): Server {
         { block_ref_texts: Object.fromEntries(found) as unknown });
     }
     const title = decodeURIComponent(url.pathname.slice("/api/page/".length));
-    const blocks = server.stale ? server.pages.get(title) : now().get(title);
+    const blocks = now().get(title);
     if (server.hold) await server.hold();
     if (server.down) return jsonResponse({ detail: "down" }, 500);
     return blocks === undefined ? jsonResponse({ detail: "not found" }, 404)
@@ -107,6 +105,8 @@ function serve(sync: SyncFake, pages: Record<string, BlockNode[]>): Server {
   }));
   return server;
 }
+
+const NOW = new Date(2026, 11, 23, 12).getTime();
 
 let writes: ReturnType<typeof useTodoWrites>;
 let entries: readonly TodoEntry[];
@@ -240,7 +240,7 @@ const failed = (error: string): Promise<DeliveryOutcome> =>
 
 beforeEach(() => {
   vi.useFakeTimers();
-  vi.setSystemTime(new Date(2026, 11, 23, 12));
+  vi.setSystemTime(NOW);
 });
 afterEach(async () => {
   cleanup();
@@ -633,15 +633,11 @@ describe("Undo", () => {
 
   it("undoes its own change when a new notice comes during its press",
     async () => {
-      const { sync, server } = await mount({ ...PAGES, TODO: [] });
-      const read = defer();
-      server.hold = () => read.promise;
+      const { sync } = await mount({ ...PAGES, TODO: [] });
       act(() => writes.change(entries, TOGGLE));
-      const adding = writes.add("bread", null);
       const button = screen.getByRole("button", { name: "Undo" });
       fireEvent.mouseDown(button);
-      read.resolve();
-      await act(() => adding);
+      await act(() => writes.add("bread", null));
       fireEvent.mouseUp(button);
       fireEvent.click(button);
       expect(sync.sent.at(-1)).toEqual([
@@ -666,16 +662,16 @@ describe("add", () => {
     return ok;
   };
 
-  it.each<[string, Record<string, BlockNode[]>, CanonicalTitle[], number]>([
-    ["closed", { TODO: KEPT }, [], 7],
-    ["open", { TODO: KEPT }, [TODO], 7],
-    ["open and empty", { TODO: [] }, [TODO], 0],
-    ["missing", {}, [], 0],
+  it.each<[string, Record<string, BlockNode[]>, CanonicalTitle[]]>([
+    ["closed", { TODO: KEPT }, []],
+    ["open", { TODO: KEPT }, [TODO]],
+    ["open and empty", { TODO: [] }, [TODO]],
+    ["missing", {}, []],
   ])("puts the todo last on a TODO page that is %s",
-    async (_, pages, open, n) => {
+    async (_, pages, open) => {
       const { sync } = await mount(pages, open);
       expect(await add("milk")).toBe(true);
-      expect(added(sync)).toEqual([last("{{TODO | due: 2026-12-23}} milk", n)]);
+      expect(added(sync)).toEqual([last("{{TODO | due: 2026-12-23}} milk", NOW)]);
       expect(sync.tickets[0].scope).toEqual(["page", "TODO"]);
       expect(entries.map((e) => e.text))
         .toEqual(["{{TODO | due: 2026-12-23}} milk"]);
@@ -685,72 +681,61 @@ describe("add", () => {
       }
     });
 
-  it("needs no read of a page that is open", async () => {
-    const { sync, server } = await mount({ TODO: KEPT }, [TODO]);
-    server.down = true;
-    expect(await add("milk", null)).toBe(true);
-    expect(added(sync)).toEqual([last("{{TODO}} milk", 7)]);
-  });
+  describe.each(["with a replica", "with no replica"])(
+    "while the network and %s never answer", (how) => {
+      const never = () => new Promise<never>(() => undefined);
+      beforeEach(() => {
+        if (how === "with a replica") {
+          setOfflineGateway({ offline: () => false, handle: never });
+        }
+      });
 
-  it("goes after lines a left page has not delivered, and after others'",
+      it("is queued before the key press ends", async () => {
+        const { sync, server } = await mount({ TODO: KEPT });
+        server.hold = never;
+        act(() => { void writes.add("milk", null); });
+        expect(added(sync)).toEqual([last("{{TODO}} milk", NOW)]);
+        expect(notice()).toBe('Added to TODO: "milk"');
+      });
+
+      it("keeps the order typed", async () => {
+        const { sync, server } = await mount({ TODO: KEPT });
+        server.hold = never;
+        act(() => {
+          void writes.add("first", null);
+          void writes.add("second", null);
+        });
+        expect(added(sync)).toEqual(
+          [last("{{TODO}} first", NOW), last("{{TODO}} second", NOW + 1)]);
+      });
+    });
+
+  it("lands after a line of another device's that this one has not heard of",
     async () => {
       const { sync, server } = await mount({ TODO: KEPT }, [TODO]);
-      deliverAs(sync, server, undelivered());
-      fireEvent.click(within(page(TODO)).getByText("two"));
-      fireEvent.change(textarea(), { target: { value: "two!" } });
-      show([]);
       server.pages.set("TODO", [...KEPT, at("tuid-z", "theirs", 30)]);
-      sync.sent.length = 0;
-      expect(await add("milk", null)).toBe(true);
-      expect(added(sync)).toEqual([last("{{TODO}} milk", 31)]);
+      await add("milk", null);
+      expect(applyOps(server.pages.get("TODO")!, sync.sent[0], TODO)
+        .map((b) => b.text)).toEqual(["one", "two", "theirs", "{{TODO}} milk"]);
     });
 
-  it.each(["open", "left"])(
-    "goes after a new line of this tab's that the read lacks, page %s",
-    async (how) => {
-      const { sync, server } = await mount({ TODO: KEPT });
-      const read = defer();
-      server.stale = true;
-      server.hold = () => read.promise;
-      const adding = writes.add("milk", null);
-      await wait();
-      show([TODO]);
-      deliverAs(sync, server, undelivered());
-      fireEvent.click(within(page(TODO)).getByText("two"));
-      textarea().setSelectionRange(3, 3);
-      fireEvent.keyDown(textarea(), { key: "Enter" });
-      if (how === "left") show([]);
-      expect(sync.sent).toMatchObject([[{ op: "create", order_idx: 7 }]]);
-      read.resolve();
-      await act(() => adding);
-      expect(sync.sent[1]).toMatchObject([
-        { op: "create", order_idx: 8, text: "{{TODO}} milk" }]);
-    });
-
-  it("keeps the order typed when the reads are stale or answer out of order",
+  it("lands after a line this tab holds from a clock that is ahead",
     async () => {
-      const { sync, server } = await mount({ TODO: KEPT });
-      server.stale = true;
-      const slow = defer();
-      const holds = [slow.promise];
-      server.hold = () => holds.shift() ?? Promise.resolve();
-      const both = [writes.add("first", null), writes.add("second", null)];
-      await wait();
-      slow.resolve();
-      await act(() => Promise.all(both));
-      expect(added(sync)).toEqual(
-        [last("{{TODO}} first", 7), last("{{TODO}} second", 8)]);
+      const { sync } = await mount(
+        { TODO: [...KEPT, at("tuid-z", "ahead", NOW + 500)] }, [TODO]);
+      await add("milk", null);
+      expect(added(sync)).toEqual([last("{{TODO}} milk", NOW + 501)]);
     });
 
-  it("sends nothing and says why when the page cannot be read", async () => {
-    const { sync, server } = await mount({ TODO: KEPT });
-    server.down = true;
-    expect(await add("milk")).toBe(false);
-    expect(sync.sent).toEqual([]);
-    expect(notice()).toMatch(/^"milk" was not added: /);
-    server.down = false;
+  it("says why when it cannot be queued", async () => {
+    const { sync } = await mount({ TODO: KEPT });
+    vi.spyOn(sync, "enqueue").mockImplementationOnce(() => {
+      throw new Error("no queue");
+    });
+    expect(await add("milk", null)).toBe(false);
+    expect(notice()).toMatch(/^"milk" was not added: .*no queue/);
     expect(await add("milk", null)).toBe(true);
-    expect(added(sync)).toEqual([last("{{TODO}} milk", 7)]);
+    expect(added(sync)).toEqual([last("{{TODO}} milk", NOW)]);
   });
 
   it("sends nothing for a text over the limit or an empty line", async () => {

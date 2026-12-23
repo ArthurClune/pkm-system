@@ -35,6 +35,13 @@ export function orderIdxPlus(base: OrderIdx, n: number): OrderIdx {
   return (base + n) as OrderIdx;
 }
 
+/** A key past the end of siblings nobody has read. Appends add one to the
+ * last key, so keys count edits and stay far below a time in milliseconds,
+ * which is itself far below the largest key a write may carry. */
+export function orderIdxFromClock(nowMs: number): OrderIdx {
+  return nowMs as OrderIdx;
+}
+
 /** The order key of the `position`-th child (0-based) of a block created
  * earlier in THIS SAME plan. Valid only there: such a block has no children
  * yet of its own, so its child list is dense from 0, and a fresh subtree

@@ -15,7 +15,6 @@ import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { apiGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
-import { statusOf } from "../outline/loadOutlineBlocks";
 import { FIRST_ORDER_IDX } from "../outline/orderIdx";
 import { peekOutlineSession } from "../outline/outlineSessions";
 import { findNode } from "../outline/tree";
@@ -37,21 +36,9 @@ const NOTHING_TO_UNDO = "Nothing to undo: it has changed since.";
 /** `/api/block-refs` refuses more. */
 const UIDS_PER_READ = 50;
 
-/** One tab's adds. They take turns, so todos land in the order typed however
- * their page reads answer; `last` is the newest one's key. */
-interface Adds { turn: Promise<unknown>; last: OrderIdx | null }
-
-// Keyed by the session's one actions object, so every surface shares it.
-const addsBySession = new WeakMap<SyncActions, Adds>();
-
-function addsOf(sync: SyncActions): Adds {
-  let adds = addsBySession.get(sync);
-  if (!adds) {
-    adds = { turn: Promise.resolve(), last: null };
-    addsBySession.set(sync, adds);
-  }
-  return adds;
-}
+// The key of this tab's newest add, kept by the session's one actions object
+// so that every surface shares it.
+const lastAddKey = new WeakMap<SyncActions, OrderIdx>();
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
@@ -82,28 +69,6 @@ async function readTexts(
       "/api/block-refs", { query: { uids: some.join(",") } });
     for (const uid of some) texts.set(uid, block_ref_texts[uid]?.text ?? null);
   }
-}
-
-/** The key for a new todo on TODO, after everything this tab knows there. A
- * missing page has no blocks, and is made by the write. */
-async function readAddKey(last: OrderIdx | null): Promise<OrderIdx> {
-  const open = sessionBlocks(TODO_PAGE);
-  if (open.length > 0 && isOutlineMounted(TODO_PAGE)) {
-    return nextAddKey(open, last);
-  }
-  let read: BlockNode[] = [];
-  try {
-    const page = await apiGet("/api/page/{title}",
-                              { path: { title: TODO_PAGE } });
-    read = page.blocks;
-  } catch (e: unknown) {
-    if (statusOf(e) !== 404) throw e;
-  }
-  // The read can lack a line this tab has not delivered, and a session one
-  // from another device.
-  const afterRead = nextAddKey(read, last);
-  const afterSession = nextAddKey(sessionBlocks(TODO_PAGE), last);
-  return afterSession > afterRead ? afterSession : afterRead;
 }
 
 /** Sends one batch and shows it in the pages' open outlines. `onFailed` runs
@@ -298,21 +263,18 @@ export function useTodoWrites() {
       return false;
     }
     const onFailed = (error: unknown) => show(addFailedMessage(text, error));
-    const adds = addsOf(sync);
-    const mine = adds.turn.then(async () => {
-      const key = await readAddKey(adds.last);
-      send(sync, [addOp(uid, text, key)], [TODO_PAGE], onFailed);
-      adds.last = key;
-      show(addMessage(text, today), () => { void undoAdd(uid, text); });
-    });
-    adds.turn = mine.catch(() => undefined);
+    // Nothing is awaited: the todo is queued before the key press ends.
+    const key = nextAddKey(sessionBlocks(TODO_PAGE),
+                           lastAddKey.get(sync) ?? null, Date.now());
     try {
-      await mine;
-      return true;
+      send(sync, [addOp(uid, text, key)], [TODO_PAGE], onFailed);
     } catch (e: unknown) {
       onFailed(e);
       return false;
     }
+    lastAddKey.set(sync, key);
+    show(addMessage(text, today), () => { void undoAdd(uid, text); });
+    return true;
   }, [sync, today, show, undoAdd]);
 
   /** `noticeRef` goes on the element that holds the notice. */

@@ -38,7 +38,7 @@ tokens, sign cookies, or read the DB as a workaround.
     pkm refs "Page Title"                    # backlinks
     pkm query "{and: [[A]] [[B]]}"           # structured {and:/or:/not:}
     pkm query "{and: [[A]] [[B]]}" --expand  # one-hop: [[X]] also matches via a page X's own blocks reference
-    pkm todos [-p "Page"]                    # open {{TODO}} blocks
+    pkm todos [-p "Page"] [--due WHEN] [--status S]   # default: every todo not done
     pkm changed [today|yesterday|YYYY-MM-DD] [--since X] [--until Y] [-p "Page"]
     pkm local check                 # /api/local/ links whose file is missing or unreadable on the host
     pkm goodlinks check             # /api/goodlinks/ links GoodLinks no longer has
@@ -63,8 +63,9 @@ option. Use `--` to end option parsing, flags before it: `pkm get --
 
 ## Write verbs
 
-    pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo] "text" | -
-    pkm update <uid> "new text" | -D | -T    # -D done, -T back to todo
+    pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo [--due DATE]] "text" | -
+    pkm update <uid> "new text" | -
+    pkm update <uid> [-D | -T | --doing | --waiting] [--due DATE]   # see Todos
     pkm upload file.png [-p "Page"] [--no-block]
     pkm batch < commands.json                # atomic multi-op transaction
     pkm rename "Old Title" "New Title" [--allow-merge] [--json]
@@ -77,7 +78,7 @@ option. Use `--` to end option parsing, flags before it: `pkm get --
   `update`. The hashes are not stored as text. `#Tag` (no space) stays a
   tag, and `#### ` or deeper stays literal, since blocks only carry levels
   1-3. On `update`, text *without* leading hashes clears an existing
-  heading; `-D`/`-T` never touch the level. `pkm get` prints a heading as
+  heading; a status or date change never touches the level. `pkm get` prints a heading as
   `## text`, so a fetch (`pkm get`) → edit → `update` round trip is
   lossless for any heading with a body. Two exceptions: an *empty* heading
   block (level set, text `""`) prints as a bare `- ##` line, and
@@ -95,24 +96,55 @@ option. Use `--` to end option parsing, flags before it: `pkm get --
   find it via `pkm get today` or `pkm refs conflict` and merge by hand if
   needed.
 - `batch` reads a JSON array of `{command, params}` — `create`, `todo`,
-  `update`, `move`, `delete`, `outline`. `create`/`todo`/`move` accept an
+  `update`, `mark`, `move`, `delete`, `outline`. `create`/`todo`/`move` accept an
   `"index"` param to insert at a specific position (0-based among the
   parent's/destination's current children as earlier commands in the same
   batch leave them; past the end appends). `"as": "name"` labels a
   created block so later commands can target it as `"parent": "{{name}}"`
-  or, for `update`/`move`/`delete`, as `"uid": "{{name}}"`; repeated
+  or, for `update`/`mark`/`move`/`delete`, as `"uid": "{{name}}"`; repeated
   `"## Heading"` parents on the same page resolve to one heading. An
   `update`/`move`/`delete` whose uid no longer exists, or a `move` under
   the block's own descendant, is skipped, not rejected: the rest still applies and is committed, the output starts with
   `warning:` and lists each skipped op, and `pkm batch` exits 1. Check that
   warning — it usually means a mistyped or stale uid — and fix those ops on
   their own: re-running the batch repeats everything that applied. A
-  mistyped `((uid))` parent fails the whole batch before anything is sent.
+  mistyped `((uid))` parent, or a `mark` of a uid no block has, fails the
+  whole batch before anything is sent.
+- A batch `update` has no hash guard, unlike `pkm update`: it overwrites
+  another device's edit and keeps no copy. A batch `mark` is guarded.
 - `rename` retitles a page case-sensitively and rewrites every `[[link]]`,
   `#tag`, `#[[tag]]`, and `attr::` reference to it. If `New Title` already
   exists it fails with a 409; pass `--allow-merge` to instead append the
   source page's top-level blocks after the target's and drop the source
   page. Daily-note pages can't be renamed.
+
+## Todos
+
+A todo is a block starting `{{TODO}}`, `{{DOING}}`, `{{WAITING}}` or
+`{{DONE}}`, with any due date inside the marker:
+`{{TODO | due: 2026-12-25}} ring the plumber`.
+
+    pkm todos --due overdue                 # WHEN: overdue, today, week, none, YYYY-MM-DD
+    pkm todos --due week --status waiting   # S: todo, doing, waiting, done, open
+    pkm save --todo "Ring the plumber"      # due today
+    pkm save --todo --due none "Learn to juggle"   # DATE: YYYY-MM-DD, today, tomorrow, a weekday, none
+    pkm update <uid> --due friday           # keeps the status
+    pkm update <uid> --waiting              # keeps the date
+    echo '[{"command": "mark", "params": {"uid": "<uid1>", "due": "tomorrow"}},
+           {"command": "mark", "params": {"uid": "<uid2>", "mark": "DONE"}}]' | pkm batch
+
+- **A new todo is due today** unless you give a date, whether from
+  `save --todo`, a batch `todo`, or a status or `mark` put on a plain block.
+  Pass `none` for one with no date. A plain block marked done gets no date.
+- Change a todo with a status or `--due`, not by rewriting its text: they
+  leave everything outside the marker alone. For several at once, use one
+  batch of `mark` commands, each with `mark`, `due` or both.
+- A weekday is the next one, never today. `week` is today and the next six
+  days.
+- In `todos` output, `(written 2026-12-23)` after an undated todo is not part
+  of its text. The marker is, so keep it if you do rewrite the block.
+- `todos` leaves out everything below a block starting `[[conflict]] `, where
+  conflicts save copies of blocks.
 
 ## Local files
 

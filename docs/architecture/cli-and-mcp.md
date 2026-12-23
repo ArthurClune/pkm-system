@@ -46,11 +46,11 @@ state in `mcp/tools.py` is set before `run()` and only read after.
 | `search` | read | full-text over page titles and block text |
 | `query` | read | structured block query (`{and: [[A]] [[B]]}`, Roam syntax) |
 | `backlinks` | read | everything referencing `[[title]]`, grouped by source page |
-| `todos` | read | open todo blocks, grouped by page |
+| `todos` | read | todo blocks by status and [due date](#todo-dates), grouped by page |
 | `changed_blocks` | read | blocks edited/created in a `since`/`until` window, grouped by page, tagged new/edited |
 | `search_assets` | read | uploads by image description or filename |
-| `save_note` | write | create block(s); multi-line text becomes an outline, default page is today's daily note |
-| `update_block` | write | replace a block's text or set its task marker; `expect` is set by the assistant's [approval card](assistant.md#the-write-approval-card) |
+| `save_note` | write | create block(s), as [todos](#todo-dates) if asked; multi-line text becomes an outline, default page is today's daily note |
+| `update_block` | write | replace a block's text, or set its status and date as a todo; `expect` is set by the assistant's [approval card](assistant.md#the-write-approval-card) |
 | `batch` | write | several commands in one atomic transaction; skipped ops are flagged with `warning:`; `expect` as for `update_block` |
 | `upload_asset` | write, `pkm-mcp` only | upload a local file and link it from a page |
 | `rename_page` | write | retitle a page, rewriting every reference to it; 409 unless `allow_merge`; 422 when a rewritten block would be past a [text limit](write-path.md#work-bounds-under-the-write-lock) |
@@ -63,8 +63,8 @@ is over. A `get_block` outline keeps the block's own text whole and outlines
 only its children, because no other tool returns that text.
 
 `query`, `backlinks`, `todos` and `changed_blocks` render through
-`render_groups_bounded`, `render_backlinks_bounded` and
-`render_changed_bounded`. A list that fits is the CLI's output unchanged. A
+`render_groups_bounded`, `render_backlinks_bounded`, `render_todos_bounded`
+and `render_changed_bounded`. A list that fits is the CLI's output unchanged. A
 longer one keeps whole items in payload order and clips each item's text at
 `OUTLINE_TEXT_CHARS`. It opens with a `(Partial list: ...)` note saying it is
 partial and how to fetch the rest. The CLI keeps the unbounded renderers.
@@ -105,12 +105,25 @@ same way.
 | Write | Fetched first | Guard sent | Uid not found |
 |---|---|---|---|
 | `pkm update`, `update_block` | the block | `base_text_hash` | 404 before any op is sent |
-| batch `update`, `move` | nothing | none | skipped by the server |
+| batch `update` | nothing | none: it overwrites another device's edit and keeps no copy | skipped by the server |
+| batch `mark` | the text (`PkmClient.block_texts`) | `base_text_hash` | the whole batch is refused, nothing sent |
+| batch `move` | nothing, or the subtree when a `delete` follows it | none | skipped by the server |
 | batch `delete` | the subtree (`_delete_subtrees`) | `base_subtree_hash` | sent unhashed, then skipped |
-| batch `delete` of an `{{alias}}` | nothing | none | — (the batch created it) |
-| batch `delete` of a malformed uid | the fetch 422s | — | the whole batch is refused, nothing sent |
+| batch `mark` or `delete` of an `{{alias}}` | nothing: the batch holds the text | as for a stored block | — (the batch created it) |
+| batch `delete`, or `move` before one, of a malformed uid | the fetch 422s | — | the whole batch is refused, nothing sent |
 
-`_delete_subtrees` fetches each page once, however many deletes it holds.
+A `mark` of a missing block fails the batch where an `update` is skipped. The
+op carries the block's whole new text, and with no text read there is none to
+write.
+
+**`apply_batch` reads the marked texts before the pages.** The delete subtrees
+are cut from those pages. Read after them, a mark would hash text another
+device had written in between. A batch that marks and deletes one block would
+then delete that edit with no conflict copy. For the same reason a delete takes
+a marked block's text from the first read, not from the page.
+
+`_delete_subtrees` fetches each page once, however many of its blocks a batch
+deletes or moves.
 
 `contracts/ops.py::new_uid` and `web/src/uid.ts::newUid` mint uids starting
 with an alphanumeric. `UID_RE` still accepts a leading `-` or `_`, so older
@@ -166,10 +179,23 @@ parent spec by its form:
 | `## Heading` on the fetched page | `resolve_parent`, on level and text, first in document order | `order_idx_at_position` |
 | `## Heading` not there yet | `Planner.heading`, memoized per (page, level, text) | 0 |
 
-A `_SubtreeModel` follows each fetched delete target through the batch's ops,
-so a later `delete` hashes the tree the server will hold when it applies. A
-block moved in from outside makes the delete hashless, since no fetch
-describes its subtree.
+Two models follow the planned ops, so that a later command hashes what the
+server will hold when it applies:
+
+| Model | Holds | Used by |
+|---|---|---|
+| `_TextModel` | the text of each marked or created block | `mark`, which changes the text the earlier commands left |
+| `_TreeModel` | every block fetched for the deletes or created by the batch, in one tree | `delete`, which hashes all that is below its block by then |
+
+A `move` can carry a block into a subtree that is then deleted. So
+`subtree_uids` names the blocks moved before a delete as well as the deleted
+ones, or the hash could not cover the moved text.
+
+`_TreeModel` leaves out an op it can tell the server will skip, such as a move
+into the block's own subtree. Counting one would make the hash wrong in a
+batch nobody raced, and write a conflict copy nobody needs. A create under a
+parent the batch deleted is held even so: if another device has rescued the
+parent, that create lands, and a later delete of it needs a hash.
 
 `order_idx` is sparse: a delete leaves a gap and nothing renumbers. So
 `order_idx_at_position` never counts siblings, and an append lands one past
@@ -178,8 +204,24 @@ The batch `index` param is a position, not a key
 ([contracts/cli-and-mcp.md § Pure planners](contracts/cli-and-mcp.md#pure-planners)
 has where each command lands). Only `order_idx_at_position` turns a position
 into an `OrderIdx`.
-The planner cannot know what the server will skip, so it counts a skipped op as
-applied ([the contract row](contracts/cli-and-mcp.md#pure-planners)).
+For positions, `Planner` cannot know what the server will skip, so it counts a
+skipped op as applied
+([the contract row](contracts/cli-and-mcp.md#pure-planners)).
+
+## Todo dates
+
+[frontend-rendering.md § Todo markers](frontend-rendering.md#todo-markers) owns
+the marker, and [docs/cli.md](../cli.md#todos) the date words. `todo.py` holds
+the rules for both shells, and takes today as an argument.
+
+| Rule | Reason |
+|---|---|
+| `filter_todos` (`todo_list.py`) applies `due` in the client, after the read | whether a todo is overdue depends on the reader's day, and the server may be in another time zone |
+| A command reads the clock once and passes that `today` to everything it dates | near midnight a second read could put a todo due one day on the next day's note |
+| Every tool write to a todo goes through `change_todo` | one place dates a new todo today, keeps the date of text that is a todo already, and leaves the rest of the text alone |
+| `due=None` is "no date given", and `NO_DATE` clears it | only the first lets a new todo default to today |
+| Plain text made DONE gets no date | only an open todo is due |
+| An undated todo's "(written DAY)" goes through `local_day`, not the `local_tz` offset `changed` uses | the block can be months old, and today's offset is an hour out across a clock change |
 
 ## Section selection
 
@@ -197,7 +239,7 @@ Every CLI and MCP write takes a block's heading level from its text. `split_head
 never stored as literal text and `render_page` output reads back as a heading.
 The exclusions are in [docs/cli.md](../cli.md#writing).
 
-The task-marker paths use `plan_mark`, which never emits `set_heading`: the
+Todo changes use `plan_mark`, which never emits `set_heading`: the
 text they read back is already bare, so splitting it would demote a heading.
 Only `get`/`get_page`/`get_block` round-trip a heading, because `GroupItem`,
 `BacklinkItem` and `SearchBlockHit` carry no `heading` field.

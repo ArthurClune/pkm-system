@@ -32,10 +32,11 @@ the defaults:
     pkm get "Page" --resolve-refs            # inline ((uid)) refs, cycle-safe
     pkm get "Page" --section "## H" [--depth N]   # subtree only (pages only)
     pkm get "Page" --section "H"             # ...first block with that text
-    pkm todos [-p "Page"]
+    pkm todos [-p "Page"] [--due WHEN] [--status S]   # open todos by default
     pkm changed [today|yesterday|YYYY-MM-DD] [--since X] [--until Y] [-p "Page"] [--limit N]
-    pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo] "text" | -
-    pkm update <uid> "new text" | - | -D | -T
+    pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo [--due DATE]] "text" | -
+    pkm update <uid> "new text" | -
+    pkm update <uid> [-D | -T | --doing | --waiting] [--due DATE]   # status, date or both
     pkm search "term" [--limit N] [--exact] [--compact]
     pkm refs "Page" / pkm query "{and: [[A]] [[B]]}" [--expand]
     pkm upload file.png [-p "Page"] [--parent "## H"|"((uid))"] [--no-block]
@@ -49,8 +50,7 @@ the defaults:
     pkm goodlinks check [--json]             # /api/goodlinks/ links GoodLinks no longer has
 
 An older uid can start with `-`, which argparse reads as a flag. Put `--`
-before it (`pkm get -- -abc123`), with `pkm update`'s `-D`/`-T` before the
-`--`.
+before it (`pkm get -- -abc123`), with `pkm update`'s flags before the `--`.
 
 ### Writing
 
@@ -94,7 +94,49 @@ A line starting `# `, `## ` or `### ` becomes a heading block at that level,
 and the hashes are not stored. This applies to `save`, `update` and the batch
 `create`, `todo`, `outline` and `update` commands. `#Tag` (no space), `#### `
 or deeper, and text with a newline inside stay literal. Update text without
-the hashes clears the block's heading; `-D` and `-T` leave it as it is.
+the hashes clears the block's heading; a status or date change leaves it as it
+is.
+
+### Todos
+
+A todo is a block that starts with a marker: `{{TODO}}`, `{{DOING}}`,
+`{{WAITING}}` or `{{DONE}}`. Its due date is inside the marker:
+`{{TODO | due: 2026-12-25}} ring the plumber`.
+
+| Command | Effect |
+|---|---|
+| `pkm save --todo "text"` | each top-level item becomes a `{{TODO}}` due today |
+| `pkm save --todo --due DATE "text"` | the same, due on `DATE` |
+| `pkm update <uid> -D`, `-T`, `--doing`, `--waiting` | sets the status to `{{DONE}}`, `{{TODO}}`, `{{DOING}}` or `{{WAITING}}`, and keeps the date |
+| `pkm update <uid> --due DATE` | sets the date and keeps the status |
+
+A status and `--due` can be given together, but not with new text. A block that
+is not a todo becomes one, due today unless `--due` says otherwise or it is
+marked done. `save --todo` turns an item that starts with any marker into
+`{{TODO}}`. It keeps the date that item has, or its lack of one, unless `--due`
+is given.
+
+`DATE` is `YYYY-MM-DD`, `today`, `tomorrow`, a weekday name (`friday` or `fri`:
+the next one, never today) or `none`, which clears the date.
+
+`pkm todos` lists every todo that is not done. `--status` takes `todo`,
+`doing`, `waiting`, `done` or `open`, the default. `--due` keeps the todos due
+in a period:
+
+| `WHEN` | Todos |
+|---|---|
+| `overdue` | due before today |
+| `today` | due today |
+| `week` | due today or in the next six days |
+| `none` | with no due date |
+| `YYYY-MM-DD` | due that day |
+
+The list shows each marker as stored. A todo with no date ends in
+`(written 2026-12-23)`, which is not part of its text. Everything below a
+block starting with `[[conflict]] ` is left out: that is where a conflict saves
+its copies, but your own todos there are not listed either.
+
+"Today" is the day on the machine running the command.
 
 ### Reading
 
@@ -155,14 +197,17 @@ applies it in one transaction:
 | Command | Params |
 |---|---|
 | `create` | page, text, parent?, index?, as? |
-| `todo` | as `create`, but `{{TODO}}`-prefixed |
+| `todo` | as `create`, plus due?: stored as a [todo](#todos), due today unless `due` is given |
 | `update` | uid, text |
+| `mark` | uid, mark? (`TODO`, `DOING`, `WAITING` or `DONE`), due?: at least one of the two |
 | `move` | uid, page, parent?, index? |
 | `delete` | uid |
 | `outline` | page, parent?, items (nested string arrays) |
 
 A batch `update` sends no hash, unlike `pkm update`. It overwrites a
-concurrent edit without keeping it.
+concurrent edit without keeping it. A `mark` does send one, and keeps the
+replaced text as `pkm update` does. It changes the text as the earlier
+commands of the batch left it.
 
 `index` inserts a `create`, `todo` or `move` at that position, counting from 0.
 A position past the end appends, and so does omitting it. It counts against
@@ -174,6 +219,9 @@ Some bad ops are skipped and some fail the whole batch:
 | Op | Result |
 |---|---|
 | `update`, `move` or `delete` whose uid no longer exists | skipped |
+| `mark` of a block an earlier command deleted | skipped |
+| `mark` whose uid names no block | batch fails |
+| `due` that is not a date word | batch fails |
 | `create` or `move` whose parent no longer exists | skipped |
 | `move` under the block itself or one of its descendants | skipped |
 | `((uid))` parent that is not on the named page | batch fails |
@@ -194,8 +242,8 @@ it. The server's texts for the block and everything under it land on today's
 daily page first.
 
 `as` names a created block so later commands can refer to it as
-`"parent": "{{alias}}"`, or as `"uid": "{{alias}}"` for `update`, `move` and
-`delete`.
+`"parent": "{{alias}}"`, or as `"uid": "{{alias}}"` for `update`, `mark`, `move`
+and `delete`.
 
 A `"## Heading"` parent matches a heading at that level with that text, the
 first in document order. `create`, `todo` and `outline` create a missing one

@@ -74,7 +74,13 @@ user who has had the chance to read all of it.
 | Allow returns `approved_input` (the card's input plus an `expect` entry per block) as `updated_input`. The tool posts it as `OpBatch.expect`, which `routes_ops.post_ops` checks ([the write path](write-path.md)) | The browser sends only `confirm_id` and a boolean, and the model never sees `updated_input`, so neither can forge or drop a hash |
 | `check_write()` refuses input carrying a `GATE_FIELDS` key (`expect`), whatever its value | A model's own `expect` could carry stale hashes or `[]`. The key stays in the tool's schema, because the CLI refuses an Allow whose `updated_input` fails that schema |
 | `ClaudeEngine` starts `pkm-mcp` with `--require-expect`: `update_block` and `batch` then refuse a call with no `expect` key | An SDK or CLI that dropped `updated_input` fails closed. External `pkm-mcp` callers run without the flag |
-| An op carries warnings for an `allow_merge` rename, a `((uid))` or `{{alias}}` parent, and a batch `update` or `move` uid. Their wording follows `plan_save`, `plan_batch` and `ops_core.classify_skip` | An alias parent overrides the op's `page`, and a uid that names no block sends the text, or a note, to today's daily note |
+| `_settle` replaces each date word, the default due date and the default page of `save_note` with the ISO date or page title they mean on the day the card is made (`CheckedWrite.today`), in the card and in `approved_input` alike | Allow can be pressed after midnight, and the write must still land on the date and page the card showed |
+| `_settle` runs after the blocks are read | whether a `mark` with no `due` dates its block depends on the block's text ([Todo dates](cli-and-mcp.md#todo-dates)) |
+| When a `save_note` or batch `todo` text holds a todo already, `_settle` rewrites `text` to what will be stored | one `due` cannot date the plain items and leave the others' dates alone |
+| An `update_block` or batch `mark` that sets a status or date also shows `becomes`, the block's whole new text, made by the tool's own planner (`plan_mark`, `batch.mark_changes`) | what a mark leaves depends on the text it finds, which an earlier write in the batch may have changed |
+| `RESULT_FIELDS` names the rows the card works out itself. They are no tool's argument, so a call that carries one is refused | a model could otherwise state the result it wants the user to see |
+| `check_new_todo` and `check_edit` (`planning.py`) judge todo arguments for the card and the tools alike | the card refuses what the tool would, in the same words |
+| An op carries warnings for an `allow_merge` rename, a `((uid))` or `{{alias}}` parent, a batch `update` or `move` uid, and a batch `mark` after a `delete`. Their wording follows `plan_save`, `plan_batch` and `ops_core.classify_skip` | An alias parent overrides the op's `page`. A uid that names no block, or one the batch deletes first, sends the text, or a note, to the daily note of the day Allow is pressed |
 | `parseWritePreview` (`writePreview.ts`) escapes labels and warnings; `quoteValue` quotes values, escaping a target's newlines | A value cannot close a quote or start a line that reads as another argument |
 | Every value `<bdi>` and every warning line has `dir="ltr"` | A value that starts with an RTL letter otherwise renders reversed beside the same title quoted in a warning |
 | `parseWritePreview` gives each action only the keys, `current` state and count that `PREVIEW_KEYS` gives its label, each once, and requires a boolean `writes_in_flight`. Anything else leaves Deny only | `previewKeys.gen.ts` is generated from `WRITE_PREVIEW_FIELDS`, `CURRENT_TEXT_ENTRIES` and `SUBTREE_DELETE_ENTRIES`, so it cannot drift |
@@ -99,7 +105,7 @@ is a `Refusal`:
 | Limit | Of |
 |---|---|
 | `TARGET_LIMIT_CHARS` | a target string, or a `found` block's page title |
-| `CONTENT_LIMIT_CHARS` | one content value |
+| `CONTENT_LIMIT_CHARS` | one content value, `becomes` included: a block whose new text is longer can be marked only in the app |
 | `MAX_PREVIEW_OPS` (= `MAX_OPS_PER_BATCH`) | a batch's commands |
 | `PREVIEW_LIMIT_CHARS` | everything the card holds at once (`_card_size`), in code points |
 
@@ -109,18 +115,18 @@ is a `Refusal`:
 ### The blocks a write changes
 
 Each op in `CURRENT_TEXT_ENTRIES` carries a `current` block, so the user sees
-what an update, move or delete acts on, not only its uid:
+what an update, mark, move or delete acts on, not only its uid:
 
 | `current.state` | When | The card shows | Allow requires (`expect`) |
 |---|---|---|---|
 | `found` | a row has the uid | `current page` (`currently on page` for a move), then the text's first `CURRENT_EXCERPT_CHARS` code points, with `(first N of M characters)` when clipped. A delete adds `and N blocks under it` | `text`: the `text_hash` of the whole text, never the excerpt. A delete: `subtree` |
-| `missing` | no row has the uid, or it is malformed (never sent to SQL) | `no block has this uid`; for a batch update or move, the warnings say where the write goes instead | `absent`. A malformed uid expects nothing |
+| `missing` | no row has the uid, or it is malformed (never sent to SQL) | `no block has this uid`; for a batch update or move, the warnings say where the write goes instead. A batch `mark` of one is a `Refusal`, since the tool would refuse the whole batch | `absent`. A malformed uid expects nothing |
 | `created` | a batch `{{alias}}` | `none yet (write N above creates it as "a")` | nothing: the batch creates it |
 
 A delete's `subtree` entry is the `subtree_hash` of the block and all under
 it, so a child added beneath refuses Allow too. A uid that a batch both
-deletes and updates or moves gets the one `subtree` entry, whichever op comes
-first. An `absent` entry refuses when a block with the uid exists at Allow,
+deletes and updates, marks or moves gets the one `subtree` entry, whichever op
+comes first. An `absent` entry refuses when a block with the uid exists at Allow,
 such as a synced offline create. A malformed uid needs no entry, because
 `ops_core.impossible_uid_reason` refuses its batch with 400.
 

@@ -10,6 +10,8 @@ export type OpDraw =
       readonly titled: boolean }
   | { readonly t: "create"; readonly under: number | null;
       readonly mark: Mark; readonly page: number }
+  /** Undo of a delete: a block this tab deleted is made again. */
+  | { readonly t: "again"; readonly pick: number; readonly mark: Mark }
   | { readonly t: "delete" | "collapse"; readonly pick: number }
   | { readonly t: "move"; readonly pick: number; readonly page: number };
 
@@ -24,9 +26,10 @@ export type Step =
   | { readonly t: "tell" }
   /** The oldest local batch the server has not had reaches it. */
   | { readonly t: "arrive" }
-  /** The oldest local batch is acknowledged, having arrived. */
-  | { readonly t: "ack" }
-  /** The server refuses the oldest local batch, not yet arrived. */
+  /** A local batch that arrived is reported delivered: the oldest when
+   * `pick` is 0, else a later one ahead of it. */
+  | { readonly t: "ack"; readonly pick: number }
+  /** The server refuses the oldest local batch it has not had. */
   | { readonly t: "refuse" }
   | { readonly t: "store"; readonly pick: number }
   | { readonly t: "want" }
@@ -51,7 +54,9 @@ const opArb: fc.Arbitrary<OpDraw> = fc.oneof(
   { weight: 2, arbitrary: fc.record({
     t: fc.constant("create" as const), mark: markArb, page,
     under: fc.option(pick) }) },
-  { weight: 2, arbitrary: fc.record({
+  { weight: 3, arbitrary: fc.record({
+    t: fc.constant("again" as const), pick, mark: markArb }) },
+  { weight: 3, arbitrary: fc.record({
     t: fc.constantFrom("delete" as const, "collapse" as const), pick }) },
   { weight: 1, arbitrary: fc.record({
     t: fc.constant("move" as const), pick, page }) },
@@ -70,7 +75,10 @@ export const stepArb: fc.Arbitrary<Step> = fc.oneof(
     t: fc.constant("remote" as const), ops: opsArb }) },
   plain("tell", 5),
   plain("arrive", 5),
-  plain("ack", 5),
+  { weight: 5, arbitrary: fc.record({
+    t: fc.constant("ack" as const),
+    pick: fc.oneof({ weight: 3, arbitrary: fc.constant(0) },
+                   { weight: 1, arbitrary: fc.nat({ max: 3 }) }) }) },
   plain("refuse", 1),
   plain("want", 1),
   plain("start", 5),

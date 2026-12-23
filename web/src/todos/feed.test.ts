@@ -117,10 +117,25 @@ describe("a batch over the list", () => {
                      created_at: NOW, updated_at: NOW }, B]);
   });
 
-  it("adds nothing for a create the answer already holds", () => {
-    const state = run(ready, local("1", [create("c", "{{TODO}} c")]),
-                      start(1), landed(1, entry("c", "{{TODO}} c"), A));
-    expect(shown(state)).toEqual(["Alpha: {{TODO}} c", "Alpha: {{TODO}} milk"]);
+  it("sets a listed block's text from an undelivered create", () => {
+    const state = run(ready, local("1", [create("c", "{{TODO}} mine")]),
+                      start(1), landed(1, entry("c", "{{TODO}} theirs"), A));
+    expect(shown(state)).toEqual(
+      ["Alpha: {{TODO}} mine", "Alpha: {{TODO}} milk"]);
+  });
+
+  it("shows an undone delete over an older edit told late", () => {
+    const state = run(ready, local("1", [del("a")]), delivered("1"),
+                      remote(text("a", "{{TODO}} theirs", "Alpha")),
+                      local("2", [create("a", "{{TODO}} mine")]));
+    expect(shown(state)?.[0]).toBe("Alpha: {{TODO}} mine");
+  });
+
+  it("keeps an untitled edit on the page the list had it on", () => {
+    const state = run(ready, local("1", [text("a", DONE)], null),
+                      remote(text("a", "milk")), start(1), landed(1, B));
+    expect(shown(state)).toEqual(
+      ["Alpha: {{DONE}} milk", "Beta: {{TODO}} bread"]);
   });
 
   it("takes a deleted todo off, and an undo puts it back", () => {
@@ -141,10 +156,12 @@ describe("a batch that cannot change the list", () => {
   it.each([
     ["no text, delete or move", local("1", [collapse("a")])],
     ["a plain local create", local("1", [create("c", "c")])],
+    ["a plain local create during a load", local("1", [create("c", "c")]),
+     run(ready, start(1))],
     ["a plain remote edit of an unlisted block", remote(text("c", "c"))],
     ["a remote collapse", remote(collapse("a"))],
-  ])("returns the same state for %s", (_, event) => {
-    expect(stepFeed(ready, event)).toBe(ready);
+  ])("returns the same state for %s", (_, event, from = ready) => {
+    expect(stepFeed(from, event)).toBe(from);
   });
 
   it("keeps a plain local edit, with the same array and no load wanted", () => {
@@ -208,6 +225,54 @@ describe("what wants a load", () => {
   it("returns the same state when a load is already wanted", () => {
     const state = run(ready, { type: "want" });
     expect(stepFeed(state, { type: "want" })).toBe(state);
+  });
+});
+
+describe("deliveries", () => {
+  const one = local("1", [text("a", "{{TODO}} one"), text("b", DONE, "Beta")]);
+  const two = local("2", [text("a", "{{TODO}} one two")]);
+
+  it("show the later of two edits, both delivered", () => {
+    const state = run(ready, one, two, delivered("1"), delivered("2"));
+    expect(shown(state)?.[0]).toBe("Alpha: {{TODO}} one two");
+  });
+
+  it("reported late keep the newer text, and a load does not undo it", () => {
+    const state = run(ready, one, two, delivered("2"));
+    expect(shown(state)).toEqual(
+      ["Alpha: {{TODO}} one two", "Beta: {{DONE}} milk"]);
+    const reloaded = run(state, start(1),
+                         landed(1, { ...A, text: "{{TODO}} one two" }, B));
+    expect(shown(reloaded)).toEqual(shown(state));
+    expect(shown(run(reloaded, delivered("1")))).toEqual(shown(state));
+    expect(run(reloaded, delivered("1")).wanted).toBe(true);
+  });
+
+  it("reported late, with nothing left to show, want no load", () => {
+    const state = run(ready, local("1", [text("a", "{{TODO}} one")]), two,
+                      delivered("2"), start(1),
+                      landed(1, { ...A, text: "{{TODO}} one two" }, B));
+    const late = run(state, delivered("1"));
+    expect(feedEntries(late)).toBe(feedEntries(state));
+    expect(late.wanted).toBe(false);
+    expect(late.pending).toEqual([]);
+  });
+
+  it("reported late still want a load for a delete", () => {
+    const state = run(ready, local("1", [del("a")]),
+                      local("2", [create("a", "{{TODO}} back")]),
+                      delivered("2"), start(1),
+                      landed(1, { ...A, text: "{{TODO}} back" }, B));
+    expect(shown(state)?.[0]).toBe("Alpha: {{TODO}} back");
+    expect(run(state, { type: "stored", id: "1" }).wanted).toBe(true);
+    expect(run(state, delivered("1")).wanted).toBe(true);
+  });
+
+  it("drop an earlier batch without bringing its text back", () => {
+    const state = run(ready, one, two, delivered("2"), dropped("1"));
+    expect(shown(state)).toEqual(
+      ["Alpha: {{TODO}} one two", "Beta: {{TODO}} bread"]);
+    expect(state.wanted).toBe(true);
   });
 });
 

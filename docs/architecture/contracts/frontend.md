@@ -50,8 +50,11 @@ One list of todos sits above the routes. `todos/feed.ts` holds the last
 not hold (`pending`). `wanted` says a reload is needed; the provider decides
 when it runs. Three things hold throughout:
 
-- While a local text op is undelivered, its block shows that op's text: it is
-  listed with it when the text is a todo, and not listed when it is not.
+- A block whose latest edit is this tab's shows that edit until an answer
+  covers it: it is listed with the text when that is a todo, and not listed
+  when it is not. Once the edit is delivered, news of another device's edit
+  replaces it. Two edits are not held to this: one to a todo whose page is not
+  known, and a `create` of a plain block, which is not kept.
 - With `wanted` false, no load in flight and nothing pending, the list is the
   server's.
 - `feedEntries` gives the same array until the list changes, because React
@@ -64,12 +67,12 @@ makes a todo.
 
 | A batch | Outcome | Reason |
 |---|---|---|
-| holds nothing but other ops (a collapse, a heading), or only creates plain blocks while a load has landed and none is in flight | the same state object | |
+| holds nothing but other ops (a collapse, a heading), or is local and besides those only creates plain blocks | the same state object | a new block is in no answer |
 | local, with any `update_text` | kept, even when it changes nothing; then the array and `wanted` stay as they were | another device can make the block a todo before the server has this text, which then wins |
-| local, with any text op, before the first load or while one is in flight | kept | the answer may list its block |
 | local, with any `delete` or `move` | kept, whatever it names | the block may hold todos or take them to another page, so the reload has to come after the server has it |
 | remote and quiet, with no load in flight | the same state object | the last answer and any later one agree with it |
 | settled and quiet, while a load is in flight | kept with `wanted` untouched, and judged again when that load lands: it goes if it is still quiet, else `wanted` | typing through a slow load must not start one load after another |
+| delivered, with earlier batches still undelivered | those lose their edits of the blocks this one edits, before it is judged quiet. They keep their other edits, and a delete or move still wants a load once delivered | the server takes this tab's batches in order, but the queue can report one late (`opQueue.ts`, `finishAllDeliveries`). The older text would otherwise cover the newer until that report |
 | delivered and quiet, with no load in flight | leaves `pending`, no reload | |
 | settled and not quiet | kept, and `wanted`; a load started from now on covers it | |
 | `stored`, with a `delete` or `move` | `wanted`; the batch stays in `pending` | offline, the replica's answer already has it |
@@ -78,14 +81,15 @@ makes a todo.
 
 Kept batches replay as one sequence: settled ones first, then this tab's
 undelivered ones. The server will take an undelivered edit after every settled
-one, so a remote edit told later must not cover it.
+one, so a remote edit told later must not cover it. Settled batches keep the
+order they settled in, so of two delivered edits the later shows.
 
 | A replayed op | Outcome |
 |---|---|
 | `update_text` on a listed block | the new text, `updated_at` the batch's time; text that is no todo leaves the list |
-| `update_text` to a todo on an unlisted block | listed last on its page: the op's `page_title`, else the batch's title. `updated_at` is the batch's time and `created_at` is null, since the op does not say. With neither title it is not listed, and the batch sets `wanted` as it arrives |
+| `update_text` to a todo on an unlisted block | listed last on its page: the op's `page_title`, else the batch's title, else the page the block was listed on when this tab made the edit. `updated_at` is the batch's time and `created_at` is null, since the op does not say. With no page known it is not listed, and the batch sets `wanted` as it arrives |
 | `create` of a todo | listed last on its page, `created_at` and `updated_at` the batch's time |
-| `create` of a listed block | nothing: the answer already had it |
+| `create` of a listed block | sets its text, as an `update_text` does: the answer already had the block, or an undone delete made it again under the same uid |
 | `delete` of a listed block | leaves the list; its children stay until the reload |
 | `move` | nothing until the reload |
 

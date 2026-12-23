@@ -104,8 +104,6 @@ function applyEdit(entries: TodoEntry[], edit: Edit, nowMs: number): void {
   if (edit.kind === "delete") {
     if (at >= 0) entries.splice(at, 1);
   } else if (at >= 0) {
-    // A create of a listed block is one the answer already had.
-    if (edit.kind === "create") return;
     if (edit.isTodo) {
       entries[at] = { ...entries[at], text: edit.text, updated_at: nowMs };
     } else entries.splice(at, 1);
@@ -170,15 +168,38 @@ function settle(state: FeedState, batch: Batch): FeedState {
   return { ...withPending(state, pending), wanted: state.wanted || !quiet };
 }
 
+/** An edit with no title takes the page its block is listed on, so it keeps
+ * its place if what lists the block now goes. */
+function onListedPages(
+  batch: Batch, listed: readonly TodoEntry[] | null,
+): Batch {
+  const pageOf = (uid: BlockUid): CanonicalTitle | null =>
+    listed?.find((e) => e.uid === uid)?.page_title ?? null;
+  return { ...batch, edits: batch.edits.map((e) =>
+    e.kind === "delete" || e.title !== null ? e
+      : { ...e, title: pageOf(e.uid) }) };
+}
+
+/** The undelivered batches once the server has `batch`. It takes them in
+ * order, but a delivery can be reported late, so what the earlier ones did to
+ * the blocks of `batch` is out of date. */
+function supersede(pending: readonly Batch[], batch: Batch): Batch[] {
+  const newer = new Set(batch.edits.map((e) => e.uid));
+  const at = pending.indexOf(batch);
+  return pending.filter((b) => b !== batch).map((b, i) =>
+    b.settled || i >= at ? b
+      : { ...b, edits: b.edits.filter((e) => !newer.has(e.uid)) });
+}
+
 function acceptLocal(
   state: FeedState, event: Extract<FeedEvent, { type: "local" }>,
 ): FeedState {
-  const batch = batchOf(event.id, event.ops, event.title, event.nowMs);
-  const mayBeAnswered = state.base === null || state.load !== null;
+  const batch = onListedPages(
+    batchOf(event.id, event.ops, event.title, event.nowMs), state.entries);
   // A plain edit is kept even when it changes nothing: another device can
   // make its block a todo before the server has this one.
-  const kept = batch.reshapes || batch.edits.some((e) =>
-    mayBeAnswered || e.kind === "update" || makesTodo(e));
+  const kept = batch.reshapes
+    || batch.edits.some((e) => e.kind === "update" || makesTodo(e));
   if (!kept) return state;
   const entries = replay(state.entries, [batch], state.entries);
   const unplaced = batch.edits.some((e) =>
@@ -229,8 +250,9 @@ export function stepFeed(state: FeedState, event: FeedEvent): FeedState {
     return batch.reshapes && !state.wanted
       ? { ...state, wanted: true } : state;
   }
-  const others =
-    { ...state, pending: state.pending.filter((b) => b !== batch) };
-  return event.type === "delivered" ? settle(others, batch)
-    : { ...withPending(others, others.pending), wanted: true };
+  if (event.type === "delivered") {
+    return settle({ ...state, pending: supersede(state.pending, batch) }, batch);
+  }
+  const others = state.pending.filter((b) => b !== batch);
+  return { ...withPending(state, others), wanted: true };
 }

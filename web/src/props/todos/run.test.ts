@@ -21,10 +21,30 @@ describe("the todo feed property's runner", () => {
   it("reaches another device's todo under a plain local edit", () => {
     const run = runExample({ steps: [
       start, answer, local(edit(2, null)), remote(edit(2, "TODO")),
-      { t: "tell" }, start, answer, { t: "arrive" }, { t: "ack" },
+      { t: "tell" }, start, answer, { t: "arrive" }, { t: "ack", pick: 0 },
     ] });
     expect(run.problems).toEqual([]);
     expect(run.reached).toContain("another device's todo under a plain local edit");
+  });
+
+  it("reaches a newer edit reported delivered before an older one", () => {
+    const run = runExample({ steps: [
+      start, answer, local(edit(0, "TODO")), local(edit(0, "DONE")),
+      { t: "arrive" }, { t: "arrive" }, { t: "ack", pick: 1 }, start, answer,
+    ] });
+    expect(run.problems).toEqual([]);
+    expect(run.reached).toContain("newer text reported before older");
+  });
+
+  it("reaches an undone delete of a block an older edit listed again", () => {
+    const run = runExample({ steps: [
+      start, answer, remote(edit(0, "TODO")), local({ t: "delete", pick: 0 }),
+      { t: "arrive" }, { t: "ack", pick: 0 }, { t: "tell" },
+      local({ t: "again", pick: 0, mark: "TODO" }),
+    ] });
+    expect(run.problems).toEqual([]);
+    expect(run.reached).toContain("deleted block made again");
+    expect(run.reached).toContain("listed block made again");
   });
 
   it("sees a tick undone when an answer forgets it", () => {

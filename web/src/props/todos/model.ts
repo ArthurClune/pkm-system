@@ -71,40 +71,85 @@ export function todosOf(server: Server): Block[] {
     .filter((b) => isTodoText(b.text));
 }
 
-/** A batch this tab sent, until its ack. */
+/** A batch this tab sent, until its delivery is reported. */
 export interface Queued {
   readonly id: string;
   readonly ops: readonly BlockOp[];
-  readonly title: CanonicalTitle | null;
   /** The step it reached the server at. */
   readonly arrived: number | null;
 }
 
-export interface Showing {
+/** One edit of this tab's that a block may have to show. */
+export interface Edit {
+  readonly uid: BlockUid;
+  readonly batch: string;
   /** Null: not listed. */
   readonly text: string | null;
-  /** False when no page is known, so an unlisted block may stay unlisted. */
+  /** False when no page is known, so the block may stay unlisted. */
   readonly placed: boolean;
+  /** A create of a plain block: the feed need not keep it, so until something
+   * newer the block may show anything. */
+  readonly free: boolean;
+  readonly delivered: boolean;
+  /** The latest load started since its delivery. */
+  readonly coveredBy: number | null;
 }
 
-/** What each block named by an undelivered batch shows. A create the server
- * has is left out: another device may have edited its block since, and the
- * create adds nothing over an answer that holds it. */
-export function showing(
-  queue: readonly Queued[],
-): ReadonlyMap<BlockUid, Showing> {
-  const out = new Map<BlockUid, Showing>();
-  for (const batch of queue) {
-    for (const op of batch.ops) {
-      if (op.op === "delete") out.set(op.uid, { text: null, placed: true });
-      else if (op.op === "update_text"
-               || (op.op === "create" && batch.arrived === null)) {
-        out.set(op.uid, {
-          text: isTodoText(op.text) ? op.text : null,
-          placed: (op.page_title ?? batch.title) !== null,
-        });
-      }
+/** The edits, oldest first, once this tab has made another batch. */
+export function made(
+  edits: readonly Edit[], batch: string, ops: readonly BlockOp[],
+  placed: (op: Extract<BlockOp, { op: "create" | "update_text" }>) => boolean,
+): readonly Edit[] {
+  const added = ops.flatMap((op): Edit[] => {
+    const edit = { batch, delivered: false, coveredBy: null };
+    if (op.op === "delete") {
+      return [{ ...edit, uid: op.uid, text: null, placed: true, free: false }];
     }
-  }
-  return out;
+    if (op.op !== "create" && op.op !== "update_text") return [];
+    const listed = isTodoText(op.text);
+    return [{ ...edit, uid: op.uid, text: listed ? op.text : null,
+              placed: placed(op), free: op.op === "create" && !listed }];
+  });
+  return [...edits, ...added];
 }
+
+/** The server takes this tab's batches in order, so a delivered edit is newer
+ * than any earlier one of its block, reported or not. */
+export function reported(
+  edits: readonly Edit[], batch: string,
+): readonly Edit[] {
+  const first = edits.findIndex((e) => e.batch === batch);
+  const uids = new Set(
+    edits.filter((e) => e.batch === batch).map((e) => e.uid));
+  return edits
+    .filter((e, i) => i >= first || !uids.has(e.uid))
+    .map((e) => e.batch === batch ? { ...e, delivered: true } : e);
+}
+
+export const refused = (
+  edits: readonly Edit[], batch: string,
+): readonly Edit[] => edits.filter((e) => e.batch !== batch);
+
+/** News of another device's edit is newer than a delivered one, and older
+ * than one the server has yet to take. */
+export function told(
+  edits: readonly Edit[], ops: readonly BlockOp[],
+): readonly Edit[] {
+  const uids = new Set(ops.flatMap((op) =>
+    op.op === "create" || op.op === "update_text" || op.op === "delete"
+      ? [op.uid] : []));
+  return edits.filter((e) => !e.delivered || !uids.has(e.uid));
+}
+
+export const loadStarted = (
+  edits: readonly Edit[], load: number,
+): readonly Edit[] =>
+  edits.map((e) => e.delivered ? { ...e, coveredBy: load } : e);
+
+export const loadLanded = (
+  edits: readonly Edit[], load: number,
+): readonly Edit[] => edits.filter((e) => e.coveredBy !== load);
+
+/** What each block this tab edited shows: its latest edit. */
+export const showing = (edits: readonly Edit[]): ReadonlyMap<BlockUid, Edit> =>
+  new Map(edits.map((e) => [e.uid, e]));

@@ -2,7 +2,7 @@
 // The todo feed property's teeth: wrong versions of the feed, each of which
 // the property must catch, by a report naming the invariant the mutant
 // breaks. A mutant that survives means the property cannot see that bug.
-import { feedEntries } from "../../todos/feed";
+import { feedEntries, type FeedState } from "../../todos/feed";
 import { expectMutantsCaught } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
 import { exampleArb, type Example } from "./arbitraries";
@@ -11,12 +11,25 @@ import { REAL, runExample, type Reducer } from "./run";
 
 captureFaultWarnings("todos teeth");
 
-const NUM_RUNS = 20_000;
+const NUM_RUNS = 100_000;
 const TIME_LIMIT_MS = 15_000;
 
 interface Mutant {
   reduce: Reducer;
   catches: readonly string[];
+}
+
+/** `state` with `pending` in this order and the list that gives, which is
+ * `shown` itself when they hold the same. */
+function withPending(
+  state: FeedState, pending: FeedState["pending"],
+  shown: FeedState["entries"],
+): FeedState {
+  const none = { id: "none", edits: [], reshapes: false, nowMs: 0,
+                 settled: false, coveredBy: null };
+  const next = REAL({ ...state, entries: shown, pending: [...pending, none] },
+                    { type: "dropped", id: "none" });
+  return { ...next, wanted: state.wanted };
 }
 
 const MUTANTS: Record<string, Mutant> = {
@@ -36,9 +49,10 @@ const MUTANTS: Record<string, Mutant> = {
       };
     },
   },
-  // The refused edit stays pending, so it covers the server's list for good.
+  // The refused edit stays pending, so it covers the server's list, and any
+  // earlier edit of this tab's, for good.
   "a dropped batch is ignored": {
-    catches: ["settled", "converge"],
+    catches: ["local-text", "settled", "converge"],
     reduce: (state, event) =>
       event.type === "dropped" ? state : REAL(state, event),
   },
@@ -70,6 +84,52 @@ const MUTANTS: Record<string, Mutant> = {
       const over = REAL(state, { ...event, type: "local", id: "remote",
                                  title: null });
       return { ...next, entries: over.entries };
+    },
+  },
+  "a delivered batch replays under older settled ones": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (event.type !== "delivered" || next === state) return next;
+      const batch = next.pending.find((b) => b.id === event.id);
+      return batch === undefined ? next : withPending(
+        next, [batch, ...next.pending.filter((b) => b !== batch)],
+        state.entries);
+    },
+  },
+  "a late delivery's block shows the older edit": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (event.type !== "delivered" || next === state) return next;
+      return withPending(next, next.pending.map((b) => b.settled ? b
+        : state.pending.find((old) => old.id === b.id) ?? b), state.entries);
+    },
+  },
+  "a create of a listed block does nothing": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      if (event.type !== "local") return REAL(state, event);
+      const gone = new Set(event.ops.flatMap((op) =>
+        op.op === "delete" ? [op.uid] : []));
+      const ops = event.ops.filter((op) => op.op !== "create"
+        || gone.has(op.uid)
+        || !feedEntries(state)?.some((t) => t.uid === op.uid));
+      return REAL(state, { ...event, ops });
+    },
+  },
+  "an untitled edit takes a listed todo off": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (event.type !== "local" || event.title !== null || next === state) {
+        return next;
+      }
+      const untitled = new Set(event.ops.flatMap((op) =>
+        op.op === "update_text" && op.page_title == null ? [op.uid] : []));
+      const entries = next.entries?.filter((t) => !untitled.has(t.uid)) ?? null;
+      const same = JSON.stringify(entries) === JSON.stringify(state.entries);
+      return { ...next, entries: same ? state.entries : entries };
     },
   },
   "a delivery wants no load": {

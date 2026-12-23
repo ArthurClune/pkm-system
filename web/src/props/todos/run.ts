@@ -12,7 +12,8 @@ import { feedEntries, initialFeed, stepFeed, type FeedEvent,
          type FeedState } from "../../todos/feed";
 import type { TodoEntry } from "../../todos/sections";
 import type { Example, Mark, OpDraw, Step } from "./arbitraries";
-import { applied, isTodoText, showing, todosOf, type Queued,
+import { applied, isTodoText, loadLanded, loadStarted, made, refused, reported,
+         showing, todosOf, told, type Edit, type Queued,
          type Server } from "./model";
 
 export type Reducer = (state: FeedState, event: FeedEvent) => FeedState;
@@ -67,6 +68,7 @@ export function runExample(
   let state = initialFeed;
   let server = START;
   let queue: Queued[] = [];
+  let edits: readonly Edit[] = [];
   let untold: (readonly BlockOp[])[] = [];
   let loads: Load[] = [];
   let live: number | null = null;
@@ -82,6 +84,9 @@ export function runExample(
 
   const pageOf = (uid: BlockUid): CanonicalTitle =>
     server.find((x) => x.uid === uid)?.page ?? madeOn.get(uid) ?? PAGES[0];
+
+  /** Blocks whose latest op here is a delete, which an undo can make again. */
+  const deletedHere = new Set<BlockUid>();
 
   /** Blocks the server has had: all another device can know of. */
   const shared = new Set(pool);
@@ -101,6 +106,17 @@ export function runExample(
       return { op: "create", uid, page_title: page, parent_uid: parent,
                order_idx: orderIdxOf(id), text: textOf(draw.mark, id) };
     }
+    if (draw.t === "again") {
+      const gone = [...deletedHere].filter((uid) => from.includes(uid));
+      if (from === pool && gone.length > 0) {
+        const uid = gone[draw.pick % gone.length];
+        madeOn.set(uid, pageOf(uid));
+        return { op: "create", uid, page_title: pageOf(uid), parent_uid: null,
+                 order_idx: orderIdxOf(id), text: textOf(draw.mark, id) };
+      }
+      return opOf({ t: "text", pick: draw.pick, mark: draw.mark, titled: true },
+                  from);
+    }
     const uid = from[draw.pick % from.length];
     switch (draw.t) {
       case "text":
@@ -116,7 +132,17 @@ export function runExample(
   const drawn = (
     draws: readonly OpDraw[], known: readonly BlockUid[],
   ): BlockOp[] => {
-    const ops = draws.map((draw) => opOf(draw, known));
+    const ops = draws.map((draw) => {
+      const op = opOf(draw, known);
+      if (known === pool && op.op !== "create_page") {
+        if (op.op === "delete") deletedHere.add(op.uid);
+        else if (isText(op) && deletedHere.delete(op.uid)
+                 && op.op === "create") {
+          reached.add("deleted block made again");
+        }
+      }
+      return op;
+    });
     for (const op of ops) {
       if (isText(op) && isTodoText(op.text)) everTodo.add(op.uid);
     }
@@ -162,14 +188,21 @@ export function runExample(
     receive(queue[next].ops);
     queue = queue.map((q, i) => i === next ? { ...q, arrived: now } : q);
   };
-  const ack = (): void => {
-    const [head, ...rest] = queue;
-    if (head === undefined || head.arrived === null) return;
-    queue = rest;
+  const ack = (pick: number): void => {
+    const ready = queue.filter((q) => q.arrived !== null);
+    if (ready.length === 0) return;
+    const batch = ready[pick % ready.length];
+    const earlier = queue.slice(0, queue.indexOf(batch));
+    if (earlier.some((q) => q.ops.some((op) => isText(op)
+        && batch.ops.some((mine) => isText(mine) && mine.uid === op.uid)))) {
+      reached.add("newer text reported before older");
+    }
+    queue = queue.filter((q) => q !== batch);
+    edits = reported(edits, batch.id);
     const before = state;
-    send({ type: "delivered", id: head.id });
-    checkTyping("delivery", head.ops, before, false);
-    if (live !== null && onlyTypes(head.ops) && head.ops.some(isText)) {
+    send({ type: "delivered", id: batch.id });
+    checkTyping("delivery", batch.ops, before, false);
+    if (live !== null && onlyTypes(batch.ops) && batch.ops.some(isText)) {
       reached.add("typing delivered during a load");
     }
   };
@@ -178,15 +211,17 @@ export function runExample(
     if (ops === undefined) return;
     untold = rest;
     const before = state;
-    const shows = showing(queue);
-    if (live !== null) reached.add("remote batch during a load");
-    noteDeletes(ops);
     const typed = new Set(queue.flatMap((q) => q.ops)
       .filter((op) => op.op === "update_text").map((op) => op.uid));
+    const shows = showing(edits);
+    if (live !== null) reached.add("remote batch during a load");
+    noteDeletes(ops);
     if (ops.some((op) => isText(op) && isTodoText(op.text)
-        && typed.has(op.uid) && shows.get(op.uid)?.text === null)) {
+        && typed.has(op.uid) && shows.get(op.uid)?.text === null
+        && shows.get(op.uid)?.delivered === false)) {
       reached.add("another device's todo under a plain local edit");
     }
+    edits = told(edits, ops);
     send({ type: "remote", ops, nowMs: now });
     checkTyping("news", ops, before, landed && live === null);
   };
@@ -200,6 +235,7 @@ export function runExample(
     if (live !== null) reached.add("load superseded");
     live = nextId++;
     loads.push({ id: live, read: null });
+    edits = loadStarted(edits, live);
     send({ type: "load-started", load: live });
     if (state.wanted) problems.push("wanted: still set after a load started");
   };
@@ -212,6 +248,7 @@ export function runExample(
       live = null;
       failed = !ok;
       landed ||= ok;
+      if (ok) edits = loadLanded(edits, load.id);
       if (ok) noteLanding(read);
       else reached.add("load fails");
     } else reached.add("superseded load answers");
@@ -227,8 +264,8 @@ export function runExample(
   };
   const noteLanding = (read: NonNullable<Load["read"]>): void => {
     const texts = new Map(read.entries.map((t) => [t.uid, t.text]));
-    for (const [uid, { text }] of showing(queue)) {
-      if ((texts.get(uid) ?? null) !== text) {
+    for (const [uid, { text, free }] of showing(edits)) {
+      if (!free && (texts.get(uid) ?? null) !== text) {
         reached.add("stale load lands over a pending edit");
       }
     }
@@ -247,7 +284,13 @@ export function runExample(
         const title = step.titled && first ? pageOf(first.uid) : null;
         const before = state;
         noteDeletes(ops);
-        queue.push({ id, ops, title, arrived: null });
+        const listed = new Set(feedEntries(state)?.map((t) => t.uid));
+        if (ops.some((op) => op.op === "create" && listed.has(op.uid))) {
+          reached.add("listed block made again");
+        }
+        queue.push({ id, ops, arrived: null });
+        edits = made(edits, id, ops, (op) =>
+          (op.page_title ?? title) !== null || listed.has(op.uid));
         send({ type: "local", id, ops, title, nowMs: now });
         checkTyping("local edit", ops, before, landed && live === null);
         return;
@@ -260,12 +303,13 @@ export function runExample(
       }
       case "tell": return tell();
       case "arrive": return arrive();
-      case "ack": return ack();
+      case "ack": return ack(step.pick);
       case "refuse": {
-        const [head, ...rest] = queue;
-        if (head === undefined || head.arrived !== null) return;
-        queue = rest;
-        send({ type: "dropped", id: head.id });
+        const next = queue.find((q) => q.arrived === null);
+        if (next === undefined) return;
+        queue = queue.filter((q) => q !== next);
+        edits = refused(edits, next.id);
+        send({ type: "dropped", id: next.id });
         reached.add("batch dropped");
         return;
       }
@@ -297,11 +341,14 @@ export function runExample(
       problems.push(`error: shown=${state.error !== null}, model=${failed}`);
     }
     if (entries === null) return;
-    for (const [uid, { text, placed }] of showing(queue)) {
+    for (const [uid, edit] of showing(edits)) {
+      if (edit.free) continue;
+      const { text, placed, delivered } = edit;
       const shown = entries.find((t) => t.uid === uid)?.text ?? null;
       if (shown !== text && (placed || shown !== null)) {
         problems.push(`local-text: ${uid} shows ${shown ?? "nothing"}, the ` +
-                      `undelivered edit says ${text ?? "no todo"}`);
+                      `${delivered ? "delivered" : "undelivered"} edit says ` +
+                      (text ?? "no todo"));
       }
     }
     if (queue.length > 0 || untold.length > 0 || live !== null) return;
@@ -326,7 +373,7 @@ export function runExample(
   while (untold.length > 0) tell();
   while (queue.length > 0) {
     arrive();
-    ack();
+    ack(0);
   }
   start();
   answer(loads[loads.length - 1], true);

@@ -263,7 +263,8 @@ a { color: var(--color-link-ext); font-weight: 600; text-decoration: none; }
 /* words for a screen reader alone. Absolute, so give the parent a position
  * or a scrolling ancestor counts it where the page does not. */
 .visually-hidden { position: absolute; width: 1px; height: 1px;
-  overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  user-select: none; -webkit-user-select: none; }
 /* medium, not bold: bold page links make link-dense outlines shout */
 a.page-link { color: var(--color-link); font-weight: 500; }
 /* tree colours: data-ns is the lowercased prefix before the

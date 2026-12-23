@@ -167,6 +167,9 @@ describe("todo chip", () => {
     const hidden = ruleFor(".visually-hidden");
     expect(hidden).toContain("position: absolute;");
     expect(hidden).toContain("clip-path: inset(50%);");
+    // or copied text carries them, and find is seeded from a selection
+    expect(hidden).toContain(" user-select: none;");
+    expect(hidden).toContain("-webkit-user-select: none;");
   });
 });
 

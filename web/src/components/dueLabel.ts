@@ -4,10 +4,9 @@
 import type { IsoDate } from "../api/brands";
 import { addDays, dateOfIso } from "../grammar/isoDate";
 import type { TodoState } from "../grammar/scan";
+import { MONTHS } from "../outline/blockStamps";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export function dueLabel(due: IsoDate, today: IsoDate): string {
   if (due === today) return "Today";

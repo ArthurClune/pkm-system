@@ -26,6 +26,13 @@ describe("tocEntries heading text", () => {
     expect(entries.map((e) => e.text)).toEqual(["Mathematics"]);
   });
 
+  test("lists a dated todo heading without its date or status", () => {
+    const entries = tocEntries([
+      block("tuid-h", "{{DOING | due: 2026-12-25}} Ship it", { heading: 2 }),
+    ], uidOf("tuid-self"));
+    expect(entries.map((e) => e.text)).toEqual(["Ship it"]);
+  });
+
   test("strips refs inside a longer heading and keeps a hashtag's hash", () => {
     const entries = tocEntries([
       block("tuid-h", "Notes on [[AI in Research]] and #[[deep learning]] **today**",

@@ -149,6 +149,27 @@ describe("metadata chips", () => {
   });
 });
 
+describe("todo chip", () => {
+  test("the chip is muted, and red once overdue", () => {
+    expect(ruleFor(".todo-due")).toContain("color: var(--color-text-muted);");
+    expect(ruleFor(".todo-due.overdue"))
+      .toContain("color: var(--color-error);");
+  });
+
+  // muted text on the week tint is far below a readable contrast
+  test("today's chip is the fresh-stamp tint under full-strength text", () => {
+    const today = ruleFor(".todo-due.today");
+    expect(today).toContain("background: var(--color-stamp-week);");
+    expect(today).toContain("color: var(--color-text);");
+  });
+
+  test("screen-reader words take no room on screen", () => {
+    const hidden = ruleFor(".visually-hidden");
+    expect(hidden).toContain("position: absolute;");
+    expect(hidden).toContain("clip-path: inset(50%);");
+  });
+});
+
 describe("top bar cohesion", () => {
   // the pill moved to the shared .search-field-input class (see "control
   // polish" below) so the /files search is the same object, not a lookalike

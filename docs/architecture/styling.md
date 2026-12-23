@@ -200,6 +200,10 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   scroll, so no ancestor between it and the document may set `overflow`.
   The column and gap widths of `.outline-with-toc` are counted in
   `FLOATING_TOC_MIN_PANE_PX`; change them together.
+- **Screen-reader words.** `.visually-hidden` text is absolutely positioned,
+  so its parent takes a position, as `.todo-meta` does, or a scrolling
+  ancestor counts it where the page does not. In-app find skips it (`SKIPPED`
+  in `find/pageText.ts`), since a match there would highlight nothing.
 - **Stacking.** Every `z-index` reads one of the `--z-*` tokens declared
   together on `:root` in `styles.css`, bottom to top. `styles.test.ts` ("the
   z-index scale") pins that order, so a new layer takes a token between its

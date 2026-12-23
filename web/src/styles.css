@@ -260,6 +260,10 @@ body {
   background: var(--color-bg);
 }
 a { color: var(--color-link-ext); font-weight: 600; text-decoration: none; }
+/* words for a screen reader alone. Absolute, so give the parent a position
+ * or a scrolling ancestor counts it where the page does not. */
+.visually-hidden { position: absolute; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 /* medium, not bold: bold page links make link-dense outlines shout */
 a.page-link { color: var(--color-link); font-weight: 500; }
 /* tree colours: data-ns is the lowercased prefix before the
@@ -980,6 +984,16 @@ button.external-media-placeholder:focus-visible { outline: 2px solid var(--color
 /* iOS standalone only: covers the embed so a tap reaches the app */
 .bluesky-embed-tap { position: absolute; inset: 0; }
 .todo-checkbox { margin-right: 6px; vertical-align: middle; }
+/* sized and weighted here, or the chip grows and emboldens in a heading */
+.todo-meta { position: relative; font-size: 12px; font-weight: normal;
+  white-space: nowrap; }
+.todo-state { color: var(--color-text-muted); }
+.todo-due { display: inline-block; padding: 0 6px; line-height: 16px;
+  border: 1px solid var(--color-border); border-radius: var(--radius-control);
+  color: var(--color-text-muted); }
+.todo-due.overdue { color: var(--color-error); }
+.todo-due.today { background: var(--color-stamp-week);
+  border-color: var(--color-stamp-week); color: var(--color-text); }
 .query-pending { color: var(--color-text-muted); font-style: italic; }
 
 /* == Code highlighting == */

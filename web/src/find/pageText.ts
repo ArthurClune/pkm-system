@@ -5,7 +5,7 @@ export const FIND_ROOTS_SELECTOR = ".main-pane, .sidebar";
 
 export type PageText = { groups: string[][]; nodes: Text[][] };
 
-const SKIPPED = "textarea, input, script, style, noscript";
+const SKIPPED = "textarea, input, script, style, noscript, .visually-hidden";
 
 // One group is the text a reader sees as one run, so a phrase across a link
 // or other inline markup is found. A block's text and a reference's text are

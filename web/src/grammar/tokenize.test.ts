@@ -172,6 +172,35 @@ describe("tokenizeBlock", () => {
     ]);
   });
 
+  it.each([
+    "[docs](https://example.com)",
+    "```sh\nls\n```",
+    "{{query: {and: [[a]]}}}",
+  ])("puts a dated todo's meta last, after %j", (tail) => {
+    const plain = tokenizeBlock(`{{TODO}} see ${tail}`);
+    expect(tokenizeBlock(`{{TODO | due: 2026-12-25}} see ${tail}`)
+      .map((s) => s.kind)).toEqual([...plain.map((s) => s.kind), "todo-meta"]);
+  });
+
+  it.each([
+    ["{{TODO | due: 2026-12-25}} x", false, "TODO", "2026-12-25"],
+    ["{{DONE | due: 2026-12-25}} x", true, "DONE", "2026-12-25"],
+    ["{{DOING}} x", false, "DOING", null],
+    ["{{WAITING | due: 2026-02-30}} x", false, "WAITING", null],
+  ])("gives %j a meta segment", (text, done, state, due) => {
+    expect(tokenizeBlock(text)).toEqual([
+      { kind: "todo", done },
+      { kind: "text", text: "x" },
+      { kind: "todo-meta", state, due },
+    ]);
+  });
+
+  it.each(["{{TODO}} x", "{{DONE}} x", "{{TODO | due: 2026-02-30}} x"])(
+    "adds no meta to the undated %j", (text) => {
+      expect(tokenizeBlock(text).map((s) => s.kind))
+        .toEqual(["todo", "text"]);
+    });
+
   it("grabs query expressions with a balanced-brace scan", () => {
     expect(tokenizeBlock("{{[[query]]: {and: [[Paper]] [[Link]]}}}")).toEqual([
       { kind: "query", expr: "{and: [[Paper]] [[Link]]}", options: {},

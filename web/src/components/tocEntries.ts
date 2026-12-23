@@ -25,7 +25,7 @@ export function isTocMacro(text: string): boolean {
 
 /** Plain-text reading of a heading, on the same tokenizer InlineSegments
  * renders from, so the toc lists what the heading says minus its markup.
- * Block-level segments (todo marker, code fence, query, pdf) contribute
+ * Block-level segments (todo marker and chip, code fence, query, pdf) add
  * nothing: none of them is heading prose. */
 export function headingText(text: string): string {
   const flat = (seg: BlockSegment): string => {
@@ -42,7 +42,8 @@ export function headingText(text: string): string {
       case "math": return seg.tex;
       case "bold": case "italic": case "strike": case "highlight":
         return seg.children.map(flat).join("");
-      case "todo": case "code-block": case "query": case "pdf-embed":
+      case "todo": case "todo-meta": case "code-block": case "query":
+      case "pdf-embed":
         return "";
     }
   };

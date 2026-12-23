@@ -53,6 +53,13 @@ describe("collectPageText", () => {
     expect(collectPageText([r]).groups).toEqual([["keep"]]);
   });
 
+  it("skips words written only for a screen reader", () => {
+    const r = root(
+      `<div class="block-text">a <span><span class="visually-hidden">due ` +
+        `</span>Today</span></div>`);
+    expect(collectPageText([r]).groups).toEqual([["a ", "Today"]]);
+  });
+
   it("skips whitespace-only nodes", () => {
     const r = root(`<p>a</p>\n  <p>b</p>`);
     const { groups, nodes } = collectPageText([r]);

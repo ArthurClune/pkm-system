@@ -71,7 +71,7 @@ user who has had the chance to read all of it.
 | Any exception inside `check_write()` or `build_write_preview()` is a `Refusal`, logged with its type only | Raised out of `can_use_tool`, it would reach the SDK as a control error rather than a reason |
 | `ClaudeConversation.can_use_tool` denies a `Refusal` without a confirm | The user cannot approve what the tool would not run as shown |
 | Allow applies only while every block the card shows keeps the text it showed; for a delete, the same blocks under it with the same texts. Where a block sits is not checked | The card shows text, so that is what Allow must still match |
-| Allow returns `approved_input` (the card's input plus an `expect` entry per block) as `updated_input`. The tool posts it as `OpBatch.expect`, which `routes_ops.post_ops` checks ([the write path](write-path.md)) | The browser sends only `confirm_id` and a boolean, and the model never sees `updated_input`, so neither can forge or drop a hash |
+| Allow returns `approved_input` (the card's input with its dates and default page settled, plus an `expect` entry per block) as `updated_input`. The tool posts it as `OpBatch.expect`, which `routes_ops.post_ops` checks ([the write path](write-path.md)) | The browser sends only `confirm_id` and a boolean, and the model never sees `updated_input`, so neither can forge or drop a hash |
 | `check_write()` refuses input carrying a `GATE_FIELDS` key (`expect`), whatever its value | A model's own `expect` could carry stale hashes or `[]`. The key stays in the tool's schema, because the CLI refuses an Allow whose `updated_input` fails that schema |
 | `ClaudeEngine` starts `pkm-mcp` with `--require-expect`: `update_block` and `batch` then refuse a call with no `expect` key | An SDK or CLI that dropped `updated_input` fails closed. External `pkm-mcp` callers run without the flag |
 | `_settle` replaces each date word, the default due date and the default page of `save_note` with the ISO date or page title they mean on the day the card is made (`CheckedWrite.today`), in the card and in `approved_input` alike | Allow can be pressed after midnight, and the write must still land on the date and page the card showed |
@@ -105,7 +105,7 @@ is a `Refusal`:
 | Limit | Of |
 |---|---|
 | `TARGET_LIMIT_CHARS` | a target string, or a `found` block's page title |
-| `CONTENT_LIMIT_CHARS` | one content value, `becomes` included: a block whose new text is longer can be marked only in the app |
+| `CONTENT_LIMIT_CHARS` | one content value, `becomes` included: the assistant cannot mark a block whose new text is longer |
 | `MAX_PREVIEW_OPS` (= `MAX_OPS_PER_BATCH`) | a batch's commands |
 | `PREVIEW_LIMIT_CHARS` | everything the card holds at once (`_card_size`), in code points |
 

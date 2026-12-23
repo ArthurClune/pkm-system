@@ -144,6 +144,12 @@ A todo is a block starting `{{TODO}}`, `{{DOING}}`, `{{WAITING}}` or
 - A `todos` line is the block's text, its `^uid`, then, for an undated todo,
   `(written 2026-12-23)`: the day the block was created. The marker is part of
   the text, so keep it if you do rewrite the block.
+- Give a uid to `update` or `batch` without the `^` it is printed with.
+- New text and `--due` or a status cannot go in one `update`: run two, the
+  text first.
+- `--status open`, the default, is every status but done.
+- A marker typed into `save` text or `outline` items is stored as written,
+  with no date added. Use `--todo` or a batch `todo` for one due today.
 - `todos` leaves out everything below a block starting `[[conflict]] `, where
   conflicts save copies of blocks.
 

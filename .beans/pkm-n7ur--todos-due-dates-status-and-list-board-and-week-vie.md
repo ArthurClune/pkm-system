@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-23T10:00:05Z
-updated_at: 2026-12-23T17:45:57Z
+updated_at: 2026-12-23T18:34:33Z
 parent: pkm-1aqj
 ---
 
@@ -30,5 +30,6 @@ Notes for the later steps:
 
 - Step 3: a write from a list should transform the block's live text, as the checkbox does, not the text of the last render, as the chip does.
 - Step 3: `/api/todos` reads every block. Decide whether it needs an index once the journal calls it on every load.
+- Step 3: the todo read leaves out conflict copies with one statement, `NOT IN` over the copies. A second statement that lists the copies, dropped in Python, costs about 25k fewer VM steps when there are none. Weigh it when the journal calls the read on every load.
 - Step 3: "Today" is recomputed when the window is next looked at. Views grouped by day need a timer to the next midnight.
 - The checkbox of a doing or waiting todo is still named "TODO" to a screen reader.

@@ -1622,4 +1622,4 @@ def test_a_marked_text_too_long_to_show_is_refused(short):
     where = "batch item 0" if short == "batch" else short
     assert _refusal(short, raw, blocks).message == (
         f"{where}: the block's new text is 50009 characters, more than the "
-        "card can show; it can only be changed in the app")
+        "card can show, so the assistant cannot mark it")

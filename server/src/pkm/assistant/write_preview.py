@@ -728,8 +728,7 @@ def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
         """Record one todo change, or say why the card cannot show it."""
         if len(after) > CONTENT_LIMIT_CHARS:
             return (f"the block's new text is {len(after)} characters, more "
-                    "than the card can show; it can only be changed in the "
-                    "app")
+                    "than the card can show, so the assistant cannot mark it")
         becomes[i] = after
         changed[i] = _due_param(settled_due(
             before, checked.ops[i][1]["mark"], due, today))

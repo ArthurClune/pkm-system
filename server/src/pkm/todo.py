@@ -219,8 +219,9 @@ def change_todo(text: str, state: TodoState | None, due: Due | None,
                 today: datetime.date) -> str:
     """Return `text` as a todo with the asked state and date; None leaves
     either as it is. Text with no marker becomes a todo, dated today when no
-    date is given unless it is made DONE. Every tool write to a todo goes
-    through here."""
+    date is given unless it is made DONE. Every status or date a tool sets,
+    and every todo it makes, goes through here; a text write stores a marker
+    as typed."""
     if state is None and due is None:
         raise ValueError("change_todo needs a state or a due date")
     before = parse_marker(text)

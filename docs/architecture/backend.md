@@ -209,7 +209,8 @@ copies out. It finds them from the headers down, because walking up from each
 todo would cost its depth. A header is a block that links `CONFLICT_PAGE` and
 starts with `HEADER_START` (`conflict_notes.py`; `todos.ts` holds a copy of
 both). Nothing else marks one, so a block the user starts the same way hides
-the todos below it too.
+the todos below it too. Renaming the page `conflict` rewrites the headers, and
+brings the old copies back into the todo lists.
 
 ## Typed boundaries
 

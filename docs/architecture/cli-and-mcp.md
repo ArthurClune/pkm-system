@@ -179,7 +179,7 @@ parent spec by its form:
 | `## Heading` on the fetched page | `resolve_parent`, on level and text, first in document order | `order_idx_at_position` |
 | `## Heading` not there yet | `Planner.heading`, memoized per (page, level, text) | 0 |
 
-Two models follow the planned ops, so that a later command hashes what the
+These models follow the planned ops, so that a later command hashes what the
 server will hold when it applies:
 
 | Model | Holds | Used by |
@@ -218,7 +218,7 @@ the rules for both shells, and takes today as an argument.
 |---|---|
 | `filter_todos` (`todo_list.py`) applies `due` in the client, after the read | whether a todo is overdue depends on the reader's day, and the server may be in another time zone |
 | A command reads the clock once and passes that `today` to everything it dates | near midnight a second read could put a todo due one day on the next day's note |
-| Every tool write to a todo goes through `change_todo` | one place dates a new todo today, keeps the date of text that is a todo already, and leaves the rest of the text alone |
+| Every status or date a tool sets, and every todo it makes, goes through `change_todo`. A text write stores a marker as typed | one place dates a new todo today, keeps the date of text that is a todo already, and leaves the rest of the text alone |
 | `due=None` is "no date given", and `NO_DATE` clears it | only the first lets a new todo default to today |
 | Plain text made DONE gets no date | only an open todo is due |
 | An undated todo's "(written DAY)" comes after the `^uid` | copying all the text before the uid must not store it |

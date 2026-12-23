@@ -299,6 +299,18 @@ read from stdin, as one atomic write. Commands and their params:
       batch limit, so an update-heavy batch tops out at half the command
       count you might expect -- the client does not split an oversized
       batch, it just rejects it.
+  mark     {uid, mark?, due?}
+      sets a todo's status and date, leaving the rest of its text and
+      its heading level alone (uid may be "{{alias}}"). "mark" is "TODO",
+      "DOING", "WAITING" or "DONE"; "due" is as for todo, "none"
+      clearing the date. Give one or both; what is not given stays as it
+      is. A block that is not a todo becomes one, due today unless "due"
+      says otherwise or it is marked "DONE". It applies to the text as
+      earlier commands in this batch left it, and is hash-guarded like
+      `pkm update`: text changed by another writer since the batch read
+      it is kept under a "[[conflict]] ..." header on today's daily note.
+      A uid no block has fails the whole batch before anything is sent,
+      where an update of one is skipped.
   move     {uid, page, parent?, index?}
       relocates a block to page/parent (uid and parent may use
       "{{alias}}"). Unlike create/todo/outline, move's "## Heading"
@@ -344,10 +356,11 @@ whose parent no longer exists, or a move under the block itself or one
 of its descendants, is skipped by the server rather than failing the
 batch: the other commands still apply, each skipped op is printed with
 where its note or text landed on today's daily page, and the command
-exits 1. The batch is committed by then, so
-fix the skipped ops on their own; re-running it repeats the rest. A
-"((uid))" parent is checked before anything is sent, so a mistyped one
-fails the whole batch instead.
+exits 1. A mark of a block deleted earlier in the batch, or since the
+batch read it, is skipped the same way. The batch is committed by then,
+so fix the skipped ops on their own; re-running it repeats the rest. A
+"((uid))" parent and the uid of a mark are checked before anything is
+sent, so a mistyped one fails the whole batch instead.
 
 example:
   pkm batch <<'EOF'
@@ -360,7 +373,10 @@ example:
                 "text": "Buy milk", "due": "friday"}},
     {"command": "outline",
      "params": {"page": "Groceries", "parent": "## Notes",
-                "items": ["Aisle 4", ["Oat milk", "Almond milk"]]}}
+                "items": ["Aisle 4", ["Oat milk", "Almond milk"]]}},
+    {"command": "mark",
+     "params": {"uid": "abcd1234wxyz", "mark": "WAITING",
+                "due": "friday"}}
   ]
   EOF
 """

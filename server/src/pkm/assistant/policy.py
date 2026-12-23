@@ -48,6 +48,7 @@ WRITE_PREVIEW_FIELDS: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = 
     "batch:todo": ("create TODO", ("page", "parent", "index", "as", "due"),
                    ("text",)),
     "batch:update": ("update block", ("uid",), ("text",)),
+    "batch:mark": ("mark block", ("uid", "mark", "due"), ()),
     "batch:move": ("move block", ("uid", "page", "parent", "index"), ()),
     "batch:delete": ("delete block", ("uid",), ()),
     "batch:outline": ("add outline", ("page", "parent"), ("items",)),

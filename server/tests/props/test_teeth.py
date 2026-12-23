@@ -10,17 +10,21 @@ shrink, which only costs time here."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import date
 
 import pytest
 from hypothesis import Phase, given, settings, strategies as st
 from hypothesis.stateful import run_state_machine_as_test
 
-from pkm import planning, unlink
+from pkm import batch, planning, unlink
 from pkm.assistant.claude_engine import ClaudeConversation
+from pkm.contracts.ops import BlockOp, BlockUid, UpdateTextOp, text_hash
+from pkm.contracts.titles import RawTitle
 from pkm.server import ops_core
+from pkm.todo import Due, TodoState
 from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import OpsMachine
-from props.test_planner_props import cli_batch_positions
+from props.test_planner_props import batch_marks, cli_batch_positions
 from props.test_unlink_props import delete_rewrite_properties, scenario
 
 pytestmark = pytest.mark.proptest
@@ -67,6 +71,43 @@ def test_planner_places_each_index(monkeypatch: pytest.MonkeyPatch) -> None:
     expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(cli_batch_positions)),
         "children_match_positions_after")
+
+
+def test_planner_marks_the_text_the_batch_left(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch mark goes by the text as fetched or created, whatever the
+    batch has written to the block since."""
+    real = batch._TextModel.apply
+
+    def creates_only(self: batch._TextModel, op: BlockOp) -> None:
+        if not isinstance(op, UpdateTextOp):
+            real(self, op)
+
+    monkeypatch.setattr(batch._TextModel, "apply", creates_only)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "marked_text_is_the_fold", "no_live_text_is_kept")
+
+
+def test_planner_hashes_the_text_a_mark_was_based_on(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch mark writes the right text but hashes the one it writes, so
+    the server keeps a conflict copy nobody needs."""
+    real = batch.plan_mark
+
+    def rehashed(uid: BlockUid, current_text: str, mark: TodoState | None,
+                 due: Due | None, today: date,
+                 page_title: RawTitle | None = None) -> list[UpdateTextOp]:
+        return [UpdateTextOp(op="update_text", uid=op.uid, text=op.text,
+                             base_text_hash=text_hash(op.text),
+                             page_title=op.page_title)
+                for op in real(uid, current_text, mark, due, today,
+                               page_title)]
+
+    monkeypatch.setattr(batch, "plan_mark", rehashed)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "no_live_text_is_kept")
 
 
 def test_unlink_keeps_other_refs(monkeypatch: pytest.MonkeyPatch) -> None:

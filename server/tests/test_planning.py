@@ -10,7 +10,8 @@ from pkm.batch import (BatchItemError, batch_aliases, delete_uids,
 from pkm.contracts.ops import (BlockUid, CreateOp, CreatePageOp, DeleteOp,
                                MoveOp, OrderIdx, SetHeadingOp, UpdateTextOp,
                                subtree_hash, text_hash)
-from pkm.contracts.responses import Backlinks, BlockNode, PageMeta, PagePayload
+from pkm.contracts.responses import (Backlinks, BlockNode, BlockRefText,
+                                     PageMeta, PagePayload)
 from pkm.planning import (BuildError, NewTodo, Planner, asset_block_text, create_page_ops,
                           order_idx_at_position, parse_outline, plan_mark,
                           plan_save, plan_update, resolve_parent,
@@ -313,6 +314,152 @@ def test_a_bad_date_word_in_a_batch_names_its_item(word: str):
     with pytest.raises(BatchItemError) as planned:
         plan_batch(cmds, {"P": []}, uid_gen())
     assert str(planned.value) == str(checked.value)
+
+
+# -- batch `mark` ----------------------------------------------------------
+
+OVERDUE = "{{DOING | due: 2026-12-20 | p: 1}} ring Bob"
+
+
+def _marked(**texts: str) -> dict[BlockUid, BlockRefText]:
+    return {uid_of(uid): BlockRefText(text=text,
+                                      page_title=canonical_title_of("P"))
+            for uid, text in texts.items()}
+
+
+def _mark(spec: str, **change: str | None) -> dict:
+    return {"command": "mark", "params": {"uid": spec, **change}}
+
+
+def _edit(uid: BlockUid, before: str, after: str,
+          page: str = "P") -> UpdateTextOp:
+    return UpdateTextOp(op="update_text", uid=uid, text=after,
+                        base_text_hash=text_hash(before),
+                        page_title=raw_title_of(page))
+
+
+@pytest.mark.parametrize("change, after", [
+    ({"due": "tomorrow"}, "{{DOING | due: 2026-12-24 | p: 1}} ring Bob"),
+    ({"due": "none"}, "{{DOING | p: 1}} ring Bob"),
+    ({"mark": "DONE"}, "{{DONE | due: 2026-12-20 | p: 1}} ring Bob"),
+    ({"mark": "WAITING", "due": "Fri"},
+     "{{WAITING | due: 2026-12-25 | p: 1}} ring Bob"),
+])
+def test_a_batch_mark_changes_only_what_it_names(change, after):
+    ops = plan_batch([_mark("block001", **change)], {}, uid_gen(),
+                     marked=_marked(block001=OVERDUE))
+    assert ops == [_edit(uid_of("block001"), OVERDUE, after)]
+
+
+def test_a_batch_mark_makes_a_plain_block_a_todo():
+    ops = plan_batch([_mark("block001", mark="TODO"),
+                      _mark("block002", mark="DONE")], {}, uid_gen(),
+                     marked=_marked(block001="one", block002="two"))
+    assert ops == [
+        _edit(uid_of("block001"), "one", "{{TODO | due: 2026-12-23}} one"),
+        _edit(uid_of("block002"), "two", "{{DONE}} two")]
+
+
+def test_a_batch_mark_applies_to_the_text_an_update_left():
+    ops = plan_batch(
+        [{"command": "update", "params": {"uid": "block001",
+                                          "text": "## {{TODO}} new"}},
+         _mark("block001", due="friday")], {}, uid_gen(),
+        marked=_marked(block001="old"))
+    # the text as stored: the update's hashes are its heading level
+    assert ops == [
+        UpdateTextOp(op="update_text", uid=uid_of("block001"),
+                     text="{{TODO}} new"),
+        SetHeadingOp(op="set_heading", uid=uid_of("block001"), heading=2),
+        _edit(uid_of("block001"), "{{TODO}} new",
+              "{{TODO | due: 2026-12-25}} new")]
+
+
+@pytest.mark.parametrize("command, stored", [
+    ("create", "Plan"), ("todo", "{{TODO | due: 2026-12-23}} Plan")])
+def test_a_batch_mark_applies_to_the_text_a_create_stored(command, stored):
+    ops = plan_batch(
+        [{"command": command, "params": {"page": "Q", "text": "## Plan",
+                                         "as": "a"}},
+         _mark("{{a}}", mark="DOING", due="2026-12-31")],
+        {"Q": []}, uid_gen())
+    made = as_create(ops[0])
+    assert (made.text, made.heading) == (stored, 2)
+    assert ops[1:] == [_edit(made.uid, stored,
+                             "{{DOING | due: 2026-12-31}} Plan", page="Q")]
+
+
+def test_two_batch_marks_on_one_block_both_hold():
+    ops = plan_batch([_mark("block001", mark="WAITING"),
+                      _mark("block001", due="none")], {}, uid_gen(),
+                     marked=_marked(block001=OVERDUE))
+    between = "{{WAITING | due: 2026-12-20 | p: 1}} ring Bob"
+    assert ops == [
+        _edit(uid_of("block001"), OVERDUE, between),
+        _edit(uid_of("block001"), between, "{{WAITING | p: 1}} ring Bob")]
+
+
+def test_a_batch_delete_hashes_the_marked_text():
+    ops = plan_batch([_mark("block001", mark="DONE"),
+                      {"command": "delete", "params": {"uid": "block001"}}],
+                     {}, uid_gen(), marked=_marked(block001="x"),
+                     subtrees={"block001": _node(uid_of("block001"), "x")})
+    assert ops[1] == DeleteOp(
+        op="delete", uid=uid_of("block001"),
+        base_subtree_hash=subtree_hash([("block001", "{{DONE}} x")]))
+
+
+def test_a_batch_mark_after_a_delete_is_sent_as_an_update_is():
+    # the server skips it and keeps its text on today's page
+    ops = plan_batch([{"command": "delete", "params": {"uid": "block001"}},
+                      _mark("block001", mark="DONE")],
+                     {}, uid_gen(), marked=_marked(block001="x"))
+    assert ops[1] == _edit(uid_of("block001"), "x", "{{DONE}} x")
+
+
+@pytest.mark.parametrize("before", [
+    [], [{"command": "update", "params": {"uid": "gone0001",
+                                          "text": "made up"}}]])
+def test_a_batch_mark_on_no_block_names_its_item(before):
+    # an update of the same missing uid gives it no text: the server skips it
+    with pytest.raises(BatchItemError) as caught:
+        plan_batch([*before, _mark("block001", mark="DONE"),
+                    _mark("gone0001", mark="DONE")], {}, uid_gen(),
+                   marked=_marked(block001="x"))
+    assert caught.value.index == len(before) + 1
+    assert caught.value.problem == 'params.uid: no block has uid "gone0001"'
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({}, "params: "), ({"mark": None, "due": None}, "params: "),
+    ({"mark": "LATER"}, "params.mark: "), ({"mark": "done"}, "params.mark: "),
+    ({"due": "soon"}, 'params.due: "soon" is not a date'),
+    ({"due": ""}, 'params.due: "" is not a date'),
+    ({"mark": "DONE", "text": "x"}, "params.text: ")])
+def test_a_malformed_batch_mark_names_its_item(change, problem):
+    cmds = [_mark("block001", mark="DONE"), _mark("block001", **change)]
+    with pytest.raises(BatchItemError) as checked:
+        validate_batch(cmds)
+    assert checked.value.index == 1
+    assert checked.value.problem.startswith(problem)
+    with pytest.raises(BatchItemError) as planned:
+        plan_batch(cmds, {}, uid_gen(), marked=_marked(block001="x"))
+    assert str(planned.value) == str(checked.value)
+
+
+def test_a_batch_mark_on_an_unknown_alias_is_refused():
+    with pytest.raises(BatchItemError, match='unknown alias: "a"'):
+        validate_batch([_mark("{{a}}", mark="DONE")])
+
+
+def test_mark_uids_are_first_seen_without_aliases():
+    parsed = validate_batch([
+        {"command": "create", "params": {"page": "P", "text": "x", "as": "n"}},
+        _mark("{{n}}", mark="DONE"), _mark("b0000002", mark="DONE"),
+        {"command": "update", "params": {"uid": "b0000009", "text": "y"}},
+        _mark("b0000001", mark="DONE"), _mark("b0000002", due="none"),
+    ])
+    assert batch.mark_uids(parsed) == ["b0000002", "b0000001"]
 
 
 def test_only_a_batch_todo_takes_a_date():

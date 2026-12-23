@@ -221,7 +221,11 @@ def batch(commands: list[dict[str, object]],
     {"command": ..., "params": {...}} with commands: create (page, text,
     parent?, index?, as?), todo (like create, plus due?: stored as a
     todo due today, or on `due`, which takes save_note's date words), update
-    (uid, text), move (uid, page, parent?, index?), delete (uid), outline
+    (uid, text), mark (uid, mark?: TODO, DOING, WAITING or DONE, due?; one
+    or both: sets a todo's status and date, or makes a plain block a todo,
+    due today unless DONE or `due` is given; the rest of the text stays;
+    applies to the text as earlier commands in the batch left it), move
+    (uid, page, parent?, index?), delete (uid), outline
     (page, parent?, items: nested string arrays). 'as' names a created
     block; later parents may reference it as '{{alias}}'; use each 'as'
     name once per batch, and only after the command that makes it. A
@@ -239,10 +243,10 @@ def batch(commands: list[dict[str, object]],
     descendant, is skipped rather than failing the batch; the result
     then starts with 'warning:' and lists each skipped op and where its
     note landed, while the other ops were applied and committed (do not
-    re-send the batch). A '((uid))' parent is checked before sending, so
-    a mistyped one fails the whole batch. `expect` is set by the PKM
-    assistant's approval card, which refuses it from anyone else; leave
-    it out."""
+    re-send the batch). A '((uid))' parent and a mark's uid are checked
+    before sending, so a mistyped one fails the whole batch. `expect` is
+    set by the PKM assistant's approval card, which refuses it from
+    anyone else; leave it out."""
     guard = _card_expect("batch", expect)
     return render_ops_ack(apply_batch(_client(), commands, expect=guard,
                                       today=date.today()))

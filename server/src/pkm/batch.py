@@ -14,8 +14,8 @@ bookkeeping across commands, and which uids exist only inside this batch."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Annotated, Literal, Union
 
@@ -24,13 +24,13 @@ from pkm.contracts.text import WellFormedModel
 
 from pkm.contracts.ops import (BlockOp, BlockUid, CreateOp, DeleteOp, MoveOp,
                                Sha256Hex, UpdateTextOp, subtree_hash)
-from pkm.contracts.responses import BlockNode, walk_blocks
+from pkm.contracts.responses import BlockNode, BlockRefText, walk_blocks
 from pkm.contracts.titles import UNTITLED_PAGE_TITLE, RawTitle
 from pkm.echo import echo, loc_text
 from pkm.refs import canonicalize_title, is_blank_title, normalize_title
 from pkm.planning import (BuildError, NewTodo, Planner, parse_uid_spec,
-                          plan_update, resolve_parent)
-from pkm.todo import TodoWordError, given_due
+                          plan_mark, plan_update, resolve_parent)
+from pkm.todo import TodoState, TodoWordError, given_due
 
 _ALIAS_SPEC = re.compile(r"^\{\{(.+)\}\}\Z")
 
@@ -148,6 +148,20 @@ class UpdateParams(_Strict):
     text: str
 
 
+class MarkParams(_Strict):
+    # A uid or an `{{alias}}` placeholder; `_alias_uid` resolves it.
+    uid_spec: str = Field(alias="uid", min_length=1)
+    mark: TodoState | None = None
+    # a date word (`parse_due`); None is no date given, "none" clears it
+    due: str | None = None
+
+    @model_validator(mode="after")
+    def _require_a_change(self) -> MarkParams:
+        if self.mark is None and self.due is None:
+            raise ValueError("give mark, due or both")
+        return self
+
+
 class MoveParams(_Strict):
     # A uid or an `{{alias}}` placeholder; `_alias_uid` resolves it.
     uid_spec: str = Field(alias="uid", min_length=1)
@@ -184,6 +198,11 @@ class UpdateCommand(_Strict):
     params: UpdateParams
 
 
+class MarkCommand(_Strict):
+    command: Literal["mark"]
+    params: MarkParams
+
+
 class MoveCommand(_Strict):
     command: Literal["move"]
     params: MoveParams
@@ -196,7 +215,7 @@ class DeleteCommand(_Strict):
 
 BatchCommand = Annotated[
     Union[CreateCommand, TodoCommand, OutlineCommand, UpdateCommand,
-         MoveCommand, DeleteCommand],
+         MarkCommand, MoveCommand, DeleteCommand],
     Field(discriminator="command")]
 
 BATCH_COMMAND_ADAPTER: TypeAdapter[BatchCommand] = TypeAdapter(BatchCommand)
@@ -238,7 +257,7 @@ class BatchItemError(BuildError):
 def _parse_command(raw: object, index: int, today: date) -> BatchCommand:
     try:
         cmd = BATCH_COMMAND_ADAPTER.validate_python(raw)
-        if isinstance(cmd, TodoCommand):
+        if isinstance(cmd, TodoCommand | MarkCommand):
             given_due(cmd.params.due, today)
     except ValidationError as exc:
         raise BatchItemError(index, _command_problem(exc)) from None
@@ -298,9 +317,9 @@ def batch_aliases(commands: Sequence[BatchCommand]) -> dict[str, int]:
 def referenced_pages(commands: Sequence[BatchCommand]) -> list[RawTitle]:
     """Page titles a batch's commands need fetched (in first-seen order),
     so the shell knows what to fetch/create before planning. Reads the
-    validated commands rather than the raw JSON: `update` and `delete`
-    address a block by uid and name no page, and those are exactly the
-    two params models without a `page` field."""
+    validated commands rather than the raw JSON: `update`, `mark` and
+    `delete` address a block by uid and name no page, and those are exactly
+    the params models without a `page` field."""
     seen: list[RawTitle] = []
     for cmd in commands:
         params = cmd.params
@@ -336,20 +355,28 @@ def page_keys(spellings: Sequence[RawTitle],
     return {s: key(s) for s in spellings}
 
 
+def _stored_uids(specs: Iterable[str]) -> list[BlockUid]:
+    """The uids among `specs`, first-seen, without the `{{alias}}` ones,
+    which name blocks this batch creates."""
+    return list(dict.fromkeys(_alias_uid(spec, {}) for spec in specs
+                              if alias_name(spec) is None))
+
+
 def delete_uids(commands: Sequence[BatchCommand]) -> list[BlockUid]:
     """The uids a batch's `delete` commands name (first-seen order), so the
     shell knows which subtrees to fetch before planning. An `{{alias}}` is
     left out: it names a block this batch creates, which the server cannot
     have edited, so its delete needs no hash."""
-    seen: list[BlockUid] = []
-    for cmd in commands:
-        if isinstance(cmd, DeleteCommand):
-            spec = cmd.params.uid_spec
-            if not _ALIAS_SPEC.match(spec):
-                uid = _alias_uid(spec, {})
-                if uid not in seen:
-                    seen.append(uid)
-    return seen
+    return _stored_uids(cmd.params.uid_spec for cmd in commands
+                        if isinstance(cmd, DeleteCommand))
+
+
+def mark_uids(commands: Sequence[BatchCommand]) -> list[BlockUid]:
+    """The uids a batch's `mark` commands name (first-seen order), so the
+    shell knows whose text to fetch before planning. An `{{alias}}` is left
+    out: the batch itself holds that block's text."""
+    return _stored_uids(cmd.params.uid_spec for cmd in commands
+                        if isinstance(cmd, MarkCommand))
 
 
 PageBlocks = Mapping[str, Sequence[BlockNode]]
@@ -415,17 +442,46 @@ class _SubtreeModel:
                             for uid, (_, text) in self.nodes.items())
 
 
+@dataclass(frozen=True)
+class _HeldText:
+    text: str
+    page: RawTitle
+
+
+@dataclass
+class _TextModel:
+    """The text of every block the shell fetched for a `mark` or the batch
+    created, advanced through the batch's ops in order, so a `mark` changes
+    and hashes the text the server will hold when it applies. Read from the
+    ops, not the commands: planning splits heading hashes off and adds
+    markers.
+
+    An update never adds a block: the server skips one whose uid names
+    none. A delete leaves the text here: a later `mark` of the block is
+    sent, as a later `update` is, for the server to skip and keep its
+    text."""
+    held: dict[BlockUid, _HeldText]
+
+    def apply(self, op: BlockOp) -> None:
+        if isinstance(op, CreateOp):
+            self.held[op.uid] = _HeldText(op.text, op.page_title)
+        elif isinstance(op, UpdateTextOp) and op.uid in self.held:
+            self.held[op.uid] = replace(self.held[op.uid], text=op.text)
+
+
 @dataclass
 class _BatchCtx:
     """The state `plan_batch` threads through its per-command planners: the
     one `Planner` they share (sibling model and heading memo), the pages
     the shell fetched, the `{{alias}}` -> uid map that `as` params fill in,
     and the uids created so far in this batch -- which are on none of those
-    fetched pages; and, per `delete` uid the shell fetched, that block's
-    subtree as the batch has changed it so far."""
+    fetched pages; and, as the batch has changed them so far, the subtree
+    of each `delete` uid the shell fetched and the texts a `mark` can
+    change."""
     planner: Planner
     pages: PageBlocks
     today: date
+    texts: _TextModel
     keys: Mapping[RawTitle, RawTitle] = field(default_factory=dict)
     aliases: dict[str, BlockUid] = field(default_factory=dict)
     created: set[BlockUid] = field(default_factory=set)
@@ -443,11 +499,12 @@ class _BatchCtx:
 
     def record(self, ops: Sequence[BlockOp]) -> None:
         """Remember the uids `ops` create, so a later command's `((uid))`
-        parent or move target resolves against them, and advance every
-        fetched subtree through `ops`, so a later delete hashes what the
-        server will hold by then."""
+        parent or move target resolves against them, and advance the
+        texts and every fetched subtree through `ops`, so a later mark or
+        delete hashes what the server will hold by then."""
         self.created.update(o.uid for o in ops if isinstance(o, CreateOp))
         for op in ops:
+            self.texts.apply(op)
             for model in self.subtrees.values():
                 model.apply(op)
 
@@ -509,6 +566,27 @@ def _batch_update(cmd: UpdateCommand, ctx: _BatchCtx) -> list[BlockOp]:
     return plan_update(_alias_uid(p.uid_spec, ctx.aliases), p.text)
 
 
+def _require_marked(commands: Sequence[BatchCommand],
+                    marked: Mapping[BlockUid, BlockRefText]) -> None:
+    """Refuse a `mark` of a stored block the shell found no text for: the
+    op carries the whole new text, so there is nothing to write."""
+    for i, cmd in enumerate(commands):
+        if not isinstance(cmd, MarkCommand):
+            continue
+        spec = cmd.params.uid_spec
+        if alias_name(spec) is None and _alias_uid(spec, {}) not in marked:
+            raise BatchItemError(
+                i, f"params.uid: no block has uid {echo(spec)}")
+
+
+def _batch_mark(cmd: MarkCommand, ctx: _BatchCtx) -> list[UpdateTextOp]:
+    p = cmd.params
+    uid = _alias_uid(p.uid_spec, ctx.aliases)
+    held = ctx.texts.held[uid]
+    return plan_mark(uid, held.text, p.mark, given_due(p.due, ctx.today),
+                     ctx.today, page_title=held.page)
+
+
 def _batch_move(cmd: MoveCommand, ctx: _BatchCtx) -> list[MoveOp]:
     p = cmd.params
     page = ctx.page(p.page)
@@ -544,7 +622,8 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
                uids: Iterator[BlockUid],
                subtrees: Mapping[str, BlockNode | None] | None = None,
                keys: Mapping[RawTitle, RawTitle] | None = None,
-               *, today: date) -> list[BlockOp]:
+               *, marked: Mapping[BlockUid, BlockRefText] | None = None,
+               today: date) -> list[BlockOp]:
     """Translate a batch of `{command, params}` items into one op list.
 
     The first step parses every item against the command schema (see
@@ -564,8 +643,14 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
     fetch; one without (None, never fetched, or an alias) is a plain
     delete, as is every delete when `subtrees` is omitted.
 
-    `today` is the caller's day: a `todo` with no `due` is dated by it, and
-    date words are read against it.
+    `marked` maps each `mark` uid the shell fetched (see `mark_uids`) to
+    that block's text and page. A `mark` applies to the text the batch has
+    left by then, and carries its hash. One whose uid is not in `marked`
+    fails the batch.
+
+    `today` is the caller's day: a `todo` with no `due`, and a plain block
+    a `mark` opens as a todo, are dated by it, and date words are read
+    against it.
 
     Every fetched page is seeded into the planner's sibling model up
     front, before any command plans -- `delete` and an off-page `move`
@@ -576,10 +661,15 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
     parsed = [_parse_command(cmd, i, today)
               for i, cmd in enumerate(commands)]
     batch_aliases(parsed)
+    stored = marked or {}
+    _require_marked(parsed, stored)
     planner = Planner(uids)
     for title, blocks in pages.items():
         planner.seed_page(title, blocks)
     ctx = _BatchCtx(planner=planner, pages=pages, today=today,
+                    texts=_TextModel({
+                        uid: _HeldText(ref.text, ref.page_title)
+                        for uid, ref in stored.items()}),
                     keys=keys or {},
                     subtrees={uid: _SubtreeModel.of(node)
                               for uid, node in (subtrees or {}).items()
@@ -594,6 +684,8 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
             new = _batch_outline(cmd, ctx)
         elif isinstance(cmd, UpdateCommand):
             new = _batch_update(cmd, ctx)
+        elif isinstance(cmd, MarkCommand):
+            new = _batch_mark(cmd, ctx)
         elif isinstance(cmd, MoveCommand):
             new = _batch_move(cmd, ctx)
         else:
@@ -606,5 +698,5 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
 __all__ = [
     "NestedItem", "BatchCommand", "PageBlocks", "validate_batch", "alias_name",
     "batch_aliases",
-    "referenced_pages", "delete_uids", "plan_batch",
+    "referenced_pages", "delete_uids", "mark_uids", "plan_batch",
 ]

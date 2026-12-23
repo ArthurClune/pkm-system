@@ -12,6 +12,7 @@ export const PREVIEW_KEYS: ReadonlyMap<string, PreviewKeys> = new Map([
   ["create TODO", { targets: ["page", "parent", "index", "as", "due"], content: ["text"], current: false, descendants: false }],
   ["create block", { targets: ["page", "parent", "index", "as"], content: ["text"], current: false, descendants: false }],
   ["delete block", { targets: ["uid"], content: [], current: true, descendants: true }],
+  ["mark block", { targets: ["uid", "mark", "due"], content: [], current: false, descendants: false }],
   ["move block", { targets: ["uid", "page", "parent", "index"], content: [], current: true, descendants: false }],
   ["rename page", { targets: ["title", "new_title", "allow_merge"], content: [], current: false, descendants: false }],
   ["save note", { targets: ["page", "parent", "todo", "due"], content: ["text"], current: false, descendants: false }],

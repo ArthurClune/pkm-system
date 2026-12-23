@@ -1,20 +1,28 @@
-"""Property test of `pkm batch` planning against the real server: a batch
-of CLI commands on a seeded page, planned by `pkm.batch.plan_batch` inside
-the client's `apply_batch` and applied by `POST /api/ops`, must leave every
-parent's children in the order the position contract gives
-(`props.model.positions_after`). `index` is a 0-based position among the
-parent's children as the earlier commands in the batch left them, past
-the end appends, and an indexed move counts the destination without the
-moving block.
+"""Property tests of `pkm batch` planning. The first runs against the real
+server: a batch of CLI commands on a seeded page, planned by
+`pkm.batch.plan_batch` inside the client's `apply_batch` and applied by
+`POST /api/ops`, must leave every parent's children in the order the
+position contract gives (`props.model.positions_after`). `index` is a
+0-based position among the parent's children as the earlier commands in the
+batch left them, past the end appends, and an indexed move counts the
+destination without the moving block.
 
 Sometimes another device deletes a block the batch names between the
 CLI's fetch and its post. The server then skips what it cannot apply; the
 groups those skips touch are checked for membership only, every other
-group for order too."""
+group for order too.
+
+The second applies the planned ops to `props.model.Model`: a `mark` changes
+the text the batch has left by then, so each block ends with the text
+`change_todo` gives folded over the same commands, at the heading level its
+last create or update gave it. The model keeps a text only when a guarded
+op did not match what it held, or its block was gone, so the batch must
+keep none but the texts it sent to blocks it had deleted."""
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
@@ -24,19 +32,25 @@ import time_machine
 from hypothesis import given, settings, strategies as st
 
 from hostile import count, event
+from pkm.batch import delete_uids, mark_uids, plan_batch, validate_batch
 from pkm.client.api import PkmClient
 from pkm.client.core import CliConfig
 from pkm.client.workflows import apply_batch
 from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp, CreatePageOp,
-                               DeleteOp, ExpectedBlock, MoveOp)
-from pkm.contracts.responses import BlockNode, OpsAck, walk_blocks
+                               DeleteOp, ExpectedBlock, HeadingLevel, MoveOp,
+                               UpdateTextOp)
+from pkm.contracts.responses import (BlockNode, BlockRefText, OpsAck,
+                                     walk_blocks)
 from pkm.planning import BuildError
+from pkm.todo import NO_DATE, Due, change_todo
 from props.harness import (FROZEN_NOW, FreshApp, assert_unique_keys,
                            assert_well_formed, examples, fresh_app,
                            merge_floors, seed_ops, template_db_path)
-from props.model import Groups, MBlock, positions_after
-from props.strategies import PAGES, cli_batch, seed_tree, uid_pool
-from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
+from props.model import Groups, MBlock, Model, Outcome, positions_after
+from props.strategies import (DUE_WORDS, PAGES, TODO_TEXTS, cli_batch,
+                              mark_batch, seed_tree, todo_tree, uid_pool)
+from pkm.test_data.ids import (batch_id_of, canonical_title_of, raw_title_of,
+                               uid_of)
 
 pytestmark = pytest.mark.proptest
 
@@ -290,3 +304,132 @@ def cli_batch_positions(data: st.DataObject) -> None:
 @given(data=st.data())
 def test_cli_batch_positions(data: st.DataObject) -> None:
     cli_batch_positions(data)
+
+
+TODAY = date(2026, 12, 23)  # a Wednesday
+_DUES: dict[str, Due] = {
+    "today": TODAY, "Tomorrow": date(2026, 12, 24), "fri": date(2026, 12, 25),
+    "2027-02-01": date(2027, 2, 1), "none": NO_DATE}
+assert set(_DUES) == set(DUE_WORDS)
+_LEVELS: dict[int | None, HeadingLevel | None] = {None: None, 1: 1, 2: 2, 3: 3}
+_STORED = {sent: (stored, level) for sent, stored, level in TODO_TEXTS}
+
+
+@dataclass
+class _Folded:
+    """What the batch should leave: each block's text and level, and every
+    text it sends to a block that is already there, in order."""
+    blocks: dict[BlockUid, tuple[str, int | None]]
+    sent: list[tuple[BlockUid, str]] = field(default_factory=list)
+    labels: set[str] = field(default_factory=set)
+
+
+def _fold(rows: Sequence[MBlock], commands: Sequence[dict],
+          minted: Iterator[BlockUid]) -> _Folded:
+    """The commands read one at a time, each on the text the last left.
+    A delete changes no text: a later mark of the block goes on from it."""
+    out = _Folded({b.uid: (b.text, b.heading) for b in rows})
+    names: dict[str, BlockUid] = {}
+    last: dict[BlockUid, str] = {}
+    for command in commands:
+        kind, params = command["command"], command["params"]
+        due = _DUES[params["due"]] if params.get("due") else None
+        if kind in ("create", "todo"):
+            uid = names[f"{{{{{params['as']}}}}}"] = next(minted)
+            text, level = _STORED[params["text"]]
+            if kind == "todo":
+                text = change_todo(text, "TODO", due, TODAY)
+            out.blocks[uid] = text, level
+            continue
+        uid = names.get(params["uid"]) or uid_of(params["uid"])
+        if kind == "delete":
+            if last.get(uid) == "mark":
+                out.labels.add("delete: of a marked block")
+            continue
+        text, level = out.blocks[uid]
+        if kind == "update":
+            text, level = _STORED[params["text"]]
+        else:
+            if uid in last:
+                out.labels.add(f"mark: after {last[uid]}")
+            if uid in names.values():
+                out.labels.add("mark: on an alias")
+            if level is not None:
+                out.labels.add("mark: on a heading")
+            text = change_todo(text, params.get("mark"), due, TODAY)
+        last[uid] = kind
+        out.blocks[uid] = text, level
+        out.sent.append((uid, text))
+    return out
+
+
+def _nodes(rows: Sequence[MBlock], page: str,
+           parent: BlockUid | None = None) -> list[BlockNode]:
+    """`parent`'s children on `page` as a page read returns them."""
+    return [BlockNode(uid=b.uid, text=b.text, heading=_LEVELS[b.heading],
+                      view_type=None, collapsed=False, order_idx=b.order_idx,
+                      created_at=None, updated_at=None,
+                      children=_nodes(rows, page, b.uid))
+            for b in sorted(rows, key=lambda b: b.order_idx)
+            if b.page == page and b.parent == parent]
+
+
+def marked_text_is_the_fold(folded: _Folded, model: Model,
+                            ops: Sequence[BlockOp]) -> None:
+    assert [(op.uid, op.text) for op in ops
+            if isinstance(op, UpdateTextOp)] == folded.sent
+    for uid, block in model.blocks.items():
+        assert (block.text, block.heading) == folded.blocks[uid], uid
+
+
+def no_live_text_is_kept(outcome: Outcome, ops: Sequence[BlockOp]) -> None:
+    gone = [ops[index] for index, _, _, _ in outcome.skipped]
+    assert outcome.kept_texts == tuple(
+        op.text for op in gone if isinstance(op, UpdateTextOp))
+
+
+def batch_marks(data: st.DataObject) -> None:
+    count("example")
+    rows = data.draw(todo_tree(UIDS), label="seed")
+    commands = data.draw(mark_batch(rows, PAGE), label="commands")
+    parsed = validate_batch(commands, TODAY)
+    stored = {b.uid: b for b in rows}
+    trees = {n.uid: n for page in PAGES
+             for n in walk_blocks(_nodes(rows, page))}
+    minted = [uid_of(f"made{i:04d}") for i in range(len(commands))]
+    ops = plan_batch(
+        commands, {PAGE: _nodes(rows, PAGE)}, iter(minted),
+        subtrees={uid: trees[uid] for uid in delete_uids(parsed)},
+        marked={uid: BlockRefText(
+                    text=stored[uid].text,
+                    page_title=canonical_title_of(stored[uid].page))
+                for uid in mark_uids(parsed)},
+        today=TODAY)
+    model = Model.from_rows(PAGES, rows)
+    outcome = model.apply([op.model_dump(mode="json") for op in ops])
+    assert outcome.status == 200
+    folded = _fold(rows, commands, iter(minted))
+    marked_text_is_the_fold(folded, model, ops)
+    no_live_text_is_kept(outcome, ops)
+    # only a mark's edit carries a hash
+    if any(isinstance(op := ops[index], UpdateTextOp)
+           and op.base_text_hash is not None
+           for index, _, _, _ in outcome.skipped):
+        folded.labels.add("mark: after its block was deleted")
+    for label in sorted(folded.labels):
+        event(label)
+
+
+# Floors: half the lowest share over 31 unseeded merge runs, 2026-12-23.
+@merge_floors({
+    "delete: of a marked block": 0.008,
+    "mark: after its block was deleted": 0.024,
+    "mark: after mark": 0.073,
+    "mark: after update": 0.051,
+    "mark: on a heading": 0.09,
+    "mark: on an alias": 0.064,
+}, "example")
+@settings(max_examples=examples("marks"))
+@given(data=st.data())
+def test_batch_marks(data: st.DataObject) -> None:
+    batch_marks(data)

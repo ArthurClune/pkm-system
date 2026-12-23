@@ -19,7 +19,8 @@ def test_batch_help_is_self_sufficient(capsys):
     with pytest.raises(SystemExit):
         main(["batch", "--help"])
     out = capsys.readouterr().out
-    for needle in ["create", "todo", "update", "move", "delete", "outline",
+    for needle in ["create", "todo", "update", "mark", "move", "delete",
+                   "outline", '"WAITING"', "A uid no block has fails",
                    "as", "{{alias}}", "index", "## Heading", "((uid))",
                    '"command"', "params"]:
         assert needle in out, f"batch --help missing {needle!r}"

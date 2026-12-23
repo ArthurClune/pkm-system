@@ -21,8 +21,9 @@ from datetime import date
 from pathlib import Path
 from typing import get_args
 
-from pkm.batch import (BatchCommand, delete_uids, page_keys, plan_batch,
-                       referenced_pages, title_flag_needed, validate_batch)
+from pkm.batch import (BatchCommand, delete_uids, mark_uids, page_keys,
+                       plan_batch, referenced_pages, title_flag_needed,
+                       validate_batch)
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError
 from pkm.contracts.titles import RawTitle, as_raw_title
@@ -141,7 +142,9 @@ def apply_batch(client: PkmClient, commands: object,
     of every block a `delete` names, which the planner hashes so the
     server can keep the texts if another device edited them since. A
     delete whose block is not found (404) goes unhashed and is skipped and
-    reported like any other missing uid.
+    reported like any other missing uid. The text of every block a `mark`
+    names is read too, since the op carries the whole new text; one whose
+    block is not found fails the batch before anything is sent.
 
     Delete subtrees are cut from those same fetched pages wherever
     possible, so fetch count scales with the pages a batch touches, not
@@ -160,10 +163,11 @@ def apply_batch(client: PkmClient, commands: object,
     missing = [title for title, (_, is_missing) in fetched.items()
                if is_missing]
     subtrees = _delete_subtrees(client, parsed, pages)
+    marked = client.block_texts(mark_uids(parsed))
     ops: list[BlockOp] = [*create_page_ops(missing),
                           *plan_batch(parsed, pages, uids=_uids(),
                                       subtrees=subtrees, keys=keys,
-                                      today=today)]
+                                      marked=marked, today=today)]
     return client.post_ops(ops, batch_id=_batch_id(), expect=expect)
 
 

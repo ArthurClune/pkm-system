@@ -3,7 +3,8 @@ needs -- reusing a page the batch already fetched for `referenced_pages`,
 and otherwise costing one `GET /api/block/{uid}` plus one page fetch per
 page a delete's block turns out to live on, not one `get_block` per
 deleted uid. These tests pin the fetch counts a raw `pkm batch` never
-did: see `_delete_subtrees` in `pkm.client.workflows`."""
+did: see `_delete_subtrees` in `pkm.client.workflows`. A `mark` costs one
+`GET /api/block-refs` per 50 blocks marked."""
 from collections.abc import Sequence
 from datetime import date
 from functools import partial
@@ -12,8 +13,11 @@ import pytest
 
 from pkm.client.core import ApiError
 from pkm.client import workflows
+from pkm.batch import BatchItemError
 from pkm.contracts.ops import (BatchId, BlockUid, DeleteOp, ExpectedBlock,
                                UpdateTextOp, subtree_hash, text_hash)
+from pkm.contracts.responses import walk_blocks
+from pkm.server.db import open_db
 from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
 from pkm.todo import NO_DATE
 
@@ -197,3 +201,147 @@ def test_a_date_with_nothing_to_date_is_refused_before_any_request(
             edit_block(pkm_client, uid_of("uid_b6"), text="x", due=due)
         with pytest.raises(ValueError, match="todo"):
             save_blocks(pkm_client, "x", due=due)
+
+
+def _requests(monkeypatch, pkm_client) -> list[tuple[str, str]]:
+    """(method, path) of every request `pkm_client` sends from here on."""
+    sent: list[tuple[str, str]] = []
+    real = pkm_client._http.request
+
+    def _wrapped(method, path, **kw):
+        sent.append((method, path))
+        return real(method, path, **kw)
+
+    monkeypatch.setattr(pkm_client._http, "request", _wrapped)
+    return sent
+
+
+def _texts(pkm_client, page: str) -> list[str]:
+    return [b.text for b in pkm_client.get_page_blocks(page)[0]]
+
+
+def _conflicts(config) -> int:
+    """How many conflict headers the server has made."""
+    con = open_db(config.db_path)
+    try:
+        row = con.select_one("SELECT count(*) AS n FROM conflict_headers")
+        assert row is not None
+        return row["n"]
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("n, reads", [(3, 1), (50, 1), (51, 2)])
+def test_marks_read_their_blocks_fifty_at_a_time(pkm_client, monkeypatch,
+                                                 n, reads):
+    uids = [uid_of(f"markme{i:04d}") for i in range(n)]
+    _seed_leaves(pkm_client, "Marks", uids, batch_id_of("marks-seed"))
+    posted = _spy(monkeypatch, pkm_client, "post_ops")
+    sent = _requests(monkeypatch, pkm_client)
+
+    ack = apply_batch(pkm_client, [
+        {"command": "mark", "params": {"uid": uid, "mark": "DOING"}}
+        for uid in uids])
+
+    assert ack.skipped == []
+    assert sent == [("GET", "/api/block-refs")] * reads + [
+        ("POST", "/api/ops")]
+    marked = [f"{{{{DOING | due: 2026-12-23}}}} leaf text {u}" for u in uids]
+    assert posted == [([UpdateTextOp(
+        op="update_text", uid=uid, text=text,
+        base_text_hash=text_hash(f"leaf text {uid}"),
+        page_title=raw_title_of("Marks"))
+        for uid, text in zip(uids, marked)],)]
+    assert _texts(pkm_client, "Marks") == marked
+
+
+def test_a_mark_after_an_update_and_on_an_alias_leaves_no_conflict_copy(
+        pkm_client, seeded_config, monkeypatch):
+    uid = uid_of("markupd001")
+    _seed_leaves(pkm_client, "Marks", [uid], batch_id_of("marks-seed"))
+    reads = _spy(monkeypatch, pkm_client, "block_texts")
+    ack = apply_batch(pkm_client, [
+        {"command": "update", "params": {"uid": uid, "text": "# rewritten"}},
+        {"command": "mark", "params": {"uid": uid, "mark": "WAITING",
+                                       "due": "none"}},
+        {"command": "todo", "params": {"page": "Marks", "text": "## fresh",
+                                       "as": "a"}},
+        {"command": "mark", "params": {"uid": "{{a}}", "due": "friday"}},
+        {"command": "mark", "params": {"uid": "{{a}}", "mark": "DOING"}}])
+    assert ack.skipped == []
+    assert reads == [([uid],)]
+    blocks, _ = pkm_client.get_page_blocks("Marks")
+    assert [(b.text, b.heading) for b in blocks] == [
+        ("{{WAITING}} rewritten", 1),
+        ("{{DOING | due: 2026-12-25}} fresh", 2)]
+    assert _conflicts(seeded_config) == 0
+
+
+def test_an_alias_only_mark_reads_no_blocks(pkm_client, monkeypatch):
+    sent = _requests(monkeypatch, pkm_client)
+    apply_batch(pkm_client, [
+        {"command": "create", "params": {"page": "AI", "text": "x",
+                                         "as": "a"}},
+        {"command": "mark", "params": {"uid": "{{a}}", "mark": "DONE"}}])
+    assert [m for m, path in sent if "block-refs" in path] == []
+
+
+@pytest.mark.parametrize("missing", ["nosuchuid1", "not a uid!",
+                                     "uid_b6,uid_b5"])
+def test_a_mark_on_no_block_writes_nothing(pkm_client, monkeypatch, missing):
+    posted = _spy(monkeypatch, pkm_client, "post_ops")
+    with pytest.raises(BatchItemError) as caught:
+        apply_batch(pkm_client, [
+            {"command": "mark", "params": {"uid": "uid_b6", "mark": "DONE"}},
+            {"command": "mark", "params": {"uid": missing, "mark": "DONE"}}])
+    assert caught.value.index == 1
+    assert caught.value.problem == f'params.uid: no block has uid "{missing}"'
+    assert posted == []
+
+
+@pytest.mark.parametrize("change", [{}, {"mark": "LATER"}, {"due": "soon"}])
+@pytest.mark.usefixtures("no_requests")
+def test_a_malformed_mark_is_refused_before_any_request(pkm_client, change):
+    with pytest.raises(BatchItemError):
+        apply_batch(pkm_client, [
+            {"command": "create", "params": {"page": "AI", "text": "x"}},
+            {"command": "mark", "params": {"uid": "uid_b6", **change}}])
+
+
+@pytest.mark.parametrize("last", [
+    {"command": "mark", "params": {"uid": "markdel002", "mark": "DONE"}},
+    {"command": "update", "params": {"uid": "markdel002",
+                                     "text": "{{DONE}} child"}}],
+    ids=["mark", "update"])
+@pytest.mark.parametrize("deleted", ["markdel001", "markdel002"])
+def test_a_mark_after_a_delete_is_skipped_as_an_update_is(
+        pkm_client, deleted, last):
+    # deleting the parent takes the child with it
+    _seed_leaves(pkm_client, "Marks", [uid_of("markdel001")],
+                 batch_id_of("marks-seed"))
+    pkm_client.post_ops([
+        {"op": "create", "uid": "markdel002", "page_title": "Marks",
+         "parent_uid": "markdel001", "order_idx": 0, "text": "child"}],
+        batch_id=batch_id_of("marks-child"))
+    ack = apply_batch(pkm_client, [
+        {"command": "delete", "params": {"uid": deleted}}, last])
+    (text,) = [skip for skip in ack.skipped if skip.op == "update_text"]
+    assert (text.uid, text.reason) == ("markdel002", "block_not_found")
+    # what it would have written is kept, not lost
+    assert text.note_page is not None
+    notes = walk_blocks(pkm_client.get_page_blocks(text.note_page)[0])
+    assert "{{DONE}} child" in [b.text for b in notes]
+
+
+def test_block_texts_holds_only_the_blocks_asked_for(pkm_client):
+    a, b = uid_of("reftext001"), uid_of("reftext002")
+    pkm_client.post_ops([
+        {"op": "create", "uid": a, "page_title": "Refs", "parent_uid": None,
+         "order_idx": 0, "text": f"see (({b}))"},
+        {"op": "create", "uid": b, "page_title": "Refs", "parent_uid": None,
+         "order_idx": 1, "text": "the other"}],
+        batch_id=batch_id_of("reftext-seed"))
+    # the route also resolves the refs inside each text
+    got = pkm_client.block_texts([a, a, uid_of("nosuchuid1")])
+    assert {uid: (r.text, r.page_title) for uid, r in got.items()} == {
+        a: (f"see (({b}))", "Refs")}

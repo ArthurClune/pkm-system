@@ -10,7 +10,7 @@ updated_at: 2026-12-23T18:34:25Z
 
 ## Symptom
 
-A page Old is renamed to New, and the user then types `see [[Old]]` back into a block the rename had changed. The next guarded edit of that block turns the link into `[[New]]` with no conflict copy and no message: marking it done stores `{{DONE}} see [[New]]`, and new text `see [[Old]] too` stores `see [[New]] too`.
+A page Old is renamed to New, and the user then types `see [[Old]]` back into a block the rename had changed. The next guarded edit of that block turns the link into `[[New]]` and saves a copy of the block's text under a `[[conflict]]` header on today's daily note, though nobody else edited it. The command reports neither: marking it done stores `{{DONE}} see [[New]]`, and new text `see [[Old]] too` stores `see [[New]] too`.
 
 ## Steps
 

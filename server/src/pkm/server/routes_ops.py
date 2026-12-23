@@ -117,6 +117,8 @@ async def post_ops(request: Request,
         db.execute(
             "INSERT INTO applied_batches VALUES (?,?,?,?)",
             (batch.batch_id, replay_hash, response.model_dump_json(), now))
+    # Nothing between these two may yield the event loop: the web takes a seq
+    # frame not directly after an ops frame for another route's write.
     await request.app.state.hub.broadcast(OpsFrame(
         client_id=batch.client_id, ts=now, ops=result.broadcast_ops))
     await notify.nudge(request, db)

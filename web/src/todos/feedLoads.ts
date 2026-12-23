@@ -13,7 +13,8 @@ export type LoadCause =
   | "ask"
   /** Local state may have diverged from the server's. */
   | "resync"
-  /** The feed moved: a batch, news of one, an answer, or a reconnect. */
+  /** The feed moved or may be out of date: a batch, news of one, an answer,
+   * a write that is no batch, or a reconnect. */
   | "change"
   | "failure";
 

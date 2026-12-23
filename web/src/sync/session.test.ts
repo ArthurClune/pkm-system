@@ -853,6 +853,47 @@ describe("the actions", () => {
       .toMatchObject({ status: "persisted" });
   });
 
+  describe("subscribeOtherWrites", () => {
+    const own = { client_id: SESSION_CLIENT, ts: 1, ops: [] };
+    const remote = { client_id: clientIdOf("other-tab"), ts: 1, ops: [] };
+    const seq = { type: "seq", seq: seqOf(9) } as const;
+
+    test.each(["with", "without"])(
+      "%s a replica, hears a seq frame no batch came just before", (replica) => {
+      const { session } =
+        rig(replica === "with" ? {} : { replica: null });
+      const heard = vi.fn();
+      const off = session.actions.subscribeOtherWrites(heard);
+
+      session.onSeq(seq);
+      expect(heard).toHaveBeenCalledTimes(1);
+      for (const batch of [own, remote]) {
+        session.onBatch(batch);
+        session.onSeq(seq);
+      }
+      expect(heard).toHaveBeenCalledTimes(1);
+      session.onSeq(seq);
+      expect(heard).toHaveBeenCalledTimes(2);
+      off();
+      session.onSeq(seq);
+      expect(heard).toHaveBeenCalledTimes(2);
+    });
+
+    test("a batch whose own seq frame was lost hides none after a reconnect",
+    async () => {
+      const { session } = rig({ replica: null });
+      const heard = vi.fn();
+      session.actions.subscribeOtherWrites(heard);
+      await session.startup();
+      await session.onSocketStatus(true);
+      session.onBatch(remote);
+      await session.onSocketStatus(false);
+      await session.onSocketStatus(true);
+      session.onSeq(seq);
+      expect(heard).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test("retryProblem reruns a failed outline repair, and dismiss clears it once repaired",
   async () => {
     let failNext = true;

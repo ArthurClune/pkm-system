@@ -379,6 +379,21 @@ describe("other devices and resyncs", () => {
     expect(since()).toEqual(["open"]);
   });
 
+  it("a write that is no batch, as a page delete, reloads once per burst",
+     async () => {
+    const { server, sync, since } = await mounted();
+    server.open = [[B, "{{TODO}} bread"]];
+    act(() => {
+      sync.emitOtherWrite();
+      sync.emitOtherWrite();
+    });
+    await wait(RELOAD_MS - 1);
+    expect(since()).toEqual([]);
+    await wait(HOUR);
+    expect(since()).toEqual(["open"]);
+    expect(texts).toEqual(["{{TODO}} bread"]);
+  });
+
   it("a reconnect reloads, as an offline answer can lack a batch it covers",
      async () => {
     const { server, sync, connection, since } = await mounted();
@@ -510,6 +525,13 @@ describe("a failing server", () => {
                           ops: [del(B)] }));
     await wait(24 * HOUR);
     expect(server.asked).toHaveLength(3);
+  });
+
+  it("gets one more request per write that is no batch", async () => {
+    const { server, sync } = await failing();
+    act(() => sync.emitOtherWrite());
+    await wait(24 * HOUR);
+    expect(server.asked).toHaveLength(2);
   });
 
   it("gets no request for a batch the feed does not keep", async () => {

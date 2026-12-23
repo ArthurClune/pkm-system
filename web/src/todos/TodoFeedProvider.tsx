@@ -28,12 +28,15 @@ export function TodoFeedProvider({ children }: { children: ReactNode }) {
   useEffect(() => sync.subscribeLocal(store.local), [sync, store]);
   useEffect(() => sync.subscribe((batch) => store.remote(batch.ops, batch.ts)),
             [sync, store]);
+  useEffect(() => sync.subscribeOtherWrites(store.outdated), [sync, store]);
   useResync(store.resync);
   const lastStatus = useRef(status);
   useEffect(() => {
-    // Not from "connecting": the first load is the server's already.
+    // An answer the replica gave while offline can lack a batch told just
+    // before the drop, though its load covers that batch. Not from
+    // "connecting": the first load is the server's already.
     if (lastStatus.current === "reconnecting" && status === "connected") {
-      store.reconnected();
+      store.outdated();
     }
     lastStatus.current = status;
   }, [status, store]);

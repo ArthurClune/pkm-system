@@ -66,6 +66,10 @@ export interface SyncActions {
    * batch an earlier page load left in the queue is not told: its delivery
    * ends in a resync. */
   subscribeLocal(fn: (batch: LocalBatch) => void): () => void;
+  /** The server changed by something other than a batch, from this client or
+   * another: a page renamed or deleted, a pin, an asset deleted. It does not
+   * say what. */
+  subscribeOtherWrites(fn: () => void): () => void;
   /** Resolves when all accepted writes have finished persistence. */
   settled(): Promise<void>;
 }
@@ -165,6 +169,10 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   let syncState: SyncState = { problem: undefined };
   const subscribers = new Set<(batch: WsBatch) => void>();
   const local = listeners<LocalBatch>();
+  const otherWrites = listeners<void>();
+  // The last frame was a batch's, so a seq frame now is that batch's own
+  // (docs/architecture/write-path.md § Post-commit nudges).
+  let afterBatch = false;
 
   // The deterministic delivery-health policy lives in transitionSync; this
   // keeps its state and reports the outcome. The state is updated before any
@@ -332,6 +340,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     // The queue's connectivity is driven synchronously here, never from a
     // status effect, which would race child refetch effects.
     queue.setOnline(up);
+    afterBatch = false;
     status = up ? "connected" : "reconnecting";
     let chain = Promise.resolve();
     if (up) {
@@ -414,6 +423,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       return () => { subscribers.delete(fn); };
     },
     subscribeLocal: local.add,
+    subscribeOtherWrites: otherWrites.add,
     settled: () => queue.settled(),
   };
 
@@ -424,10 +434,15 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     startup,
     onSocketStatus,
     onBatch: (batch) => {
+      afterBatch = true;
       if (batch.client_id === clientId) return; // our own echo
       subscribers.forEach((fn) => fn(batch));
     },
-    onSeq: (frame) => replicaSync?.onSeq(frame.seq, frame.force === true),
+    onSeq: (frame) => {
+      replicaSync?.onSeq(frame.seq, frame.force === true);
+      if (!afterBatch) otherWrites.emit(undefined);
+      afterBatch = false;
+    },
     status: () => status,
     replicaState: () => replicaState,
     problem: () => syncState.problem,

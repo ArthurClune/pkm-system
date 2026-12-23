@@ -293,6 +293,8 @@ export interface SyncFake extends Sync {
   /** Tells subscribeLocal's listeners of a batch without sending it, for a
    * test that settles the ticket itself. */
   emitLocal(batch: LocalBatch): void;
+  /** Tells subscribeOtherWrites' listeners. */
+  emitOtherWrite(): void;
 }
 
 /** A ticket already delivered, for history entries whose own write is not
@@ -310,6 +312,7 @@ export function makeSync(status: SyncStatus = "connected",
   const subs = new Set<(b: WsBatch) => void>();
   const localSubs = new Set<(b: LocalBatch) => void>();
   const emitLocal = (batch: LocalBatch) => localSubs.forEach((fn) => fn(batch));
+  const otherWriteSubs = new Set<() => void>();
   const sent: BlockOp[][] = [];
   const tickets: WriteTicket[] = [];
   let nextTicket = 1;
@@ -342,11 +345,16 @@ export function makeSync(status: SyncStatus = "connected",
       localSubs.add(fn);
       return () => { localSubs.delete(fn); };
     },
+    subscribeOtherWrites: (fn) => {
+      otherWriteSubs.add(fn);
+      return () => { otherWriteSubs.delete(fn); };
+    },
     settled: () => Promise.resolve(),
     sent,
     tickets,
     emit: (batch) => subs.forEach((fn) => fn(batch)),
     emitLocal,
+    emitOtherWrite: () => otherWriteSubs.forEach((fn) => fn()),
     ...over,
   };
 }

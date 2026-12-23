@@ -25,9 +25,9 @@ export interface FeedStore {
   ask(): void;
   /** News may have been missed. */
   resync(): void;
-  /** The socket is back after a drop. An answer the replica gave meanwhile
-   * can lack a batch told just before, though its load covers that batch. */
-  reconnected(): void;
+  /** The server may hold a change the feed was not told of. Loads after the
+   * same wait as an edit. */
+  outdated(): void;
   /** Has loads read finished todos too, until the returned release. */
   needDone(): () => void;
   local(batch: LocalBatch): void;
@@ -106,7 +106,7 @@ export function createFeedStore(connected: () => boolean): FeedStore {
     },
     ask: () => plan("ask"),
     resync: () => want("resync"),
-    reconnected: () => want("change"),
+    outdated: () => want("change"),
     needDone: () => {
       doneNeeds += 1;
       return () => { doneNeeds -= 1; };

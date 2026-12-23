@@ -75,6 +75,7 @@ const DEFAULT_ACTIONS: SyncActions = {
   attachOutlineReplay: () => undefined,
   subscribe: () => () => undefined,
   subscribeLocal: () => () => undefined,
+  subscribeOtherWrites: () => () => undefined,
   settled: () => Promise.resolve(),
 };
 const DEFAULT_HEALTH: SyncHealth = {

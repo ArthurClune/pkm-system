@@ -83,9 +83,9 @@ async function mount(todos: Record<string, Stored>,
   const sync = makeSync("connected", { canEdit });
   const server = serve(sync, todos);
   server.down = down;
-  render(tree(sync));
+  const { rerender } = render(tree(sync));
   await wait();
-  return { sync, server };
+  return { sync, server, rerender };
 }
 
 /** The page opened from another one, whose feed holds only open todos.
@@ -443,6 +443,36 @@ describe("focus after a change by keyboard", () => {
       { op: "update_text", uid: uidOf("tuid-now"), text: "{{TODO}} now" }] }));
     expect(section("No date").getByText("now")).toBeInTheDocument();
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it("scrolls to the row for the keyboard's own change only", async () => {
+    const { sync } = await mount(EVERY);
+    const focused = vi.spyOn(HTMLElement.prototype, "focus");
+    press(box("late"));
+    expect(isOn(box("late"))).toBe(true);
+    expect(focused.mock.lastCall?.[0]?.preventScroll ?? false).toBe(false);
+    await wait();
+
+    act(() => sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops: [
+      { op: "update_text", uid: uidOf("tuid-late"),
+        text: due("2026-12-20", "late") }] }));
+    expect(section("Overdue").getByText("late")).toBeInTheDocument();
+    expect(isOn(box("late"))).toBe(true);
+    expect(focused.mock.lastCall).toEqual([{ preventScroll: true }]);
+    focused.mockRestore();
+  });
+
+  it("goes back to the add line when that was hidden for a while", async () => {
+    const { sync, rerender } = await mount(EVERY);
+    const line = () => screen.queryByRole("textbox", { name: "Add a todo" });
+    act(() => { line()!.focus(); });
+    rerender(tree({ ...sync, canEdit: false }));
+    expect(line()).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    rerender(tree(sync));
+    act(() => sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops: [
+      { op: "update_text", uid: uidOf("tuid-now"), text: "{{TODO}} now" }] }));
+    expect(isOn(line()!)).toBe(true);
   });
 
   it("stays out of it after a click", async () => {

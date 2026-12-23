@@ -15,6 +15,9 @@ const CONTROLS = [CHECKBOX, DATE, ".todo-row-page a"];
 
 export const CONTROL_OF = { toggle: CHECKBOX, due: DATE };
 
+/** The Todos page's add line, which is in no row. */
+export const ADD_LINE = ".add-todo input";
+
 /** A control by what it is, so that it can be found again. */
 export interface Place {
   /** Its row, and the rows to try when that is gone; none when it is in no
@@ -42,6 +45,8 @@ export function useRowFocus(fallback: RefObject<HTMLElement | null>) {
   const page = useRef<HTMLElement>(null);
   const pointer = useRef(false);
   const held = useRef<(Place & { el: Element }) | null>(null);
+  /** Whether the commit at hand comes from a press on the page. */
+  const own = useRef(false);
   const noticed = useRef<Place>({ uids: [] });
 
   useEffect(() => {
@@ -62,7 +67,13 @@ export function useRowFocus(fallback: RefObject<HTMLElement | null>) {
     if (page.current === null
         || document.activeElement !== document.body) return;
     const control = find(page.current, lost);
-    (control ?? fallback.current)?.focus();
+    if (control === null && lost.control === ADD_LINE) {
+      // Hidden while nothing can be edited, and back after that.
+      held.current = lost;
+      return;
+    }
+    // Another device's change must not move what is being read.
+    (control ?? fallback.current)?.focus({ preventScroll: !own.current });
     if (control) held.current = { ...lost, el: control };
   });
 
@@ -80,7 +91,13 @@ export function useRowFocus(fallback: RefObject<HTMLElement | null>) {
   /** For the element around everything; what is in it overrides its place. */
   const pageProps = {
     ref: page,
-    ...holds(() => ({ uids: [] })),
+    ...holds((el) => (
+      { uids: [], control: el.matches(ADD_LINE) ? ADD_LINE : undefined })),
+    // Enter and Space click too. React commits before the timer runs.
+    onClickCapture: () => {
+      own.current = true;
+      setTimeout(() => { own.current = false; }, 0);
+    },
     // A control that is taken off the page has nowhere the focus went.
     onBlurCapture: (e: FocusEvent) => {
       if (e.relatedTarget !== null) held.current = null;

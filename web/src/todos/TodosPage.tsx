@@ -14,7 +14,7 @@ import { useTodoEntries, useTodoFeedError, useTodoFeedHoldsDone,
          useTodoFeedRetry } from "./TodoFeedProvider";
 import { TodoRow } from "./TodoRow";
 import type { TodoChange } from "./todoWrites";
-import { CONTROL_OF, useRowFocus } from "./useRowFocus";
+import { ADD_LINE, CONTROL_OF, useRowFocus } from "./useRowFocus";
 import { useTodoWrites } from "./useTodoWrites";
 import { useToday } from "../useToday";
 
@@ -24,7 +24,6 @@ const NAMES: Record<SectionId, string> = {
 };
 
 const NO_REFS = {};
-const ADD_LINE = ".add-todo input";
 
 export function TodosPage() {
   const entries = useTodoEntries();

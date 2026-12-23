@@ -261,7 +261,7 @@ export function useTodoWrites() {
       show(refusal);
       return false;
     }
-    const onFailed = (error: unknown) => 
+    const onFailed = (error: unknown) =>
       show(addFailedMessage(text, today, error));
     // Not async: the todo is queued, or known not to be, before another key
     // can be typed.

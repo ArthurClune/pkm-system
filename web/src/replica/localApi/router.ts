@@ -19,6 +19,7 @@ import { journalPayload } from "./journal";
 import { blockBacklinks, currentWorkPayload, fetchPage, pagePayload,
          unlinked } from "./pages";
 import { searchPayload } from "./search";
+import { isTodoStatus, todosPayload } from "./todos";
 import { resolveRefUids } from "./tree";
 
 export interface LocalApiRequest {
@@ -89,6 +90,11 @@ export function handleLocalApi(db: ReplicaDb, req: LocalApiRequest,
       wanted.push(uid);
     }
     return ok(blockRefsPayload(db, wanted));
+  }
+  if (method === "GET" && path === "/api/todos") {
+    const status = q.get("status") ?? "open";
+    if (!isTodoStatus(status)) return err(422, `unknown status: '${status}'`);
+    return ok(todosPayload(db, q.get("page"), status));
   }
   if (method === "GET" && path === "/api/sidebar") {
     return ok(sidebarPayload(db));

@@ -4,7 +4,7 @@
 // flow through openapi.json into types.d.ts, and are guarded against drift by
 // server/tests/test_openapi_sync.py. This module only re-exports the generated
 // schemas under their short names — do not hand-edit the shapes here.
-import type { components } from "./types";
+import type { components, operations } from "./types";
 
 type Schemas = components["schemas"];
 
@@ -38,6 +38,14 @@ export type SearchBlockHit = Schemas["SearchBlockHit"];
 export type SearchPayload = Schemas["SearchPayload"];
 
 export type TitlesPayload = Schemas["TitlesPayload"];
+
+export type TodoItem = Schemas["TodoItem"];
+export type TodoGroup = Schemas["TodoGroup"];
+export type TodosPayload = Schemas["TodosPayload"];
+export type TodoStatus = NonNullable<
+  NonNullable<
+    operations["todos_api_todos_get"]["parameters"]["query"]
+  >["status"]>;
 
 export type SidebarNavEntry = Schemas["SidebarNavEntry"];
 export type SidebarNavPayload = Schemas["SidebarNavPayload"];

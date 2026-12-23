@@ -20,11 +20,13 @@
 import { expect, it } from "vitest";
 import type { BlockRefsPayload, CurrentWorkPayload, GroupsPayload,
               JournalPayload, PageMeta, PagePayload, SearchPayload,
-              SidebarNavPayload, TitlesPayload } from "../../api/payloads";
+              SidebarNavPayload, TitlesPayload,
+              TodosPayload } from "../../api/payloads";
 import { journalPayload } from "./journal";
 import { currentWorkPayload, fetchPage, pagePayload, unlinked } from "./pages";
 import { blockRefsPayload, sidebarPayload, titlesPayload } from "./router";
 import { searchPayload } from "./search";
+import { todosPayload } from "./todos";
 
 /** Mutual assignability: a builder widened back to `unknown` fails the first
  * arm, and one that quietly drops a field fails the second. */
@@ -41,6 +43,7 @@ it("types every offline response builder with its generated payload", () => {
     Exact<ReturnType<typeof sidebarPayload>, SidebarNavPayload>,
     Exact<ReturnType<typeof blockRefsPayload>, BlockRefsPayload>,
     Exact<ReturnType<typeof fetchPage>, PageMeta | null>,
-  ] = [true, true, true, true, true, true, true, true, true];
-  expect(probes).toHaveLength(9);
+    Exact<ReturnType<typeof todosPayload>, TodosPayload>,
+  ] = [true, true, true, true, true, true, true, true, true, true];
+  expect(probes).toHaveLength(10);
 });

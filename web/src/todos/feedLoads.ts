@@ -16,6 +16,7 @@ export type LoadCause =
   /** The feed moved or may be out of date: a batch, news of one, an answer,
    * a write that is no batch, or a reconnect. */
   | "change"
+  /** A load failed with nothing told since it began. */
   | "failure";
 
 /** `soon` waits RELOAD_DELAY_MS from the last such plan. */
@@ -41,6 +42,13 @@ export function planLoad(
     case "failure":
       return "none";
   }
+}
+
+/** The cause a failed load gives, from the feed as it was before it failed:
+ * a load's start clears `wanted`, so if it is set, something was told since
+ * that no load has asked for. */
+export function failureCause(before: Pick<FeedState, "wanted">): LoadCause {
+  return before.wanted ? "change" : "failure";
 }
 
 /** The page a write's scope names, when it names just one. */

@@ -33,12 +33,12 @@ interface Load {
   readonly read: { at: number; entries: readonly TodoEntry[] } | null;
 }
 
-const PAGES = ["Alpha", "Beta", "Gamma"].map(canonicalTitleOf);
-const stored = titleReaderFor(false);
+export const PAGES = ["Alpha", "Beta", "Gamma"].map(canonicalTitleOf);
+export const stored = titleReaderFor(false);
 const [a, b, c, d, e] =
   ["a", "b", "c", "d", "e"].map((tag) => uidOf(`tuid-${tag}`));
 
-const START: Server = [
+export const START: Server = [
   { uid: a, text: "{{TODO}} a", page: PAGES[0], parent: null },
   { uid: b, text: "{{TODO}} b", page: PAGES[0], parent: a },
   { uid: c, text: "c", page: PAGES[0], parent: null },
@@ -54,7 +54,7 @@ const serverList = (server: Server): TodoEntry[] =>
   todosOf(server).map((t) => ({ uid: t.uid, text: t.text, page_title: t.page,
                                 created_at: 1, updated_at: 1 }));
 
-const textOf = (mark: Mark, id: number): string =>
+export const textOf = (mark: Mark, id: number): string =>
   mark === null ? `plain ${id}` : `{{${mark}}} ${id}`;
 
 const isText = (op: BlockOp): op is Extract<BlockOp, { text: string }> =>

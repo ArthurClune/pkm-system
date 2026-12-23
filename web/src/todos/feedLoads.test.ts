@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { TodosPayload } from "../api/payloads";
 import { canonicalTitleOf, pageIdOf, uidOf } from "../test-mint";
-import { answerEntries, onlyPage, planLoad, type LoadCause } from "./feedLoads";
+import { answerEntries, failureCause, onlyPage, planLoad,
+         type LoadCause } from "./feedLoads";
 
 const IDLE = { load: null, wanted: false };
 const WANTED = { load: null, wanted: true };
@@ -33,6 +34,13 @@ describe("planLoad", () => {
     expect(planLoad("ask", LOADING, { needed: true, live: true })).toBe("none");
     expect(planLoad("ask", LOADING, { needed: false, live: true }))
       .toBe("none");
+  });
+});
+
+describe("failureCause", () => {
+  it("is a change only when something was wanted since the load began", () => {
+    expect(failureCause(LOADING_WANTED)).toBe("change");
+    expect(failureCause(LOADING)).toBe("failure");
   });
 });
 

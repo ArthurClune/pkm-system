@@ -534,6 +534,42 @@ describe("a failing server", () => {
     expect(server.asked).toHaveLength(2);
   });
 
+  it.each<[string, (sync: SyncFake) => void]>([
+    ["a write that is no batch", (sync) => sync.emitOtherWrite()],
+    ["another device's edit", (sync) => sync.emit({
+      client_id: clientIdOf("other"), ts: 9, ops: [del(B)] })],
+  ])("gets one more request for %s told during a load that fails",
+     async (_name, tell) => {
+    const { server, sync } = await failing();
+    const held = defer();
+    server.hold = held.promise;
+    act(() => retry());
+    act(() => tell(sync));
+    held.resolve();
+    await wait(RELOAD_MS - 1);
+    expect(server.asked).toHaveLength(2);
+    await wait(1);
+    expect(server.asked).toHaveLength(3);
+    await wait(24 * HOUR);
+    expect(server.asked).toHaveLength(3);
+  });
+
+  it("is asked again for a delete stored after the failure", async () => {
+    const { server, sync, view } = await failing();
+    view.rerender(tree({ ...sync, status: "reconnecting" }));
+    const held = defer();
+    server.hold = held.promise;
+    act(() => retry());
+    const write = openWrite();
+    act(() => sync.emitLocal({ ticket: write.ticket, ops: [del(A)] }));
+    held.resolve();
+    await wait(HOUR);
+    expect(server.asked).toHaveLength(2);
+    write.settled.resolve(PERSISTED);
+    await wait(24 * HOUR);
+    expect(server.asked).toHaveLength(3);
+  });
+
   it("gets no request for a batch the feed does not keep", async () => {
     const { server, sync } = await failing();
     act(() => {

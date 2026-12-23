@@ -47,8 +47,8 @@ load in flight at a time.
 
 One list of todos sits above the routes. `todos/feed.ts` holds the last
 `/api/todos` answer (`base`) and replays over it the batches that answer may
-not hold (`pending`). `wanted` says a reload is needed; the provider decides
-when it runs. Three things hold throughout:
+not hold (`pending`). `wanted` says a reload is needed; `todos/feedStore.ts`
+decides when it runs (the last table below). Three things hold throughout:
 
 - A block whose latest edit is this tab's shows that edit until an answer
   covers it: it is listed with the text when that is a todo, and not listed
@@ -98,8 +98,34 @@ order they settled in, so of two delivered edits the later shows.
 | none yet | the list is null, and `wanted` is true from the start |
 | starts | `wanted` clears, any load in flight is superseded, and this one covers the batches settled by now |
 | lands | `base` is the answer, covered batches go, the rest replay over it, the error clears |
-| fails | the error is set and `wanted` is true again; `base` and `pending` stay. The shell must not retry on its short reload timer alone while the error is set, or a failing server gets a steady stream of requests |
+| fails | the error is set and `wanted` is true again; `base` and `pending` stay. When it is tried again is in the table below |
 | answers after being superseded | the same state object |
+
+The store loads when something is told, and never for any other reason, so
+each load answers for at least one thing told since the last one began. A
+load is **live** from its start until it lands, fails or is superseded.
+**News** is a batch, or a report on one, that the feed kept and that leaves
+`wanted` true.
+
+| What happens | The store loads |
+|---|---|
+| anything, before the provider starts the store or after it stops it | not at all, and a waiting reload is dropped. The feed still takes in what it is told |
+| the store starts, a view mounts, or Retry, with no load live | at once |
+| the same, with a load live | not at all: that load serves. When a view needs finished todos and the live load leaves them out, at once |
+| a resync | at once, whether or not a load is live |
+| news, with no load live | `RELOAD_DELAY_MS` after the last news |
+| a write that is no batch (`subscribeOtherWrites`), or a reconnect | as for news |
+| either of the last two rows, with a load live | `RELOAD_DELAY_MS` after that load lands or fails, unless one that began since covers it |
+| a load lands or fails with none of that told since it began | not at all. A failing server would otherwise get a steady stream of requests |
+| a superseded load answers or fails | not at all |
+| the queue is disposed with a batch undelivered | not at all, and the batch stays: the replica still holds it |
+| local storage takes a batch | `stored` is told only while the socket is down. Connected, the load would read a server that has yet to get the batch |
+
+| A load's request | Reads |
+|---|---|
+| no mounted view needs finished todos | the open todos |
+| a mounted view needs them | the open and the finished todos, in two requests; either one failing fails the load. A todo changed between the two can be in both answers, and is listed as the later `updated_at` has it |
+| made before the last such view went | the finished todos stay listed until the next load |
 
 ## The add line
 

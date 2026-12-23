@@ -10,10 +10,11 @@ import type { LocalBatch } from "../sync/session";
 import { plainSpaceTitleCanonicalizationNow,
          titleReaderFor } from "../sync/titleCanonicalization";
 import { feedEntries, initialFeed, stepFeed, type FeedEvent } from "./feed";
-import { answerEntries, onlyPage, planLoad, type LoadCause } from "./feedLoads";
+import { answerEntries, failureCause, onlyPage, planLoad,
+         type LoadCause } from "./feedLoads";
 import type { TodoEntry } from "./sections";
 
-const RELOAD_DELAY_MS = 300;
+export const RELOAD_DELAY_MS = 300;
 
 export interface FeedStore {
   subscribe(fn: () => void): () => void;
@@ -62,7 +63,8 @@ export function createFeedStore(connected: () => boolean): FeedStore {
     void readTodos(liveReadsDone).then(
       (entries) => tell({ type: "loaded", load: id, entries }),
       (e: unknown) => tell(
-        { type: "load-failed", load: id, message: String(e) }, "failure"));
+        { type: "load-failed", load: id, message: String(e) },
+        failureCause(feed)));
   };
 
   const plan = (cause: LoadCause) => {
@@ -121,7 +123,8 @@ export function createFeedStore(connected: () => boolean): FeedStore {
         // Connected, a load reads the server, which has it only once
         // delivered. A failed settle left the replica without it.
         if (outcome.status === "persisted" && !connected()) {
-          tell({ type: "stored", id });
+          // A failed load left a reload wanted, so this may change nothing.
+          if (!tell({ type: "stored", id })) plan("change");
         }
       });
       void ticket.delivered.then((outcome) => {

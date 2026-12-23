@@ -6,7 +6,8 @@ import { EMPTY_DRAFT, keepWords, readDraft, typeLine,
 const today = iso("2026-12-23"); // a Wednesday
 const MONDAY = iso("2026-12-28");
 
-const typed = (line: string): Draft => typeLine(EMPTY_DRAFT, line);
+const typed = (line: string): Draft =>
+  typeLine(EMPTY_DRAFT, line, line.length);
 const kept = (line: string): Draft => keepWords(typed(line), today);
 const read = (draft: Draft) => readDraft(draft, today);
 
@@ -48,36 +49,51 @@ describe("readDraft", () => {
 
 describe("keepWords", () => {
   const words = (draft: Draft) => read(draft).words;
+  const SUN = "enjoy the sun";
 
   it("keeps the words as text, due today", () => {
-    expect(read(kept("enjoy the sun"))).toEqual({
-      text: "enjoy the sun", due: undefined, shown: today, words: null,
+    expect(read(kept(SUN))).toEqual({
+      text: SUN, due: undefined, shown: today, words: null,
     });
   });
 
   it.each([
-    ["a space", "enjoy the sun "],
-    ["words after it", "enjoy the sun with Sam"],
-    ["words before it", "really enjoy the sun"],
-  ])("still text after %s", (_, line) => {
-    expect(words(typeLine(kept("enjoy the sun"), line))).toBeNull();
+    ["a space", "enjoy the sun ", 14],
+    ["words after it", "enjoy the sun with Sam", 22],
+    ["words before it", "really enjoy the sun", 7],
+    ["the words before it replaced", "enjoy some sun", 10],
+  ])("still text after %s", (_, line, caret) => {
+    expect(words(typeLine(kept(SUN), line, caret))).toBeNull();
   });
 
   it("still text when what followed is deleted again", () => {
-    const longer = typeLine(kept("enjoy the sun"), "enjoy the sun with");
-    expect(words(typeLine(longer, "enjoy the sun"))).toBeNull();
+    const longer = typeLine(kept(SUN), "enjoy the sunny", 15);
+    expect(words(typeLine(longer, SUN, 13))).toBeNull();
+  });
+
+  it("still text after other words were kept too", () => {
+    const both = keepWords(typeLine(kept(SUN), "enjoy the sun fri", 17), today);
+    expect(words(both)).toBeNull();
+    expect(words(typeLine(both, SUN, 13))).toBeNull();
   });
 
   it.each([
-    ["other date words", "enjoy the sun friday", "friday"],
-    ["the same word typed again", "enjoy the sun sun", "sun"],
-    ["a longer word", "enjoy the sunday", "sunday"],
-  ])("reads a date again from %s", (_, line, expected) => {
-    expect(words(typeLine(kept("enjoy the sun"), line))).toBe(expected);
+    ["other date words", "enjoy the sun friday", 20, "friday"],
+    ["the same word typed again", "enjoy the sun sun", 17, "sun"],
+    ["a longer word", "enjoy the sunday", 16, "sunday"],
+    // As a paste over the whole line does.
+    ["another line that ends in the word", "call mum sun", 12, "sun"],
+  ])("reads a date again from %s", (_, line, caret, expected) => {
+    expect(words(typeLine(kept(SUN), line, caret))).toBe(expected);
+  });
+
+  it("reads a date again from the word deleted and typed again", () => {
+    const less = typeLine(kept(SUN), "enjoy the su", 12);
+    expect(words(typeLine(less, SUN, 13))).toBe("sun");
   });
 
   it("is forgotten once the line is emptied", () => {
-    const next = typeLine(typeLine(kept("enjoy the sun"), ""), "x sun");
+    const next = typeLine(typeLine(kept("x sun"), "", 0), "x sun", 5);
     expect(words(next)).toBe("sun");
   });
 });

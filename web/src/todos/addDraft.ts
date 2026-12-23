@@ -7,19 +7,19 @@ import { todoOf, withDue } from "../grammar/todo";
 import { planAdd } from "./todoWrites";
 import { typedDue, type TypedDue } from "./typedDue";
 
-/** Date words the user wants as text. `before` counts how often their last
- * word came earlier in the line, so the same word typed again is a date. */
-interface KeptWords { words: string; before: number }
+/** Where date words the user wants as text stand in the line. A place, not
+ * the words, so that the same word typed elsewhere is still a date. */
+interface Span { start: number; end: number }
 
 export interface Draft {
   line: string;
   /** Null is No date; undefined, nothing picked. */
   picked: IsoDate | null | undefined;
-  kept: KeptWords | null;
+  kept: readonly Span[];
 }
 
 export const EMPTY_DRAFT: Draft =
-  { line: "", picked: undefined, kept: null };
+  { line: "", picked: undefined, kept: [] };
 
 export interface DraftReading {
   text: string;
@@ -31,18 +31,19 @@ export interface DraftReading {
   words: string | null;
 }
 
-function asKept({ text, words }: TypedDue): KeptWords {
-  const last = words.split(/\s+/).at(-1);
-  return { words, before: text.split(/\s+/).filter((w) => w === last).length };
+function spanOf(line: string, { words }: TypedDue): Span {
+  const end = line.trimEnd().length;
+  return { start: end - words.length, end };
 }
 
 function readWords({ line, picked, kept }: Draft,
                    today: IsoDate): TypedDue | null {
   if (picked !== undefined) return null;
   const typed = typedDue(line, today);
-  if (typed === null || kept === null) return typed;
-  const { words, before } = asKept(typed);
-  return words === kept.words && before <= kept.before ? null : typed;
+  if (typed === null) return null;
+  const at = spanOf(line, typed);
+  return kept.some((k) => k.start === at.start && k.end === at.end)
+    ? null : typed;
 }
 
 export function readDraft(draft: Draft, today: IsoDate): DraftReading {
@@ -57,12 +58,31 @@ export function readDraft(draft: Draft, today: IsoDate): DraftReading {
   };
 }
 
-export function typeLine(draft: Draft, line: string): Draft {
-  return { ...draft, line, kept: line.trim() === "" ? null : draft.kept };
+/** Where `kept` is after the line became `line` by one edit that left the
+ * caret at `caret`; null when the edit touched it. What follows the caret was
+ * not typed, which tells a new last word from the old one. */
+function moved(kept: Span, old: string, line: string,
+               caret: number): Span | null {
+  const most = Math.min(old.length, line.length);
+  let tail = 0;
+  while (tail < Math.min(most, line.length - caret)
+         && old.at(-1 - tail) === line.at(-1 - tail)) tail += 1;
+  let head = 0;
+  while (head < most - tail && old[head] === line[head]) head += 1;
+  if (kept.end <= head) return kept;
+  const by = line.length - old.length;
+  return kept.start >= old.length - tail
+    ? { start: kept.start + by, end: kept.end + by } : null;
+}
+
+export function typeLine(draft: Draft, line: string, caret: number): Draft {
+  return { ...draft, line, kept: draft.kept.flatMap(
+    (k) => moved(k, draft.line, line, caret) ?? []) };
 }
 
 /** Puts the date words back in the text. */
 export function keepWords(draft: Draft, today: IsoDate): Draft {
   const typed = readWords(draft, today);
-  return typed ? { ...draft, kept: asKept(typed) } : draft;
+  return typed
+    ? { ...draft, kept: [...draft.kept, spanOf(draft.line, typed)] } : draft;
 }

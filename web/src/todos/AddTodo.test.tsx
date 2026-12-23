@@ -121,26 +121,6 @@ it.each([
   expect(input()).toHaveValue(line);
 });
 
-const pending = () =>
-  screen.queryAllByRole("listitem").map((li) => li.textContent);
-
-it("shows the line as being added until the add answers", async () => {
-  const slow = defer<boolean>();
-  onAdd.mockReturnValueOnce(slow.promise);
-  render(tree());
-  type("ring Sam friday");
-  await enter();
-  expect(pending()).toEqual(["Adding… ring Sam friday"]);
-  // Again, and with the key held down: it is not sent twice.
-  await enter();
-  await enter({ repeat: true });
-  expect(onAdd).toHaveBeenCalledTimes(1);
-  type("and buy m");
-  await act(async () => { slow.resolve(true); await slow.promise; });
-  expect(pending()).toEqual([]);
-  expect(input()).toHaveValue("and buy m");
-});
-
 it("two lines added before the first answers are both sent", async () => {
   const first = defer<boolean>();
   onAdd.mockReturnValueOnce(first.promise);
@@ -150,41 +130,31 @@ it("two lines added before the first answers are both sent", async () => {
   type("two");
   await enter();
   expect(onAdd.mock.calls.map(([line]) => line)).toEqual(["one", "two"]);
-  expect(pending()).toEqual(["Adding… one"]);
   await act(async () => { first.resolve(true); await first.promise; });
-  expect(pending()).toEqual([]);
   expect(input()).toHaveValue("");
 });
 
-it("a slow add that fails puts the line back as it was", async () => {
-  const slow = defer<boolean>();
-  onAdd.mockReturnValueOnce(slow.promise);
+it("a failed add puts the line back as it was", async () => {
+  onAdd.mockResolvedValue(false);
   render(tree());
   type("call the bank friday");
   await enter();
-  await act(async () => { slow.resolve(false); await slow.promise; });
-  expect(pending()).toEqual([]);
   expect(input()).toHaveValue("call the bank friday");
   expect(chip("Due Fri 25 Dec")).toBeInTheDocument();
 });
 
-it("a line that fails while another is typed stays in view, then returns",
-  async () => {
-    const first = defer<boolean>();
-    onAdd.mockReturnValueOnce(first.promise);
-    render(tree());
-    type("one");
-    await enter();
-    type("two");
-    await act(async () => { first.resolve(false); await first.promise; });
-    expect(input()).toHaveValue("two");
-    expect(pending()).toEqual(["Not added, comes back after this one: one"]);
-    // A held Enter must not send the one that comes back.
-    await enter();
-    await enter({ repeat: true });
-    expect(input()).toHaveValue("one");
-    expect(onAdd.mock.calls.map(([line]) => line)).toEqual(["one", "two"]);
-  });
+it("a line that fails late waits for the one being typed", async () => {
+  const first = defer<boolean>();
+  onAdd.mockReturnValueOnce(first.promise);
+  render(tree());
+  type("one");
+  await enter();
+  type("two");
+  await act(async () => { first.resolve(false); await first.promise; });
+  expect(input()).toHaveValue("two");
+  await enter();
+  expect(input()).toHaveValue("one");
+});
 
 it("is hidden where editing is off, and keeps what was typed", () => {
   const { rerender } = render(tree());

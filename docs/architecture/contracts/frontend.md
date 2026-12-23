@@ -101,6 +101,29 @@ order they settled in, so of two delivered edits the later shows.
 | fails | the error is set and `wanted` is true again; `base` and `pending` stay. The shell must not retry on its short reload timer alone while the error is set, or a failing server gets a steady stream of requests |
 | answers after being superseded | the same state object |
 
+## The add line
+
+The Todos page's add line (`todos/addDraft.ts`) holds what is typed, the day
+picked, and the date words put back as text with the ×. Four things hold
+throughout:
+
+- No word typed is lost: each is in the todo's text, or in the date words
+  shown beside the ×.
+- The date on the chip is the one the todo gets if it is added now.
+- `due` is left out, never null, when nothing was typed or picked. Null is No
+  date.
+- A line that is already a todo takes a typed or picked date in its marker,
+  and otherwise keeps the one it has.
+
+| Case | Rule | Reason |
+|---|---|---|
+| The line ends in date words with text before them | They are the date, and leave the text | |
+| × on date words | They stay text while they stand whole in the line, whatever is typed before or after them | "enjoy the sun" ends in a weekday |
+| The same words typed again: at another place, after a change to the kept ones, or in a new line once this one is emptied or pasted over | They are a date again | what was kept is that place in the line, not the word |
+| × twice in one line | Both are kept | the end of the line can come back to the first |
+| Different date words around kept ones ("the sun" to "the sunday", "jan" to "3 jan") | They are a date | |
+| A day picked, or No date | It wins until the todo is added or another is picked, and date words stay in the text | |
+
 ## The chat machine
 
 The turn's phases and moves are the diagram in

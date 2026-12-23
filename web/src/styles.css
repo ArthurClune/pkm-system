@@ -1232,10 +1232,9 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
 /* == Todos == */
 /* One field made of an input and its date chip: the box has the field's look
  * and, while the input is focused, its ring. */
-.add-todo { padding: 7px 12px;
+.add-todo { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-field); background: var(--color-bg-subtle); }
-.add-todo-line { display: flex; align-items: center; gap: 8px; }
 .add-todo:focus-within { background: var(--color-bg-surface); }
 .add-todo:has(input:focus-visible) { outline: 2px solid var(--color-link);
   outline-offset: 1px; }
@@ -1245,12 +1244,6 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
 .add-todo input::placeholder { color: var(--color-text-secondary); }
 .add-todo .todo-due, .todo-row .todo-due { font-size: 13px; padding: 1px 8px;
   white-space: nowrap; }
-/* A quick add ends before the line shows, so it does not move the rows. */
-.add-todo-sent { list-style: none; margin: 0; padding: 0; font-size: 13px;
-  overflow-wrap: anywhere; color: var(--color-text-secondary); }
-.add-todo-sent li { animation: add-todo-wait 0.3s step-end backwards; }
-.add-todo-sent li.failed { color: var(--color-error); }
-@keyframes add-todo-wait { from { height: 0; visibility: hidden; } }
 .add-todo-keep { flex: none; width: 24px; height: 24px; margin: 0 -6px 0 -4px;
   padding: 0; line-height: 1; background: none; border: none; cursor: pointer;
   border-radius: var(--radius-pill); color: var(--color-text-secondary); }
@@ -1277,20 +1270,19 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
 .todo-row-text { flex: 999 1 280px; min-width: 0; overflow-wrap: anywhere; }
 .todo-row.done .todo-row-text { text-decoration: line-through;
   color: var(--color-text-secondary); }
-.todo-row-side { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap;
+/* One width for every row of a section, so that the pages line up whatever
+ * stands after them. */
+.todo-row-side { flex: 1 1 372px; min-width: 0; display: flex; flex-wrap: wrap;
   align-items: baseline; gap: 4px 12px; }
-/* The width is the column's beside the text; the basis is how narrow it goes
- * before the date moves to a line of its own. */
-.todo-row-page { width: 190px; flex: 1 1 120px; min-width: 0; font-size: 13px; }
+/* room for a list's own buttons */
+.todo-row-side:has(.todo-row-when > button) { flex-basis: 430px; }
+/* The basis is how narrow it goes before the date moves to its own line. */
+.todo-row-page { flex: 1 1 120px; min-width: 0; font-size: 13px; }
 /* cut here, not on the parent, which would clip the link's focus ring */
 .todo-row-page a { display: block; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
-/* wide enough for a status and a date with its year, so the pages line up */
-.todo-row-when { flex: none; min-width: 170px; display: flex;
+.todo-row-when { min-width: 0; display: flex; flex-wrap: wrap;
   align-items: baseline; justify-content: flex-end; gap: 6px; }
-@media (max-width: 700px) {
-  .todo-row-when { min-width: 0; }
-}
 /* Stays in view, since the row that made it may be far down a long list.
  * After the rows in the document, so it paints over their chips. */
 .todos-notice { position: sticky; margin-top: 20px; padding: 0 12px;

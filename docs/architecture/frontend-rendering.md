@@ -209,6 +209,10 @@ reads these options, not the [macro options](#macro-options) code.
 | A new `due` goes before the other options | after an option that ends in ` \|`, the separator would be read one character early and the date lost |
 | In the app, only an action that makes a todo dates it (`newTodo`); a marker typed by hand stays undated | having no date is a choice the app must not overrule |
 
+Ref syntax typed into an option (`#tag`, `((uid))`) is not shown, yet both
+extractors (`extract` in `refs.py`, `extractRefs` in `grammar/refs.ts`) record
+it as a ref. The app itself writes none there.
+
 `tokenizeBlock` puts the `todo-meta` segment last, whatever the text ends in.
 It holds the date as written, never "Today", because segments are cached by
 text. Core files such as `dueLabel.ts` take today as an argument. The chip

@@ -59,7 +59,11 @@ async function expectLineClear(page: Page, dialog: Locator) {
     .toBe(true);
 }
 
-async function expectTodoPickerWorks(page: Page) {
+/** `wholeDialog` is for a window with room for all of the picker: the
+ * choices sit at its top, so they can be in view while the grid is not. */
+async function expectTodoPickerWorks(
+  page: Page, { wholeDialog = false } = {},
+) {
   await writeToTheFoot(page);
   await pickCommand(page, "/todo", "to-do");
   const dialog = page.getByRole("dialog", { name: "due date" });
@@ -67,6 +71,7 @@ async function expectTodoPickerWorks(page: Page) {
   for (const name of CHOICES) {
     await expectOnScreen(dialog.getByRole("button", { name }));
   }
+  if (wholeDialog) await expectOnScreen(dialog);
   await expectLineClear(page, dialog);
   await dialog.getByRole("button", { name: "No date" }).click();
   await expect(input(page)).toHaveValue("{{TODO}} ");
@@ -106,7 +111,7 @@ test.describe("phone", () => {
   // The user agent brings the keyboard bar.
   test.use({ viewport: { width: 390, height: 844 }, userAgent: IPHONE });
   test("/todo on a phone, above the bar", async ({ page, ownPage: _ }) => {
-    await expectTodoPickerWorks(page);
+    await expectTodoPickerWorks(page, { wholeDialog: true });
     await expect(page.locator(".keyboard-bar")).toBeVisible();
   });
   test("/date on a phone, above the bar", async ({ page, ownPage: _ }) => {

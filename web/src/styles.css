@@ -713,6 +713,7 @@ h3.block-text, .block-input.heading-3 { font-size: 1.1rem; font-weight: 600; }
 .date-picker-day { background: none; border: none; cursor: pointer; font: inherit;
   color: var(--color-text); padding: 0; text-align: center; border-radius: 4px; }
 .date-picker-day:hover { background: var(--color-ac-selected-bg); }
+.date-picker-day:disabled { cursor: default; background: none; }
 .date-picker-day.outside { opacity: 0.45; }
 .date-picker-day.today { font-weight: 600; }
 .date-picker-day.selected { background: var(--color-selection-bg); }

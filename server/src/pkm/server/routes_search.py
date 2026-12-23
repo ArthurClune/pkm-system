@@ -157,8 +157,8 @@ def todos(page: str | None = None,
     """Blocks whose text starts with an open todo marker (TODO, DOING or
     WAITING), grouped by page. SQL narrows to blocks holding `{{`, which
     every marker does; the shared pkm.todo matcher (the grammar's block-start
-    rule, both bracket variants, '> ' quote prefix) decides. One test rather
-    than one per word: every block is read, and most fail each test.
+    rule, both bracket variants, '> ' quote prefix) decides. A single
+    substring test, because it runs on every block.
     Marker-based rather than refs-based: the editor emits the bracket-less
     {{TODO}}, which creates no ref row to query."""
     sql = ("SELECT b.uid, b.text, p.id AS page_id, p.title AS page_title"

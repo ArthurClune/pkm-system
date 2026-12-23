@@ -295,6 +295,16 @@ describe("ghost icon button focus ring", () => {
   });
 });
 
+describe("date picker days", () => {
+  // The same specificity as :hover, so it has to come after it to win.
+  test("a disabled day does not answer the pointer", () => {
+    expect(ruleFor(".date-picker-day:disabled"))
+      .toContain("cursor: default; background: none;");
+    expect(styles.indexOf(".date-picker-day:disabled {"))
+      .toBeGreaterThan(styles.indexOf(".date-picker-day:hover {"));
+  });
+});
+
 describe("backlink card polish", () => {
   test("cards keep the subtle bg, drop the visible border, and tighten padding", () => {
     const card = ruleFor(".backlink-item, .query-item");

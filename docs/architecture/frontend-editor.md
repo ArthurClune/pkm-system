@@ -369,8 +369,9 @@ unmounts `BlockInput` and the picker with it.
 | Escape | `decideEditorKey` closes it | the popover's own handler ([frontend.md](frontend.md#popovers-and-menus) says why) |
 | A pick writes to | the draft | the block's text at that moment (`BlockEditApi.text`), so another device's edit made while it was open survives |
 
-`/todo` writes today's date before its picker opens. Typing on or Escape
-closes the picker and leaves that date.
+`/todo` writes today's date before its picker opens. On a block that is
+already a todo it writes nothing (`newTodo`). Typing on or Escape closes the
+picker and leaves the block as it is by then.
 
 `DatePickerPopup` goes above the block when it does not fit under it. Writing
 down a long page keeps the block at the foot of the window, because the

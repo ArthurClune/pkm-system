@@ -17,4 +17,4 @@ Agreed scope:
 - [ ] CLI and MCP: read by due date and status, set both on save, update and batch
 - [ ] Architecture docs, docs/cli.md and the pkm skill updated
 
-Decided: the date is an option inside the marker (`{{TODO | due: 2026-12-25}}`) and the status is the marker word. `/todo` also opens a date picker. Design: docs/superpowers/specs/2026-12-23-todos-design.md, awaiting approval.
+Decided: the date is an option inside the marker (`{{TODO | due: 2026-12-25}}`) and the status is the marker word. `/todo` also opens a date picker. Design: docs/superpowers/specs/2026-12-23-todos-design.md, approved 2026-12-23. A new todo is due today unless told otherwise.

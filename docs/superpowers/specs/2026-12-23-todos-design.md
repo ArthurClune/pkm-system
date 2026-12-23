@@ -85,12 +85,25 @@ Where status is stored (agreed with the approach): the marker word itself.
 - Changing status keeps the options. Changing the date keeps the status and
   any other option. Clearing the last option leaves the bare `{{TODO}}`.
 
+### New todos are due today
+
+Arthur's call: a new todo gets a date, and the date is today unless another is
+given. So it shows in today's strip at once.
+
+- This holds wherever the app or a tool turns text into a todo: `/todo`,
+  Cmd-Enter on a plain block, the add line, `pkm save --todo`, `pkm update`
+  with a status on a plain block, and the MCP equivalents.
+- An undated todo is a choice: No date in the picker, or `--due none`.
+- A `{{TODO}}` typed by hand is left as typed, with no date. Todos that exist
+  already stay undated until they are given a date.
+- Reopening a finished todo keeps the date it had, or its lack of one.
+
 ### Changing status in the outline
 
 | Action | Result |
 |---|---|
 | Tick the checkbox | TODO, DOING or WAITING becomes DONE; DONE becomes TODO |
-| Cmd-Enter | plain, TODO, DONE, plain, as today. DOING and WAITING go to DONE |
+| Cmd-Enter | plain, TODO due today, DONE, plain. DOING and WAITING go to DONE |
 | Cmd-Enter on DONE | removes the marker with its date |
 
 ### How it looks in a block
@@ -107,13 +120,14 @@ Where status is stored (agreed with the approach): the marker word itself.
 
 ### `/todo`
 
-- On a plain block it adds `{{TODO}}` and opens the date picker. On a block
+- On a plain block it adds the marker, due today, and opens the date picker. On a block
   that is already a todo it keeps the marker and opens the picker on the
   current date.
 - The picker has Today, Tomorrow, Next week (the coming Monday) and No date
   above the month grid.
-- Carrying on typing closes the picker and leaves an undated todo, so a todo
-  without a date takes no more keys than now. Escape does the same.
+- Carrying on typing closes the picker and keeps the date as it is, so a todo
+  for today takes no more keys than an undated one does now. Escape does the
+  same.
 - Like the `/date` picker it takes the mouse only, so the block keeps focus
   and the caret keeps its place in the text.
 - Opened anywhere else (a chip, a card's menu, the review) the same picker is
@@ -134,7 +148,8 @@ Opening the nav link returns to the last view used on that device.
 - An add line at the top. The todo goes to the end of today's daily note, as
   `pkm save --todo` does. If its last words are a date (`today`, `tomorrow`,
   a weekday, `25 dec`, an ISO date) they become the due date, shown as a chip
-  before you press Enter, with an × to keep the words as text instead. A bare
+  before you press Enter, with an × to keep the words as text instead. With no
+  date words the chip says Today, and clicking it opens the picker. A bare
   weekday means the next one, never today.
 - Every todo shows its page as a link, which opens the block.
 - Every change shows the notice a query table shows after an edit, with
@@ -209,8 +224,8 @@ review is opened.
   default, which is everything except done.
 - `DATE` is an ISO date, `today`, `tomorrow`, a weekday name, or `none` to
   clear it. "Today" is the calendar day on the machine running the command.
-- `--due` can be given with a status or alone, but not with new text. Alone
-  on a block that is not a todo, it makes it one.
+- On `update`, `--due` can be given with a status or alone, but not with new
+  text. Alone on a block that is not a todo, it makes it one.
 - Output keeps the raw marker, so what an agent reads is what it can write
   back. An undated todo also shows the day it was written, so an agent can run
   the weekly review.
@@ -235,7 +250,8 @@ review is opened.
   table's cell does.
 - The marker's changes of status and date are a state machine, so they get
   property tests before merge: every change keeps the rest of the text, and
-  setting then clearing a date returns the original text. The one exception
+  setting a date on an undated todo then clearing it returns the original
+  text. The one exception
   is the bracket spelling after Doing or Waiting.
 - The text a conflict saves under a `[[conflict]]` header is left out of every
   todo list and count, in the app and in the tools, because it can hold a
@@ -265,7 +281,8 @@ Each step is useful by itself and can merge by itself.
 
 ## Calls made (correct any of these)
 
-- New todos from the add line go to today's daily note, not the TODO page.
+- The due-today default covers Cmd-Enter and the CLI and MCP tools as well as
+  `/todo` and the add line.
 - "Todos" replaces the TODO link in the left nav.
 - "This week" in the review means the coming Monday.
 - "Done this week" goes by last change, not by a stored completion date.

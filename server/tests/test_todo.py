@@ -137,8 +137,8 @@ _STATES: st.SearchStrategy[TodoState] = st.sampled_from(
     ["TODO", "DOING", "WAITING", "DONE"])
 # the pipes at a segment's edge sit against the " | " that separates segments
 _NOT_DUE = ["a: b", "colour: red", "note", "", "due", "x |", "| y", "|"]
-_DUE = ["due: 2026-12-25", "DUE:2026-01-31  ", "due: 2026-02-30",
-        "due: nope", "due:"]
+_BAD_DUE = ["due: 2026-02-30", "due: nope", "due:"]
+_DUE = ["due: 2026-12-25", "DUE:2026-01-31  ", *_BAD_DUE]
 _TAILS = st.sampled_from(["", " x", "x", "  two  spaces", " {{TODO}} later",
                           " a | b }}", "\nsecond line"])
 _DATES = st.dates(min_value=date(1000, 1, 1))
@@ -203,6 +203,10 @@ def test_setting_then_clearing_a_date_gives_the_text_back(drawn, due):
     ("none", NO_DATE), ("NONE", NO_DATE)])
 def test_parse_due(word, day):
     assert parse_due(word, THU) == day
+
+
+def test_a_weekday_can_be_in_the_next_year():
+    assert parse_due("friday", _dec(31)) == date(2027, 1, 1)
 
 
 @pytest.mark.parametrize("word", [
@@ -283,7 +287,43 @@ def _plain_texts() -> st.SearchStrategy[tuple[str, str]]:
     return st.builds(lambda quote, body: (quote + body, body), _QUOTES, bodies)
 
 
-_SOURCES = {"marked": _texts(_NOT_DUE + _DUE), "plain": _plain_texts()}
+@st.composite
+def _marked(draw: st.DrawFn, state: TodoState,
+            day: date | None) -> tuple[str, str]:
+    """(text, tail) of a marker with `state` and the date `day`; only its
+    spelling and other options are drawn."""
+    segments = draw(st.lists(st.sampled_from(_NOT_DUE + _BAD_DUE),
+                             max_size=3))
+    if day is not None:
+        # after a segment ending in "|" the separator is read one
+        # character early and the date lost
+        place = draw(st.sampled_from(
+            [i for i in range(len(segments) + 1)
+             if i == 0 or not segments[i - 1].endswith("|")]))
+        spelling = draw(st.sampled_from(["due: {}", "DUE:{}  "]))
+        segments.insert(place, spelling.format(day.isoformat()))
+    lead = draw(st.sampled_from([" | ", "   |   "]))
+    options = lead + " | ".join(segments) if segments else ""
+    opening, closing = draw(_BRACKETS)
+    tail = draw(_TAILS)
+    marker = f"{{{{{opening}{state}{closing}{options}}}}}"
+    return draw(_QUOTES) + marker + tail, tail
+
+
+def _other_options(text: str) -> list[str]:
+    """The option segments of a marked text that are not `due`."""
+    head = text[:text.index("}}")]
+    if "| " not in head:
+        return []
+    return [segment for segment in head[head.index("| ") + 2:].split(" | ")
+            if not (":" in segment
+                    and segment.partition(":")[0].strip().lower() == "due")]
+
+
+# what a change can start from: no marker, or each state dated and undated
+_STARTS = [None, *((state, dated)
+                   for state in ("TODO", "DOING", "WAITING", "DONE")
+                   for dated in (False, True))]
 # every (state, kind of due) change_todo accepts, so each is reached by
 # construction
 _CHANGES = [(state, kind)
@@ -296,16 +336,20 @@ def _due_of(kind: str, day: date):
     return {"kept": None, "cleared": NO_DATE, "dated": day}[kind]
 
 
-@pytest.mark.parametrize("source", _SOURCES)
+@pytest.mark.parametrize("start", _STARTS)
 @pytest.mark.parametrize("state, kind", _CHANGES)
-@given(data=st.data(), day=_DATES, today=_DATES)
-@settings(max_examples=30)
-def test_change_todo_writes_only_what_was_asked(source, state, kind, data,
-                                                day, today):
-    text, tail = data.draw(_SOURCES[source])
+@given(data=st.data(), first=_DATES, day=_DATES, today=_DATES)
+@settings(max_examples=10)
+def test_change_todo_writes_only_what_was_asked(start, state, kind, data,
+                                                first, day, today):
+    if start is None:
+        text, tail = data.draw(_plain_texts())
+        before = None
+    else:
+        before = TodoMarker(start[0], first if start[1] else None)
+        text, tail = data.draw(_marked(before.state, before.due))
+    assert parse_marker(text) == before
     due = _due_of(kind, day)
-    before = parse_marker(text)
-    assert (before is None) == (source == "plain")
     after = change_todo(text, state, due, today)
 
     wanted_state = state or (before.state if before else "TODO")
@@ -320,6 +364,7 @@ def test_change_todo_writes_only_what_was_asked(source, state, kind, data,
     assert parse_marker(after) == TodoMarker(wanted_state, wanted_due)
     assert after.startswith("> ") == text.startswith("> ")
     assert after.endswith(("}}" if before else "}} ") + tail)
+    assert _other_options(after) == (_other_options(text) if before else [])
     assert change_todo(after, state, due, today) == after
 
 
@@ -334,8 +379,9 @@ _ANY_CHANGE = st.tuples(st.sampled_from(_CHANGES), _DATES).map(
        st.lists(_ANY_CHANGE, min_size=1, max_size=4), _DATES)
 @settings(max_examples=400)
 def test_change_todo_can_be_changed_back(drawn, first_due, changes, today):
-    # a date set by the app stands first among the options, which is where
-    # setting it again after clearing it puts it
+    # The originals have no `due` option but one the app wrote: clearing
+    # removes unreadable and duplicate ones too, and a date set again stands
+    # first among the options.
     text = with_due(drawn[0], first_due)
     original = parse_marker(text)
     assert original is not None

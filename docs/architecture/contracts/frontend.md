@@ -2,9 +2,9 @@
 
 What the app shell's paged lists and its chat machine do, case by case. The
 property models in `web/src/props/journal`, `web/src/props/files`,
-`web/src/props/backlinks` and `web/src/props/assistant` are written from
-this file and never from the code, so a change in behaviour edits the row
-here and the model together. Each section's principle, and why it holds, is
+`web/src/props/todos`, `web/src/props/backlinks` and
+`web/src/props/assistant` are written from this file and never from the code,
+so a change in behaviour edits the row here and the model together. Each section's principle, and why it holds, is
 in [frontend.md](../frontend.md) under the same section name; a reason that
 belongs to one row sits in that row.
 
@@ -42,6 +42,60 @@ load in flight at a time.
 | a filter change | clears the selection and bumps the generation at the keystroke, not when the debounced reload fires |
 | until the reload lands | `items` and `total` belong to the old filter |
 | Select all, Load more | each excludes the other, in the buttons and in `filesPaging` |
+
+## The todo feed
+
+One list of todos sits above the routes. `todos/feed.ts` holds the last
+`/api/todos` answer (`base`) and replays over it the batches that answer may
+not hold (`pending`). `wanted` says a reload is needed; the provider decides
+when it runs. Three things hold throughout:
+
+- While a local text op is undelivered, its block shows that op's text: it is
+  listed with it when the text is a todo, and not listed when it is not.
+- With `wanted` false, no load in flight and nothing pending, the list is the
+  server's.
+- `feedEntries` gives the same array until the list changes, because React
+  reads it as a snapshot.
+
+A batch is **settled** once the server has it: a remote batch when it is told
+of, a local one when it is delivered. A settled batch is **quiet** when it
+only typed plain text, into blocks that neither `base` nor a pending edit
+makes a todo.
+
+| A batch | Outcome | Reason |
+|---|---|---|
+| holds nothing but other ops (a collapse, a heading), or only creates plain blocks while a load has landed and none is in flight | the same state object | |
+| local, with any `update_text` | kept, even when it changes nothing; then the array and `wanted` stay as they were | another device can make the block a todo before the server has this text, which then wins |
+| local, with any text op, before the first load or while one is in flight | kept | the answer may list its block |
+| local, with any `delete` or `move` | kept, whatever it names | the block may hold todos or take them to another page, so the reload has to come after the server has it |
+| remote and quiet, with no load in flight | the same state object | the last answer and any later one agree with it |
+| settled and quiet, while a load is in flight | kept with `wanted` untouched, and judged again when that load lands: it goes if it is still quiet, else `wanted` | typing through a slow load must not start one load after another |
+| delivered and quiet, with no load in flight | leaves `pending`, no reload | |
+| settled and not quiet | kept, and `wanted`; a load started from now on covers it | |
+| `stored`, with a `delete` or `move` | `wanted`; the batch stays in `pending` | offline, the replica's answer already has it |
+| `dropped` | leaves `pending`, and `wanted` | |
+| one the feed never kept, on `delivered`, `dropped` or `stored` | the same state object | |
+
+Kept batches replay as one sequence: settled ones first, then this tab's
+undelivered ones. The server will take an undelivered edit after every settled
+one, so a remote edit told later must not cover it.
+
+| A replayed op | Outcome |
+|---|---|
+| `update_text` on a listed block | the new text, `updated_at` the batch's time; text that is no todo leaves the list |
+| `update_text` to a todo on an unlisted block | listed last on its page: the op's `page_title`, else the batch's title. `updated_at` is the batch's time and `created_at` is null, since the op does not say. With neither title it is not listed, and the batch sets `wanted` as it arrives |
+| `create` of a todo | listed last on its page, `created_at` and `updated_at` the batch's time |
+| `create` of a listed block | nothing: the answer already had it |
+| `delete` of a listed block | leaves the list; its children stay until the reload |
+| `move` | nothing until the reload |
+
+| A load | Outcome |
+|---|---|
+| none yet | the list is null, and `wanted` is true from the start |
+| starts | `wanted` clears, any load in flight is superseded, and this one covers the batches settled by now |
+| lands | `base` is the answer, covered batches go, the rest replay over it, the error clears |
+| fails | the error is set and `wanted` is true again; `base` and `pending` stay. The shell must not retry on its short reload timer alone while the error is set, or a failing server gets a steady stream of requests |
+| answers after being superseded | the same state object |
 
 ## The chat machine
 

@@ -142,8 +142,8 @@ def _today() -> str:
 
 
 @pytest.mark.parametrize("status, expected", [
-    (None, ["st_doing", "st_todo", "st_wait"]),
-    ("open", ["st_doing", "st_todo", "st_wait"]),
+    (None, ["st_todo", "st_doing", "st_wait"]),
+    ("open", ["st_todo", "st_doing", "st_wait"]),
     ("todo", ["st_todo"]), ("doing", ["st_doing"]),
     ("waiting", ["st_wait"]), ("done", ["st_done"])])
 def test_todos_lists_only_the_asked_status(client, status, expected):
@@ -232,8 +232,8 @@ def test_a_todo_is_kept_unless_it_is_below_a_conflict_header(client):
           _create("near_sub", "{{TODO}} write it up", parent="near_note"),
           _create("near_bare", "[[conflict]]", idx=3),
           _create("near_low", "{{TODO}} list them", parent="near_bare"))
-    assert _listed(client) == ["near_kid", "near_low", "near_says",
-                               "near_sub", "near_top"]
+    assert _listed(client) == ["near_top", "near_says", "near_kid",
+                               "near_sub", "near_low"]
 
 
 def test_a_parent_cycle_through_a_conflict_header_ends(client, seeded_config):
@@ -248,3 +248,46 @@ def test_a_parent_cycle_through_a_conflict_header_ends(client, seeded_config):
     con.commit()
     con.close()
     assert _listed(client) == ["cycle_z"]
+
+
+def test_todos_on_a_page_are_in_page_order_at_every_depth(client):
+    # Uids and creation order both disagree with the positions.
+    _post(client, "order_batch",
+          _create("order_a", "{{TODO}} last", idx=2),
+          _create("order_top", "plain", idx=0),
+          _create("order_todo", "{{TODO}} parent todo", idx=1),
+          _create("order_b", "{{TODO}} under the todo, second",
+                  parent="order_todo", idx=1),
+          _create("order_c", "{{TODO}} under the todo, first",
+                  parent="order_todo", idx=0),
+          _create("order_mid", "plain", parent="order_top", idx=1),
+          _create("order_z", "{{TODO}} child of plain", parent="order_top", idx=0),
+          _create("order_d", "{{TODO}} third level", parent="order_mid", idx=0))
+    assert _listed(client) == [
+        "order_z", "order_d", "order_todo", "order_c", "order_b", "order_a"]
+
+
+def test_todo_siblings_in_the_same_position_are_ordered_by_uid(
+        client, seeded_config):
+    _post(client, "tie_batch", _create("tied_b", "{{TODO}} b"),
+          _create("tied_a", "{{TODO}} a", idx=1),
+          _create("tied_kid", "{{TODO}} under b", parent="tied_b"))
+    con = connect(seeded_config.db_path)
+    con.execute("UPDATE blocks SET order_idx = 0 WHERE uid LIKE 'tied_%'")
+    con.commit()
+    con.close()
+    assert _listed(client) == ["tied_a", "tied_b", "tied_kid"]
+
+
+def test_todos_in_a_parent_cycle_are_still_listed(client, seeded_config):
+    _post(client, "loop_batch",
+          _create("loop_a", "{{TODO}} a"),
+          _create("loop_b", "{{TODO}} b", parent="loop_a"),
+          _create("loop_c", "{{TODO}} below the loop", parent="loop_b"),
+          _create("loop_d", "{{TODO}} rooted", idx=1))
+    con = connect(seeded_config.db_path)
+    con.execute("UPDATE blocks SET parent_uid = 'loop_b'"
+                " WHERE uid = 'loop_a'")
+    con.commit()
+    con.close()
+    assert _listed(client) == ["loop_d", "loop_a", "loop_b", "loop_c"]

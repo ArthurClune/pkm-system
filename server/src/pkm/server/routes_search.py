@@ -15,7 +15,7 @@ from pkm.contracts.responses import (
     SearchBlockHit, SearchPageHit, SearchPayload, TitlesPayload, TodosPayload)
 from pkm.contracts.int64 import Int64
 from pkm.database import Db
-from pkm.server.ancestors_db import fetch_parents
+from pkm.server.ancestors_db import fetch_parents, fetch_positions
 from pkm.server.auth import require_auth
 from pkm.server.conflict_notes import CONFLICT_PAGE, HEADER_START
 from pkm.server.db import get_db, read_txn
@@ -170,7 +170,8 @@ _CONFLICT_COPIES = """WITH RECURSIVE copies(uid) AS (
 def todos(page: str | None = None, status: StatusFilter = "open",
           db: Db = Depends(get_db)) -> TodosPayload:
     """Blocks whose text starts with a todo marker of the asked status,
-    grouped by page; `open` is every status but done. The copies a conflict
+    grouped by page, each page's items in the order the page shows them;
+    `open` is every status but done. The copies a conflict
     saves below a `[[conflict]]` header are left out. There is no filter by
     due date: what is overdue depends on the reader's day, not the
     server's.
@@ -180,21 +181,27 @@ def todos(page: str | None = None, status: StatusFilter = "open",
     every block.
     Marker-based rather than refs-based: the editor emits the bracket-less
     {{TODO}}, which creates no ref row to query."""
-    sql = (f"{_CONFLICT_COPIES}"
-           " SELECT b.uid, b.text, p.id AS page_id, p.title AS page_title,"
-           "        b.created_at, b.updated_at"
-           "  FROM blocks b JOIN pages p ON p.id = b.page_id"
-           " WHERE instr(b.text, '{{') > 0"
-           "   AND b.uid NOT IN (SELECT uid FROM copies)")
-    params: list[str] = [CONFLICT_PAGE, HEADER_START]
-    if page is not None:
-        clause, bound = _page_filter(read_title(db, page))
-        sql += clause
-        params.append(bound)
-    sql += " ORDER BY p.title, b.uid"
-    rows = [r for r in db.select(sql, params)
-            if status_matches(r["text"], status)]
-    return TodosPayload(groups=group_todos(rows), total=len(rows))
+    # One snapshot, so every kept todo is still there to be walked up from.
+    with read_txn(db):
+        copies = {r["uid"] for r in db.select(
+            f"{_CONFLICT_COPIES} SELECT uid FROM copies",
+            [CONFLICT_PAGE, HEADER_START])}
+        sql = ("SELECT b.uid, b.text, p.id AS page_id, p.title AS page_title,"
+               "       b.created_at, b.updated_at"
+               "  FROM blocks b JOIN pages p ON p.id = b.page_id"
+               " WHERE instr(b.text, '{{') > 0")
+        params: list[str] = []
+        if page is not None:
+            clause, bound = _page_filter(read_title(db, page))
+            sql += clause
+            params.append(bound)
+        # b.uid keeps blocks the outer scan; by title alone SQLite looks
+        # each page's blocks up by index, which costs more.
+        sql += " ORDER BY p.title, b.uid"
+        rows = [r for r in db.select(sql, params)
+                if r["uid"] not in copies and status_matches(r["text"], status)]
+        tree = fetch_positions(db, [r["uid"] for r in rows])
+    return TodosPayload(groups=group_todos(rows, tree), total=len(rows))
 
 
 @router.get("/api/changed", response_model=ChangedPayload)

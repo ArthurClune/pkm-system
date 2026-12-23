@@ -312,7 +312,7 @@ def _todo_uids(out: str) -> list[str]:
 
 
 @pytest.mark.parametrize("flags, expected", [
-    ((), ["clitodolate", "clitodonone", "clitodonow0"]),
+    ((), ["clitodolate", "clitodonow0", "clitodonone"]),
     (("--due", "overdue"), ["clitodolate"]),
     (("--due", "TODAY"), ["clitodonow0"]),
     (("--due", "week", "-p", "AI"), ["clitodonow0"]),

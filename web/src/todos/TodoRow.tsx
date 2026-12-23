@@ -6,6 +6,8 @@ import type { ReactNode } from "react";
 import { quoteContent } from "../components/blockPresentation";
 import { InlineSegments } from "../components/InlineSegments";
 import { PageLink } from "../components/PageLink";
+import { TodoCheckbox } from "../components/TodoCheckbox";
+import { TodoMeta } from "../components/TodoMeta";
 import { BlockEditContext, CellMediaContext,
          type BlockEditApi } from "../contexts";
 import { tokenizeBlock } from "../grammar/tokenize";
@@ -13,6 +15,7 @@ import { useSyncEditability } from "../sync/SyncProvider";
 import type { TodoEntry } from "./sections";
 import type { TodoChange } from "./todoWrites";
 
+/** `children` are the list's own buttons, after the due chip. */
 export function TodoRow({ entry, onChange, children }: {
   entry: TodoEntry;
   onChange: (change: TodoChange) => void;
@@ -28,19 +31,31 @@ export function TodoRow({ entry, onChange, children }: {
     setText: () => false,
     editAsText: () => undefined,
   };
+  const segments = tokenizeBlock(quoteContent(text) ?? text);
+  const box = segments.find((s) => s.kind === "todo");
+  const meta = segments.find((s) => s.kind === "todo-meta");
   return (
-    <div className="todo-row">
-      <span className="todo-row-text">
-        <BlockEditContext.Provider value={canEdit ? edit : null}>
-          <CellMediaContext.Provider value={{ table: "query", page, uid }}>
-            <InlineSegments segments={tokenizeBlock(quoteContent(text) ?? text)} />
-          </CellMediaContext.Provider>
-        </BlockEditContext.Provider>
-      </span>
-      <span className="todo-row-page">
-        <PageLink title={page} tag={false} uid={uid} />
-      </span>
-      {children}
-    </div>
+    <BlockEditContext.Provider value={canEdit ? edit : null}>
+      <div className={box?.done ? "todo-row done" : "todo-row"}>
+        {box && <TodoCheckbox done={box.done} />}
+        <span className="todo-row-body">
+          <span className="todo-row-text">
+            <CellMediaContext.Provider value={{ table: "query", page, uid }}>
+              <InlineSegments
+                segments={segments.filter((s) => s !== box && s !== meta)} />
+            </CellMediaContext.Provider>
+          </span>
+          <span className="todo-row-side">
+            <span className="todo-row-page" title={page}>
+              <PageLink title={page} tag={false} uid={uid} />
+            </span>
+            <span className="todo-row-when">
+              {meta && <TodoMeta state={meta.state} due={meta.due} />}
+              {children}
+            </span>
+          </span>
+        </span>
+      </div>
+    </BlockEditContext.Provider>
   );
 }

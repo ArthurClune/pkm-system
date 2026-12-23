@@ -10,6 +10,7 @@ import { useRouteTitle } from "./useRouteTitle";
 vi.mock("./views/Journal", () => ({ Journal: () => <p>view:journal</p> }));
 vi.mock("./views/CurrentWork",
         () => ({ CurrentWork: () => <p>view:currentWork</p> }));
+vi.mock("./views/Todos", () => ({ Todos: () => <p>view:todos</p> }));
 vi.mock("./views/Help", () => ({ Help: () => <p>view:help</p> }));
 vi.mock("./views/Files", () => ({ Files: () => <p>view:files</p> }));
 vi.mock("./views/Settings", () => ({ Settings: () => <p>view:settings</p> }));
@@ -30,6 +31,7 @@ function renderAt(path: string) {
 it.each([
   ["/", "journal", "Daily Notes", "Daily Notes — pkm"],
   ["/current-work", "currentWork", "Current Work", "Current Work — pkm"],
+  ["/todos", "todos", "Todos", "Todos — pkm"],
   ["/help", "help", "Help", "Keyboard shortcuts — pkm"],
   ["/files", "files", "Files", "Files — pkm"],
   ["/files/", "files", "Files", "Files — pkm"],

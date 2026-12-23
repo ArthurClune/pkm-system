@@ -5,7 +5,7 @@
 import { useContext, useEffect, useRef, useState,
          type RefObject } from "react";
 import type { IsoDate } from "../api/brands";
-import { BlockEditContext, type BlockEditApi } from "../contexts";
+import { BlockEditContext } from "../contexts";
 import type { TodoState } from "../grammar/scan";
 import { Popover } from "../Popover";
 import { island } from "../tables/island";
@@ -38,14 +38,18 @@ type Anchor = { x: number; y: number; above: number };
 /** Between the chip and its popover. */
 const GAP = 4;
 
-/** Holds the open state itself, so opening one renders no other chip or
+/** The chip as a button that opens the date picker; "No date" without a
+ * date. Holds the open state itself, so opening one renders no other chip or
  * row, and an edit context going away takes the popover with it. */
-function DueButton({ state, due, edit }: {
-  state: TodoState; due: IsoDate; edit: BlockEditApi;
+export function DueButton({ state, due, onPick }: {
+  state: TodoState; due: IsoDate | null;
+  onPick: (day: IsoDate | null) => void;
 }) {
   const today = useToday();
-  const tone = dueTone(due, today, state);
-  const label = dueLabel(due, today);
+  const tone = due === null ? "plain" : dueTone(due, today, state);
+  const label = due === null ? "No date" : dueLabel(due, today);
+  const prefix = due === null ? ""
+    : tone === "overdue" ? "Overdue, due " : "Due ";
   const chip = useRef<HTMLButtonElement>(null);
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   return (
@@ -59,8 +63,7 @@ function DueButton({ state, due, edit }: {
             island.onKeyDown(e);
           }}>
       <button type="button" ref={chip} className={chipClass(tone)}
-              aria-label={`${tone === "overdue" ? "Overdue, due" : "Due"} ${
-                label}, change date`}
+              aria-label={`${prefix}${label}, change date`}
               aria-haspopup="dialog" aria-expanded={anchor !== null}
               // Popover would close on the press, and the click reopen it.
               onMouseDown={(e) => { if (anchor) e.stopPropagation(); }}
@@ -78,7 +81,7 @@ function DueButton({ state, due, edit }: {
       </button>
       {anchor && (
         <DuePopover anchor={anchor} today={today} due={due} chip={chip}
-                    onPick={edit.setDue}
+                    onPick={onPick}
                     onClose={() => setAnchor(null)} />
       )}
     </span>
@@ -86,7 +89,7 @@ function DueButton({ state, due, edit }: {
 }
 
 function DuePopover({ anchor, today, due, chip, onPick, onClose }: {
-  anchor: Anchor; today: IsoDate; due: IsoDate;
+  anchor: Anchor; today: IsoDate; due: IsoDate | null;
   chip: RefObject<HTMLButtonElement | null>;
   onPick: (day: IsoDate | null) => void; onClose: () => void;
 }) {
@@ -131,7 +134,7 @@ export function TodoMeta(
       {label && <span className="todo-state">{label}</span>}
       {label && due && " "}
       {due && (edit
-        ? <DueButton state={state} due={due} edit={edit} />
+        ? <DueButton state={state} due={due} onPick={edit.setDue} />
         : <DueChip state={state} due={due} />)}
     </span>
   );

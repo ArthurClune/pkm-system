@@ -28,7 +28,7 @@ test("shift-clicking a non-page nav destination does nothing at all",
   context.on("page", (p) => popups.push(p));
 
   // no page sits behind these, so the click is swallowed outright
-  for (const name of ["Daily Notes", "Files", "Settings"]) {
+  for (const name of ["Daily Notes", "Todos", "Files", "Settings"]) {
     await page.locator("#left-nav").getByRole("link", { name }).click({ modifiers: ["Shift"] });
     await expect(page).toHaveURL(/\/current-work$/);
   }

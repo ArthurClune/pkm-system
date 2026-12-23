@@ -4,12 +4,10 @@ import { type ComponentType, createElement, useEffect, useLayoutEffect, useMemo,
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import type { BlockUid, RawTitle } from "./api/brands";
 import type { SeedTemplateState } from "./templates/pageTemplates";
-import { asRawTitle } from "./replica/titles";
 import { AssistantPanel } from "./assistant/AssistantPanel";
 import { BackupNotice } from "./components/BackupNotice";
 import { ExternalLinkInterceptor } from "./components/ExternalLinkInterceptor";
 import { MenuIcon } from "./components/icons";
-import { NavPageLink } from "./components/NavPageLink";
 import { NavRouteLink } from "./components/NavRouteLink";
 import { DroppedDraftNotice } from "./components/DroppedDraftNotice";
 import { StaleBuildNotice } from "./components/StaleBuildNotice";
@@ -18,6 +16,7 @@ import { UndoRedoKeys } from "./components/UndoRedoKeys";
 import { SidebarNav } from "./components/SidebarNav";
 import { SidebarPanel } from "./components/SidebarPanel";
 import { ThemeToggle } from "./components/ThemeToggle";
+import { TodosNavLink } from "./components/TodosNavLink";
 import { TopBar } from "./components/TopBar";
 import { BlockStampsContext, SidebarContext, TocFloatRoomContext } from "./contexts";
 import { DndProvider } from "./dnd/DndContext";
@@ -40,6 +39,7 @@ import { PageView } from "./views/PageView";
 import { useHistoryScrollRestore } from "./useHistoryScrollRestore";
 import { useTocFloatRoom } from "./useTocFloatRoom";
 import { Settings } from "./views/Settings";
+import { Todos } from "./views/Todos";
 
 interface SidebarEntry {
   id: number; // monotonic: the same title can be stacked twice
@@ -65,6 +65,7 @@ function NotFound() {
 const VIEWS: Record<StaticRouteId, ComponentType> = {
   journal: Journal,
   currentWork: CurrentWork,
+  todos: Todos,
   help: Help,
   files: Files,
   settings: Settings,
@@ -243,10 +244,7 @@ export function App() {
                               onNavigate={() => setNavOpen(false)}>
                   Current Work
                 </NavRouteLink>
-                {/* A real page, unlike the routes around it, so shift-click
-                  * opens it in the sidebar rather than a second window. */}
-                <NavPageLink title={asRawTitle("TODO")} className="nav-link primary"
-                             onNavigate={() => setNavOpen(false)} />
+                <TodosNavLink onNavigate={() => setNavOpen(false)} />
                 <ThemeToggle />
                 <SidebarNav onNavigate={() => setNavOpen(false)} />
                 {/* "nav-section-start": closes off the pinned pages above with
@@ -260,7 +258,7 @@ export function App() {
                   Assistant
                 </button>
                 {/* Below the user-editable favourites, but styled "primary"
-                  * like Daily Notes/Current Work/TODO above. */}
+                  * like Daily Notes/Current Work/Todos above. */}
                 <NavRouteLink to={ROUTES.files} className="nav-link primary"
                               onNavigate={() => setNavOpen(false)}>
                   Files

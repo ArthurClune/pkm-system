@@ -4,8 +4,8 @@
 import { type ReactNode } from "react";
 import { NavLink } from "react-router";
 
-/** A left-nav link to a route that *isn't* a page — Daily Notes, Current
- * Work, Files, Settings. `NavPageLink` is the counterpart for the ones that
+/** A left-nav link to a route that *isn't* a page — Daily Notes, Todos,
+ * Files, Settings. `NavPageLink` is the counterpart for the ones that
  * name a page.
  *
  * Shift-click is trapped and does nothing at all. react-router ignores
@@ -17,12 +17,16 @@ import { NavLink } from "react-router";
  * and no page sits behind these routes. So the click is swallowed and the app
  * is left exactly as it was — same route, and `onNavigate` deliberately
  * unfired, so a phone drawer stays open rather than closing onto nothing. */
-export function NavRouteLink({ to, end, className, onNavigate, children }: {
+export function NavRouteLink({
+  to, end, className, label, onNavigate, children,
+}: {
   to: string;
   /** react-router's exact-match flag; "/" needs it or every route is active. */
   end?: boolean;
   /** Base class; " active" is appended while the route matches. */
   className: string;
+  /** The accessible name, where the content alone would not read well. */
+  label?: string;
   onNavigate?: () => void;
   children: ReactNode;
 }) {
@@ -30,6 +34,7 @@ export function NavRouteLink({ to, end, className, onNavigate, children }: {
     <NavLink
       to={to}
       end={end}
+      aria-label={label}
       className={({ isActive }) => className + (isActive ? " active" : "")}
       onClick={(e) => {
         if (e.shiftKey) {

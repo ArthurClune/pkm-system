@@ -8,11 +8,10 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent,
          type ReactNode } from "react";
 import type { IsoDate } from "../api/brands";
-import {
-  addDays, dateOfIso, isoDate, isoDateOrNull, nextMonday,
-} from "../grammar/isoDate";
+import { dateOfIso, isoDate, isoDateOrNull } from "../grammar/isoDate";
 import { calendarWeeks, monthLabel, WEEKDAY_HEADERS } from "../outline/calendar";
 import { placeUnderAnchor } from "../popoverPosition";
+import { quickDays } from "./dueLabel";
 
 type PickHandler =
   | { kind: "link"; onPick: (d: IsoDate) => void }
@@ -44,11 +43,8 @@ export function DatePicker(props: {
       {props.kind === "due" && (
         <div className="date-picker-choices">
           {([
-            ["Today", today],
-            ["Tomorrow", addDays(today, 1)],
-            ["Next week", nextMonday(today)],
-            ["No date", null],
-          ] as const).map(([label, due]) => (
+            ...quickDays(today), ["No date", null] as const,
+          ]).map(([label, due]) => (
             <button key={label} type="button" className="btn-secondary"
                     {...press(() => props.onPick(due))}>
               {label}

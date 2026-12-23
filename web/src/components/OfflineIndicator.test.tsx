@@ -23,6 +23,7 @@ function syncWith(overrides: Partial<Sync>): Sync {
     }),
     attachOutlineReplay: () => undefined,
     subscribe: () => () => undefined,
+    subscribeLocal: () => () => undefined,
     settled: () => Promise.resolve(),
     ...overrides,
   };

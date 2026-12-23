@@ -6,7 +6,7 @@ import type { BlockOp } from "./api/ops";
 import type { Backlinks, BlockNode, PagePayload } from "./api/payloads";
 import type { BatchId, BlockUid, CanonicalTitle, NormalizedTitle } from "./api/brands";
 import type { WsBatch } from "./sync/socket";
-import type { Sync, SyncStatus } from "./sync/SyncProvider";
+import type { LocalBatch, Sync, SyncStatus } from "./sync/SyncProvider";
 import type { WriteTicket } from "./sync/opQueue";
 import { batchIdOf, normalizedTitleOf, orderIdxOf, pageIdOf, ticketIdOf, uidOf } from "./test-mint";
 
@@ -290,6 +290,9 @@ export interface SyncFake extends Sync {
   sent: BlockOp[][];
   tickets: WriteTicket[];
   emit(batch: WsBatch): void;
+  /** Tells subscribeLocal's listeners of a batch without sending it, for a
+   * test that settles the ticket itself. */
+  emitLocal(batch: LocalBatch): void;
 }
 
 /** A ticket already delivered, for history entries whose own write is not
@@ -305,6 +308,8 @@ export function deliveredTicket(scope: readonly string[] = []): WriteTicket {
 export function makeSync(status: SyncStatus = "connected",
                          over: Partial<Sync> = {}): SyncFake {
   const subs = new Set<(b: WsBatch) => void>();
+  const localSubs = new Set<(b: LocalBatch) => void>();
+  const emitLocal = (batch: LocalBatch) => localSubs.forEach((fn) => fn(batch));
   const sent: BlockOp[][] = [];
   const tickets: WriteTicket[] = [];
   let nextTicket = 1;
@@ -328,14 +333,20 @@ export function makeSync(status: SyncStatus = "connected",
         delivered: Promise.resolve({ status: "delivered" }),
       } satisfies WriteTicket;
       tickets.push(write);
+      emitLocal({ ticket: write, ops });
       return write;
     },
     attachOutlineReplay: () => undefined,
     subscribe: (fn) => { subs.add(fn); return () => { subs.delete(fn); }; },
+    subscribeLocal: (fn) => {
+      localSubs.add(fn);
+      return () => { localSubs.delete(fn); };
+    },
     settled: () => Promise.resolve(),
     sent,
     tickets,
     emit: (batch) => subs.forEach((fn) => fn(batch)),
+    emitLocal,
     ...over,
   };
 }

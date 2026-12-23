@@ -18,6 +18,7 @@ import type { OutlineReplayAction } from "../outline/outlineState";
 import type { Replica } from "../replica/client";
 import { ReplicaUnusableError } from "../replica/errors";
 import { createClientRuntime } from "./clientRuntime";
+import { listeners } from "./listeners";
 import { createOutlineRepair } from "./outlineRepair";
 import { createOpQueue, type OpQueue, type OpQueueDeps,
          type WriteTicket } from "./opQueue";
@@ -28,6 +29,12 @@ import { planRetry } from "./retryPolicy";
 import type { WsBatch, WsSeq } from "./socket";
 import { heldForPoison, transitionSync, type SyncEvent, type SyncProblem,
          type SyncState, type SyncStatus } from "./syncState";
+
+/** One write of this tab's, as `enqueue` was given it. */
+export interface LocalBatch {
+  ticket: WriteTicket;
+  ops: readonly BlockOp[];
+}
 
 /** Everything callable. One object for the session's whole lifetime: every
  * outline keeps it in the dependencies of its handlers, its edit runner and
@@ -55,6 +62,10 @@ export interface SyncActions {
                       replay: readonly OutlineReplayAction[]): void;
   /** Remote batches only — own echoes are filtered out here. */
   subscribe(fn: (batch: WsBatch) => void): () => void;
+  /** This tab's own batches, told once each as the queue accepts them. A
+   * batch an earlier page load left in the queue is not told: its delivery
+   * ends in a resync. */
+  subscribeLocal(fn: (batch: LocalBatch) => void): () => void;
   /** Resolves when all accepted writes have finished persistence. */
   settled(): Promise<void>;
 }
@@ -153,6 +164,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   let replicaState: ReplicaState = { mode: "starting" };
   let syncState: SyncState = { problem: undefined };
   const subscribers = new Set<(batch: WsBatch) => void>();
+  const local = listeners<LocalBatch>();
 
   // The deterministic delivery-health policy lives in transitionSync; this
   // keeps its state and reports the outcome. The state is updated before any
@@ -391,6 +403,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     enqueue: (ops, scope) => {
       const ticket = queue.enqueue(ops, scope);
       outlines.track(ticket, ops);
+      local.emit({ ticket, ops });
       return ticket;
     },
     attachOutlineReplay: (ticket, title, replay) => {
@@ -400,6 +413,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       subscribers.add(fn);
       return () => { subscribers.delete(fn); };
     },
+    subscribeLocal: local.add,
     settled: () => queue.settled(),
   };
 

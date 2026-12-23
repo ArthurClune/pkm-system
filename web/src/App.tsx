@@ -29,6 +29,7 @@ import { BLOCK_STAMPS_STORAGE_KEY, BLOCK_STAMPS_VALUES, SIDEBAR_STORAGE_KEY,
 import { PAGE_ROUTE_PREFIX, ROUTES, STATIC_ROUTES,
          type StaticRouteId } from "./routeMeta";
 import { SyncProvider } from "./sync/SyncProvider";
+import { TodoFeedProvider } from "./todos/TodoFeedProvider";
 import { useRouteTitle } from "./useRouteTitle";
 import { useStoredToggle } from "./useStoredToggle";
 import { CurrentWork } from "./views/CurrentWork";
@@ -205,6 +206,7 @@ export function App() {
 
   return (
     <SyncProvider>
+      <TodoFeedProvider>
       <DndProvider>
         <SidebarContext.Provider value={sidebarApi}>
         <BlockStampsContext.Provider value={blockStampsApi}>
@@ -296,6 +298,7 @@ export function App() {
         </BlockStampsContext.Provider>
         </SidebarContext.Provider>
       </DndProvider>
+      </TodoFeedProvider>
     </SyncProvider>
   );
 }

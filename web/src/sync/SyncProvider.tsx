@@ -22,7 +22,7 @@ import { useSocketLifecycle } from "./useSocketLifecycle";
 import { useUnloadGuard } from "./unloadGuard";
 
 export type { SyncStatus, SyncProblem } from "./syncState";
-export type { SyncActions } from "./session";
+export type { LocalBatch, SyncActions } from "./session";
 
 /** Connectivity and delivery health: the half that churns. `pending` moves at
  * least twice per flushed edit, so it must not share an identity with the
@@ -74,6 +74,7 @@ const DEFAULT_ACTIONS: SyncActions = {
   },
   attachOutlineReplay: () => undefined,
   subscribe: () => () => undefined,
+  subscribeLocal: () => () => undefined,
   settled: () => Promise.resolve(),
 };
 const DEFAULT_HEALTH: SyncHealth = {

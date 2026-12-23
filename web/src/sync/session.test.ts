@@ -14,8 +14,8 @@ import { memReplica } from "./memReplica";
 import type { PoisonEvent } from "./opQueue";
 import { ResetBlockedError, STALL_AFTER_FAILURES,
          type ReplicaState } from "./replicaSync";
-import { createSyncSession, type OutlineHooks, type SyncSession,
-         type SyncSessionDeps } from "./session";
+import { createSyncSession, type LocalBatch, type OutlineHooks,
+         type SyncSession, type SyncSessionDeps } from "./session";
 import type { WsBatch } from "./socket";
 import type { SyncEvent, SyncProblem, SyncStatus } from "./syncState";
 
@@ -818,6 +818,39 @@ describe("the actions", () => {
     expect(outlines.attachReplay)
       .toHaveBeenCalledWith(ticket, rawTitleOf("Inbox"), []);
     await session.actions.settled();
+  });
+
+  test("subscribeLocal hears each own batch once, after the outlines track it",
+  async () => {
+    const { session, outlines } = rig();
+    const seen: { batch: LocalBatch; tracked: number }[] = [];
+    const off = session.actions.subscribeLocal((batch) => {
+      seen.push({ batch, tracked: vi.mocked(outlines.track).mock.calls.length });
+    });
+    const ops = [op("dddddddd")];
+
+    const ticket = session.actions.enqueue(ops, ["page", "Inbox"]);
+
+    expect(seen).toEqual([{ batch: { ticket, ops }, tracked: 1 }]);
+    session.onBatch({ client_id: clientIdOf("other-tab"), ts: 1, ops });
+    off();
+    session.actions.enqueue(ops);
+    expect(seen).toHaveLength(1);
+    await session.actions.settled();
+  });
+
+  test("a throwing local listener stops neither the write nor the others",
+  async () => {
+    const { session } = rig();
+    const heard = vi.fn();
+    session.actions.subscribeLocal(() => { throw new Error("boom"); });
+    session.actions.subscribeLocal(heard);
+
+    const ticket = session.actions.enqueue([op("dddddddd")]);
+
+    expect(heard).toHaveBeenCalledTimes(1);
+    await expect(ticket.settled).resolves
+      .toMatchObject({ status: "persisted" });
   });
 
   test("retryProblem reruns a failed outline repair, and dismiss clears it once repaired",

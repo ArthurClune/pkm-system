@@ -1,0 +1,119 @@
+// pattern: Imperative Shell
+// The todo feed's one instance: holds feed.ts's state, runs the loads
+// feedLoads.ts plans, and turns the queue's tickets into the feed's events.
+// It reads and starts nothing until `start`, and nothing after its stop.
+import type { BlockOp } from "../api/ops";
+import { apiGet } from "../api/typedClient";
+import { listeners } from "../sync/listeners";
+import type { LocalBatch } from "../sync/session";
+import { plainSpaceTitleCanonicalizationNow,
+         titleReaderFor } from "../sync/titleCanonicalization";
+import { feedEntries, initialFeed, stepFeed, type FeedEvent } from "./feed";
+import { answerEntries, onlyPage, planLoad, type LoadCause } from "./feedLoads";
+import type { TodoEntry } from "./sections";
+
+const RELOAD_DELAY_MS = 300;
+
+export interface FeedStore {
+  subscribe(fn: () => void): () => void;
+  entries(): readonly TodoEntry[] | null;
+  error(): string | null;
+  /** Loads, and keeps loading as needed until the returned stop. */
+  start(): () => void;
+  /** Loads unless a live load will serve. */
+  ask(): void;
+  resync(): void;
+  /** Has loads read finished todos too, until the returned release. */
+  needDone(): () => void;
+  local(batch: LocalBatch): void;
+  remote(ops: readonly BlockOp[], ts: number): void;
+}
+
+async function readTodos(done: boolean): Promise<TodoEntry[]> {
+  const read = (status: "open" | "done") =>
+    apiGet("/api/todos", { query: { status } });
+  return answerEntries(
+    await Promise.all(done ? [read("open"), read("done")] : [read("open")]));
+}
+
+export function createFeedStore(connected: () => boolean): FeedStore {
+  let feed = initialFeed;
+  let running = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastLoad = 0;
+  let liveReadsDone = false;
+  let doneNeeds = 0;
+  const changed = listeners<void>();
+
+  const load = () => {
+    clearTimeout(timer);
+    const id = ++lastLoad;
+    liveReadsDone = doneNeeds > 0;
+    feed = stepFeed(feed, { type: "load-started", load: id });
+    void readTodos(liveReadsDone).then(
+      (entries) => tell({ type: "loaded", load: id, entries }),
+      (e: unknown) => tell(
+        { type: "load-failed", load: id, message: String(e) }, "failure"));
+  };
+
+  const plan = (cause: LoadCause) => {
+    if (!running) return;
+    const next = planLoad(
+      cause, feed, { needed: doneNeeds > 0, live: liveReadsDone });
+    if (next === "now") {
+      load();
+    } else if (next === "soon") {
+      clearTimeout(timer);
+      timer = setTimeout(load, RELOAD_DELAY_MS);
+    }
+  };
+
+  /** Whether the event changed the feed. */
+  const tell = (event: FeedEvent, cause: LoadCause = "change"): boolean => {
+    const next = stepFeed(feed, event);
+    if (next === feed) return false;
+    feed = next;
+    plan(cause);
+    changed.emit();
+    return true;
+  };
+
+  return {
+    subscribe: changed.add,
+    entries: () => feedEntries(feed),
+    error: () => feed.error,
+    start: () => {
+      running = true;
+      plan("ask");
+      return () => {
+        running = false;
+        clearTimeout(timer);
+      };
+    },
+    ask: () => plan("ask"),
+    resync: () => plan("resync"),
+    needDone: () => {
+      doneNeeds += 1;
+      return () => { doneNeeds -= 1; };
+    },
+    local: ({ ticket, ops }) => {
+      const { id } = ticket;
+      const page = onlyPage(ticket.scope);
+      const title = page === null ? null
+        : titleReaderFor(plainSpaceTitleCanonicalizationNow())(page);
+      if (!tell({ type: "local", id, ops, title, nowMs: Date.now() })) return;
+      void ticket.settled.then((outcome) => {
+        // Connected, a load reads the server, which has it only once
+        // delivered. A failed settle left the replica without it.
+        if (outcome.status === "persisted" && !connected()) {
+          tell({ type: "stored", id });
+        }
+      });
+      void ticket.delivered.then((outcome) => {
+        tell({ type: outcome.status === "delivered" ? "delivered" : "dropped",
+               id });
+      });
+    },
+    remote: (ops, ts) => { tell({ type: "remote", ops, nowMs: ts }); },
+  };
+}

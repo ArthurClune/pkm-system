@@ -92,6 +92,21 @@ it("a trapped shift-click leaves the phone drawer open, having done nothing", as
   expect(container.querySelector(".left-nav")).toHaveClass("open");
 });
 
+it("reads the todos once, after the view's own request", async () => {
+  const fetched = stubFetch([
+    ["/api/journal", { days: [] }],
+    ["/api/sidebar", { entries: [] }],
+    ["/api/todos", { groups: [], total: 0 }],
+  ]);
+  render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);
+  await screen.findByText("", { selector: ".journal-status" });
+
+  const urls = fetched.mock.calls.map(([url]) => String(url));
+  expect(urls.filter((url) => url.startsWith("/api/todos"))).toHaveLength(1);
+  expect(urls.findIndex((url) => url.startsWith("/api/todos")))
+    .toBeGreaterThan(urls.findIndex((url) => url.startsWith("/api/journal")));
+});
+
 it("cmd-u focuses the top bar's search bar", async () => {
   stubFetch([["/api/journal", { days: [] }]]);
   render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);

@@ -239,14 +239,16 @@ def batch(commands: list[dict[str, object]],
     beginning '# ', '## ' or '### ' becomes a heading at that level; an
     `update` text sets or clears the level the same way. An
     update/move/delete whose uid no longer exists, a create/move whose
-    parent no longer exists, or a move under the block itself or its
-    descendant, is skipped rather than failing the batch; the result
-    then starts with 'warning:' and lists each skipped op and where its
-    note landed, while the other ops were applied and committed (do not
-    re-send the batch). A '((uid))' parent and a mark's uid are checked
-    before sending, so a mistyped one fails the whole batch. `expect` is
-    set by the PKM assistant's approval card, which refuses it from
-    anyone else; leave it out."""
+    parent no longer exists, a move under the block itself or its
+    descendant, or a mark of a block deleted earlier in the batch, is
+    skipped rather than failing the batch (a skipped update's or mark's
+    text goes to today's daily note); the result then starts with
+    'warning:' and lists each skipped op and where its note landed, while
+    the other ops were applied and committed (do not re-send the batch).
+    A '((uid))' parent and a mark's uid are checked before sending, so a
+    mistyped one fails the whole batch. `expect` is set by the PKM
+    assistant's approval card, which refuses it from anyone else; leave
+    it out."""
     guard = _card_expect("batch", expect)
     return render_ops_ack(apply_batch(_client(), commands, expect=guard,
                                       today=date.today()))

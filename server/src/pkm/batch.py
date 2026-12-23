@@ -395,11 +395,20 @@ class _SubtreeModel:
     known: bool = True
 
     @classmethod
-    def of(cls, node: BlockNode) -> _SubtreeModel:
-        nodes: dict[str, tuple[str | None, str]] = {node.uid: (None, node.text)}
+    def of(cls, node: BlockNode,
+           marked: Mapping[BlockUid, BlockRefText]) -> _SubtreeModel:
+        """`node`'s subtree, with the text of each block in `marked` as
+        read there. That read is the older one, so an edit between the two
+        leaves the delete's hash stale and the server keeps the edit; hashed
+        from the page, the delete would take it unseen."""
+        def text(n: BlockNode) -> str:
+            return marked[n.uid].text if n.uid in marked else n.text
+
+        nodes: dict[str, tuple[str | None, str]] = {
+            node.uid: (None, text(node))}
         for n in walk_blocks([node]):
             for c in n.children:
-                nodes[c.uid] = (n.uid, c.text)
+                nodes[c.uid] = (n.uid, text(c))
         return cls(root=node.uid, nodes=nodes)
 
     def _drop(self, uid: BlockUid) -> None:
@@ -646,7 +655,8 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
     `marked` maps each `mark` uid the shell fetched (see `mark_uids`) to
     that block's text and page. A `mark` applies to the text the batch has
     left by then, and carries its hash. One whose uid is not in `marked`
-    fails the batch.
+    fails the batch. It must be read before `pages` and `subtrees`: read
+    after them, a marked and deleted block's edit in between is lost.
 
     `today` is the caller's day: a `todo` with no `due`, and a plain block
     a `mark` opens as a todo, are dated by it, and date words are read
@@ -671,7 +681,7 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
                         uid: _HeldText(ref.text, ref.page_title)
                         for uid, ref in stored.items()}),
                     keys=keys or {},
-                    subtrees={uid: _SubtreeModel.of(node)
+                    subtrees={uid: _SubtreeModel.of(node, stored)
                               for uid, node in (subtrees or {}).items()
                               if node is not None})
     ops: list[BlockOp] = []

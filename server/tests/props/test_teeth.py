@@ -110,6 +110,24 @@ def test_planner_hashes_the_text_a_mark_was_based_on(
         "no_live_text_is_kept")
 
 
+def test_planner_guards_every_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch mark carries no hash, so it overwrites a concurrent edit."""
+    real = batch.plan_mark
+
+    def unguarded(uid: BlockUid, current_text: str, mark: TodoState | None,
+                  due: Due | None, today: date,
+                  page_title: RawTitle | None = None) -> list[UpdateTextOp]:
+        return [UpdateTextOp(op="update_text", uid=op.uid, text=op.text,
+                             page_title=op.page_title)
+                for op in real(uid, current_text, mark, due, today,
+                               page_title)]
+
+    monkeypatch.setattr(batch, "plan_mark", unguarded)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "every_mark_is_guarded")
+
+
 def test_unlink_keeps_other_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     """A delete unlinks every title, not only the deleted page's. Unlinking
     `[[embed]]` changes no ref the property counts, but the replay, which

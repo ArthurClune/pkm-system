@@ -333,6 +333,82 @@ def test_a_mark_after_a_delete_is_skipped_as_an_update_is(
     assert "{{DONE}} child" in [b.text for b in notes]
 
 
+def _edit_between_reads(monkeypatch, pkm_client, uid: BlockUid,
+                        text: str) -> list[str]:
+    """Another device writes `text` to `uid` once, after the first of the
+    marks read and the page read, whichever the batch makes first. Returns
+    the paths requested, with "edit" where it landed."""
+    log: list[str] = []
+    real = pkm_client._http.request
+
+    def _wrapped(method, path, **kw):
+        response = real(method, path, **kw)
+        log.append(path)
+        if "edit" not in log and path.startswith(("/api/block-refs",
+                                                  "/api/page/")):
+            log.append("edit")
+            r = real("POST", "/api/ops", headers=pkm_client._headers, json={
+                "client_id": "other", "batch_id": "other-device",
+                "ops": [{"op": "update_text", "uid": uid, "text": text}]})
+            assert r.status_code == 200
+        return response
+
+    monkeypatch.setattr(pkm_client._http, "request", _wrapped)
+    return log
+
+
+def _under_a_conflict_header(config, text: str) -> bool:
+    """Whether a block holding `text` sits somewhere under a conflict
+    header."""
+    con = open_db(config.db_path)
+    try:
+        for row in con.select("SELECT parent_uid FROM blocks WHERE text = ?",
+                              (text,)):
+            above = row["parent_uid"]
+            while above is not None:
+                parent = con.select_one(
+                    "SELECT text, parent_uid FROM blocks WHERE uid = ?",
+                    (above,))
+                assert parent is not None
+                if parent["text"].startswith("[[conflict]]"):
+                    return True
+                above = parent["parent_uid"]
+        return False
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("first", ["mark", "delete"])
+@pytest.mark.parametrize("deleted", ["markrace01", "markrace02"],
+                         ids=["parent", "itself"])
+@pytest.mark.parametrize("named", [True, False],
+                         ids=["page-named", "page-fetched"])
+def test_an_edit_between_a_batchs_reads_survives_its_mark_and_delete(
+        pkm_client, seeded_config, monkeypatch, named, deleted, first):
+    uid = uid_of("markrace02")
+    pkm_client.post_ops([
+        {"op": "create", "uid": "markrace01", "page_title": "Race",
+         "parent_uid": None, "order_idx": 0, "text": "parent"},
+        {"op": "create", "uid": uid, "page_title": "Race",
+         "parent_uid": "markrace01", "order_idx": 0, "text": "child"}],
+        batch_id=batch_id_of("race-seed"))
+    both = [{"command": "mark", "params": {"uid": uid, "mark": "DONE"}},
+            {"command": "delete", "params": {"uid": deleted}}]
+    commands = both if first == "mark" else both[::-1]
+    if named:
+        commands = [{"command": "create", "params": {
+            "page": "Race", "text": "companion"}}, *commands]
+    log = _edit_between_reads(monkeypatch, pkm_client, uid,
+                              "typed on the iPad")
+    apply_batch(pkm_client, commands)
+    # one read before the edit and the other after it, whatever their order
+    at = log.index("edit")
+    kinds = [path.split("/")[2] for path in log[:at] + log[at + 1:]
+             if path != "/api/ops"]
+    assert {"block-refs", "page"} <= set(kinds)
+    assert _under_a_conflict_header(seeded_config, "typed on the iPad")
+
+
 def test_block_texts_holds_only_the_blocks_asked_for(pkm_client):
     a, b = uid_of("reftext001"), uid_of("reftext002")
     pkm_client.post_ops([

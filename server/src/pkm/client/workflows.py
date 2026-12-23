@@ -134,17 +134,17 @@ def apply_batch(client: PkmClient, commands: object,
     unchecked, so the shells must report it.
 
     Validation runs before any page is fetched or created, so a malformed
-    batch triggers no I/O at all. Two spellings of one page are then joined
-    under one key (`page_keys`), asking the server for its plain-space flag
-    only when boundary spaces alone tell them apart. Then every page the
-    batch names is fetched once up front -- planning needs each page's
-    existing blocks to compute append positions -- and so is the subtree
-    of every block a `delete` names, which the planner hashes so the
-    server can keep the texts if another device edited them since. A
+    batch triggers no I/O at all. The text of every block a `mark` names is
+    read next, since the op carries the whole new text; one whose block is
+    not found fails the batch before anything is sent. Two spellings of one
+    page are then joined under one key (`page_keys`), asking the server for
+    its plain-space flag only when boundary spaces alone tell them apart.
+    Then every page the batch names is fetched once up front -- planning
+    needs each page's existing blocks to compute append positions -- and so
+    is the subtree of every block a `delete` names, which the planner hashes
+    so the server can keep the texts if another device edited them since. A
     delete whose block is not found (404) goes unhashed and is skipped and
-    reported like any other missing uid. The text of every block a `mark`
-    names is read too, since the op carries the whole new text; one whose
-    block is not found fails the batch before anything is sent.
+    reported like any other missing uid.
 
     Delete subtrees are cut from those same fetched pages wherever
     possible, so fetch count scales with the pages a batch touches, not
@@ -152,6 +152,11 @@ def apply_batch(client: PkmClient, commands: object,
 
     `expect` is the approval card's guard, passed through to the server."""
     parsed = validate_batch(commands, today)
+    # Before the pages, which the delete subtrees are cut from. Read after
+    # them, a mark would hash text another device wrote in between and hide
+    # it from the delete's hash, and a batch that marks and deletes the block
+    # would lose that text without a conflict copy.
+    marked = client.block_texts(mark_uids(parsed))
     spellings = referenced_pages(parsed)
     plain_space = (client.plain_space_title_canonicalization()
                    if title_flag_needed(spellings) else None)
@@ -163,7 +168,6 @@ def apply_batch(client: PkmClient, commands: object,
     missing = [title for title, (_, is_missing) in fetched.items()
                if is_missing]
     subtrees = _delete_subtrees(client, parsed, pages)
-    marked = client.block_texts(mark_uids(parsed))
     ops: list[BlockOp] = [*create_page_ops(missing),
                           *plan_batch(parsed, pages, uids=_uids(),
                                       subtrees=subtrees, keys=keys,

@@ -331,6 +331,7 @@ def _fold(rows: Sequence[MBlock], commands: Sequence[dict],
     out = _Folded({b.uid: (b.text, b.heading) for b in rows})
     names: dict[str, BlockUid] = {}
     last: dict[BlockUid, str] = {}
+    parents = {b.uid: b.parent for b in rows}
     for command in commands:
         kind, params = command["command"], command["params"]
         due = _DUES[params["due"]] if params.get("due") else None
@@ -340,22 +341,34 @@ def _fold(rows: Sequence[MBlock], commands: Sequence[dict],
             if kind == "todo":
                 text = change_todo(text, "TODO", due, TODAY)
             out.blocks[uid] = text, level
+            parent = params["parent"]
+            parents[uid] = (None if parent is None else names.get(parent)
+                            or uid_of(parent.strip("()")))
             continue
         uid = names.get(params["uid"]) or uid_of(params["uid"])
         if kind == "delete":
             if last.get(uid) == "mark":
                 out.labels.add("delete: of a marked block")
+            gone = {uid}
+            while below := {u for u, p in parents.items()
+                            if p in gone and u not in gone}:
+                gone |= below
+            for u in gone:
+                del parents[u]
             continue
         text, level = out.blocks[uid]
         if kind == "update":
             text, level = _STORED[params["text"]]
         else:
-            if uid in last:
-                out.labels.add(f"mark: after {last[uid]}")
-            if uid in names.values():
-                out.labels.add("mark: on an alias")
-            if level is not None:
-                out.labels.add("mark: on a heading")
+            if uid not in parents:
+                out.labels.add("mark: after its block was deleted")
+            else:
+                if uid in last:
+                    out.labels.add(f"mark: after {last[uid]}")
+                if uid in names.values():
+                    out.labels.add("mark: on an alias")
+                if level is not None:
+                    out.labels.add("mark: on a heading")
             text = change_todo(text, params.get("mark"), due, TODAY)
         last[uid] = kind
         out.blocks[uid] = text, level
@@ -380,6 +393,16 @@ def marked_text_is_the_fold(folded: _Folded, model: Model,
             if isinstance(op, UpdateTextOp)] == folded.sent
     for uid, block in model.blocks.items():
         assert (block.text, block.heading) == folded.blocks[uid], uid
+
+
+def every_mark_is_guarded(commands: Sequence[dict],
+                          ops: Sequence[BlockOp]) -> None:
+    """Each update and mark plans one `update_text`; a mark's has a hash."""
+    kinds = [c["command"] for c in commands
+             if c["command"] in ("update", "mark")]
+    edits = [op for op in ops if isinstance(op, UpdateTextOp)]
+    assert [op.base_text_hash is not None for op in edits] == [
+        kind == "mark" for kind in kinds]
 
 
 def no_live_text_is_kept(outcome: Outcome, ops: Sequence[BlockOp]) -> None:
@@ -409,25 +432,21 @@ def batch_marks(data: st.DataObject) -> None:
     outcome = model.apply([op.model_dump(mode="json") for op in ops])
     assert outcome.status == 200
     folded = _fold(rows, commands, iter(minted))
+    every_mark_is_guarded(commands, ops)
     marked_text_is_the_fold(folded, model, ops)
     no_live_text_is_kept(outcome, ops)
-    # only a mark's edit carries a hash
-    if any(isinstance(op := ops[index], UpdateTextOp)
-           and op.base_text_hash is not None
-           for index, _, _, _ in outcome.skipped):
-        folded.labels.add("mark: after its block was deleted")
     for label in sorted(folded.labels):
         event(label)
 
 
-# Floors: half the lowest share over 31 unseeded merge runs, 2026-12-23.
+# Floors: half the lowest share over 30 unseeded merge runs, 2026-12-23.
 @merge_floors({
-    "delete: of a marked block": 0.008,
-    "mark: after its block was deleted": 0.024,
-    "mark: after mark": 0.073,
-    "mark: after update": 0.051,
-    "mark: on a heading": 0.09,
-    "mark: on an alias": 0.064,
+    "delete: of a marked block": 0.015,
+    "mark: after its block was deleted": 0.012,
+    "mark: after mark": 0.062,
+    "mark: after update": 0.055,
+    "mark: on a heading": 0.086,
+    "mark: on an alias": 0.065,
 }, "example")
 @settings(max_examples=examples("marks"))
 @given(data=st.data())

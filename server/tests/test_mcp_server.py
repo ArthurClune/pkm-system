@@ -305,6 +305,13 @@ def test_todos_refuses_a_mistyped_date_before_any_request(tools):
         tools.todos(due="soon")
 
 
+@pytest.mark.usefixtures("no_requests")
+def test_todos_refuses_an_unknown_status_before_any_request(tools):
+    server = mcp_server.build_server(["todos"])
+    with pytest.raises(ToolError, match="'open'"):
+        asyncio.run(server.call_tool("todos", {"status": "late"}))
+
+
 def test_changed_blocks_lists_a_freshly_created_block(tools, pkm_client):
     pkm_client.post_ops([
         {"op": "create", "uid": "mcpchanged1", "page_title": "AI",

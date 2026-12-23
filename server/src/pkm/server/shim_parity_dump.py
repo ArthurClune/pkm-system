@@ -39,6 +39,8 @@ SEED = {
         # titles_a
         [7, "Shed Jobs", 1000, 4000],
         [8, "conflict", 1000, 4000],
+        # title order (before Shed Jobs) is not id order
+        [9, "Loft Jobs", 1000, 4000],
     ],
     "blocks": [
         # [uid, page_id, parent_uid, order_idx, text, heading, collapsed,
@@ -100,6 +102,14 @@ SEED = {
          1000, 2000],
         ["uid_c5", 7, "uid_c1", 1, "{{TODO}} beside the header", None, 0,
          1000, 2000],
+        # links to the conflict page but does not start as a header does, so
+        # the todo below it is listed
+        ["uid_c6", 7, None, 11, "read the [[conflict]] page", None, 0,
+         1000, 2000],
+        ["uid_c7", 7, "uid_c6", 0, "{{TODO}} below a mention", None, 0,
+         1000, 2000],
+        ["uid_l1", 9, None, 0, "{{TODO}} lag the pipes", None, 0,
+         1000, 2000],
     ],
     "refs": [
         ["uid_b1", 2, "attribute"],
@@ -112,6 +122,7 @@ SEED = {
         ["uid_b11", 1, "link"],
         ["uid_c2", 8, "link"],
         ["uid_c2", 7, "link"],
+        ["uid_c6", 8, "link"],
     ],
     # Derived from the block texts above (uid_b6 cites uid_b3, uid_b8 cites
     # uid_b6): the write path maintains these on both engines, so the seed

@@ -144,7 +144,9 @@ which is not part of its text.
 included; the default, open, is every status but done. The total counts
 the todos shown.
 
-Copies saved under a [[conflict]] header are not listed.
+Everything below a block starting with "[[conflict]] " is left out: that
+is where a conflict saves its copies, but a todo you put there yourself
+is not listed either.
 
 examples:
   pkm todos -p "Project Alpha"

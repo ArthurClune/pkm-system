@@ -48,6 +48,12 @@
         "conflict",
         1000,
         4000
+      ],
+      [
+        9,
+        "Loft Jobs",
+        1000,
+        4000
       ]
     ],
     "blocks": [
@@ -336,6 +342,39 @@
         0,
         1000,
         2000
+      ],
+      [
+        "uid_c6",
+        7,
+        null,
+        11,
+        "read the [[conflict]] page",
+        null,
+        0,
+        1000,
+        2000
+      ],
+      [
+        "uid_c7",
+        7,
+        "uid_c6",
+        0,
+        "{{TODO}} below a mention",
+        null,
+        0,
+        1000,
+        2000
+      ],
+      [
+        "uid_l1",
+        9,
+        null,
+        0,
+        "{{TODO}} lag the pipes",
+        null,
+        0,
+        1000,
+        2000
       ]
     ],
     "refs": [
@@ -387,6 +426,11 @@
       [
         "uid_c2",
         7,
+        "link"
+      ],
+      [
+        "uid_c6",
+        8,
         "link"
       ]
     ],
@@ -1009,6 +1053,18 @@
       "response": {
         "groups": [
           {
+            "page_id": 9,
+            "page_title": "Loft Jobs",
+            "items": [
+              {
+                "uid": "uid_l1",
+                "text": "{{TODO}} lag the pipes",
+                "created_at": 1000,
+                "updated_at": 2000
+              }
+            ]
+          },
+          {
             "page_id": 1,
             "page_title": "Machine Learning",
             "items": [
@@ -1027,6 +1083,81 @@
               {
                 "uid": "uid_c5",
                 "text": "{{TODO}} beside the header",
+                "created_at": 1000,
+                "updated_at": 2000
+              },
+              {
+                "uid": "uid_c7",
+                "text": "{{TODO}} below a mention",
+                "created_at": 1000,
+                "updated_at": 2000
+              },
+              {
+                "uid": "uid_t1",
+                "text": "{{TODO}} oil the hinge",
+                "created_at": 1000,
+                "updated_at": 2000
+              },
+              {
+                "uid": "uid_t2",
+                "text": "{{[[TODO]] | due: 2026-07-12}} fix the gutter",
+                "created_at": 1000,
+                "updated_at": 2000
+              },
+              {
+                "uid": "uid_t3",
+                "text": "{{DOING}} sort the screws",
+                "created_at": null,
+                "updated_at": null
+              },
+              {
+                "uid": "uid_t4",
+                "text": "{{DOING | due: 2026-07-13}} sweep the floor",
+                "created_at": 1000,
+                "updated_at": 2000
+              },
+              {
+                "uid": "uid_t5",
+                "text": "{{WAITING}} hear from the roofer",
+                "created_at": 1000,
+                "updated_at": 2000
+              },
+              {
+                "uid": "uid_t6",
+                "text": "{{WAITING | due: 2026-07-14}} order timber",
+                "created_at": 1000,
+                "updated_at": 2000
+              },
+              {
+                "uid": "uid_t9",
+                "text": "> {{TODO}} quoted: check the latch",
+                "created_at": 1000,
+                "updated_at": 2000
+              }
+            ]
+          }
+        ],
+        "total": 11
+      }
+    },
+    {
+      "name": "todos_page",
+      "path": "/api/todos?page=Shed%20Jobs",
+      "response": {
+        "groups": [
+          {
+            "page_id": 7,
+            "page_title": "Shed Jobs",
+            "items": [
+              {
+                "uid": "uid_c5",
+                "text": "{{TODO}} beside the header",
+                "created_at": 1000,
+                "updated_at": 2000
+              },
+              {
+                "uid": "uid_c7",
+                "text": "{{TODO}} below a mention",
                 "created_at": 1000,
                 "updated_at": 2000
               },
@@ -1076,69 +1207,6 @@
           }
         ],
         "total": 9
-      }
-    },
-    {
-      "name": "todos_page",
-      "path": "/api/todos?page=Shed%20Jobs",
-      "response": {
-        "groups": [
-          {
-            "page_id": 7,
-            "page_title": "Shed Jobs",
-            "items": [
-              {
-                "uid": "uid_c5",
-                "text": "{{TODO}} beside the header",
-                "created_at": 1000,
-                "updated_at": 2000
-              },
-              {
-                "uid": "uid_t1",
-                "text": "{{TODO}} oil the hinge",
-                "created_at": 1000,
-                "updated_at": 2000
-              },
-              {
-                "uid": "uid_t2",
-                "text": "{{[[TODO]] | due: 2026-07-12}} fix the gutter",
-                "created_at": 1000,
-                "updated_at": 2000
-              },
-              {
-                "uid": "uid_t3",
-                "text": "{{DOING}} sort the screws",
-                "created_at": null,
-                "updated_at": null
-              },
-              {
-                "uid": "uid_t4",
-                "text": "{{DOING | due: 2026-07-13}} sweep the floor",
-                "created_at": 1000,
-                "updated_at": 2000
-              },
-              {
-                "uid": "uid_t5",
-                "text": "{{WAITING}} hear from the roofer",
-                "created_at": 1000,
-                "updated_at": 2000
-              },
-              {
-                "uid": "uid_t6",
-                "text": "{{WAITING | due: 2026-07-14}} order timber",
-                "created_at": 1000,
-                "updated_at": 2000
-              },
-              {
-                "uid": "uid_t9",
-                "text": "> {{TODO}} quoted: check the latch",
-                "created_at": 1000,
-                "updated_at": 2000
-              }
-            ]
-          }
-        ],
-        "total": 8
       }
     },
     {

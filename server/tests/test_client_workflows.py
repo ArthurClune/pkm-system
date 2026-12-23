@@ -502,6 +502,27 @@ def test_an_edit_to_a_block_rescued_from_a_deleted_parent_survives(
     assert _under_a_conflict_header(seeded_config, "typed on the iPad")
 
 
+# The create's parent goes with movehostX, so the server skips the create and
+# the move under it, unless another device takes the parent out first.
+_CREATE_UNDER_A_DELETED_PARENT = [
+    _delete("movehostX"),
+    {"command": "create", "params": {"page": "Moves", "text": "made",
+                                     "parent": "((movekidX1))", "as": "a"}}]
+
+
+def test_an_edit_to_a_block_moved_under_a_create_that_may_be_skipped_survives(
+        pkm_client, seeded_config, monkeypatch):
+    _seed_two_trees(pkm_client)
+    _edit_before(monkeypatch, pkm_client, "moveblockB", "typed on the iPad",
+                 "/api/ops", {"op": "move", "uid": "movekidX1",
+                              "parent_uid": None, "order_idx": 9})
+    ack = apply_batch(pkm_client, [*_CREATE_UNDER_A_DELETED_PARENT,
+                                   _move("moveblockB", "{{a}}"),
+                                   _delete("{{a}}")])
+    assert ack.skipped == []
+    assert _under_a_conflict_header(seeded_config, "typed on the iPad")
+
+
 @pytest.mark.parametrize("commands, skipped", [
     ([_move("moveblockB", "((movehostX))"), _delete("movehostX")], []),
     # the server skips a move under the block itself or one below it
@@ -516,8 +537,13 @@ def test_an_edit_to_a_block_rescued_from_a_deleted_parent_survives(
       _delete("movehostX"), _delete("movehostY")], []),
     ([_move("movekidX1", "((movehostY))"), _delete("movehostX"),
       _delete("movehostY")], []),
+    # movekidY1 stays under movehostY, whose delete must still count it
+    ([*_CREATE_UNDER_A_DELETED_PARENT, _move("movekidY1", "{{a}}"),
+      _delete("{{a}}"), _delete("movehostY")],
+     ["parent_not_found", "parent_not_found", "block_not_found"]),
 ], ids=["moved-in", "cycle", "cycle-below", "gone-parent",
-        "created-then-moved-in", "overlapping", "moved-between-two"])
+        "created-then-moved-in", "overlapping", "moved-between-two",
+        "under-a-skipped-create"])
 def test_a_move_and_delete_nobody_raced_makes_no_copy(
         pkm_client, seeded_config, commands, skipped):
     _seed_two_trees(pkm_client)

@@ -398,9 +398,12 @@ class _TreeModel:
     and that is not gone is a stored block outside every tree a delete or a
     move names.
 
-    A deleted block keeps the subtree it had. Another device may have moved
-    it out of a deleted parent by the time the batch lands, and then a later
-    `delete` of it is no skip and still needs a hash."""
+    A deleted block keeps the subtree it had, and a create under one is
+    held as gone too. Another device may have moved the block out of a
+    deleted parent by the time the batch lands, and then a later `delete` of
+    either is no skip and still needs a hash. A move under a gone block
+    stays unapplied: if the server does apply it, the hash is stale and the
+    texts are kept."""
     parents: dict[BlockUid, BlockUid | None] = field(default_factory=dict)
     texts: dict[BlockUid, str] = field(default_factory=dict)
     kids: dict[BlockUid, set[BlockUid]] = field(default_factory=dict)
@@ -451,11 +454,10 @@ class _TreeModel:
 
     def apply(self, op: BlockOp) -> None:
         if isinstance(op, CreateOp):
+            self._place(op.uid, op.parent_uid)
+            self.texts[op.uid] = op.text
             if op.parent_uid in self.gone:
                 self.gone.add(op.uid)
-            else:
-                self._place(op.uid, op.parent_uid)
-                self.texts[op.uid] = op.text
             return
         if (not isinstance(op, UpdateTextOp | MoveOp | DeleteOp)
                 or op.uid not in self.parents or op.uid in self.gone):
@@ -471,7 +473,7 @@ class _TreeModel:
 
     def hash(self, uid: BlockUid) -> Sha256Hex | None:
         """The hash of `uid`'s subtree, or None for a block never held: the
-        fetch found none, or it was a create the server skips."""
+        batch did not create it and the fetch found none."""
         if uid not in self.parents:
             return None
         return subtree_hash((u, self.texts[u]) for u in self._subtree(uid))
@@ -670,12 +672,12 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
 
     `subtrees` maps each uid of `subtree_uids` to that block's subtree, or
     None when the fetch found no block. A delete of a block fetched there,
-    or created by the batch, carries `base_subtree_hash`, so the server
-    keeps the texts as a conflict copy if another device edited them since
-    the fetch. Only one that names no block the batch knows of is a plain
-    delete: a uid the fetch found nothing for, or any stored block when
-    `subtrees` is omitted. A moved block left out of `subtrees` is taken to
-    be missing.
+    or created by the batch (even where the server may skip the create),
+    carries `base_subtree_hash`, so the server keeps the texts as a conflict
+    copy if another device edited them since the fetch. Only one that names
+    no block the batch knows of is a plain delete: a uid the fetch found
+    nothing for, or any stored block when `subtrees` is omitted. A moved
+    block left out of `subtrees` is taken to be missing.
 
     `marked` maps each `mark` uid the shell fetched (see `mark_uids`) to
     that block's text and page. A `mark` applies to the text the batch has

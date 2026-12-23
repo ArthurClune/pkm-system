@@ -19,7 +19,8 @@ last create or update gave it. The model keeps a text only when a guarded
 op did not match what it held, or its block or parent was gone, so the
 batch must keep none but the texts it sent to blocks it had deleted. Each
 `delete` of a live block carries the hash of the subtree the model holds by
-then, whatever the batch moved in or out of it."""
+then, whatever the batch moved in or out of it. The approval card's reading
+of the same marks agrees with the ops planned."""
 from __future__ import annotations
 
 import re
@@ -34,13 +35,14 @@ import time_machine
 from hypothesis import given, settings, strategies as st
 
 from hostile import count, event
-from pkm.batch import mark_uids, plan_batch, subtree_uids, validate_batch
+from pkm.batch import (BatchCommand, mark_changes, mark_uids, plan_batch,
+                       subtree_uids, validate_batch)
 from pkm.client.api import PkmClient
 from pkm.client.core import CliConfig
 from pkm.client.workflows import apply_batch
 from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp, CreatePageOp,
                                DeleteOp, ExpectedBlock, HeadingLevel, MoveOp,
-                               UpdateTextOp, subtree_hash)
+                               UpdateTextOp, subtree_hash, text_hash)
 from pkm.contracts.responses import (BlockNode, BlockRefText, OpsAck,
                                      walk_blocks)
 from pkm.planning import BuildError
@@ -475,6 +477,18 @@ def every_delete_is_guarded(rows: Sequence[MBlock],
         model.apply([op.model_dump(mode="json")])
 
 
+def the_card_reads_marks_as_planned(
+        parsed: Sequence[BatchCommand],
+        marked: Mapping[BlockUid, BlockRefText],
+        ops: Sequence[BlockOp]) -> None:
+    """`mark_changes`, which has no page to plan on, finds and leaves the
+    text of every mark that the planned op hashes and carries."""
+    assert [(text_hash(c.before), c.after)
+            for c in mark_changes(parsed, marked, TODAY)] == [
+        (op.base_text_hash, op.text) for op in ops
+        if isinstance(op, UpdateTextOp) and op.base_text_hash is not None]
+
+
 def batch_marks(data: st.DataObject) -> None:
     count("example")
     rows = data.draw(todo_tree(UIDS), label="seed")
@@ -484,14 +498,14 @@ def batch_marks(data: st.DataObject) -> None:
     trees = {n.uid: n for page in PAGES
              for n in walk_blocks(_nodes(rows, page))}
     minted = [uid_of(f"made{i:04d}") for i in range(len(commands))]
+    marked = {uid: BlockRefText(
+                  text=stored[uid].text,
+                  page_title=canonical_title_of(stored[uid].page))
+              for uid in mark_uids(parsed)}
     ops = plan_batch(
         commands, {PAGE: _nodes(rows, PAGE)}, iter(minted),
         subtrees={uid: trees.get(uid) for uid in subtree_uids(parsed)},
-        marked={uid: BlockRefText(
-                    text=stored[uid].text,
-                    page_title=canonical_title_of(stored[uid].page))
-                for uid in mark_uids(parsed)},
-        today=TODAY)
+        marked=marked, today=TODAY)
     model = Model.from_rows(PAGES, rows)
     outcome = model.apply([op.model_dump(mode="json") for op in ops])
     assert outcome.status == 200
@@ -500,6 +514,7 @@ def batch_marks(data: st.DataObject) -> None:
     marked_text_is_the_fold(folded, model, ops)
     every_delete_is_guarded(rows, ops)
     no_live_text_is_kept(outcome, ops)
+    the_card_reads_marks_as_planned(parsed, marked, ops)
     for label in sorted(folded.labels):
         event(label)
 

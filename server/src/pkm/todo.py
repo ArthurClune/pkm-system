@@ -205,6 +205,16 @@ def status_matches(text: str, status: StatusFilter) -> bool:
     return marker is not None and marker.state in _STATUS_STATES[status]
 
 
+def settled_due(text: str, state: TodoState | None, due: Due | None,
+                today: datetime.date) -> Due | None:
+    """The date `change_todo` sets: the one given, else today for text with
+    no marker, unless it is made DONE, else None, which keeps what the text
+    has. Given back as `due`, it leaves the same text on any later day."""
+    if due is None and state != "DONE" and parse_marker(text) is None:
+        return today
+    return due
+
+
 def change_todo(text: str, state: TodoState | None, due: Due | None,
                 today: datetime.date) -> str:
     """Return `text` as a todo with the asked state and date; None leaves
@@ -215,8 +225,7 @@ def change_todo(text: str, state: TodoState | None, due: Due | None,
         raise ValueError("change_todo needs a state or a due date")
     before = parse_marker(text)
     wanted: TodoState = state or (before.state if before else "TODO")
-    if due is None and before is None and wanted != "DONE":
-        due = today
+    due = settled_due(text, state, due, today)
     after = with_state(text, wanted)
     if due is None:
         return after
@@ -226,4 +235,5 @@ def change_todo(text: str, state: TodoState | None, due: Due | None,
 __all__ = ["NO_DATE", "Due", "DueFilter", "NoDate", "StatusFilter",
            "TodoMarker", "TodoState", "TodoWordError", "change_todo",
            "due_date", "given_due", "parse_due", "parse_marker",
-           "parse_when", "status_matches", "with_due", "with_state"]
+           "parse_when", "settled_due", "status_matches", "with_due",
+           "with_state"]

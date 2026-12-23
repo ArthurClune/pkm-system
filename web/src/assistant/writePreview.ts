@@ -210,11 +210,15 @@ export function quoteValue(s: string, keepNewline = true): string {
 /** How the card writes one target value. A target is one line, so a newline
  * in it is escaped: kept, it would start a line under the key column. A null
  * `page` is today's daily note; the server refuses every key the tool does
- * not declare, so this `page` is always the tool's own. JSON.stringify leaves
- * DEL, C1 and format characters raw, so its output is escaped as a quoted
- * string is. */
+ * not declare, so this `page` is always the tool's own. A null `mark` or
+ * `due` leaves the status or date to the write, while "none" clears the
+ * date. JSON.stringify leaves DEL, C1 and format characters raw, so its
+ * output is escaped as a quoted string is. */
 export function formatTarget(key: string, value: unknown): string {
-  if (value === null) return key === "page" ? "today's daily note" : "none";
+  if (value === null) {
+    if (key === "page") return "today's daily note";
+    return key === "mark" || key === "due" ? "not given" : "none";
+  }
   if (typeof value === "string") return quoteValue(value, false);
   return escapeNonPrintable(JSON.stringify(value) ?? String(value));
 }

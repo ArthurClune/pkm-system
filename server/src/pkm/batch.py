@@ -17,6 +17,7 @@ import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
+from itertools import count
 from typing import Annotated, Literal, Union
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, model_validator
@@ -499,6 +500,11 @@ class _TextModel:
     text."""
     held: dict[BlockUid, _HeldText]
 
+    @classmethod
+    def of(cls, marked: Mapping[BlockUid, BlockRefText]) -> _TextModel:
+        return cls({uid: _HeldText(ref.text, ref.page_title)
+                    for uid, ref in marked.items()})
+
     def apply(self, op: BlockOp) -> None:
         if isinstance(op, CreateOp):
             self.held[op.uid] = _HeldText(op.text, op.page_title)
@@ -563,6 +569,12 @@ class _BatchCtx:
         return uid, True, ops
 
 
+def _new_todo(cmd: CreateCommand | TodoCommand, today: date
+              ) -> NewTodo | None:
+    return (NewTodo(given_due(cmd.params.due, today), today)
+            if isinstance(cmd, TodoCommand) else None)
+
+
 def _batch_create(cmd: CreateCommand | TodoCommand,
                   ctx: _BatchCtx) -> list[CreateOp]:
     p = cmd.params
@@ -570,8 +582,7 @@ def _batch_create(cmd: CreateCommand | TodoCommand,
     blocks = ctx.blocks(page)
     spec = _resolve_alias(p.parent, ctx.aliases)
     parent, off_page, ops = ctx.resolve_parent(blocks, page, spec)
-    todo = (NewTodo(given_due(cmd.params.due, ctx.today), ctx.today)
-            if isinstance(cmd, TodoCommand) else None)
+    todo = _new_todo(cmd, ctx.today)
     if p.index is None:
         ops = [*ops, *ctx.planner.creates(blocks, page, parent,
                                           [(0, p.text)], todo, off_page)]
@@ -652,6 +663,53 @@ def _batch_delete(cmd: DeleteCommand, ctx: _BatchCtx) -> list[DeleteOp]:
                      base_subtree_hash=ctx.tree.hash(uid))]
 
 
+@dataclass(frozen=True)
+class MarkChange:
+    """What one `mark` of a batch does: the item's index, the text it finds
+    and the text it leaves."""
+    index: int
+    before: str
+    after: str
+
+
+def mark_changes(commands: Sequence[BatchCommand],
+                 marked: Mapping[BlockUid, BlockRefText],
+                 today: date) -> Iterator[MarkChange]:
+    """Each `mark`'s change as `plan_batch` plans it, for the approval card,
+    which has read the marked blocks (`marked`) but no page. The same
+    planners run, with each create put on an empty page: where a block sits
+    changes no text. Moves, deletes and outlines are passed over, since they
+    change no text a `mark` can name. Raises `BatchItemError` for a `mark`
+    whose uid is not in `marked`."""
+    _require_marked(commands, marked)
+    # A created block's stand-in uid must be none that a command names, or
+    # an update of that uid would change the created block's text here.
+    named = {*marked, *(getattr(cmd.params, "uid_spec", None)
+                        for cmd in commands)}
+    uids = (uid for n in count()
+            if (uid := BlockUid(f"new-block-{n}")) not in named)
+    ctx = _BatchCtx(planner=Planner(uids), pages={}, today=today,
+                    texts=_TextModel.of(marked), tree=_TreeModel())
+    for i, cmd in enumerate(commands):
+        new: Sequence[BlockOp]
+        if isinstance(cmd, CreateCommand | TodoCommand):
+            p = cmd.params
+            (made,) = new = ctx.planner.creates(
+                [], p.page, None, [(0, p.text)], _new_todo(cmd, today))
+            if p.as_:
+                ctx.aliases[p.as_] = made.uid
+        elif isinstance(cmd, UpdateCommand):
+            new = _batch_update(cmd, ctx)
+        elif isinstance(cmd, MarkCommand):
+            before = ctx.texts.held[
+                _alias_uid(cmd.params.uid_spec, ctx.aliases)].text
+            (op,) = new = _batch_mark(cmd, ctx)
+            yield MarkChange(i, before, op.text)
+        else:
+            continue
+        ctx.record(new)
+
+
 def plan_batch(commands: Sequence[object], pages: PageBlocks,
                uids: Iterator[BlockUid],
                subtrees: Mapping[str, BlockNode | None] | None = None,
@@ -704,9 +762,7 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
     for title, blocks in pages.items():
         planner.seed_page(title, blocks)
     ctx = _BatchCtx(planner=planner, pages=pages, today=today,
-                    texts=_TextModel({
-                        uid: _HeldText(ref.text, ref.page_title)
-                        for uid, ref in stored.items()}),
+                    texts=_TextModel.of(stored),
                     tree=_TreeModel.of(
                         [node for node in (subtrees or {}).values()
                          if node is not None], stored),
@@ -735,5 +791,6 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
 __all__ = [
     "NestedItem", "BatchCommand", "PageBlocks", "validate_batch", "alias_name",
     "batch_aliases",
-    "referenced_pages", "subtree_uids", "mark_uids", "plan_batch",
+    "referenced_pages", "subtree_uids", "mark_uids", "MarkChange",
+    "mark_changes", "plan_batch",
 ]

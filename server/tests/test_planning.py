@@ -1472,7 +1472,7 @@ def test_validate_batch_echoes_an_extra_param_key_bounded():
 
 @pytest.mark.parametrize("spec", ["uid_b4", "((uid_b4))", " uid_b4",
                                   "uid_b4 ", "{{x}}"])
-@pytest.mark.parametrize("command", ["update", "move", "delete"])
+@pytest.mark.parametrize("command", ["update", "mark", "move", "delete"])
 def test_uid_specs_the_card_reads_are_the_uids_planned(command, spec):
     """The approval card guards the uid `_target_uid` reads from a spec, and
     the write lands on the uid `plan_batch` puts on the op. Every planned
@@ -1487,6 +1487,8 @@ def test_uid_specs_the_card_reads_are_the_uids_planned(command, spec):
     params: dict[str, object] = {"uid": spec}
     if command == "update":
         params["text"] = "t"
+    if command == "mark":
+        params["mark"] = "DONE"
     if command == "move":
         params["page"] = "Machine Learning"
     commands = [
@@ -1497,7 +1499,10 @@ def test_uid_specs_the_card_reads_are_the_uids_planned(command, spec):
     assert isinstance(checked, CheckedWrite), checked
     guarded = {_target_uid(entry, validated)
                for entry, validated in checked.ops} - {None}
-    ops = plan_batch(commands, {"Machine Learning": BLOCKS}, uid_gen())
+    marked = {uid: BlockRefText(text="t", page_title=canonical_title_of("P"))
+              for uid in batch.mark_uids(validate_batch(commands))}
+    ops = plan_batch(commands, {"Machine Learning": BLOCKS}, uid_gen(),
+                     marked=marked)
     created = {o.uid for o in ops if isinstance(o, CreateOp)}
     named = [o.uid for o in ops if not isinstance(o, (CreateOp,
                                                        CreatePageOp))]

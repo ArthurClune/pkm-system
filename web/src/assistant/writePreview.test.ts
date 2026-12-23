@@ -101,6 +101,13 @@ describe("formatTarget", () => {
     expect(formatTarget("parent", null)).toBe("none");
   });
 
+  // "none" is what a write sends to clear the date
+  test("a status or date not given does not read as clearing it", () => {
+    expect(formatTarget("due", null)).toBe("not given");
+    expect(formatTarget("mark", null)).toBe("not given");
+    expect(formatTarget("due", "none")).toBe('"none"');
+  });
+
   test("a string is quoted", () => {
     expect(formatTarget("uid", 'A"B')).toBe('"A\\"B"');
   });
@@ -206,6 +213,16 @@ describe("parseWritePreview", () => {
       writes_in_flight: true };
     expect(parseWritePreview(raw))
       .toEqual({ ops: [validOp], summary: "s", writes_in_flight: true });
+  });
+
+  test("a mark carries the current block and the text it becomes", () => {
+    const op = { action: "mark block",
+      targets: [["uid", "VICTIMUID01"], ["mark", "DONE"], ["due", null]],
+      content: [["becomes", "{{DONE}} Old wording.", 21]], warnings: [],
+      current: found };
+    expect(parsed(op)?.ops[0]).toEqual(op);
+    expect(parsed({ ...op, current: null })).toBeNull();
+    expect(parsed({ ...op, content: [["text", "x", 1]] })).toBeNull();
   });
 
   test("an op that touches no existing block carries current null", () => {

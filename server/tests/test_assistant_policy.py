@@ -175,3 +175,26 @@ def test_local_href_encodes_every_character_the_prompt_names():
     assert "100%25" in path
     assert path.count("/") == 1
     assert unquote(path) == "A/it's (x) & #1 100% café.pdf"
+
+
+def test_reading_todos_needs_no_card():
+    assert classify_tool(mcp_tool_name("todos")) == "read"
+    assert "todos" not in WRITE_PREVIEW_FIELDS
+
+
+def test_every_todo_marker_in_the_prompt_is_one():
+    from pkm.todo import parse_marker
+
+    section = SYSTEM_PROMPT.split("\nTodos:\n")[1].split("\n\n")[0]
+    markers = re.findall(r"\{\{.*?\}\}", section)
+    assert markers
+    for marker in markers:
+        assert parse_marker(marker) is not None, marker
+    assert any("due:" in marker for marker in markers)
+
+
+def test_the_prompt_says_what_a_todo_read_and_write_take():
+    section = SYSTEM_PROMPT.split("\nTodos:\n")[1].split("\n\n")[0]
+    for word in ("todos", "due", "status", "overdue", "mark", "batch",
+                 "none"):
+        assert word in section, word

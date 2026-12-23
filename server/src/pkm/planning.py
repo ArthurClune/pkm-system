@@ -160,6 +160,15 @@ def split_heading(text: str) -> tuple[str, HeadingLevel | None]:
         else (text, None)
 
 
+def created_text(text: str,
+                 todo: NewTodo | None) -> tuple[str, HeadingLevel | None]:
+    """The text and heading level a create stores for `text`."""
+    body, level = split_heading(text)
+    if todo is not None:
+        body = change_todo(body, "TODO", todo.due, todo.today)
+    return body, level
+
+
 def _create(uid: BlockUid, page: RawTitle, parent: BlockUid | None, idx: OrderIdx, text: str,
             heading: HeadingLevel | None = None) -> CreateOp:
     return CreateOp(op="create", uid=uid, page_title=page, parent_uid=parent,
@@ -320,9 +329,7 @@ class Planner:
         it, since it walks only the fetched page's blocks, which predate
         this batch. Keyed on the stored text (marker and date included, if
         any) so the memo agrees with what a later fetch would match."""
-        body, level = split_heading(text)
-        if todo is not None:
-            body = change_todo(body, "TODO", todo.due, todo.today)
+        body, level = created_text(text, todo)
         if level is not None:
             self._headings.setdefault((page, level, body), uid)
         return _create(uid, page, parent, idx, body, level)
@@ -527,6 +534,6 @@ def create_page_ops(titles: Iterable[RawTitle]) -> list[CreatePageOp]:
 __all__ = [
     "BuildError", "NewTodo", "Planner", "parse_outline",
     "order_idx_at_position", "resolve_parent", "parse_uid_spec",
-    "split_heading", "plan_save", "plan_update", "plan_mark",
+    "split_heading", "created_text", "plan_save", "plan_update", "plan_mark",
     "asset_block_text", "create_page_ops",
 ]

@@ -9,7 +9,7 @@ replay into the clean suite's key, and it reports one bug and skips the
 shrink, which only costs time here."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import date
 
 import pytest
@@ -19,9 +19,11 @@ from hypothesis.stateful import run_state_machine_as_test
 from pkm import batch, planning, unlink
 from pkm.assistant.claude_engine import ClaudeConversation
 from pkm.contracts.ops import BlockOp, BlockUid, MoveOp, UpdateTextOp, text_hash
+from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import RawTitle
 from pkm.server import ops_core
 from pkm.todo import Due, TodoState
+from props import test_planner_props
 from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import OpsMachine
 from props.test_planner_props import batch_marks, cli_batch_positions
@@ -126,6 +128,24 @@ def test_planner_guards_every_mark(monkeypatch: pytest.MonkeyPatch) -> None:
     expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(batch_marks)),
         "every_mark_is_guarded")
+
+
+def test_the_card_follows_a_batchs_updates(monkeypatch: pytest.MonkeyPatch
+                                           ) -> None:
+    """The approval card reads a mark as if no update came before it."""
+    real = batch.mark_changes
+
+    def no_updates(commands: Sequence[batch.BatchCommand],
+                   marked: Mapping[BlockUid, BlockRefText], today: date
+                   ) -> Iterator[batch.MarkChange]:
+        return real([c for c in commands
+                     if not isinstance(c, batch.UpdateCommand)],
+                    marked, today)
+
+    monkeypatch.setattr(test_planner_props, "mark_changes", no_updates)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "the_card_reads_marks_as_planned")
 
 
 def test_planner_hashes_what_was_moved_into_a_delete(

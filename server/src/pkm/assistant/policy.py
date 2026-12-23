@@ -37,28 +37,32 @@ GUARDED_TOOLS: frozenset[str] = frozenset({"update_block", "batch"})
 # first; only content may be clipped. Batch ops are keyed `batch:<command>`
 # and name params by their wire names (`uid`, `as`). A key not named here
 # is shown as a target, so an unclassified argument is never clipped; a
-# test fails when a tool or batch params model gains one.
+# test fails when a tool or batch params model gains one. RESULT_FIELDS are
+# the content keys the card itself works out, which no call may carry.
+RESULT_FIELDS: frozenset[str] = frozenset({"becomes"})
 WRITE_PREVIEW_FIELDS: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     "save_note": ("save note", ("page", "parent", "todo", "due"),
                   ("text",)),
-    "update_block": ("update block", ("uid", "mark", "due"), ("text",)),
+    "update_block": ("update block", ("uid", "mark", "due"),
+                     ("text", "becomes")),
     "rename_page": ("rename page", ("title", "new_title", "allow_merge"), ()),
     "batch:create": ("create block", ("page", "parent", "index", "as"),
                      ("text",)),
     "batch:todo": ("create TODO", ("page", "parent", "index", "as", "due"),
                    ("text",)),
     "batch:update": ("update block", ("uid",), ("text",)),
-    "batch:mark": ("mark block", ("uid", "mark", "due"), ()),
+    "batch:mark": ("mark block", ("uid", "mark", "due"), ("becomes",)),
     "batch:move": ("move block", ("uid", "page", "parent", "index"), ()),
     "batch:delete": ("delete block", ("uid",), ()),
     "batch:outline": ("add outline", ("page", "parent"), ("items",)),
 }
 
-# The writes that replace, move or delete a block named by its `uid`: the
+# The writes that change, move or delete a block named by its `uid`: the
 # card shows that block's current text and page beside them, since the
 # uid alone says nothing about what the user is approving away.
 CURRENT_TEXT_ENTRIES: frozenset[str] = frozenset(
-    {"update_block", "batch:update", "batch:move", "batch:delete"})
+    {"update_block", "batch:update", "batch:mark", "batch:move",
+     "batch:delete"})
 
 # The writes among those that remove the named block with every block under
 # it, so the card also says how many go with it.
@@ -172,6 +176,21 @@ Editing and reorganisation ("tidy this page", "merge these notes"):
   (save_note, update_block, batch, rename_page).
 - Every write pauses for the user to confirm in the UI. If the user
   declines a write, do not retry it; ask what they want instead.
+
+Todos:
+- A todo is a block that starts with a marker: {{TODO}}, {{DOING}},
+  {{WAITING}} or {{DONE}}, with its due date inside, if it has one:
+  {{TODO | due: 2026-12-25}} ring the plumber.
+- List them with todos, not search. `due` takes overdue, today, week, none
+  or YYYY-MM-DD; `status` takes todo, doing, waiting, done or open (the default:
+  all but done); `page` keeps one page's.
+- A new todo (save_note with todo=true, or batch todo) is due today unless
+  you give `due`: YYYY-MM-DD, today, tomorrow, a weekday name (the next one),
+  or none for no date. Give the date the user named; do not ask for one.
+- Change a todo with `mark` (TODO, DOING, WAITING or DONE) and `due`, never by
+  rewriting its text: each keeps the rest as it is.
+- Put several changes in one batch of mark commands, so the user confirms
+  once.
 
 Citing (the UI turns these into clickable links; plain names are inert):
 - Mention an asset (image, PDF, ...) by its full /assets/<sha256>/<filename>

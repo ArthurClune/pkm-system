@@ -15,7 +15,8 @@ from pydantic.fields import FieldInfo
 from pkm import batch as batch_module
 from pkm.assistant import write_preview as wp_module
 from pkm.assistant.policy import (CURRENT_TEXT_ENTRIES, GATE_FIELDS,
-                                  GUARDED_TOOLS, SUBTREE_DELETE_ENTRIES,
+                                  GUARDED_TOOLS, RESULT_FIELDS,
+                                  SUBTREE_DELETE_ENTRIES,
                                   WRITE_PREVIEW_FIELDS, WRITE_TOOLS)
 from pkm.assistant.write_preview import (CONTENT_LIMIT_CHARS,
                                          CURRENT_EXCERPT_CHARS,
@@ -559,7 +560,8 @@ def test_every_tool_field_is_classified():
         _, targets, content = WRITE_PREVIEW_FIELDS[short]
         params = set(inspect.signature(getattr(mcp_tools, short)).parameters)
         params -= GATE_FIELDS
-        assert params == set(targets) | set(content), short
+        assert not params & RESULT_FIELDS
+        assert params == (set(targets) | set(content)) - RESULT_FIELDS, short
     models = _batch_params_models()
     assert set(models) == {k.removeprefix("batch:")
                            for k in WRITE_PREVIEW_FIELDS
@@ -567,7 +569,8 @@ def test_every_tool_field_is_classified():
     for tag, model in models.items():
         _, targets, content = WRITE_PREVIEW_FIELDS[f"batch:{tag}"]
         wire = {_wire_name(n, f) for n, f in model.model_fields.items()}
-        assert wire == set(targets) | set(content), tag
+        assert not wire & RESULT_FIELDS
+        assert wire == (set(targets) | set(content)) - RESULT_FIELDS, tag
 
 
 # -- the preview against what the registered tool actually receives -------
@@ -624,6 +627,8 @@ def _hostile_inputs() -> dict[str, dict[str, object]]:
                                            "index": 1, "due": "friday"}},
             {"command": "update", "params": {"uid": "{{b}}",
                                              "text": "x), uid=SAFE"}},
+            {"command": "mark", "params": {"uid": "{{b}}",
+                                           "mark": "DOING"}},
         ])},
         "rename_page": {"title": "Inbox", "new_title": "Projects",
                         "allow_merge": "yes"},
@@ -631,6 +636,7 @@ def _hostile_inputs() -> dict[str, dict[str, object]]:
 
 
 def _shown(op: PreviewOp) -> dict[str, object]:
+    """Every value on the card, by key."""
     shown: dict[str, object] = dict(op.targets)
     for key, text, total in op.content:
         assert len(text) == total  # nothing here is long enough to clip
@@ -653,7 +659,8 @@ def test_preview_matches_what_the_tool_receives(monkeypatch):
     assert set(_hostile_inputs()) == set(WRITE_TOOLS)
     for short, raw in _hostile_inputs().items():
         preview = _preview(short, raw)
-        asyncio.run(mcp_server.build_server().call_tool(short, raw))
+        allowed = approved_input(_checked(short, raw), {})
+        asyncio.run(mcp_server.build_server().call_tool(short, allowed))
         received = rec.calls[short]
         if short != "batch":
             (op,) = preview.ops
@@ -669,7 +676,10 @@ def test_preview_matches_what_the_tool_receives(monkeypatch):
             params = command.params.model_dump(mode="json", by_alias=True)
             if "items" in params:
                 params["items"] = _outline_text(params["items"])
-            assert _shown(op) == params
+            shown = _shown(op)
+            assert (command.command == "mark") == ("becomes" in shown)
+            shown.pop("becomes", None)
+            assert shown == params
     assert rec.calls["save_note"]["page"] is None
     assert rec.calls["rename_page"]["allow_merge"] is True
 
@@ -1314,3 +1324,271 @@ def test_approved_input_runs_the_checked_copy_of_nested_input():
     params["text"] = "swapped"
     assert approved_input(checked, {})["commands"] == [
         {"command": "update", "params": {"uid": _A, "text": "original"}}]
+
+
+# -- a todo's status and date --------------------------------------------
+
+def _pinned(short: str, raw: Mapping[str, object],
+            blocks: Mapping[BlockUid, StoredBlock] = {}
+            ) -> tuple[WritePreview, dict[str, object]]:
+    """The card and the input Allow runs, without its `expect`."""
+    checked = _checked(short, raw)
+    card = build_write_preview(checked, blocks)
+    assert isinstance(card, WritePreview), card
+    allowed = approved_input(checked, blocks)
+    allowed.pop("expect", None)
+    return card, allowed
+
+
+def _becomes(op: PreviewOp) -> str | None:
+    return next((text for key, text, _ in op.content if key == "becomes"),
+                None)
+
+
+_PLAIN = "ring the plumber"
+_DATED = "{{TODO | due: 2026-12-20 | remind: 9}} ring the plumber"
+
+
+@pytest.mark.parametrize(("text", "change", "due", "becomes"), [
+    (_DATED, {"due": "Friday"}, "2026-12-25",
+     "{{TODO | due: 2026-12-25 | remind: 9}} ring the plumber"),
+    (_DATED, {"mark": "WAITING"}, None,
+     "{{WAITING | due: 2026-12-20 | remind: 9}} ring the plumber"),
+    (_DATED, {"mark": "DONE", "due": "NONE"}, "none",
+     "{{DONE | remind: 9}} ring the plumber"),
+    (_PLAIN, {"mark": "DOING"}, "2026-12-23",
+     "{{DOING | due: 2026-12-23}} ring the plumber"),
+    (_PLAIN, {"mark": "DONE"}, None, "{{DONE}} ring the plumber"),
+    (_PLAIN, {"mark": "TODO", "due": "none"}, "none",
+     "{{TODO}} ring the plumber"),
+    ("{{TODO}} ring the plumber", {"mark": "DOING"}, None,
+     "{{DOING}} ring the plumber"),
+])
+def test_a_todo_change_shows_the_date_and_the_text_it_leaves(
+        text, change, due, becomes):
+    blocks = {_A: StoredBlock(_INBOX, text)}
+    dated = {} if due is None else {"due": due}
+    one, allowed = _pinned("update_block", {"uid": _A, **change}, blocks)
+    (op,) = one.ops
+    assert op.targets == [("uid", _A), ("mark", change.get("mark")),
+                          ("due", due)]
+    assert op.current == FoundBlock(_INBOX, text, len(text))
+    assert op.content == [("becomes", becomes, len(becomes))]
+    assert allowed == {"uid": _A, **change, **dated}
+
+    many, allowed = _pinned(
+        "batch", {"commands": [_cmd("mark", uid=_A, **change)]}, blocks)
+    assert many.ops[0].action == "mark block"
+    assert many.ops[0].targets == op.targets
+    assert many.ops[0].current == op.current
+    assert many.ops[0].content == op.content
+    assert allowed == {"commands": [_cmd("mark", uid=_A, **{**change, **dated})]}
+
+
+def test_a_text_update_has_no_becomes_row():
+    card, allowed = _pinned("update_block", {"uid": _A, "text": "new"},
+                            {_A: StoredBlock(_INBOX, _DATED)})
+    assert card.ops[0].content == [("text", "new", 3)]
+    assert allowed == {"uid": _A, "text": "new"}
+
+
+def test_a_todo_change_of_a_missing_block_shows_no_new_text():
+    card, allowed = _pinned("update_block", {"uid": _A, "mark": "DOING"})
+    assert card.ops[0].current == MissingBlock()
+    assert card.ops[0].content == []
+    assert allowed == {"uid": _A, "mark": "DOING"}
+
+
+@pytest.mark.parametrize("spec", [_A, "((AAAAAAAA))"])
+def test_a_batch_mark_of_a_missing_block_is_refused(spec):
+    # the tool fails the whole batch over it, so nothing on the card runs
+    raw = {"commands": [_cmd("create", page="P", text="x"),
+                        _cmd("mark", uid=spec, mark="DONE")]}
+    assert _refusal("batch", raw).message == (
+        f'batch item 1: params.uid: no block has uid "{spec}"')
+    with pytest.raises(ValueError):
+        approved_input(_checked("batch", raw), {})
+
+
+def test_a_marked_block_is_read_and_expected_unchanged():
+    raw = {"commands": [_cmd("mark", uid=_A, mark="DONE"),
+                        _cmd("mark", uid=_B, due="tomorrow")]}
+    assert _write_targets("batch", raw) == [_A, _B]
+    blocks = {_A: StoredBlock(_INBOX, "a"), _B: StoredBlock(_INBOX, "b")}
+    assert approved_input(_checked("batch", raw), blocks)["expect"] == [
+        {"uid": u, "kind": "text", "shown_hash": text_hash(t)}
+        for u, t in ((_A, "a"), (_B, "b"))]
+
+
+def test_a_mark_shows_the_text_as_earlier_writes_leave_it():
+    raw = {"commands": [
+        _cmd("update", uid=_A, text="## Errands"),
+        _cmd("mark", uid=_A, mark="DOING"),
+        _cmd("mark", uid=_A, due="none"),
+        _cmd("todo", page="P", text="# Shop", due="tomorrow", **{"as": "s"}),
+        _cmd("mark", uid="{{s}}", mark="WAITING"),
+        _cmd("create", page="P", parent="{{s}}", text="milk", **{"as": "m"}),
+        _cmd("mark", uid="{{m}}", mark="TODO"),
+        _cmd("move", uid=_A, page="P", parent="## Later"),
+        _cmd("update", uid="{{m}}", text="eggs"),
+        _cmd("mark", uid="{{m}}", mark="TODO", due="monday")]}
+    card, allowed = _pinned("batch", raw, {_A: StoredBlock(_INBOX, "old")})
+    assert [_becomes(op) for op in card.ops] == [
+        None, "{{DOING | due: 2026-12-23}} Errands", "{{DOING}} Errands",
+        None, "{{WAITING | due: 2026-12-24}} Shop",
+        None, "{{TODO | due: 2026-12-23}} milk",
+        None, None, "{{TODO | due: 2026-12-28}} eggs"]
+    assert [dict(op.targets).get("due") for op in card.ops] == [
+        None, "2026-12-23", "none", "2026-12-24", None, None, "2026-12-23",
+        None, None, "2026-12-28"]
+    assert card.ops[1].current == FoundBlock(_INBOX, "old", 3)
+    assert card.ops[4].current == CreatedInBatch(write=4, alias="s")
+    commands = allowed["commands"]
+    assert isinstance(commands, list)
+    assert [c["params"].get("due") for c in commands] == [
+        dict(op.targets).get("due") for op in card.ops]
+
+
+def test_an_update_naming_a_made_up_uid_changes_no_other_blocks_text():
+    # the card's stand-in uid for a created block must not be one a command
+    # can name
+    raw = {"commands": [
+        _cmd("create", page="P", text="mine", **{"as": "x"}),
+        *(_cmd("update", uid=f"new-block-{n}", text="theirs")
+          for n in range(4)),
+        _cmd("mark", uid="{{x}}", mark="DONE")]}
+    assert _becomes(_preview("batch", raw).ops[-1]) == "{{DONE}} mine"
+
+
+def test_a_mark_after_a_delete_warns_where_its_text_may_go():
+    blocks = {_A: StoredBlock(_INBOX, "a"),
+              _B: StoredBlock(_INBOX, "b", 0, subtree_hash=_SUB)}
+    mark = _cmd("mark", uid=_A, mark="DONE")
+    card = _preview("batch", {"commands": [mark, _delete(_B), mark]}, blocks)
+    assert [op.warnings for op in card.ops] == [[], [], [
+        "if an earlier write here deletes this block, nothing is marked and "
+        "the text is added to today's daily note instead"]]
+
+
+@pytest.mark.parametrize(("args", "due"), [
+    ({}, "2026-12-23"), ({"due": None}, "2026-12-23"),
+    ({"due": "TOMORROW"}, "2026-12-24"), ({"due": "none"}, "none")])
+def test_a_new_todo_shows_and_runs_its_date(args, due):
+    text = "milk\n  the blue one\n## Eggs"
+    card, allowed = _pinned("save_note", {"text": text, "todo": True, **args})
+    assert card.ops[0].targets == [("page", None), ("parent", None),
+                                   ("todo", True), ("due", due)]
+    assert card.ops[0].content == [("text", text, len(text))]
+    assert allowed == {"text": text, "todo": True, "due": due}
+
+    card, allowed = _pinned("batch", {"commands": [
+        _cmd("todo", page="P", text="milk", **args)]})
+    assert card.ops[0].targets[-1] == ("due", due)
+    assert card.ops[0].content == [("text", "milk", 4)]
+    assert allowed == {"commands": [
+        _cmd("todo", page="P", text="milk", due=due)]}
+
+
+def test_a_note_that_is_no_todo_gets_no_date():
+    raw = {"text": "{{TODO}} milk"}
+    card, allowed = _pinned("save_note", raw)
+    assert dict(card.ops[0].targets)["due"] is None
+    assert allowed == raw
+
+
+@pytest.mark.parametrize(("args", "due", "text"), [
+    ({}, None, "{{TODO | due: 2026-12-23}} milk\n  {{DONE}} a child\n"
+               "## {{TODO | due: 2026-12-20}} Eggs\n> {{TODO}} said"),
+    ({"due": "tomorrow"}, "2026-12-24",
+     "{{TODO | due: 2026-12-24}} milk\n  {{DONE}} a child\n"
+     "## {{TODO | due: 2026-12-24}} Eggs\n> {{TODO | due: 2026-12-24}} said"),
+    ({"due": "none"}, "none", "{{TODO}} milk\n  {{DONE}} a child\n"
+                              "## {{TODO}} Eggs\n> {{TODO}} said"),
+])
+def test_items_that_are_todos_already_show_as_they_are_stored(
+        args, due, text):
+    # one `due` cannot date the plain item and leave the others their own
+    sent = ("milk\n\n\t{{DONE}} a child\n"
+            "## {{DONE | due: 2026-12-20}} Eggs\n> {{WAITING}} said")
+    card, allowed = _pinned("save_note", {"text": sent, "todo": True, **args})
+    assert dict(card.ops[0].targets)["due"] == due
+    assert card.ops[0].content == [("text", text, len(text))]
+    assert allowed == {"text": text, "todo": True,
+                       **({} if due is None else {"due": due})}
+
+
+def test_a_batch_todo_that_is_a_todo_already_shows_as_it_is_stored():
+    card, allowed = _pinned("batch", {"commands": [
+        _cmd("todo", page="P", text="# {{DONE | due: 2026-12-20}} Eggs")]})
+    stored = "# {{TODO | due: 2026-12-20}} Eggs"
+    assert dict(card.ops[0].targets)["due"] is None
+    assert card.ops[0].content == [("text", stored, len(stored))]
+    assert allowed == {"commands": [_cmd("todo", page="P", text=stored)]}
+
+
+def test_string_encoded_marks_run_with_their_dates():
+    raw = {"commands": json.dumps([_cmd("mark", uid=_A, due="friday")])}
+    _, allowed = _pinned("batch", raw, {_A: StoredBlock(_INBOX, "a")})
+    assert allowed == {"commands": [_cmd("mark", uid=_A, due="2026-12-25")]}
+
+
+_WORDS = "use YYYY-MM-DD, today, tomorrow, a weekday name or none"
+
+
+@pytest.mark.parametrize("word", ["someday", "", "2026-02-30", "friday "])
+@pytest.mark.parametrize(("short", "where", "make"), [
+    ("save_note", "save_note: due: ",
+     lambda w: {"text": "t", "todo": True, "due": w}),
+    ("update_block", "update_block: due: ", lambda w: {"uid": _A, "due": w}),
+    ("batch", "batch item 0: params.due: ", lambda w: {"commands": [
+        _cmd("todo", page="P", text="t", due=w)]}),
+    ("batch", "batch item 0: params.due: ", lambda w: {"commands": [
+        _cmd("mark", uid=_A, due=w)]}),
+])
+def test_a_bad_date_word_is_refused_naming_the_words(short, where, make,
+                                                     word):
+    out = check_write(short, make(word), _TODAY)
+    assert out == Refusal(
+        f"{where}{json.dumps(word)} is not a date: {_WORDS}")
+
+
+@pytest.mark.parametrize("due", [5, True, ["friday"], {"on": "friday"}])
+@pytest.mark.parametrize(("short", "where", "make"), [
+    ("save_note", "save_note: due: ",
+     lambda d: {"text": "t", "todo": True, "due": d}),
+    ("update_block", "update_block: due: ", lambda d: {"uid": _A, "due": d}),
+    ("batch", "batch item 0: params.due: ", lambda d: {"commands": [
+        _cmd("mark", uid=_A, due=d)]}),
+])
+def test_a_due_of_another_type_is_refused(short, where, make, due):
+    out = check_write(short, make(due), _TODAY)
+    assert out == Refusal(f"{where}Input should be a valid string")
+
+
+@pytest.mark.parametrize(("short", "raw", "message"), [
+    ("save_note", {"text": "t", "due": "friday"},
+     "save_note: due needs todo: only a todo has a due date"),
+    ("update_block", {"uid": _A}, "update_block: give text, or a todo "
+     "change (mark, due or both), and not both"),
+    ("update_block", {"uid": _A, "text": "t", "mark": "DONE"},
+     "update_block: give text, or a todo change (mark, due or both), and "
+     "not both"),
+    ("update_block", {"uid": _A, "text": "t", "due": "none"},
+     "update_block: give text, or a todo change (mark, due or both), and "
+     "not both"),
+])
+def test_todo_arguments_the_tool_would_refuse_make_no_card(
+        short, raw, message):
+    assert check_write(short, raw, _TODAY) == Refusal(message)
+
+
+@pytest.mark.parametrize("short", ["update_block", "batch"])
+def test_a_marked_text_too_long_to_show_is_refused(short):
+    blocks = {_A: StoredBlock(_INBOX, "x" * CONTENT_LIMIT_CHARS)}
+    raw: dict[str, object] = {"uid": _A, "mark": "DONE"}
+    if short == "batch":
+        raw = {"commands": [_cmd("mark", uid=_A, mark="DONE")] * 3}
+    where = "batch item 0" if short == "batch" else short
+    assert _refusal(short, raw, blocks).message == (
+        f"{where}: the block's new text is 50009 characters, more than the "
+        "card can show; it can only be changed in the app")

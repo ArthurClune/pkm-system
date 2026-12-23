@@ -86,3 +86,13 @@ export function keepWords(draft: Draft, today: IsoDate): Draft {
   return typed
     ? { ...draft, kept: [...draft.kept, spanOf(draft.line, typed)] } : draft;
 }
+
+/** The draft after Enter: `add` is told what to add, and a line it refuses
+ * stays just as it is. */
+export function submitDraft(
+  draft: Draft, today: IsoDate,
+  add: (text: string, due: IsoDate | null | undefined) => boolean,
+): Draft {
+  const { text, due } = readDraft(draft, today);
+  return text !== "" && add(text, due) ? EMPTY_DRAFT : draft;
+}

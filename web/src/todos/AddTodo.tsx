@@ -6,7 +6,7 @@ import { DueButton } from "../components/TodoMeta";
 import { useSyncEditability } from "../sync/SyncProvider";
 import { useReducerRef } from "../useReducerRef";
 import { useToday } from "../useToday";
-import { EMPTY_DRAFT, keepWords, readDraft, typeLine,
+import { EMPTY_DRAFT, keepWords, readDraft, submitDraft, typeLine,
          type Draft } from "./addDraft";
 
 const replace = (_: Draft, next: Draft): Draft => next;
@@ -26,11 +26,6 @@ export function AddTodo({ onAdd }: {
 
   const { shown, words } = readDraft(draft, today);
 
-  const submit = () => {
-    const { text, due } = readDraft(current(), today);
-    if (text !== "" && onAdd(text, due)) dispatch(EMPTY_DRAFT);
-  };
-
   return (
     <div className="add-todo">
       <input ref={input} type="text" aria-label="Add a todo"
@@ -44,7 +39,7 @@ export function AddTodo({ onAdd }: {
                if (e.key !== "Enter" || e.nativeEvent.isComposing
                    || e.keyCode === 229) return;
                e.preventDefault();
-               submit();
+               dispatch(submitDraft(current(), today, onAdd));
              }} />
       <DueButton state="TODO" due={shown}
                  onPick={(picked) => {

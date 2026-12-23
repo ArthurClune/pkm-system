@@ -1,6 +1,7 @@
 // pattern: Imperative Shell
 // The add line property's teeth: wrong versions of the draft, each of which
 // the property must catch by the invariant it breaks.
+import { EMPTY_DRAFT } from "../../todos/addDraft";
 import { typedDue } from "../../todos/typedDue";
 import { expectMutantsCaught } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
@@ -45,6 +46,33 @@ const MUTANTS: Record<string, Mutant> = {
       return draft.picked === undefined ? read
         : { ...read, text: typedDue(read.text, TODAY)?.text ?? read.text };
     },
+  },
+  // Enter on a blank line drops its picked day too.
+  "Enter clears a refused line": {
+    catches: ["line", "picked"],
+    submitDraft: (...args) => {
+      REAL.submitDraft(...args);
+      return EMPTY_DRAFT;
+    },
+  },
+  "a line that was added stays": {
+    catches: ["line"],
+    submitDraft: (draft, today, add) => {
+      REAL.submitDraft(draft, today, add);
+      return draft;
+    },
+  },
+  "a refused line loses its day and kept words": {
+    catches: ["picked", "kept", "offered"],
+    submitDraft: (draft, today, add) => {
+      const next = REAL.submitDraft(draft, today, add);
+      return { ...EMPTY_DRAFT, line: next.line };
+    },
+  },
+  "the picked day goes on to the next todo": {
+    catches: ["default", "offered", "shown"],
+    submitDraft: (draft, today, add) => ({
+      ...REAL.submitDraft(draft, today, add), picked: draft.picked }),
   },
   "nothing typed is sent as no date": {
     catches: ["default", "shown"],

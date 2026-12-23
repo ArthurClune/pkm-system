@@ -1,14 +1,15 @@
 // pattern: Functional Core
-// The add line property: a drawn sequence of edits, ×s and picks goes
-// through the draft beside a model of the line, and every step is checked
-// against docs/architecture/contracts/frontend.md, "The add line". The model
-// gives each character an identity, so it knows whether the words at the end
-// are the ones that were kept; the draft sees only the text and the caret.
+// The add line property: drawn edits, ×s, picks and Enters go through the
+// draft beside a model of the line, and every step is checked against
+// docs/architecture/contracts/frontend.md, "The add line". The model gives
+// each character an identity, so it knows whether the words at the end are
+// the ones that were kept; the draft sees only the text and the caret.
 import * as fc from "fast-check";
 import type { IsoDate } from "../../api/brands";
 import { todoOf, withTodoState } from "../../grammar/todo";
 import { isoDateOf } from "../../test-mint";
-import { EMPTY_DRAFT, keepWords, readDraft, typeLine } from "../../todos/addDraft";
+import { EMPTY_DRAFT, keepWords, readDraft, submitDraft,
+         typeLine } from "../../todos/addDraft";
 import { planAdd } from "../../todos/todoWrites";
 import { typedDue } from "../../todos/typedDue";
 
@@ -19,8 +20,9 @@ export interface Machine {
   typeLine: typeof typeLine;
   keepWords: typeof keepWords;
   readDraft: typeof readDraft;
+  submitDraft: typeof submitDraft;
 }
-export const REAL: Machine = { typeLine, keepWords, readDraft };
+export const REAL: Machine = { typeLine, keepWords, readDraft, submitDraft };
 
 export type Step =
   /** Types or pastes over `over` characters from `at`. */
@@ -30,7 +32,9 @@ export type Step =
   | { readonly t: "backspace"; readonly count: number }
   /** `unword` deletes the last word and the space before it. */
   | { readonly t: "clear" | "keep" | "unword" }
-  | { readonly t: "pick"; readonly due: IsoDate | null };
+  | { readonly t: "pick"; readonly due: IsoDate | null }
+  /** `ok` is whether the todo is queued. */
+  | { readonly t: "enter"; readonly ok: boolean };
 
 const textArb = fc.constantFrom(
   "enjoy the", " sun", "sun", " sun", " fri", " by friday", " 3 jan", " 2028",
@@ -53,6 +57,8 @@ export const draftStepsArb: fc.Arbitrary<Step[]> = fc.array(fc.oneof(
   { weight: 1, arbitrary: fc.record(
     { t: fc.constant("pick" as const),
       due: fc.constantFrom(null, MONDAY) }) },
+  { weight: 2, arbitrary: fc.record(
+    { t: fc.constant("enter" as const), ok: fc.boolean() }) },
 ), { maxLength: 14 });
 
 interface Char { c: string; id: number }
@@ -73,6 +79,7 @@ export function runDraft(steps: readonly Step[],
   let kept: { ids: number[]; words: string }[] = [];
   let firstOfTwo: string | null = null;
   let emptiedWith: readonly string[] = [];
+  let picked: IsoDate | null | undefined;
   const textOf = () => chars.map(({ c }) => c).join("");
   /** Where `ids` stand in the line as one run, or -1. */
   const placeOf = (ids: readonly number[]) => {
@@ -131,8 +138,8 @@ export function runDraft(steps: readonly Step[],
     if (added !== shown || (due !== undefined && shown !== due)) {
       say(`shown: the todo would be due ${String(added)}`);
     }
-    if (draft.picked !== undefined) {
-      if (due !== draft.picked || words !== null) say("picked: a pick lost");
+    if (picked !== undefined) {
+      if (due !== picked || words !== null) say("picked: a pick lost");
       if (at) reached.add("picked over date words");
     } else if (at === null || at.isKept) {
       if (words !== null) say("kept: words that are text are read as a date");
@@ -163,11 +170,39 @@ export function runDraft(steps: readonly Step[],
     } else if (step.t === "unword") {
       const left = textOf().replace(/\s*\S*\s*$/, "").length;
       edit(left, chars.length - left, "");
-    } else if (step.t === "pick") draft = { ...draft, picked: step.due };
-    else {
+    } else if (step.t === "pick") {
+      picked = step.due;
+      draft = { ...draft, picked };
+    } else if (step.t === "enter") {
+      const blank = textOf().trim() === "";
+      const { text, due } = machine.readDraft(draft, TODAY);
+      const sent: string[] = [];
+      draft = machine.submitDraft(draft, TODAY, (...asked) => {
+        sent.push(JSON.stringify(asked));
+        return step.ok;
+      });
+      const want = blank ? [] : [JSON.stringify([text, due])];
+      if (sent.join() !== want.join()) {
+        problems.push(`sent: ${sent.join()}, not ${want.join()}`);
+      }
+      if (!blank && step.ok) {
+        if (kept.length > 0) reached.add("added with words kept");
+        if (picked !== undefined) reached.add("added with a pick");
+        chars = [];
+        kept = [];
+        picked = undefined;
+      } else if (!blank) {
+        if (kept.length > 0) reached.add("refused with words kept");
+        if (picked !== undefined) reached.add("refused with a pick");
+      }
+      if (draft.line !== textOf()) {
+        problems.push(`line: ${JSON.stringify(draft.line)} after Enter, not ${
+          JSON.stringify(textOf())}`);
+      }
+    } else {
       const at = ending();
       // Without words read as a date there is no × to press.
-      if (at === null || at.isKept || draft.picked !== undefined) continue;
+      if (at === null || at.isKept || picked !== undefined) continue;
       kept.push(at);
       if (kept.length > 1) firstOfTwo = kept[0].ids.join();
       draft = machine.keepWords(draft, TODAY);

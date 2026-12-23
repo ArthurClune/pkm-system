@@ -162,11 +162,15 @@ def test_render_groups_without_ref_counts_prints_no_hint():
     assert render_groups(GroupsPayload(groups=[], total=0)) == "(0 total)\n"
 
 
-# 23:30 UTC on 1 November, so already the 2nd in TZ
-LATE_ON_THE_FIRST = 1_793_575_800_000
+WRITTEN = 1_793_575_800_000
 
 
-def _todos(*texts: str, created_at: int | None = LATE_ON_THE_FIRST
+def _day_of(ms: int) -> date:
+    assert ms == WRITTEN
+    return date(2026, 11, 2)
+
+
+def _todos(*texts: str, created_at: int | None = WRITTEN
            ) -> TodosPayload:
     """One todo per page, `tuid-t0` onwards."""
     return TodosPayload(
@@ -180,7 +184,7 @@ def _todos(*texts: str, created_at: int | None = LATE_ON_THE_FIRST
 def test_render_todos_says_when_an_undated_one_was_written():
     payload = _todos("{{TODO | due: 2026-12-25}} x", "{{TODO}} y",
                      "{{DOING | due: soon}} z")
-    assert render_todos(payload, TZ) == (
+    assert render_todos(payload, _day_of) == (
         "## P0\n- {{TODO | due: 2026-12-25}} x  ^tuid-t0\n\n"
         "## P1\n- {{TODO}} y  (written 2026-11-02)  ^tuid-t1\n\n"
         "## P2\n- {{DOING | due: soon}} z  (written 2026-11-02)  ^tuid-t2\n"
@@ -188,19 +192,19 @@ def test_render_todos_says_when_an_undated_one_was_written():
 
 
 def test_render_todos_leaves_out_an_unrecorded_day():
-    assert render_todos(_todos("{{TODO}} x", created_at=None), TZ) == (
+    assert render_todos(_todos("{{TODO}} x", created_at=None), _day_of) == (
         "## P0\n- {{TODO}} x  ^tuid-t0\n\n(1 total)\n")
 
 
 def test_bounded_todos_that_fit_are_unchanged():
     p = _todos("{{TODO}} x")
-    full = render_todos(p, TZ)
-    assert render_todos_bounded(p, TZ, len(full), HINT) == full
+    full = render_todos(p, _day_of)
+    assert render_todos_bounded(p, _day_of, len(full), HINT) == full
 
 
 def test_bounded_todos_keep_the_written_day_of_a_clipped_line():
     p = _todos(*["{{TODO}} " + "x" * 300] * 6)
-    out = render_todos_bounded(p, TZ, 1200, HINT)
+    out = render_todos_bounded(p, _day_of, 1200, HINT)
     assert len(out) <= 1200
     assert re.search(r"showing \d of 6 blocks", out)
     assert "\u2026[clipped]  (written 2026-11-02)  ^tuid-t0" in out

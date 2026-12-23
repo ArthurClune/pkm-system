@@ -1,6 +1,8 @@
 import asyncio
 import os
+import time
 from collections.abc import Callable, Iterator, Sequence
+from datetime import datetime
 from pathlib import Path
 
 import httpx2
@@ -121,6 +123,37 @@ def pkm_client(anon_client):
     anon_client.cookies.clear()
     cfg = CliConfig(url="http://testserver", token=token)
     return PkmClient(cfg, http=anon_client)
+
+
+@pytest.fixture()
+def summer_todo_read_in_winter(pkm_client, seeded_config) -> Iterator[None]:
+    """In London on 23 December 2026: page AI holds the undated todo
+    `summertodo01`, written at 00:30 on 10 July, summer time."""
+    from pkm.cli import main as cli_main
+    from pkm.mcp import tools as mcp_tools
+
+    class December(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 23, 12, tzinfo=tz)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TZ", "Europe/London")
+        time.tzset()
+        patch.setattr(cli_main, "datetime", December)
+        patch.setattr(mcp_tools, "datetime", December)
+        pkm_client.post_ops(
+            [{"op": "create", "uid": "summertodo01", "page_title": "AI",
+              "parent_uid": None, "order_idx": 70, "text": "{{TODO}} swim"}],
+            batch_id="summer-todo-0001")
+        con = open_db(seeded_config.db_path)
+        con.execute(
+            "UPDATE blocks SET created_at = ? WHERE uid = 'summertodo01'",
+            (int(datetime(2026, 7, 10, 0, 30).timestamp() * 1000),))
+        con.commit()
+        con.close()
+        yield
+    time.tzset()
 
 
 @pytest.fixture()

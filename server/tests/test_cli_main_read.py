@@ -344,6 +344,13 @@ def test_todos_shows_the_day_an_undated_todo_was_written(run, pkm_client):
             "  ^clitodonone") in out
 
 
+@pytest.mark.usefixtures("summer_todo_read_in_winter")
+def test_todos_written_day_follows_the_clock_change(run):
+    _, out, _ = run("todos")
+    assert ("- {{TODO}} swim  (written 2026-07-10)  ^summertodo01"
+            in out.splitlines())
+
+
 def test_todos_refuses_a_mistyped_date_before_any_request(
         run, pkm_client, monkeypatch):
     def refuse(*_args, **_kw):

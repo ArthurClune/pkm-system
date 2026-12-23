@@ -20,6 +20,7 @@ from pkm.changed import ChangedWindowError, local_tz, resolve_day
 from pkm.client import api as client_api
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError, CliConfig, ConfigError
+from pkm.client.local_day import local_day
 from pkm.client.workflows import (apply_batch, edit_block, raw_page,
                                   save_blocks, upload_and_link)
 from pkm.contracts.ops import UID_RE
@@ -496,12 +497,12 @@ def cmd_query(args: argparse.Namespace, client: PkmClient) -> int:
 
 
 def cmd_todos(args: argparse.Namespace, client: PkmClient) -> int:
-    now = datetime.now().astimezone()
-    when = None if args.due is None else parse_when(args.due, now.date())
+    today = datetime.now().date()
+    when = None if args.due is None else parse_when(args.due, today)
     payload = client.todos(page=args.page, status=args.status)
     if when is not None:
         payload = filter_todos(payload, when)
-    _emit(payload, render_todos(payload, local_tz(now)), args.json)
+    _emit(payload, render_todos(payload, local_day), args.json)
     return 0
 
 

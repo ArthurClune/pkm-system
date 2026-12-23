@@ -17,6 +17,7 @@ from pathlib import Path
 from pkm.client import api as client_api
 from pkm.client.api import PkmClient
 from pkm.changed import local_tz
+from pkm.client.local_day import local_day
 from pkm.client.workflows import (apply_batch, edit_block, raw_page,
                                   save_blocks, upload_and_link)
 from pkm.contracts.ops import BlockUid, ExpectedBlock
@@ -139,12 +140,12 @@ def todos(page: str | None = None, due: str | None = None,
     '(written <day>)', which is not part of its text. Copies saved under a
     [[conflict]] header are not listed.
     Past a size limit the list is cut, says so, and says how to narrow it."""
-    now = datetime.now().astimezone()
-    when = None if due is None else parse_when(due, now.date())
+    today = datetime.now().date()
+    when = None if due is None else parse_when(due, today)
     payload = _client().todos(page=page, status=status)
     if when is not None:
         payload = filter_todos(payload, when)
-    return render_todos_bounded(payload, local_tz(now), _max_chars,
+    return render_todos_bounded(payload, local_day, _max_chars,
                                 "Narrow it with page=, due= or status=.")
 
 

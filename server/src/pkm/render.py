@@ -10,8 +10,8 @@ a KeyError in front of the user mid-command."""
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
-from datetime import datetime, tzinfo
+from collections.abc import Callable, Mapping, Sequence
+from datetime import date, datetime, tzinfo
 from typing import NamedTuple
 
 from pkm.contracts.ops import BlockUid
@@ -34,6 +34,8 @@ _REF_TOKEN = re.compile(rf"\(\(({BLOCK_REF_TOKEN})\)\)")
 _SECTION_MARKER = re.compile(r"(#{1,3}) (.*)")
 
 RefMap = Mapping[BlockUid, BlockRefText]
+# epoch ms -> the reader's calendar day
+LocalDay = Callable[[int], date]
 
 
 class RenderError(ValueError):
@@ -301,34 +303,35 @@ def _local(ms: int, tz: tzinfo) -> datetime:
     return datetime.fromtimestamp(ms / 1000, tz=tz)
 
 
-def _written(item: TodoItem, tz: tzinfo) -> str:
+def _written(item: TodoItem, day_of: LocalDay) -> str:
     """The day an undated todo was written, or nothing."""
     if item.created_at is None or due_date(item.text) is not None:
         return ""
-    return f"  (written {_local(item.created_at, tz).date()})"
+    return f"  (written {day_of(item.created_at)})"
 
 
-def render_todos(payload: TodosPayload, tz: tzinfo) -> str:
+def render_todos(payload: TodosPayload, day_of: LocalDay) -> str:
     """Like render_groups, but an undated todo says which day it was
-    written, in `tz`. The marker is shown as stored, so it can be written
-    back."""
+    written. The marker is shown as stored, so it can be written back."""
     lines: list[str] = []
     for g in payload.groups:
         lines.append(f"## {g.page_title}")
-        lines.extend(f"- {i.text}{_written(i, tz)}  ^{i.uid}" for i in g.items)
+        lines.extend(f"- {i.text}{_written(i, day_of)}  ^{i.uid}"
+                     for i in g.items)
         lines.append("")
     lines.append(f"({payload.total} total)")
     return "\n".join(lines) + "\n"
 
 
-def render_todos_bounded(payload: TodosPayload, tz: tzinfo, max_chars: int,
-                         hint: str) -> str:
+def render_todos_bounded(payload: TodosPayload, day_of: LocalDay,
+                         max_chars: int, hint: str) -> str:
     """`render_groups_bounded` for `render_todos`."""
-    full = render_todos(payload, tz)
+    full = render_todos(payload, day_of)
     if len(full) <= max_chars:
         return full
-    groups = [(g.page_title, [_ListLine(i.text, i.uid, after=_written(i, tz))
-                              for i in g.items]) for g in payload.groups]
+    groups = [(g.page_title,
+               [_ListLine(i.text, i.uid, after=_written(i, day_of))
+                for i in g.items]) for g in payload.groups]
     return _bounded_list([], groups, payload.total, len(groups), len(full),
                          max_chars, hint)
 

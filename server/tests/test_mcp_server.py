@@ -9,6 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from pkm.planning import BuildError
 from pkm.client.core import ApiError
+from pkm.client.local_day import local_day
 from pkm.mcp import server as mcp_server
 from pkm.mcp import tools as mcp_tools
 from pkm.mcp.names import READ_TOOL_NAMES
@@ -192,8 +193,7 @@ def test_list_tools_under_default_budget_are_unchanged(
     assert out["backlinks"] == render.render_backlinks(
         target, pkm_client.get_backlinks(target))
     assert out["todos"] == render.render_todos(
-        pkm_client.todos(page="mcpfit Source"),
-        local_tz(datetime.now().astimezone()))
+        pkm_client.todos(page="mcpfit Source"), local_day)
     assert out["changed_blocks"] == render.render_changed(
         pkm_client.changed("2000-01-01", until=None, page="mcpfit Source",
                            limit=500),
@@ -290,6 +290,13 @@ def test_a_filtered_todo_list_is_cut_with_the_filtered_count(
     assert "(Partial list:" in out
     assert "of 13 blocks" in out
     assert "due=" in out and "status=" in out
+
+
+@pytest.mark.usefixtures("summer_todo_read_in_winter")
+def test_todos_written_day_follows_the_clock_change(tools):
+    line = "- {{TODO}} swim  (written 2026-07-10)  ^summertodo01"
+    out = tools.todos()
+    assert line in out.splitlines()
 
 
 def test_todos_refuses_a_mistyped_date_before_any_request(

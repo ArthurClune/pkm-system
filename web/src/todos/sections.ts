@@ -2,9 +2,11 @@
 // Which todos are listed where, given what day it is: the Todos page's
 // sections, its overdue count and a daily note's strip.
 
-import type { BlockUid, CanonicalTitle, IsoDate } from "../api/brands";
-import { addDays } from "../grammar/isoDate";
+import type { BlockUid, CanonicalTitle, IsoDate,
+              RawTitle } from "../api/brands";
+import { addDays, isoDateOrNull } from "../grammar/isoDate";
 import { todoOf } from "../grammar/todo";
+import { dateForTitle, titleForDate } from "../replica/daily";
 
 export interface TodoEntry {
   uid: BlockUid;
@@ -78,6 +80,19 @@ export function overdueCount(
     .filter((o) => openSection(o.due, today) === "overdue").length;
 }
 
+/** Which strip the page `title` has: none unless it is the note of today or
+ * of a later day. */
+export function stripNote(
+  title: RawTitle, today: IsoDate,
+): "today" | IsoDate | null {
+  const date = dateForTitle(title);
+  // A Date takes February 30th for a day in March.
+  if (date === null || titleForDate(date) !== title) return null;
+  const day = isoDateOrNull(date);
+  if (day === null || day < today) return null;
+  return day === today ? "today" : day;
+}
+
 /** What a daily note's strip lists: for today's note everything open and due
  * by today, for a later day what is due that day. */
 export function stripEntries(
@@ -90,4 +105,37 @@ export function stripEntries(
       && (day === today ? o.due <= day : o.due === day))
     .sort(byDueThenPage)
     .map((o) => o.entry);
+}
+
+/** The strip's `rows` in a few words, without the finished ones. */
+export function stripSummary(
+  rows: readonly TodoEntry[], note: "today" | IsoDate, today: IsoDate,
+): string {
+  const left = stripEntries(rows, note, today);
+  if (note !== "today") {
+    return left.length > 0 ? `${left.length} due` : "Nothing left for this day";
+  }
+  const overdue = overdueCount(left, today);
+  const counts = [[overdue, "overdue"], [left.length - overdue, "today"]]
+    .flatMap(([count, name]) => count === 0 ? [] : [`${count} ${name}`]);
+  return counts.join(", ") || "Nothing left for today";
+}
+
+/** `next`, but the row of the block being `edited` neither comes nor goes: a
+ * half-typed marker is no todo for a moment, and a row that came above the
+ * outline would move the line being typed. `shown` is what the strip lists
+ * now, null before it has listed anything. */
+export function holdEdited({ shown, next, entries, edited }: {
+  shown: readonly TodoEntry[] | null;
+  next: readonly TodoEntry[];
+  entries: readonly TodoEntry[];
+  edited: BlockUid | null;
+}): readonly TodoEntry[] {
+  if (edited === null || shown === null) return next;
+  const isEdited = (e: TodoEntry) => e.uid === edited;
+  const at = shown.findIndex(isEdited);
+  if (at < 0) return next.filter((e) => !isEdited(e));
+  if (next.some(isEdited)) return next;
+  const kept = entries.find(isEdited) ?? shown[at];
+  return [...next.slice(0, at), kept, ...next.slice(at)];
 }

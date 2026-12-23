@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import type { BlockUid } from "../api/brands";
 import { canonicalTitleOf, isoDateOf, uidOf } from "../test-mint";
 import {
-  overdueCount, stripEntries, todoSections, type TodoEntry,
+  holdEdited, overdueCount, stripEntries, stripNote, stripSummary,
+  todoSections, type TodoEntry,
 } from "./sections";
 
 const today = isoDateOf("2026-12-23");
@@ -120,5 +122,72 @@ describe("stripEntries", () => {
 
   it("is empty for a day before today", () => {
     expect(stripEntries(entries, isoDateOf("2026-12-20"), today)).toEqual([]);
+  });
+});
+
+describe("stripNote", () => {
+  it.each([
+    ["December 23rd, 2026", "today"],
+    ["December 24th, 2026", "2026-12-24"],
+    ["December 22nd, 2026", null],
+    ["Reading List", null],
+    // Not a day, though a Date takes it for March 2nd.
+    ["February 30th, 2027", null],
+  ])("%s has the strip of %s", (page, note) => {
+    expect(stripNote(canonicalTitleOf(page), today)).toBe(note);
+  });
+});
+
+describe("stripSummary", () => {
+  const late = due("late", "2026-12-20");
+  const now = due("now", "2026-12-23");
+  const friday = due("friday", "2026-12-25");
+  const finished = entry("finished", "{{DONE | due: 2026-12-23}} x");
+
+  it("counts today's note by overdue and today", () => {
+    expect(stripSummary([late, late, now], "today", today))
+      .toBe("2 overdue, 1 today");
+    expect(stripSummary([late], "today", today)).toBe("1 overdue");
+    expect(stripSummary([now, finished], "today", today)).toBe("1 today");
+    expect(stripSummary([finished], "today", today))
+      .toBe("Nothing left for today");
+  });
+
+  it("counts a later day as one", () => {
+    const day = isoDateOf("2026-12-25");
+    expect(stripSummary([friday, friday, friday], day, today)).toBe("3 due");
+    expect(stripSummary([], day, today)).toBe("Nothing left for this day");
+  });
+});
+
+describe("holdEdited", () => {
+  const [a, b, c] = ["a", "b", "c"].map((tag) => due(tag, "2026-12-23"));
+  const all = [a, b, c];
+  const hold = (shown: TodoEntry[] | null, next: TodoEntry[],
+                entries: TodoEntry[], uid: BlockUid | null = b.uid) =>
+    holdEdited({ shown, next, entries, edited: uid });
+
+  it("changes nothing with no block edited, or nothing shown yet", () => {
+    expect(hold([a], all, all, null)).toEqual(all);
+    expect(hold(null, all, all)).toEqual(all);
+  });
+
+  it("keeps a new row out", () => {
+    expect(hold([a, c], all, all)).toEqual([a, c]);
+  });
+
+  it("keeps a row in its place while its marker is half typed", () => {
+    expect(hold(all, [a, c], [a, c])).toEqual(all);
+  });
+
+  it("shows a kept row as it now reads", () => {
+    const ticked = entry("b", "{{DONE | due: 2026-12-23}} b");
+    expect(hold(all, [a, c], [a, ticked, c])).toEqual([a, ticked, c]);
+  });
+
+  it("lets the words of a listed row, and every other row, change", () => {
+    const longer = due("b", "2026-12-23");
+    longer.text += " and more";
+    expect(hold(all, [longer, c], [longer, c])).toEqual([longer, c]);
   });
 });

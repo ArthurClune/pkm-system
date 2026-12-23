@@ -9,3 +9,6 @@ export const SIDEBAR_VALUES = ["open", "collapsed"] as const;
 
 export const BLOCK_STAMPS_STORAGE_KEY = "pkm:block-stamps";
 export const BLOCK_STAMPS_VALUES = ["off", "on"] as const;
+
+export const DUE_STRIP_STORAGE_KEY = "pkm:due-strip";
+export const DUE_STRIP_VALUES = ["open", "folded"] as const;

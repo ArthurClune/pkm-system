@@ -1249,7 +1249,8 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   border-radius: var(--radius-pill); color: var(--color-text-secondary); }
 .add-todo-keep:hover { background: var(--color-selected-bg);
   color: var(--color-text); }
-.add-todo-keep:focus-visible, .todos-page .page-title:focus-visible {
+.add-todo-keep:focus-visible, .todos-page .page-title:focus-visible,
+.due-strip h2:focus-visible {
   outline: 2px solid var(--color-link); outline-offset: 1px; }
 .todo-section { margin-top: 26px; }
 .todo-section-header { display: flex; align-items: center;
@@ -1278,6 +1279,8 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
 .todo-row-side:has(.todo-row-when > button) { flex-basis: 430px; }
 /* The basis is how narrow it goes before the date moves to its own line. */
 .todo-row-page { flex: 1 1 120px; min-width: 0; font-size: 13px; }
+.todo-row-page:has(span) { flex-basis: 170px; display: flex; gap: 0.3em; }
+.todo-row-page span { flex: none; color: var(--color-text-secondary); }
 /* cut here, not on the parent, which would clip the link's focus ring */
 .todo-row-page a { display: block; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
@@ -1293,10 +1296,25 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   box-shadow: 0 4px 14px rgba(var(--shadow-rgb), 0.15);
   /* a todo that was refused is quoted whole */
   max-height: 40vh; overflow-y: auto; }
-.todos-notice .editor-notice { margin: 8px 0; overflow-wrap: anywhere; }
-.todos-notice button { flex: none; overflow-wrap: normal; }
+:is(.todos-notice, .due-strip-notice) .editor-notice { margin: 8px 0;
+  overflow-wrap: anywhere; }
+:is(.todos-notice, .due-strip-notice) button { flex: none;
+  overflow-wrap: normal; }
 /* clear of the notice when the keyboard goes to a row behind it */
 .todo-row :is(input, a, button) { scroll-margin-bottom: 80px; }
+/* On a daily note, between the title and the outline. */
+.due-strip { margin: 0 0 22px; padding: 10px 16px;
+  border: 1px solid var(--color-border); border-radius: var(--radius-panel); }
+.due-strip-header { display: flex; align-items: center; gap: 12px; }
+.due-strip h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.due-strip-summary { font-size: 13px; color: var(--color-text-secondary); }
+.due-strip-header button { margin-left: auto; }
+.due-strip ul { list-style: none; margin: 8px 0 0; padding: 0; }
+/* the box ends the list, and the header needs a line under it instead */
+.due-strip .todo-row { border-bottom: none;
+  border-top: 1px solid var(--color-border-subtle); }
+.due-strip-failed { display: flex; align-items: center; gap: 8px;
+  margin: 0 0 16px; font-size: 14px; color: var(--color-text-secondary); }
 
 /* == Help and settings pages == */
 /* renders docs/keyboard.md (help/parseHelpMarkdown.ts); prose lines are

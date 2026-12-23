@@ -11,9 +11,11 @@ const ROW_ATTR = "data-todo-uid";
 
 const CHECKBOX = ".todo-checkbox";
 const DATE = ".todo-row-when button";
-const CONTROLS = [CHECKBOX, DATE, ".todo-row-page a"];
+/** The list's own, beside the due chip. */
+const BUTTON = ".todo-row-when > button";
+const CONTROLS = [CHECKBOX, BUTTON, DATE, ".todo-row-page a"];
 
-export const CONTROL_OF = { toggle: CHECKBOX, due: DATE };
+export const CONTROL_OF = { toggle: CHECKBOX, due: DATE, button: BUTTON };
 
 /** The Todos page's add line, which is in no row. */
 export const ADD_LINE = ".add-todo input";
@@ -36,7 +38,9 @@ function find(page: HTMLElement, { uids, control }: Place): HTMLElement | null {
   const row = uids
     .map((uid) => rows.find((el) => el.getAttribute(ROW_ATTR) === uid))
     .find((el) => el !== undefined);
-  return within(row, control) ?? within(row, CHECKBOX);
+  // The list's button may be gone once a row has a date.
+  const other = control === BUTTON ? within(row, DATE) : null;
+  return within(row, control) ?? other ?? within(row, CHECKBOX);
 }
 
 /** The control the keyboard is on gets the focus back when a commit takes it

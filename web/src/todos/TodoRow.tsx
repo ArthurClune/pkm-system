@@ -16,8 +16,10 @@ import type { TodoEntry } from "./sections";
 import type { TodoChange } from "./todoWrites";
 
 /** `children` are the list's own buttons, after the due chip. */
-export function TodoRow({ entry, onChange, children }: {
+export function TodoRow({ entry, writtenIn = false, onChange, children }: {
   entry: TodoEntry;
+  /** Says what the page link is, for a list that is itself on a page. */
+  writtenIn?: boolean;
   onChange: (change: TodoChange) => void;
   children?: ReactNode;
 }) {
@@ -47,6 +49,7 @@ export function TodoRow({ entry, onChange, children }: {
           </span>
           <span className="todo-row-side">
             <span className="todo-row-page" title={page}>
+              {writtenIn && <span>written in</span>}
               <PageLink title={page} tag={false} uid={uid} />
             </span>
             <span className="todo-row-when">

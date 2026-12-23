@@ -65,15 +65,18 @@ export function useTodoFeedHoldsDone(): boolean {
   return useSyncExternalStore(store.subscribe, store.holdsDone);
 }
 
-/** Refreshes on mount; with `done`, the feed also holds finished todos while
- * mounted. */
-export function useTodoFeedRefresh({ done }: { done: boolean }): void {
+/** Refreshes on mount, or once no longer `skip`; with `done`, the feed also
+ * holds finished todos while mounted. */
+export function useTodoFeedRefresh(
+  { done, skip = false }: { done: boolean; skip?: boolean },
+): void {
   const store = useContext(FeedContext);
   useEffect(() => {
+    if (skip) return;
     const release = done ? store.needDone() : undefined;
     store.ask();
     return release;
-  }, [store, done]);
+  }, [store, done, skip]);
 }
 
 /** Loads again after a failure. */

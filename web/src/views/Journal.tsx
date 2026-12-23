@@ -15,6 +15,8 @@ import { acquireOutlineSession,
          type OutlineSessionHandle } from "../outline/outlineSessions";
 import { pagePath } from "../paths";
 import { useResync } from "../sync/SyncProvider";
+import { DueStrip } from "../todos/DueStrip";
+import { useTodoFeedRefresh } from "../todos/TodoFeedProvider";
 import { EditablePage } from "./EditablePage";
 import { useReducerRef } from "../useReducerRef";
 import { initialJournalPaging, journalPager, journalPaging, loadInFlight,
@@ -135,6 +137,9 @@ export function Journal() {
     };
   }, [dispatch, releaseAllReads]);
   useEffect(() => { loadOlder(); }, [loadOlder]);
+  // For the due strip. After the effect above, so the days are asked for
+  // first.
+  useTodoFeedRefresh({ done: false });
 
   // Fire-and-forget: prune empty daily pages from the past week.
   // Failures are silent; the next Journal load retries. This effect runs
@@ -177,11 +182,13 @@ export function Journal() {
         {/* the first loaded day is today by construction */}
         {paging.days.map((day, i) => ({ day, i }))
           .filter(({ day, i }) => day.exists || i === 0)
-          .map(({ day }) => (
+          .map(({ day, i }) => (
             <section className="journal-day" key={day.date}>
               <h1 className="page-title">
                 <Link to={pagePath(day.title)}>{day.title}</Link>
               </h1>
+              {/* also once its date is over, until the days are read again */}
+              {i === 0 && <DueStrip note="today" />}
               <EditablePage title={day.title} initial={day.blocks}
                             refCounts={refCounts} />
               <JournalDayReferences title={day.title}

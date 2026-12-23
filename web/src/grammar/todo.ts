@@ -106,11 +106,23 @@ export function cycleTodo(text: string, today: IsoDate): string {
   return withTodoState(text, todo.state === "DONE" ? null : "DONE");
 }
 
-/** Where the caret belongs after `before` was rewritten to `after`: moved by
- * the change in length, within the new text. */
+/** Where the caret belongs after `before`'s marker was edited to give
+ * `after`. A caret before the marker's end (or, with no marker, inside the
+ * quote prefix) goes to the start of the text after the new marker: a plain
+ * shift can put it between the closing braces, where the next key breaks the
+ * marker. Any later caret moves by the change in length. */
 export function caretAfterEdit(
   before: string, after: string, caret: number,
 ): number {
-  return Math.max(0, Math.min(after.length,
-    caret + (after.length - before.length)));
+  const { quote, marker } = presented(before);
+  if (caret < quote.length + (marker?.end ?? 0)) return textStart(after);
+  const shifted = caret + (after.length - before.length);
+  return Math.max(quote.length, Math.min(after.length, shifted));
+}
+
+/** Past the quote prefix, the marker and the one space after it. */
+function textStart(text: string): number {
+  const { quote, content, marker } = presented(text);
+  if (!marker) return quote.length;
+  return quote.length + marker.end + (content[marker.end] === " " ? 1 : 0);
 }

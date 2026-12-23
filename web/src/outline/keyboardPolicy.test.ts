@@ -412,6 +412,19 @@ describe("decideEditorKey structural keys", () => {
     });
   });
 
+  it("Cmd-Enter never leaves the caret inside the marker it writes", () => {
+    const cycle = (draft: string, at: number) => decideEditorKey(input({
+      key: "Enter", metaKey: true, draft, selStart: at, selEnd: at,
+    }));
+    const text = "> {{TODO | due: 2026-12-25}} x";
+    expect(cycle("> x", 0)).toEqual({
+      type: "key-edit", edit: { text, selStart: 29, selEnd: 29 },
+    });
+    expect(cycle("> {{DONE}} x", 5)).toEqual({
+      type: "key-edit", edit: { text: "> x", selStart: 2, selEnd: 2 },
+    });
+  });
+
   it("does not cycle the TODO marker on plain Enter or Shift-Enter", () => {
     expect(decideEditorKey(input({ key: "Enter" })))
       .toEqual({ type: "split", cursor: 0 });

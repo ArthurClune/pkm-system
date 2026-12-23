@@ -695,9 +695,12 @@ h3.block-text, .block-input.heading-3 { font-size: 1.1rem; font-weight: 600; }
 .ac-row.selected { background: var(--color-ac-selected-bg); }
 
 /* == Date picker == */
-.date-picker { position: absolute; top: 100%; left: 0; z-index: var(--z-editor-popup);
+.date-picker-popup { position: absolute; top: 100%; z-index: var(--z-editor-popup);
   background: var(--color-bg-surface); border: 1px solid var(--color-border-input); border-radius: var(--radius-panel);
-  box-shadow: 0 4px 14px rgba(var(--shadow-rgb), 0.15); padding: 8px; width: 252px; }
+  box-shadow: 0 4px 14px rgba(var(--shadow-rgb), 0.15); padding: 8px; }
+.date-picker { width: 252px; }
+.date-picker-choices { display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+  padding-bottom: 8px; }
 .date-picker-header { display: flex; align-items: center;
   justify-content: space-between; padding: 0 2px 6px; font-weight: 600; }
 /* no :focus-visible ring on the picker's buttons, unlike every other bare
@@ -706,13 +709,17 @@ h3.block-text, .block-input.heading-3 { font-size: 1.1rem; font-weight: 600; }
  * indents rather than moving focus — so the ring would be unreachable. */
 .date-picker-header button { background: none; border: none; cursor: pointer;
   font: inherit; color: var(--color-text); padding: 2px 8px; }
-.date-picker-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+/* Always six weeks high, so a month change never moves what is under the
+ * pointer. */
+.date-picker-grid { display: grid; grid-template-columns: repeat(7, 1fr);
+  grid-template-rows: auto repeat(6, 30px); gap: 2px; }
 .date-picker-dow { text-align: center; font-size: 0.75rem; padding: 2px 0; }
 .date-picker-day { background: none; border: none; cursor: pointer; font: inherit;
-  color: var(--color-text); padding: 4px 0; text-align: center; border-radius: 4px; }
+  color: var(--color-text); padding: 0; text-align: center; border-radius: 4px; }
 .date-picker-day:hover { background: var(--color-ac-selected-bg); }
 .date-picker-day.outside { opacity: 0.45; }
 .date-picker-day.today { font-weight: 600; }
+.date-picker-day.selected { background: var(--color-selection-bg); }
 
 /* == Block menu == */
 .block-menu { position: fixed; z-index: var(--z-popover);

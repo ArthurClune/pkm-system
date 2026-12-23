@@ -5,16 +5,17 @@
 // outline/useAutocomplete.ts (the completion popup's state), and
 // outline/keyboardPolicy.ts (what a keystroke means) — and adds the surfaces
 // that only exist while a block is focused: the completion popup and its
-// picks (slash commands, /upload, /date), the inline date picker, paste and
-// drop, and Ctrl-O ref navigation. Every semantic mutation goes out through
-// the OutlineHandlers port; nothing here touches the block tree.
+// picks (slash commands, /upload, /date, /todo), the inline date picker,
+// paste and drop, and Ctrl-O ref navigation. Every semantic mutation goes
+// out through the OutlineHandlers port; nothing here touches the block tree.
 import { useContext, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { apiPost } from "../api/typedClient";
-import type { BlockUid, NormalizedTitle } from "../api/brands";
+import type { BlockUid, IsoDate, NormalizedTitle } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
 import { SidebarContext } from "../contexts";
-import { isoDate } from "../grammar/isoDate";
+import { dateOfIso, isoDate } from "../grammar/isoDate";
+import { caretAfterEdit, todoOf, withDue } from "../grammar/todo";
 import { editsAsCode } from "../grammar/tokenize";
 import { applyCompletion, detectAutocomplete,
          holdsDraftFlush } from "../outline/autocomplete";
@@ -60,11 +61,12 @@ export function BlockInput({ node, cursor, handlers, readOnly,
     node.heading === 1 ? " heading-1" :
     node.heading === 2 ? " heading-2" :
     node.heading === 3 ? " heading-3" : "";
-  // Insertion offset for the /date picker; null = closed. The offset is
-  // where the stripped "/" trigger sat. Every path that replaces the draft
-  // closes the picker (onChange / applyKeyEdit / the draft's onAdopt below),
-  // so the offset can't go stale; pickDate still clamps as a backstop.
-  const [datePickerAt, setDatePickerAt] = useState<number | null>(null);
+  // The open date picker. `at` is /date's insertion offset, where the
+  // stripped "/" trigger sat. Every path that replaces the draft closes the
+  // picker (onChange / applyKeyEdit / the draft's onAdopt below), so the
+  // offset can't go stale; pickLink still clamps as a backstop.
+  const [picker, setPicker] =
+    useState<{ kind: "link"; at: number } | { kind: "due" } | null>(null);
   // A draft typed with the caret inside an open [[ ref / #tag token is
   // flush-held: the debounced autosave would turn the half-typed
   // title into a page. The plain two-arg call is kept when not held.
@@ -76,7 +78,7 @@ export function BlockInput({ node, cursor, handlers, readOnly,
       else handlers.onDraftChange(node.uid, text);
     },
     onDirty: (shown) => handlers.onDraftStart(node.uid, shown),
-    onAdopt: () => setDatePickerAt(null), // adopted text invalidates the offset
+    onAdopt: () => setPicker(null), // adopted text invalidates the offset
     onRefused: (notice) => handlers.onRefusedEdit(notice),
     // `?? null`: a handler fake may answer undefined.
     pendingDraft: () => handlers.pendingDraft(node.uid) ?? null,
@@ -113,10 +115,10 @@ export function BlockInput({ node, cursor, handlers, readOnly,
 
   /** Replace the draft with `text`, placing a collapsed caret at `cursorPos`.
    * Used by the completion/command paths, which have already decided the new
-   * text and never leave the caret inside a half-typed token. */
-  const setText = (text: string, cursorPos: number) => {
+   * text and never leave the caret inside a half-typed token. False when the
+   * edit was refused. */
+  const setText = (text: string, cursorPos: number): boolean =>
     draft.replace(text, cursorPos, cursorPos, false);
-  };
 
   // Apply a bracket/link key edit. Unlike a normal keystroke this bypasses
   // onChange (we preventDefault), so we re-derive the autocomplete context here
@@ -126,7 +128,7 @@ export function BlockInput({ node, cursor, handlers, readOnly,
   // Detecting at the start would see "[[" followed by nothing. For a
   // collapsed caret the two are the same offset.
   const applyKeyEdit = (r: TextSelection) => {
-    setDatePickerAt(null);
+    setPicker(null);
     const ctx = ac.onEdit(r.text, r.selEnd);
     // A refused edit leaves the draft as it was, so a completion context
     // read off the refused text points at nothing.
@@ -185,8 +187,8 @@ export function BlockInput({ node, cursor, handlers, readOnly,
     // draft, and the flush needs the text this setText registered. They
     // blur before opening the picker because a native file dialog does not
     // reliably blur the textarea, and the tree-owned picker outlives this
-    // component. /date keeps focus: its picker is mouse-down-only, so the
-    // eventual insertion goes through the normal draft path.
+    // component. /date and /todo keep focus: their picker is mouse-down-only,
+    // so the eventual edit goes through the normal draft path.
     switch (plan.kind) {
       case "text":
         setText(plan.text, plan.cursor);
@@ -195,11 +197,11 @@ export function BlockInput({ node, cursor, handlers, readOnly,
         }
         return;
       case "todo":
-        setText(plan.text, plan.cursor);
+        if (setText(plan.text, plan.cursor)) setPicker({ kind: "due" });
         return;
       case "date-picker":
         setText(plan.text, plan.at);
-        setDatePickerAt(plan.at);
+        setPicker({ kind: "link", at: plan.at });
         return;
       case "hand-off":
         setText(plan.text, plan.at);
@@ -220,17 +222,29 @@ export function BlockInput({ node, cursor, handlers, readOnly,
     }
   };
 
-  const pickDate = (d: Date) => {
-    if (datePickerAt === null) return;
-    const at = Math.min(datePickerAt, draft.text.length);
-    setDatePickerAt(null);
-    const link = `[[${titleForDate(d)}]]`;
+  const pickLink = (d: IsoDate) => {
+    if (picker?.kind !== "link") return;
+    const at = Math.min(picker.at, draft.text.length);
+    setPicker(null);
+    const link = `[[${titleForDate(dateOfIso(d))}]]`;
     setText(draft.text.slice(0, at) + link + draft.text.slice(at),
             at + link.length);
   };
 
+  const pickDue = (due: IsoDate | null) => {
+    setPicker(null);
+    const caret = draft.ref.current?.selectionStart ?? draft.text.length;
+    const text = withDue(draft.text, due);
+    setText(text, caretAfterEdit(draft.text, text, caret));
+  };
+
+  // Read from the draft on every render: a due picker marks the date the
+  // text holds now, and has nothing to date once the marker is gone.
+  const todo = picker?.kind === "due" ? todoOf(draft.text) : null;
+  const pickerOpen = !readOnly && (picker?.kind === "link" || todo !== null);
+
   const onChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setDatePickerAt(null); // any typed edit invalidates the stored offset
+    setPicker(null); // any typed edit invalidates the stored offset
     const value = e.target.value;
     // A text past a limit never becomes the draft: React puts the old value
     // back once this returns.
@@ -281,7 +295,7 @@ export function BlockInput({ node, cursor, handlers, readOnly,
       selStart: el.selectionStart, selEnd: el.selectionEnd,
       draft: draft.text, readOnly,
       acRowsLength: acLive ? acRows.length : 0, acSelected,
-      datePickerOpen: datePickerAt !== null,
+      datePickerOpen: pickerOpen,
       today: isoDate(new Date()),
     });
   };
@@ -298,7 +312,7 @@ export function BlockInput({ node, cursor, handlers, readOnly,
         return;
       case "close-date-picker":
         e.preventDefault();
-        setDatePickerAt(null);
+        setPicker(null);
         return;
       case "ac-move":
         e.preventDefault();
@@ -466,9 +480,9 @@ export function BlockInput({ node, cursor, handlers, readOnly,
       {!readOnly && (
         <AutocompletePopup rows={acRows} selected={acSelected} onPick={pick} />
       )}
-      {!readOnly && datePickerAt !== null && (
-        <DatePickerPopup initial={new Date()} onPick={pickDate} />
-      )}
+      {pickerOpen && (todo !== null
+        ? <DatePickerPopup kind="due" selected={todo.due} onPick={pickDue} />
+        : <DatePickerPopup kind="link" selected={null} onPick={pickLink} />)}
       {!readOnly && onPhone && <KeyboardBar onPress={pressBarKey} />}
     </div>
   );

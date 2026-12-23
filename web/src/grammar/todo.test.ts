@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 // The server writes it (pkm.todo_parity_dump) from pkm.todo.
 import fixture from "../../../shared/fixtures/todo_parity.json";
 import { isoDateOf } from "../test-mint";
@@ -47,11 +47,32 @@ test("cycleTodo sends an open state to DONE rather than stripping it", () => {
     .toBe("> {{DONE | due: 2026-12-25}} x");
 });
 
-test("caretAfterEdit shifts by the length change, clamped to the text", () => {
-  expect(caretAfterEdit("ab", "{{TODO}} ab", 1)).toBe(10);
-  expect(caretAfterEdit("{{DONE}} ab", "ab", 3)).toBe(0);
-  expect(caretAfterEdit("{{DONE}} ab", "ab", 11)).toBe(2);
-  expect(caretAfterEdit("abcd", "ab", 9)).toBe(2);
+describe("caretAfterEdit", () => {
+  const D25 = "{{TODO | due: 2026-12-25}}";
+
+  test.each([
+    ["plain to TODO, mid-text", "a^b", "{{TODO}} a^b"],
+    ["plain to TODO, before the quote prefix", "^> x", "> {{TODO}} ^x"],
+    ["plain to TODO, inside the quote prefix", ">^ x", "> {{TODO}} ^x"],
+    ["plain to TODO, after the quote prefix", "> ^x", "> {{TODO}} ^x"],
+    ["date set, before the marker", "^{{TODO}} x", `${D25} ^x`],
+    ["date set, inside the marker", "> {{TODO}^} x", `> ${D25} ^x`],
+    ["date set, right after the marker", "{{TODO}}^ x", `${D25}^ x`],
+    ["date set, no space after the marker", "{{TO^DO}}x", `${D25}^x`],
+    ["date cleared, in the text", `${D25} ab^c`, "{{TODO}} ab^c"],
+    ["TODO to DONE, inside the marker", "{{TO^DO}} x", "{{DONE}} ^x"],
+    ["DONE to plain, inside the marker", "{{DO^NE}} ab", "^ab"],
+    ["DONE to plain, inside a quoted marker", "> {{DO^NE}} ab", "> ^ab"],
+    ["DONE to plain, right after the marker", "> {{DONE}}^ ab", "> ^ab"],
+    ["DONE to plain, in the text", "{{DONE}} a^b", "a^b"],
+  ])("%s", (_name, from, to) => { // "^" marks the caret
+    expect(caretAfterEdit(from.replace("^", ""), to.replace("^", ""),
+      from.indexOf("^"))).toBe(to.indexOf("^"));
+  });
+
+  test("never lands past the end of the new text", () => {
+    expect(caretAfterEdit("abcd", "ab", 9)).toBe(2);
+  });
 });
 
 test("flips TODO to DONE and back, preserving the bracket variant", () => {

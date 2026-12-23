@@ -101,7 +101,8 @@ date; the last valid one wins.
 
 `with_due` on text with no marker returns it unchanged. Setting puts
 `due: <iso>` where the first `due` segment was and drops the others, or
-appends ` | due: <iso>` when there was none. Clearing drops every `due`
+puts it first when there was none: after a segment that ends in ` |` it would
+not read back. Clearing drops every `due`
 segment. Other segments keep their bytes. No segments left means no options.
 
 - [ ] **Step 1: Write the failing tests** in `test_todo.py`

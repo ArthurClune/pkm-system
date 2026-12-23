@@ -437,12 +437,12 @@ export interface paths {
         };
         /**
          * Todos
-         * @description Blocks whose text starts with a {{TODO}} marker, grouped by page.
-         *     SQL narrows to TODO-containing candidates; the shared
-         *     pkm.todo matcher (the grammar's block-start rule, both bracket
-         *     variants, '> ' quote prefix) decides. Marker-based rather than
-         *     refs-based: the editor emits the bracket-less {{TODO}}, which
-         *     creates no ref row to query.
+         * @description Blocks whose text starts with an open todo marker (TODO, DOING or
+         *     WAITING), grouped by page. SQL narrows to candidates holding one of those
+         *     words; the shared pkm.todo matcher (the grammar's block-start rule, both
+         *     bracket variants, '> ' quote prefix) decides. Marker-based rather than
+         *     refs-based: the editor emits the bracket-less {{TODO}}, which creates no
+         *     ref row to query.
          */
         get: operations["todos_api_todos_get"];
         put?: never;

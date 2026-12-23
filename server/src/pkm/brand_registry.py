@@ -224,9 +224,8 @@ CAST_SITES: tuple[str, ...] = (
     # The one place a DB row's untyped values enter the typed world.
     "server/src/pkm/database.py",
     # A regex group's length or text narrowed to a Literal the pattern
-    # guarantees (HeadingLevel, TaskMark).
+    # guarantees (HeadingLevel).
     "server/src/pkm/planning.py",
-    "server/src/pkm/todo.py",
 )
 
 # Files and directories (a trailing slash) that may touch raw sqlite3:

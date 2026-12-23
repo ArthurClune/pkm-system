@@ -73,3 +73,20 @@ def test_todos_page_filter_canonicalizes_control_whitespace(todo_client):
 
 def test_todos_requires_auth(anon_client):
     assert anon_client.get("/api/todos").status_code == 401
+
+
+def test_todos_lists_every_open_state_and_dated_markers(client):
+    texts = ["{{DOING}} a", "{{WAITING}} b", "{{TODO | due: 2026-12-25}} c",
+             "{{DONE | due: 2026-12-25}} d"]
+    ops = [{"op": "create", "uid": f"state_{i}", "page_title": "States",
+            "parent_uid": None, "order_idx": i, "text": text}
+           for i, text in enumerate(texts)]
+    r = client.post("/api/ops", json={
+        "client_id": "t", "batch_id": "state_batch", "ops": ops})
+    assert r.status_code == 200
+
+    body = client.get("/api/todos", params={"page": "States"}).json()
+
+    assert [i["uid"] for i in body["groups"][0]["items"]] == [
+        "state_0", "state_1", "state_2"]
+    assert body["total"] == 3

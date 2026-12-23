@@ -1004,6 +1004,8 @@ button.todo-due { font: inherit; line-height: 16px; background: none;
 button.todo-due:hover { border-color: var(--color-border-strong); }
 button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   outline-offset: 1px; }
+/* takes focus only from a press in it, never by Tab */
+.due-popover { outline: none; }
 .todo-due.overdue { color: var(--color-error); }
 .todo-due.today { background: var(--color-stamp-week);
   border-color: var(--color-stamp-week); color: var(--color-text); }

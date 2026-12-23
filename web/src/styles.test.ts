@@ -171,6 +171,10 @@ describe("todo chip", () => {
     expect(button).toContain("cursor: pointer;");
   });
 
+  test("the popover's content takes focus without an outline", () => {
+    expect(ruleFor(".due-popover")).toContain("outline: none;");
+  });
+
   test("screen-reader words take no room on screen", () => {
     const hidden = ruleFor(".visually-hidden");
     expect(hidden).toContain("position: absolute;");

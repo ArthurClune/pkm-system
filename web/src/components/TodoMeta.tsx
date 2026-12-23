@@ -63,7 +63,14 @@ function DueButton({ state, due, edit }: {
               aria-label={`${tone === "overdue" ? "Overdue, due" : "Due"} ${
                 label}, change date`}
               aria-haspopup="dialog" aria-expanded={anchor !== null}
+              // Popover would close on the press, and the click reopen it.
+              onMouseDown={(e) => { if (anchor) e.stopPropagation(); }}
               onClick={(e) => {
+                if (anchor) {
+                  e.currentTarget.focus();
+                  setAnchor(null);
+                  return;
+                }
                 const rect = e.currentTarget.getBoundingClientRect();
                 setAnchor({ x: rect.left, y: rect.bottom + GAP,
                             above: rect.top - GAP });
@@ -97,7 +104,9 @@ function DuePopover({ anchor, today, due, chip, onPick, onClose }: {
   };
   return (
     <Popover label="due date" {...anchor} onClose={onClose} remeasure={[]}>
-      <div ref={content} {...island}
+      {/* Focusable because WebKit focuses not a pressed button but its
+          nearest focusable parent: without one, focus leaves the popover. */}
+      <div ref={content} {...island} className="due-popover" tabIndex={-1}
            onKeyDown={(e) => {
              // As on the chip: the island stops Escape here too.
              if (e.key === "Escape") {

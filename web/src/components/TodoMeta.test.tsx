@@ -206,6 +206,60 @@ describe("the chip where the block can be edited", () => {
     expect(fireEvent.keyDown(chipButton(), { key: "Escape" })).toBe(true);
   });
 
+  // WebKit does not focus a pressed button, but its nearest focusable parent
+  describe("with focus on the popover's content, as after a WebKit press",
+    () => {
+      beforeEach(() => {
+        open("{{TODO | due: 2026-12-25}} task");
+        const content = dialog().firstElementChild as HTMLElement;
+        choice("Today").blur();
+        content.focus();
+        expect(content).toHaveFocus();
+      });
+
+      it("gives focus back to the chip after a pick", () => {
+        fireEvent.click(choice("28"));
+        expectClosed();
+        expect(chipButton()).toHaveFocus();
+      });
+
+      it("gives focus back to the chip on Escape", () => {
+        fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+        expectClosed();
+        expect(chipButton()).toHaveFocus();
+      });
+    });
+
+  it("closes from the chip itself, which keeps focus", () => {
+    open("{{TODO | due: 2026-12-25}} task");
+    fireEvent.click(chipButton());
+    expectClosed();
+    expect(chipButton()).toHaveFocus();
+    expect(setText).not.toHaveBeenCalled();
+    fireEvent.click(chipButton());
+    expect(choice("Today")).toHaveFocus();
+  });
+
+  it("closes on a full mouse press of the chip, and does not reopen", () => {
+    open("{{TODO | due: 2026-12-25}} task");
+    fireEvent.mouseDown(chipButton());
+    fireEvent.mouseUp(chipButton());
+    fireEvent.click(chipButton());
+    expectClosed();
+  });
+
+  it("closes when another block's chip is pressed", () => {
+    render(
+      <>
+        <Block text="{{TODO | due: 2026-12-25}} one" />
+        <Block text="{{TODO | due: 2026-12-28}} two" />
+      </>);
+    const [one, two] = screen.getAllByRole("button", { name: /change date$/ });
+    fireEvent.click(one);
+    fireEvent.mouseDown(two);
+    expectClosed();
+  });
+
   it("closes on a press outside and does not move focus itself", () => {
     open("{{TODO | due: 2026-12-25}} task");
     const focus = vi.spyOn(HTMLElement.prototype, "focus");

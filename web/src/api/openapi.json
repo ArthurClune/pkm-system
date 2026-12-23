@@ -839,7 +839,7 @@
     "/api/todos": {
       "get": {
         "summary": "Todos",
-        "description": "Blocks whose text starts with an open todo marker (TODO, DOING or\nWAITING), grouped by page. SQL narrows to blocks holding `{{`, which\nevery marker does; the shared pkm.todo matcher (the grammar's block-start\nrule, both bracket variants, '> ' quote prefix) decides. A single\nsubstring test, because it runs on every block.\nMarker-based rather than refs-based: the editor emits the bracket-less\n{{TODO}}, which creates no ref row to query.",
+        "description": "Blocks whose text starts with a todo marker of the asked status,\ngrouped by page; `open` is every status but done. The copies a conflict\nsaves below a `[[conflict]]` header are left out. There is no filter by\ndue date: what is overdue depends on the reader's day, not the\nserver's.\nSQL narrows to blocks holding `{{`, which every marker does; the shared\npkm.todo matcher (the grammar's block-start rule, both bracket variants,\n'> ' quote prefix) decides. A single substring test, because it runs on\nevery block.\nMarker-based rather than refs-based: the editor emits the bracket-less\n{{TODO}}, which creates no ref row to query.",
         "operationId": "todos_api_todos_get",
         "parameters": [
           {
@@ -857,6 +857,23 @@
               ],
               "title": "Page"
             }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "open",
+                "todo",
+                "doing",
+                "waiting",
+                "done"
+              ],
+              "type": "string",
+              "default": "open",
+              "title": "Status"
+            }
           }
         ],
         "responses": {
@@ -865,7 +882,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/GroupsPayload"
+                  "$ref": "#/components/schemas/TodosPayload"
                 }
               }
             }
@@ -3741,7 +3758,7 @@
           "total"
         ],
         "title": "GroupsPayload",
-        "description": "Shared by /api/unlinked and /api/todos."
+        "description": "GET /api/unlinked."
       },
       "HTTPValidationError": {
         "properties": {
@@ -5482,6 +5499,99 @@
           "titles"
         ],
         "title": "TitlesPayload"
+      },
+      "TodoGroup": {
+        "properties": {
+          "page_id": {
+            "type": "integer",
+            "title": "Page Id",
+            "x-brand": "PageId"
+          },
+          "page_title": {
+            "type": "string",
+            "title": "Page Title",
+            "x-brand": "CanonicalTitle"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TodoItem"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "page_id",
+          "page_title",
+          "items"
+        ],
+        "title": "TodoGroup"
+      },
+      "TodoItem": {
+        "properties": {
+          "uid": {
+            "type": "string",
+            "title": "Uid",
+            "x-brand": "BlockUid"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uid",
+          "text",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "TodoItem"
+      },
+      "TodosPayload": {
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/TodoGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "groups",
+          "total"
+        ],
+        "title": "TodosPayload",
+        "description": "GET /api/todos: the todos with the asked status, grouped by page."
       },
       "UpdateTextOp": {
         "properties": {

@@ -1,7 +1,13 @@
 """GET /api/todos: {{TODO}}-marker listing."""
 
+from datetime import date
+
 import pytest
+
+from pkm.contracts.daily import title_for_date
+from pkm.contracts.ops import subtree_hash
 from pkm.database import connect
+from pkm.test_data.ids import batch_id_of, uid_of
 
 
 @pytest.fixture()
@@ -107,3 +113,138 @@ def test_todos_takes_a_quoted_dated_marker_and_no_other_braces(client):
     assert [i["uid"] for g in body["groups"] for i in g["items"]] == [
         "brace_0"]
     assert body["total"] == 1
+
+
+def _post(client, batch: str, *ops: dict[str, object]) -> None:
+    r = client.post("/api/ops", json={
+        "client_id": "t", "batch_id": batch_id_of(batch), "ops": list(ops)})
+    assert r.status_code == 200
+
+
+def _create(name: str, text: str, page: str = "Work",
+            parent: str | None = None, idx: int = 0) -> dict[str, object]:
+    return {"op": "create", "uid": uid_of(name), "page_title": page,
+            "parent_uid": parent, "order_idx": idx, "text": text}
+
+
+def _listed(client, **params: str) -> list[str]:
+    """The uids listed; `total` must count them."""
+    r = client.get("/api/todos", params=params)
+    assert r.status_code == 200
+    body = r.json()
+    uids = [i["uid"] for g in body["groups"] for i in g["items"]]
+    assert body["total"] == len(uids)
+    return uids
+
+
+def _today() -> str:
+    return title_for_date(date.today())
+
+
+@pytest.mark.parametrize("status, expected", [
+    (None, ["st_doing", "st_todo", "st_wait"]),
+    ("open", ["st_doing", "st_todo", "st_wait"]),
+    ("todo", ["st_todo"]), ("doing", ["st_doing"]),
+    ("waiting", ["st_wait"]), ("done", ["st_done"])])
+def test_todos_lists_only_the_asked_status(client, status, expected):
+    _post(client, "status_batch",
+          _create("st_todo", "{{[[TODO]]}} a"),
+          _create("st_doing", "{{DOING | due: 2026-12-25}} b", idx=1),
+          _create("st_wait", "> {{WAITING}} c", idx=2),
+          _create("st_done", "{{DONE}} d", idx=3),
+          _create("st_plain", "e {{TODO}}", idx=4))
+    params = {} if status is None else {"status": status}
+    assert _listed(client, **params) == expected
+
+
+@pytest.mark.parametrize("status", ["late", "", "OPEN"])
+def test_todos_refuses_an_unknown_status(client, status):
+    r = client.get("/api/todos", params={"status": status})
+    assert r.status_code == 422
+
+
+def test_todos_carry_when_they_were_written_and_edited(client, seeded_config):
+    _post(client, "times_batch", _create("times_a", "{{TODO}} a"),
+          _create("times_b", "{{TODO}} b", idx=1))
+    con = connect(seeded_config.db_path)
+    con.execute("UPDATE blocks SET created_at = 11, updated_at = 22"
+                " WHERE uid = 'times_a'")
+    con.execute("UPDATE blocks SET created_at = NULL, updated_at = NULL"
+                " WHERE uid = 'times_b'")
+    con.commit()
+    con.close()
+    body = client.get("/api/todos").json()
+    assert body["groups"][0]["items"] == [
+        {"uid": "times_a", "text": "{{TODO}} a",
+         "created_at": 11, "updated_at": 22},
+        {"uid": "times_b", "text": "{{TODO}} b",
+         "created_at": None, "updated_at": None}]
+
+
+def test_the_copy_a_conflict_saves_is_not_a_todo(client):
+    _post(client, "live_batch1", _create("live_a", "{{TODO}} theirs"))
+    _post(client, "live_batch2",
+          {"op": "update_text", "uid": "live_a", "text": "{{TODO}} mine",
+           "base_text_hash": "0" * 64},
+          _create("beside_a", "{{TODO}} beside", page=_today(), idx=9))
+    day = client.get(f"/api/page/{_today()}").json()
+    [header] = [b for b in day["blocks"]
+                if b["text"].startswith("[[conflict]] ")]
+    assert [c["text"] for c in header["children"]] == ["{{TODO}} theirs"]
+
+    assert sorted(_listed(client)) == ["beside_a", "live_a"]
+    assert _listed(client, page=_today()) == ["beside_a"]
+
+
+def test_no_copy_from_a_diverged_delete_is_a_todo_at_any_depth(client):
+    _post(client, "deep_batch1",
+          _create("deep_r", "{{TODO}} root"),
+          _create("deep_1", "{{TODO}} one", parent="deep_r"),
+          _create("deep_2", "plain", parent="deep_1"),
+          _create("deep_3", "{{DONE}} three", parent="deep_2"),
+          _create("deep_4", "{{TODO}} four", parent="deep_3"))
+    _post(client, "deep_batch2",
+          {"op": "delete", "uid": "deep_r",
+           "base_subtree_hash": subtree_hash([("deep_r", "stale")])})
+    day = client.get(f"/api/page/{_today()}").json()
+    [header] = day["blocks"]
+    texts = []
+    level = header["children"]
+    while level:
+        texts.append(level[0]["text"])
+        level = level[0]["children"]
+    assert texts == ["{{TODO}} root", "{{TODO}} one", "plain",
+                     "{{DONE}} three", "{{TODO}} four"]
+
+    assert _listed(client) == []
+    assert _listed(client, status="done") == []
+
+
+def test_a_todo_is_kept_unless_it_is_below_a_conflict_header(client):
+    header = "[[conflict]] [[Work]] \u2014 overwritten by ((gone))"
+    _post(client, "near_batch1",
+          _create("near_top", "{{TODO}} a header is below this"),
+          _create("near_hdr", header, parent="near_top"),
+          _create("near_copy", "{{TODO}} saved copy", parent="near_hdr"),
+          _create("near_says", "{{TODO}} fix the [[conflict]] page", idx=1),
+          _create("near_kid", "{{TODO}} step", parent="near_says"),
+          _create("near_note", "about [[conflict]] headers", idx=2),
+          _create("near_sub", "{{TODO}} write it up", parent="near_note"),
+          _create("near_bare", "[[conflict]]", idx=3),
+          _create("near_low", "{{TODO}} list them", parent="near_bare"))
+    assert _listed(client) == ["near_kid", "near_low", "near_says",
+                               "near_sub", "near_top"]
+
+
+def test_a_parent_cycle_through_a_conflict_header_ends(client, seeded_config):
+    _post(client, "cycle_batch",
+          _create("cycle_h", "[[conflict]] [[Work]] \u2014 ((gone))"),
+          _create("cycle_a", "{{TODO}} a", parent="cycle_h"),
+          _create("cycle_b", "{{TODO}} b", parent="cycle_a"),
+          _create("cycle_z", "{{TODO}} outside", idx=1))
+    con = connect(seeded_config.db_path)
+    con.execute("UPDATE blocks SET parent_uid = 'cycle_b'"
+                " WHERE uid = 'cycle_h'")
+    con.commit()
+    con.close()
+    assert _listed(client) == ["cycle_z"]

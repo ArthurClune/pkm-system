@@ -7,7 +7,7 @@ from hypothesis import strategies as st
 from hostile import count, event, with_floors
 from pkm.todo import (
     NO_DATE, StatusFilter, TodoMarker, TodoState, TodoWordError, change_todo,
-    is_open, parse_due, parse_marker, parse_when, status_matches, with_due,
+    parse_due, parse_marker, parse_when, status_matches, with_due,
     with_state)
 
 XMAS = date(2026, 12, 25)
@@ -64,16 +64,6 @@ def test_the_last_valid_due_wins():
 def test_with_due_replaces_the_date_where_it_stands():
     assert (with_due("{{TODO | a: b | due: 2026-01-01 | c: d}} x", XMAS)
             == "{{TODO | a: b | due: 2026-12-25 | c: d}} x")
-
-
-@pytest.mark.parametrize("state", ["TODO", "DOING", "WAITING"])
-def test_is_open_for_every_state_but_done(state):
-    assert is_open(f"{{{{{state}}}}} x")
-
-
-def test_is_open_rejects_done_and_plain_text():
-    assert not is_open("{{DONE}} x")
-    assert not is_open("x")
 
 
 def test_with_state_toggles_preserving_bracket_variant_and_quote():

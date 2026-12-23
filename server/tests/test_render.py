@@ -1,4 +1,4 @@
-from datetime import timedelta, timezone
+from datetime import date, timedelta, timezone
 
 import re
 
@@ -10,6 +10,7 @@ from pkm.render import (clip_depth, render_assets, render_backlinks,
                         render_changed_bounded, render_groups_bounded,
                         render_page,
                         render_page_bounded, render_rename, render_search,
+                        render_todos, render_todos_bounded,
                         RenderError,
                         render_title_migration_apply,
                         render_title_migration_audit)
@@ -27,11 +28,14 @@ from pkm.contracts.responses import (AssetRef, AssetSearchItem,
                                      RenamePageResponse,
                                      SearchPayload, TitleMigrationApplyResponse,
                                      TitleMigrationAuditPayload,
-                                     TitleMigrationSidebarRetitle)
+                                     TitleMigrationSidebarRetitle, TodoGroup,
+                                     TodoItem, TodosPayload)
 from pkm.test_data.ids import (
     canonical_title_of, malformed_canonical_title, malformed_uid, order_idx_of,
     page_id_of, raw_title_of, sha_of, sidebar_entry_id_of, uid_of)
 from pkm.changed import ChangeStatus
+from pkm.todo import parse_when
+from pkm.todo_list import filter_todos
 from pkm.contracts.ops import BlockUid
 from pkm.contracts.titles import CanonicalTitle
 
@@ -153,9 +157,69 @@ def test_render_groups_no_hint_when_results_exist():
 
 
 def test_render_groups_without_ref_counts_prints_no_hint():
-    # /api/todos returns a plain GroupsPayload -- no ref_counts field at
+    # /api/unlinked returns a plain GroupsPayload -- no ref_counts field at
     # all, so an empty result must not try to read one.
     assert render_groups(GroupsPayload(groups=[], total=0)) == "(0 total)\n"
+
+
+# 23:30 UTC on 1 November, so already the 2nd in TZ
+LATE_ON_THE_FIRST = 1_793_575_800_000
+
+
+def _todos(*texts: str, created_at: int | None = LATE_ON_THE_FIRST
+           ) -> TodosPayload:
+    """One todo per page, `tuid-t0` onwards."""
+    return TodosPayload(
+        groups=[TodoGroup(
+            page_id=page_id_of(n + 1), page_title=canonical_title_of(f"P{n}"),
+            items=[TodoItem(uid=uid_of(f"tuid-t{n}"), text=text,
+                            created_at=created_at, updated_at=None)])
+            for n, text in enumerate(texts)], total=len(texts))
+
+
+def test_render_todos_says_when_an_undated_one_was_written():
+    payload = _todos("{{TODO | due: 2026-12-25}} x", "{{TODO}} y",
+                     "{{DOING | due: soon}} z")
+    assert render_todos(payload, TZ) == (
+        "## P0\n- {{TODO | due: 2026-12-25}} x  ^tuid-t0\n\n"
+        "## P1\n- {{TODO}} y  (written 2026-11-02)  ^tuid-t1\n\n"
+        "## P2\n- {{DOING | due: soon}} z  (written 2026-11-02)  ^tuid-t2\n"
+        "\n(3 total)\n")
+
+
+def test_render_todos_leaves_out_an_unrecorded_day():
+    assert render_todos(_todos("{{TODO}} x", created_at=None), TZ) == (
+        "## P0\n- {{TODO}} x  ^tuid-t0\n\n(1 total)\n")
+
+
+def test_bounded_todos_that_fit_are_unchanged():
+    p = _todos("{{TODO}} x")
+    full = render_todos(p, TZ)
+    assert render_todos_bounded(p, TZ, len(full), HINT) == full
+
+
+def test_bounded_todos_keep_the_written_day_of_a_clipped_line():
+    p = _todos(*["{{TODO}} " + "x" * 300] * 6)
+    out = render_todos_bounded(p, TZ, 1200, HINT)
+    assert len(out) <= 1200
+    assert re.search(r"showing \d of 6 blocks", out)
+    assert "\u2026[clipped]  (written 2026-11-02)  ^tuid-t0" in out
+
+
+def test_filter_todos_drops_empty_groups_and_recounts():
+    today = date(2026, 12, 25)
+    payload = _todos("{{TODO | due: 2026-12-24}} x", "{{TODO}} y",
+                     "{{TODO | due: 2026-12-25}} z")
+    two = TodoGroup(page_id=page_id_of(9), page_title=canonical_title_of("Q"),
+                    items=[i for g in payload.groups for i in g.items])
+    payload = TodosPayload(groups=[*payload.groups, two], total=6)
+    kept = filter_todos(payload, parse_when("overdue", today))
+    assert [(g.page_title, [i.uid for i in g.items])
+            for g in kept.groups] == [("P0", ["tuid-t0"]), ("Q", ["tuid-t0"])]
+    assert kept.total == 2
+    assert payload.total == 6
+    none = filter_todos(payload, parse_when("2027-01-01", today))
+    assert (none.groups, none.total) == ([], 0)
 
 
 def test_render_backlinks():

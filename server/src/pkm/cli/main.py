@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 import httpx2
 from pydantic import BaseModel
@@ -33,7 +34,10 @@ from pkm.render import (RenderError, clip_depth, render_assets,
                         render_rename,
                         render_search,
                         render_title_migration_apply,
-                        render_title_migration_audit, select_section)
+                        render_title_migration_audit, render_todos,
+                        select_section)
+from pkm.todo import StatusFilter, TodoWordError, parse_when
+from pkm.todo_list import filter_todos
 
 _RELATIVE = {"today": 0, "yesterday": -1, "tomorrow": 1}
 
@@ -122,10 +126,26 @@ example:
 
 _TODOS_EPILOG = """\
 lists every open todo block ({{TODO}}, {{DOING}} or {{WAITING}}, not
-{{DONE}}), grouped by page.
+{{DONE}}), grouped by page. A due date is shown in the marker, as in
+{{TODO | due: 2026-12-25}}; a todo with none ends in "(written <day>)",
+which is not part of its text.
 
-example:
+--due keeps the todos due in a period:
+  overdue      before today
+  today        today
+  week         today and the next six days
+  none         no due date
+  YYYY-MM-DD   that day
+"today" is this machine's day. --status lists one status, done
+included; the default, open, is every status but done. The total counts
+the todos shown.
+
+Copies saved under a [[conflict]] header are not listed.
+
+examples:
   pkm todos -p "Project Alpha"
+  pkm todos --due overdue
+  pkm todos --due week --status waiting
 """
 
 _CHANGED_EPILOG = """\
@@ -476,8 +496,12 @@ def cmd_query(args: argparse.Namespace, client: PkmClient) -> int:
 
 
 def cmd_todos(args: argparse.Namespace, client: PkmClient) -> int:
-    payload = client.todos(page=args.page)
-    _emit(payload, render_groups(payload), args.json)
+    now = datetime.now().astimezone()
+    when = None if args.due is None else parse_when(args.due, now.date())
+    payload = client.todos(page=args.page, status=args.status)
+    if when is not None:
+        payload = filter_todos(payload, when)
+    _emit(payload, render_todos(payload, local_tz(now)), args.json)
     return 0
 
 
@@ -688,8 +712,13 @@ def build_parser() -> argparse.ArgumentParser:
                         " itself references X (one hop)")
     _common(p)
 
-    p = _add("todos", "list open todo blocks", _TODOS_EPILOG)
+    p = _add("todos", "list todo blocks by date and status", _TODOS_EPILOG)
     p.add_argument("-p", "--page", default=None)
+    p.add_argument("--due", default=None, metavar="WHEN",
+                   help="overdue, today, week, none or YYYY-MM-DD")
+    p.add_argument("--status", type=str.lower, default="open",
+                   choices=get_args(StatusFilter),
+                   help="default: open, every status but done")
     _common(p)
 
     p = _add("changed", "list blocks changed in a time window",
@@ -793,7 +822,8 @@ def main(argv: list[str] | None = None,
         if make_client is None:
             make_client = lambda: PkmClient(client_api.load_config())  # noqa: E731
         return _HANDLERS[args.command](args, make_client())
-    except (ApiError, BuildError, ConfigError, RenderError) as e:
+    except (ApiError, BuildError, ConfigError, RenderError,
+            TodoWordError) as e:
         print(str(e), file=sys.stderr)
         return 1
 

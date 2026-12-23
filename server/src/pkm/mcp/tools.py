@@ -21,11 +21,13 @@ from pkm.client.workflows import (apply_batch, edit_block, raw_page,
                                   save_blocks, upload_and_link)
 from pkm.contracts.ops import BlockUid, ExpectedBlock
 from pkm.contracts.titles import RawTitle
-from pkm.todo import TaskMark
+from pkm.todo import StatusFilter, TaskMark, parse_when
+from pkm.todo_list import filter_todos
 from pkm.render import (render_assets, render_backlinks_bounded,
                         render_block_bounded, render_changed_bounded,
                         render_groups_bounded, render_ops_ack, render_rename,
-                        render_page_bounded, render_search)
+                        render_page_bounded, render_search,
+                        render_todos_bounded)
 
 _client_factory = lambda: PkmClient(client_api.load_mcp_config())  # noqa: E731
 _cached_client: PkmClient | None = None
@@ -126,12 +128,24 @@ def backlinks(title: RawTitle) -> str:
         title, _client().get_backlinks(title), _max_chars)
 
 
-def todos(page: str | None = None) -> str:
-    """List open todo blocks ({{TODO}}, {{DOING}} or {{WAITING}}, not
-    {{DONE}}), grouped by page; optionally one page.
+def todos(page: str | None = None, due: str | None = None,
+          status: StatusFilter = "open") -> str:
+    """List todo blocks grouped by page; optionally one page. `status` is
+    'todo', 'doing', 'waiting', 'done' or 'open' (the default: every status
+    but done). `due` keeps only the todos that are 'overdue', due 'today',
+    due this 'week' (today and the next six days), due on a 'YYYY-MM-DD'
+    day, or that have no due date ('none'). A due date is shown in the
+    marker, as in {{TODO | due: 2026-12-25}}; a todo with none ends in
+    '(written <day>)', which is not part of its text. Copies saved under a
+    [[conflict]] header are not listed.
     Past a size limit the list is cut, says so, and says how to narrow it."""
-    return render_groups_bounded(
-        _client().todos(page=page), _max_chars, "Narrow it with page=.")
+    now = datetime.now().astimezone()
+    when = None if due is None else parse_when(due, now.date())
+    payload = _client().todos(page=page, status=status)
+    if when is not None:
+        payload = filter_todos(payload, when)
+    return render_todos_bounded(payload, local_tz(now), _max_chars,
+                                "Narrow it with page=, due= or status=.")
 
 
 def changed_blocks(since: str, until: str | None = None,

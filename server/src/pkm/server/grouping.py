@@ -17,7 +17,8 @@ from pkm.changed import ChangeStatus
 from pkm.contracts.ops import BlockUid, PageId
 from pkm.contracts.responses import (BacklinkGroup, BacklinkItem,
                                      BlockGroup, ChangedGroup, ChangedItem,
-                                     GroupItem, QueryGroup, QueryItem)
+                                     GroupItem, QueryGroup, QueryItem,
+                                     TodoGroup, TodoItem)
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
 from pkm.server.tree import Ancestors
@@ -36,9 +37,8 @@ class ChangedRow(TypedDict):
 
 
 def group_by_page(rows: Sequence[Row]) -> list[BlockGroup]:
-    """Rows of `uid, text, page_id, page_title` -> page groups. Shared by
-    query results, todos and unlinked references, whose items are the bare
-    `{uid, text}` pair."""
+    """Rows of `uid, text, page_id, page_title` -> page groups, for the
+    reads whose items are the bare `{uid, text}` pair."""
     # Models copy the list they are given, so items are collected first
     # and each group is built once, after its rows are all in.
     titles: dict[PageId, CanonicalTitle] = {}
@@ -51,13 +51,28 @@ def group_by_page(rows: Sequence[Row]) -> list[BlockGroup]:
             for pid, items in index.items()]
 
 
+def group_todos(rows: Sequence[Row]) -> list[TodoGroup]:
+    """Rows of `uid, text, page_id, page_title, created_at, updated_at` ->
+    page groups, for /api/todos."""
+    titles: dict[PageId, CanonicalTitle] = {}
+    index: dict[PageId, list[TodoItem]] = {}
+    for r in rows:
+        items = index.setdefault(r["page_id"], [])
+        titles.setdefault(r["page_id"], r["page_title"])
+        items.append(TodoItem(
+            uid=r["uid"], text=r["text"], created_at=r["created_at"],
+            updated_at=r["updated_at"]))
+    return [TodoGroup(page_id=pid, page_title=titles[pid], items=items)
+            for pid, items in index.items()]
+
+
 def group_changed(rows: Sequence[ChangedRow]) -> list[ChangedGroup]:
     """Rows of `uid, text, page_id, page_title, created_at, updated_at,
     status` -> page groups in first-appearance order, for /api/changed.
     Kept separate from `group_by_page` rather than generalised onto it:
-    that shape is a public contract (GroupsPayload) three other routes
-    already return; changing its item shape would ripple into all of
-    them for one caller's extra fields."""
+    that shape is a public contract (GroupsPayload) other routes already
+    return; changing its item shape would ripple into all of them for one
+    caller's extra fields."""
     titles: dict[PageId, CanonicalTitle] = {}
     index: dict[PageId, list[ChangedItem]] = {}
     for r in rows:

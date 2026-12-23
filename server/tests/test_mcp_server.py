@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import date, timedelta
 
 import pytest
 from mcp import types
@@ -14,6 +15,7 @@ from pkm.mcp.names import READ_TOOL_NAMES
 from pkm.contracts.ops import BatchId, BlockUid, text_hash
 from pkm.contracts.titles import RawTitle
 from pkm.render import RenderError
+from pkm.todo import TodoWordError
 from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
 
 
@@ -189,8 +191,9 @@ def test_list_tools_under_default_budget_are_unchanged(
         pkm_client.run_query("{and: [[mcpfit Target]]}", expand=False))
     assert out["backlinks"] == render.render_backlinks(
         target, pkm_client.get_backlinks(target))
-    assert out["todos"] == render.render_groups(
-        pkm_client.todos(page="mcpfit Source"))
+    assert out["todos"] == render.render_todos(
+        pkm_client.todos(page="mcpfit Source"),
+        local_tz(datetime.now().astimezone()))
     assert out["changed_blocks"] == render.render_changed(
         pkm_client.changed("2000-01-01", until=None, page="mcpfit Source",
                            limit=500),
@@ -246,6 +249,56 @@ def test_search_query_backlinks_todos(tools):
     assert "(1 total)" in tools.query("{and: [[Paper]]}")
     assert tools.backlinks("Machine Learning").startswith("# Backlinks:")
     assert "(0 total)" in tools.todos()
+
+
+def _seed_dated_todos(pkm_client) -> None:
+    today = date.today()
+    late = today - timedelta(days=1)
+    texts = [f"{{{{TODO | due: {late}}}}} late",
+             f"{{{{WAITING | due: {today}}}}} now", "{{TODO}} whenever",
+             f"{{{{DONE | due: {late}}}}} did"]
+    pkm_client.post_ops(
+        [{"op": "create", "uid": f"mcptodo{i}", "page_title": "AI",
+          "parent_uid": None, "order_idx": 60 + i, "text": text}
+         for i, text in enumerate(texts)], batch_id="mcp-todos-dated-1")
+
+
+def test_todos_filters_by_date_and_status(tools, pkm_client):
+    _seed_dated_todos(pkm_client)
+
+    def listed(**kw: str) -> tuple[list[str], str]:
+        lines = tools.todos(**kw).splitlines()
+        return ([ln.rpartition("^")[2] for ln in lines
+                 if ln.startswith("- ")], lines[-1])
+
+    assert listed() == (["mcptodo0", "mcptodo1", "mcptodo2"], "(3 total)")
+    assert listed(due="overdue") == (["mcptodo0"], "(1 total)")
+    assert listed(due="none") == (["mcptodo2"], "(1 total)")
+    assert listed(status="waiting") == (["mcptodo1"], "(1 total)")
+    assert listed(due="overdue", status="done") == (["mcptodo3"], "(1 total)")
+    assert listed(due="none", status="done") == ([], "(0 total)")
+
+
+def test_a_filtered_todo_list_is_cut_with_the_filtered_count(
+        tools, pkm_client, monkeypatch):
+    _seed_many_referencing_blocks(
+        pkm_client, raw_title_of("mcpdue Source"), "mcpdue")
+    _seed_dated_todos(pkm_client)
+    monkeypatch.setattr(tools, "_max_chars", 6000)
+    out = tools.todos(due="none")
+    assert len(out) <= 6000
+    assert "(Partial list:" in out
+    assert "of 13 blocks" in out
+    assert "due=" in out and "status=" in out
+
+
+def test_todos_refuses_a_mistyped_date_before_any_request(
+        tools, pkm_client, monkeypatch):
+    def refuse(*_args, **_kw):
+        raise AssertionError("a request was sent")
+    monkeypatch.setattr(pkm_client._http, "request", refuse)
+    with pytest.raises(TodoWordError, match="overdue, today, week, none"):
+        tools.todos(due="soon")
 
 
 def test_changed_blocks_lists_a_freshly_created_block(tools, pkm_client):

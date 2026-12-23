@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime, tzinfo
+from typing import NamedTuple
 
 from pkm.contracts.ops import BlockUid
 from pkm.contracts.titles import RawTitle
@@ -24,8 +25,10 @@ from pkm.contracts.responses import (AssetSearchPayload, Backlinks, BlockNode,
                                      SearchPayload, TitleMigrationApplyResponse,
                                      TitleMigrationAuditPayload,
                                      TitleMigrationBlocker,
-                                     TitleMigrationPage, walk_blocks)
+                                     TitleMigrationPage, TodoItem,
+                                     TodosPayload, walk_blocks)
 from pkm.refs import BLOCK_REF_TOKEN, parse_block_uid
+from pkm.todo import due_date
 
 _REF_TOKEN = re.compile(rf"\(\(({BLOCK_REF_TOKEN})\)\)")
 _SECTION_MARKER = re.compile(r"(#{1,3}) (.*)")
@@ -227,12 +230,20 @@ def render_groups(payload: GroupsPayload | QueryPayload, include_uids: bool = Tr
     return "\n".join(lines) + "\n"
 
 
+class _ListLine(NamedTuple):
+    """One block of a list. Only `text` is clipped."""
+    text: str
+    uid: BlockUid
+    before: str = ""
+    after: str = ""
+
+
 def _bounded_list(head: Sequence[str],
-                  groups: Sequence[tuple[str, Sequence[tuple[str, str, BlockUid]]]],
+                  groups: Sequence[tuple[str, Sequence[_ListLine]]],
                   total: int, pages_total: int, full_len: int, max_chars: int,
                   hint: str, pages_floor: bool = False) -> str:
-    """The longest prefix of `groups` (title, [(prefix, text, uid)]) that
-    fits `max_chars` after `head` and a partial-list note, whole items in
+    """The longest prefix of `groups` (page title, lines) that fits
+    `max_chars` after `head` and a partial-list note, whole items in
     order. The note's counts describe what is shown, so each candidate is
     measured with the note it would carry. `pages_floor` marks
     `pages_total` as a lower bound (the route cut its own list)."""
@@ -256,8 +267,9 @@ def _bounded_list(head: Sequence[str],
     body: list[list[str]] = []
     shown = 0
     for title, items in groups:
-        for i, (prefix, text, uid) in enumerate(items):
-            line = f"- {prefix}{_clip_first_line(text)[0]}  ^{uid}"
+        for i, item in enumerate(items):
+            line = (f"- {item.before}{_clip_first_line(item.text)[0]}"
+                    f"{item.after}  ^{item.uid}")
             trial = [*body, [f"## {title}", line]] if i == 0 \
                 else [*body[:-1], [*body[-1], line]]
             if len(build(shown + 1, trial)) > max_chars:
@@ -279,7 +291,7 @@ def render_groups_bounded(payload: GroupsPayload | QueryPayload, max_chars: int,
     full = render_groups(payload)
     if len(full) <= max_chars:
         return full
-    groups = [(g.page_title, [("", i.text, i.uid) for i in g.items])
+    groups = [(g.page_title, [_ListLine(i.text, i.uid) for i in g.items])
               for g in payload.groups]
     return _bounded_list([], groups, payload.total, len(groups), len(full),
                          max_chars, hint)
@@ -287,6 +299,38 @@ def render_groups_bounded(payload: GroupsPayload | QueryPayload, max_chars: int,
 
 def _local(ms: int, tz: tzinfo) -> datetime:
     return datetime.fromtimestamp(ms / 1000, tz=tz)
+
+
+def _written(item: TodoItem, tz: tzinfo) -> str:
+    """The day an undated todo was written, or nothing."""
+    if item.created_at is None or due_date(item.text) is not None:
+        return ""
+    return f"  (written {_local(item.created_at, tz).date()})"
+
+
+def render_todos(payload: TodosPayload, tz: tzinfo) -> str:
+    """Like render_groups, but an undated todo says which day it was
+    written, in `tz`. The marker is shown as stored, so it can be written
+    back."""
+    lines: list[str] = []
+    for g in payload.groups:
+        lines.append(f"## {g.page_title}")
+        lines.extend(f"- {i.text}{_written(i, tz)}  ^{i.uid}" for i in g.items)
+        lines.append("")
+    lines.append(f"({payload.total} total)")
+    return "\n".join(lines) + "\n"
+
+
+def render_todos_bounded(payload: TodosPayload, tz: tzinfo, max_chars: int,
+                         hint: str) -> str:
+    """`render_groups_bounded` for `render_todos`."""
+    full = render_todos(payload, tz)
+    if len(full) <= max_chars:
+        return full
+    groups = [(g.page_title, [_ListLine(i.text, i.uid, after=_written(i, tz))
+                              for i in g.items]) for g in payload.groups]
+    return _bounded_list([], groups, payload.total, len(groups), len(full),
+                         max_chars, hint)
 
 
 def render_changed(payload: ChangedPayload, tz: tzinfo) -> str:
@@ -327,8 +371,9 @@ def render_changed_bounded(payload: ChangedPayload, tz: tzinfo,
                 != _local(max(payload.until - 1, payload.since), tz).date())
     fmt = "%Y-%m-%d %H:%M" if multi_day else "%H:%M"
     groups = [(g.page_title,
-               [(f"[{_local(i.updated_at, tz).strftime(fmt) if i.updated_at is not None else '?'}]"
-                 f" {i.status}: ", i.text, i.uid) for i in g.items])
+               [_ListLine(i.text, i.uid, before=(
+                   f"[{_local(i.updated_at, tz).strftime(fmt) if i.updated_at is not None else '?'}]"
+                   f" {i.status}: ")) for i in g.items])
               for g in payload.groups]
     returned = sum(len(g.items) for g in payload.groups)
     return _bounded_list([], groups, payload.total, len(groups), len(full),
@@ -351,7 +396,7 @@ def render_backlinks_bounded(title: RawTitle, backlinks: Backlinks,
     full = render_backlinks(title, backlinks)
     if len(full) <= max_chars:
         return full
-    groups = [(g.page_title, [("", i.text, i.uid) for i in g.items])
+    groups = [(g.page_title, [_ListLine(i.text, i.uid) for i in g.items])
               for g in backlinks.groups]
     total = sum(len(items) for _, items in groups)
     hint = f"Narrow it with query, e.g. {{and: [[{title}]] [[Other]]}}."

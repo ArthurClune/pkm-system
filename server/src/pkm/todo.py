@@ -95,9 +95,10 @@ def parse_marker(text: str) -> TodoMarker | None:
     return TodoMarker(_STATES[m.group("state")], dates[-1] if dates else None)
 
 
-def is_open(text: str) -> bool:
+def due_date(text: str) -> datetime.date | None:
+    """The date of the todo `text` starts with, if it has one."""
     marker = parse_marker(text)
-    return marker is not None and marker.state != "DONE"
+    return marker.due if marker is not None else None
 
 
 def _render(m: re.Match[str], state: str, options: str) -> str:
@@ -221,5 +222,5 @@ def change_todo(text: str, state: TodoState | None, due: Due | None,
 
 __all__ = ["NO_DATE", "Due", "DueFilter", "NoDate", "StatusFilter",
            "TaskMark", "TodoMarker", "TodoState", "TodoWordError",
-           "change_todo", "is_open", "parse_due", "parse_marker",
+           "change_todo", "due_date", "parse_due", "parse_marker",
            "parse_when", "status_matches", "with_due", "with_state"]

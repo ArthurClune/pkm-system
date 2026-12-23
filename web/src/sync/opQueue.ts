@@ -53,6 +53,14 @@ export type DeliveryOutcome =
   | { status: "delivered" }
   | { status: "failed"; error: unknown };
 
+/** The queue ended before the write's fate was known: a stored row is still
+ * delivered by a later session. */
+export class QueueDisposedError extends Error {
+  constructor() {
+    super("op queue disposed");
+  }
+}
+
 // A write ticket's id, distinct from a page title so a map keyed by one can
 // never be confused with a map keyed by the other (outlineSessions.ts keeps
 // both: trackedWrites/unresolvedWrites by ticket, capturedByTitle by title).
@@ -435,7 +443,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   };
 
   const markRetainedPoison = async (): Promise<readonly PoisonEvent[]> => {
-    if (qstate.disposed) throw new Error("op queue disposed");
+    if (qstate.disposed) throw new QueueDisposedError();
     const intents = [...poisonMarkIntents];
     if (intents.length === 0) return [];
     dispatch({ type: "pause", owner: "poison" });
@@ -769,7 +777,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       const overLimit = findOpTextLimitViolation(ops);
       const persist = async (): Promise<void> => {
         if (qstate.disposed) {
-          const error = new Error("op queue disposed");
+          const error = new QueueDisposedError();
           resolve({ status: "failed", error });
           resolveDelivery({ status: "failed", error });
           return;
@@ -800,7 +808,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
           const result = await replica.enqueue(ops, batchId);
           if (qstate.disposed) {
             resolveDelivery({
-              status: "failed", error: new Error("op queue disposed"),
+              status: "failed", error: new QueueDisposedError(),
             });
           } else {
             deliveries.set(batchId, resolveDelivery);
@@ -837,7 +845,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
           noteReplicaFailure(error);
           if (qstate.disposed) {
             resolveDelivery({
-              status: "failed", error: new Error("op queue disposed"),
+              status: "failed", error: new QueueDisposedError(),
             });
             return;
           }
@@ -879,7 +887,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     dispose() {
       if (qstate.disposed) return;
       dispatch({ type: "dispose" });
-      const error = new Error("op queue disposed");
+      const error = new QueueDisposedError();
       finishAllDeliveries({ status: "failed", error });
       // Settle every retained entry, but keep the lane populated: exactly like
       // the durable row a disposed queue still reports, these ops belong in the
@@ -925,10 +933,10 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       if (!qstate.disposed) kick();
     },
     async deliverLeased(batch, beforePost) {
-      if (qstate.disposed) throw new Error("op queue disposed");
+      if (qstate.disposed) throw new QueueDisposedError();
       await deliverLaneAhead(batch.batch_id);
       beforePost();
-      if (qstate.disposed) throw new Error("op queue disposed");
+      if (qstate.disposed) throw new QueueDisposedError();
       let ack: OpsAck;
       try {
         ack = await postOps(batch.ops, batch.batch_id, batch.seen_seq);

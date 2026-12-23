@@ -5,6 +5,7 @@
 import type { BlockOp } from "../api/ops";
 import { apiGet } from "../api/typedClient";
 import { listeners } from "../sync/listeners";
+import { QueueDisposedError } from "../sync/opQueue";
 import type { LocalBatch } from "../sync/session";
 import { plainSpaceTitleCanonicalizationNow,
          titleReaderFor } from "../sync/titleCanonicalization";
@@ -22,7 +23,11 @@ export interface FeedStore {
   start(): () => void;
   /** Loads unless a live load will serve. */
   ask(): void;
+  /** News may have been missed. */
   resync(): void;
+  /** The socket is back after a drop. An answer the replica gave meanwhile
+   * can lack a batch told just before, though its load covers that batch. */
+  reconnected(): void;
   /** Has loads read finished todos too, until the returned release. */
   needDone(): () => void;
   local(batch: LocalBatch): void;
@@ -30,8 +35,10 @@ export interface FeedStore {
 }
 
 async function readTodos(done: boolean): Promise<TodoEntry[]> {
+  // no-store: a browser may hold a request back behind an unfinished one for
+  // the same URL, to share its answer.
   const read = (status: "open" | "done") =>
-    apiGet("/api/todos", { query: { status } });
+    apiGet("/api/todos", { query: { status }, init: { cache: "no-store" } });
   return answerEntries(
     await Promise.all(done ? [read("open"), read("done")] : [read("open")]));
 }
@@ -49,6 +56,8 @@ export function createFeedStore(connected: () => boolean): FeedStore {
     clearTimeout(timer);
     const id = ++lastLoad;
     liveReadsDone = doneNeeds > 0;
+    // Before the request: what is told once it has left may be missing from
+    // its answer, so must not count as covered by it.
     feed = stepFeed(feed, { type: "load-started", load: id });
     void readTodos(liveReadsDone).then(
       (entries) => tell({ type: "loaded", load: id, entries }),
@@ -78,6 +87,11 @@ export function createFeedStore(connected: () => boolean): FeedStore {
     return true;
   };
 
+  const want = (cause: LoadCause) => {
+    feed = stepFeed(feed, { type: "want" });
+    plan(cause);
+  };
+
   return {
     subscribe: changed.add,
     entries: () => feedEntries(feed),
@@ -91,7 +105,8 @@ export function createFeedStore(connected: () => boolean): FeedStore {
       };
     },
     ask: () => plan("ask"),
-    resync: () => plan("resync"),
+    resync: () => want("resync"),
+    reconnected: () => want("change"),
     needDone: () => {
       doneNeeds += 1;
       return () => { doneNeeds -= 1; };
@@ -110,8 +125,12 @@ export function createFeedStore(connected: () => boolean): FeedStore {
         }
       });
       void ticket.delivered.then((outcome) => {
-        tell({ type: outcome.status === "delivered" ? "delivered" : "dropped",
-               id });
+        if (outcome.status === "delivered") tell({ type: "delivered", id });
+        // Every other failure is a refusal, after which the server never
+        // gets the batch.
+        else if (!(outcome.error instanceof QueueDisposedError)) {
+          tell({ type: "dropped", id });
+        }
       });
     },
     remote: (ops, ts) => { tell({ type: "remote", ops, nowMs: ts }); },

@@ -29,6 +29,14 @@ export function TodoFeedProvider({ children }: { children: ReactNode }) {
   useEffect(() => sync.subscribe((batch) => store.remote(batch.ops, batch.ts)),
             [sync, store]);
   useResync(store.resync);
+  const lastStatus = useRef(status);
+  useEffect(() => {
+    // Not from "connecting": the first load is the server's already.
+    if (lastStatus.current === "reconnecting" && status === "connected") {
+      store.reconnected();
+    }
+    lastStatus.current = status;
+  }, [status, store]);
 
   return <FeedContext.Provider value={store}>{children}</FeedContext.Provider>;
 }

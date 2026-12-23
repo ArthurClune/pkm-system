@@ -5,8 +5,8 @@ import type { BlockUid } from "../api/brands";
 import { setOfflineGateway } from "../api/client";
 import type { BlockOp } from "../api/ops";
 import type { TodosPayload } from "../api/payloads";
-import type { DeliveryOutcome, WriteOutcome,
-              WriteTicket } from "../sync/opQueue";
+import { QueueDisposedError, type DeliveryOutcome, type WriteOutcome,
+         type WriteTicket } from "../sync/opQueue";
 import { SyncContext, type SyncStatus } from "../sync/SyncProvider";
 import { canonicalTitleOf, clientIdOf, defer, jsonResponse, makeSync,
          orderIdxOf, pageIdOf, rawTitleOf, ticketIdOf, uidOf,
@@ -40,12 +40,14 @@ interface TodoServer {
   hold: Promise<void> | null;
   /** The status each request asked for, in order. */
   asked: string[];
+  /** Runs once, as the next request leaves. */
+  onRequest: (() => void) | null;
 }
 
 function serveTodos(): TodoServer {
   const server: TodoServer = {
     open: [[A, "{{TODO}} milk"], [B, "{{TODO}} bread"]],
-    done: [], fail: false, hold: null, asked: [],
+    done: [], fail: false, hold: null, asked: [], onRequest: null,
   };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://app.test");
@@ -54,6 +56,9 @@ function serveTodos(): TodoServer {
     server.asked.push(status);
     const answer = server.fail ? jsonResponse({ detail: "down" }, 500)
       : jsonResponse(payload(status === "done" ? server.done : server.open));
+    const onRequest = server.onRequest;
+    server.onRequest = null;
+    onRequest?.();
     if (server.hold) await server.hold;
     return answer;
   }));
@@ -133,6 +138,8 @@ async function mounted(status: SyncStatus = "connected",
     since: () => server.asked.slice(asked),
     show: (next: ReactNode, resyncGeneration = 0) =>
       view.rerender(tree({ ...sync, resyncGeneration }, next)),
+    connection: (to: SyncStatus) =>
+      view.rerender(tree({ ...sync, status: to }, children)),
   };
 }
 
@@ -225,6 +232,27 @@ describe("this tab's edits", () => {
     expect(texts).toEqual(["{{TODO}} milk", "{{TODO}} bread"]);
     await wait(RELOAD_MS);
     expect(since()).toEqual(["open"]);
+  });
+
+  it("stay, with no request, while the queue reports nothing", async () => {
+    const { sync, since } = await mounted();
+    act(() => sync.emitLocal({
+      ticket: openWrite().ticket, ops: [update(A, "{{DONE}} milk")] }));
+    await wait(24 * HOUR);
+    expect(texts).toEqual(["{{DONE}} milk", "{{TODO}} bread"]);
+    expect(since()).toEqual([]);
+  });
+
+  it("stay when the queue is disposed, which drops nothing", async () => {
+    const { sync, since } = await mounted();
+    const write = openWrite();
+    act(() => sync.emitLocal({
+      ticket: write.ticket, ops: [update(A, "{{DONE}} milk")] }));
+    write.delivered.resolve(
+      { status: "failed", error: new QueueDisposedError() });
+    await wait(HOUR);
+    expect(texts).toEqual(["{{DONE}} milk", "{{TODO}} bread"]);
+    expect(since()).toEqual([]);
   });
 
   it("make no request for plain typing", async () => {
@@ -320,6 +348,75 @@ describe("other devices and resyncs", () => {
     await wait(RELOAD_MS);
     expect(since()).toEqual(["open"]);
     expect(texts).toEqual(["{{TODO}} oat milk"]);
+  });
+
+  it("news told as a request leaves outlives that request's answer",
+     async () => {
+    const { server, sync, since } = await mounted();
+    server.onRequest = () => sync.emit({
+      client_id: clientIdOf("other"), ts: 9,
+      ops: [update(A, "{{TODO}} oat milk")] });
+    act(() => retry());
+    await wait();
+    expect(texts).toEqual(["{{TODO}} oat milk", "{{TODO}} bread"]);
+    await wait(RELOAD_MS);
+    expect(since()).toEqual(["open", "open"]);
+  });
+
+  it("every load is a request of its own, past the browser's cache",
+     async () => {
+    await mounted("connected", <View done />);
+    const inits = vi.mocked(fetch).mock.calls.map(([, init]) => init?.cache);
+    expect(inits).toEqual(["no-store", "no-store"]);
+  });
+
+  it("a resync brings what no batch told of", async () => {
+    const { server, show, since } = await mounted();
+    server.open = [[B, "{{TODO}} rye bread"]];
+    show(null, 1);
+    await wait(HOUR);
+    expect(texts).toEqual(["{{TODO}} rye bread"]);
+    expect(since()).toEqual(["open"]);
+  });
+
+  it("a reconnect reloads, as an offline answer can lack a batch it covers",
+     async () => {
+    const { server, sync, connection, since } = await mounted();
+    act(() => sync.emit({ client_id: clientIdOf("other"), ts: 9,
+                          ops: [update(A, "{{TODO}} oat milk")] }));
+    connection("reconnecting");
+    await wait(HOUR);
+    expect(texts).toEqual(["{{TODO}} milk", "{{TODO}} bread"]);
+    expect(since()).toEqual(["open"]);
+
+    server.open = [[A, "{{TODO}} oat milk"]];
+    connection("connected");
+    await wait(HOUR);
+    expect(texts).toEqual(["{{TODO}} oat milk"]);
+    expect(since()).toEqual(["open", "open"]);
+  });
+
+  it("a reconnect during a load reloads once that load lands", async () => {
+    const { server, connection, since, sync } = await mounted("reconnecting");
+    const held = defer();
+    server.hold = held.promise;
+    act(() => sync.emit({ client_id: clientIdOf("other"), ts: 9,
+                          ops: [update(A, "{{TODO}} oat milk")] }));
+    await wait(RELOAD_MS);
+    server.hold = null;
+    connection("connected");
+    await wait(HOUR);
+    expect(since()).toEqual(["open"]);
+    held.resolve();
+    await wait(RELOAD_MS);
+    expect(since()).toEqual(["open", "open"]);
+  });
+
+  it("the first connection makes no second request", async () => {
+    const { connection, since } = await mounted("connecting");
+    connection("connected");
+    await wait(HOUR);
+    expect(since()).toEqual([]);
   });
 
   it("a resync reloads at once, replacing a load in flight", async () => {
@@ -431,13 +528,17 @@ describe("a failing server", () => {
     ["Retry", () => act(() => retry())],
     ["a resync", (view, sync) =>
       view.rerender(tree({ ...sync, resyncGeneration: 1 }))],
+    ["a reconnect", (view, sync) => {
+      view.rerender(tree({ ...sync, status: "reconnecting" }));
+      view.rerender(tree(sync));
+    }],
     ["a view mounting", (view, sync) =>
       view.rerender(tree(sync, <View done={false} />))],
   ])("is asked again by %s, and the error goes", async (_name, again) => {
     const { server, sync, view } = await failing();
     server.fail = false;
     again(view, sync);
-    await wait();
+    await wait(RELOAD_MS);
     expect(server.asked).toHaveLength(2);
     expect(error).toBeNull();
     expect(texts).toHaveLength(2);

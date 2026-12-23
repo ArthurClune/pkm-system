@@ -98,6 +98,19 @@ given. So it shows in today's strip at once.
   already stay undated until they are given a date.
 - Reopening a finished todo keeps the date it had, or its lack of one.
 
+### New todos go on the TODO page
+
+Arthur's call, 2026-12-23, after trying step 2: adding a todo does not write
+to today's daily note.
+
+- A todo made without naming a page goes to the end of the `TODO` page, which
+  is created if missing. This covers the add line, `pkm save --todo`, and
+  `save_note` with `todo`, so the assistant too.
+- A page that is named is used. `/todo` and Cmd-Enter mark the block they are
+  used on, wherever it is.
+- A save that is not a todo still goes to today's daily note.
+- Today's note still shows what is due, in its strip. It does not hold it.
+
 ### Changing status in the outline
 
 | Action | Result |
@@ -145,8 +158,8 @@ Opening the nav link returns to the last view used on that device.
 
 **Shared by all three views**
 
-- An add line at the top. The todo goes to the end of today's daily note, as
-  `pkm save --todo` does. If its last words are a date (`today`, `tomorrow`,
+- An add line at the top. The todo goes to the end of the `TODO` page, as
+  `pkm save --todo` does (see "New todos go on the TODO page"). If its last words are a date (`today`, `tomorrow`,
   a weekday, `25 dec`, an ISO date) they become the due date, shown as a chip
   before you press Enter, with an × to keep the words as text instead. With no
   date words the chip says Today, and clicking it opens the picker. A bare

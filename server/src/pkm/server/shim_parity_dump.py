@@ -35,6 +35,12 @@ SEED = {
         # empty daily: no blocks of its own, but uid_b9 [[links]]
         # to it -- still surfaced on the journal scroll for that day.
         [6, "July 9th, 2026", None, None],
+        # the todo cases' own pages; a title holding an "a" would join
+        # titles_a
+        [7, "Shed Jobs", 1000, 4000],
+        [8, "conflict", 1000, 4000],
+        # title order (before Shed Jobs) is not id order
+        [9, "Loft Jobs", 1000, 4000],
     ],
     "blocks": [
         # [uid, page_id, parent_uid, order_idx, text, heading, collapsed,
@@ -64,6 +70,46 @@ SEED = {
         # either engine.
         ["uid_b11", 1, None, 2, "{{[[TODO]]}} revisit [[Machine Learning]]",
          None, 0, 1000, 2000],
+        # one todo in each state, undated and dated, then a quoted one and a
+        # {{query}} block, which holds braces but is no todo
+        ["uid_t1", 7, None, 0, "{{TODO}} oil the hinge", None, 0, 1000, 2000],
+        ["uid_t2", 7, None, 1, "{{[[TODO]] | due: 2026-07-12}} fix the gutter",
+         None, 0, 1000, 2000],
+        ["uid_t3", 7, None, 2, "{{DOING}} sort the screws", None, 0,
+         None, None],
+        ["uid_t4", 7, None, 3, "{{DOING | due: 2026-07-13}} sweep the floor",
+         None, 0, 1000, 2000],
+        ["uid_t5", 7, None, 4, "{{WAITING}} hear from the roofer", None, 0,
+         1000, 2000],
+        ["uid_t6", 7, None, 5, "{{WAITING | due: 2026-07-14}} order timber",
+         None, 0, 1000, 2000],
+        ["uid_t7", 7, None, 6, "{{DONE}} empty the butt", None, 0, 1000, 2000],
+        ["uid_t8", 7, None, 7, "{{[[DONE]] | due: 2026-07-09}} paint the door",
+         None, 0, 1000, 2000],
+        ["uid_t9", 7, None, 8, "> {{TODO}} quoted: check the latch", None, 0,
+         1000, 2000],
+        ["uid_t10", 7, None, 9, '{{query: {search: "hinge"}}}', None, 0,
+         1000, 2000],
+        # a saved conflict copy: the todo two levels below the header is left
+        # out, the one beside the header is listed
+        ["uid_c1", 7, None, 10, "Sync notes", None, 0, 1000, 2000],
+        ["uid_c2", 7, "uid_c1", 0,
+         "[[conflict]] [[Shed Jobs]] — deleted while edited elsewhere",
+         None, 0, 1000, 2000],
+        ["uid_c3", 7, "uid_c2", 0, "the copy that was saved", None, 0,
+         1000, 2000],
+        ["uid_c4", 7, "uid_c3", 0, "{{TODO}} saved copy, not listed", None, 0,
+         1000, 2000],
+        ["uid_c5", 7, "uid_c1", 1, "{{TODO}} beside the header", None, 0,
+         1000, 2000],
+        # links to the conflict page but does not start as a header does, so
+        # the todo below it is listed
+        ["uid_c6", 7, None, 11, "read the [[conflict]] page", None, 0,
+         1000, 2000],
+        ["uid_c7", 7, "uid_c6", 0, "{{TODO}} below a mention", None, 0,
+         1000, 2000],
+        ["uid_l1", 9, None, 0, "{{TODO}} lag the pipes", None, 0,
+         1000, 2000],
     ],
     "refs": [
         ["uid_b1", 2, "attribute"],
@@ -74,6 +120,9 @@ SEED = {
         ["uid_b5", 1, "link"],
         ["uid_b9", 6, "link"],
         ["uid_b11", 1, "link"],
+        ["uid_c2", 8, "link"],
+        ["uid_c2", 7, "link"],
+        ["uid_c6", 8, "link"],
     ],
     # Derived from the block texts above (uid_b6 cites uid_b3, uid_b8 cites
     # uid_b6): the write path maintains these on both engines, so the seed
@@ -112,6 +161,10 @@ CASES = [
     ("search_empty", "/api/search?q=%20"),
     ("search_exact_miss", "/api/search?q=machi&exact=1"),
     ("search_exact_hit", "/api/search?q=machine&exact=1"),
+    ("todos_open", "/api/todos"),
+    ("todos_page", "/api/todos?page=Shed%20Jobs"),
+    ("todos_done", "/api/todos?status=done"),
+    ("todos_unknown_page", "/api/todos?page=Nowhere"),
 ]
 
 

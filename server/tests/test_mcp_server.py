@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import date, timedelta
 
 import pytest
 from mcp import types
@@ -8,12 +9,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from pkm.planning import BuildError
 from pkm.client.core import ApiError
+from pkm.client.local_day import local_day
 from pkm.mcp import server as mcp_server
 from pkm.mcp import tools as mcp_tools
 from pkm.mcp.names import READ_TOOL_NAMES
 from pkm.contracts.ops import BatchId, BlockUid, text_hash
 from pkm.contracts.titles import RawTitle
 from pkm.render import RenderError
+from pkm.todo import TodoWordError
 from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
 
 
@@ -189,8 +192,8 @@ def test_list_tools_under_default_budget_are_unchanged(
         pkm_client.run_query("{and: [[mcpfit Target]]}", expand=False))
     assert out["backlinks"] == render.render_backlinks(
         target, pkm_client.get_backlinks(target))
-    assert out["todos"] == render.render_groups(
-        pkm_client.todos(page="mcpfit Source"))
+    assert out["todos"] == render.render_todos(
+        pkm_client.todos(page="mcpfit Source"), local_day)
     assert out["changed_blocks"] == render.render_changed(
         pkm_client.changed("2000-01-01", until=None, page="mcpfit Source",
                            limit=500),
@@ -246,6 +249,67 @@ def test_search_query_backlinks_todos(tools):
     assert "(1 total)" in tools.query("{and: [[Paper]]}")
     assert tools.backlinks("Machine Learning").startswith("# Backlinks:")
     assert "(0 total)" in tools.todos()
+
+
+def _seed_dated_todos(pkm_client) -> None:
+    today = date.today()
+    late = today - timedelta(days=1)
+    texts = [f"{{{{TODO | due: {late}}}}} late",
+             f"{{{{WAITING | due: {today}}}}} now", "{{TODO}} whenever",
+             f"{{{{DONE | due: {late}}}}} did"]
+    pkm_client.post_ops(
+        [{"op": "create", "uid": f"mcptodo{i}", "page_title": "AI",
+          "parent_uid": None, "order_idx": 60 + i, "text": text}
+         for i, text in enumerate(texts)], batch_id="mcp-todos-dated-1")
+
+
+def test_todos_filters_by_date_and_status(tools, pkm_client):
+    _seed_dated_todos(pkm_client)
+
+    def listed(**kw: str) -> tuple[list[str], str]:
+        lines = tools.todos(**kw).splitlines()
+        return ([ln.rpartition("  ^")[2].split()[0] for ln in lines
+                 if ln.startswith("- ")], lines[-1])
+
+    assert listed() == (["mcptodo0", "mcptodo1", "mcptodo2"], "(3 total)")
+    assert listed(due="overdue") == (["mcptodo0"], "(1 total)")
+    assert listed(due="none") == (["mcptodo2"], "(1 total)")
+    assert listed(status="waiting") == (["mcptodo1"], "(1 total)")
+    assert listed(due="overdue", status="done") == (["mcptodo3"], "(1 total)")
+    assert listed(due="none", status="done") == ([], "(0 total)")
+
+
+def test_a_filtered_todo_list_is_cut_with_the_filtered_count(
+        tools, pkm_client, monkeypatch):
+    _seed_many_referencing_blocks(
+        pkm_client, raw_title_of("mcpdue Source"), "mcpdue")
+    _seed_dated_todos(pkm_client)
+    monkeypatch.setattr(tools, "_max_chars", 6000)
+    out = tools.todos(due="none")
+    assert len(out) <= 6000
+    assert "(Partial list:" in out
+    assert "of 13 blocks" in out
+    assert "due=" in out and "status=" in out
+
+
+@pytest.mark.usefixtures("summer_todo_read_in_winter")
+def test_todos_written_day_follows_the_clock_change(tools):
+    line = "- {{TODO}} swim  ^summertodo01  (written 2026-07-10)"
+    out = tools.todos()
+    assert line in out.splitlines()
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_todos_refuses_a_mistyped_date_before_any_request(tools):
+    with pytest.raises(TodoWordError, match="overdue, today, week, none"):
+        tools.todos(due="soon")
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_todos_refuses_an_unknown_status_before_any_request(tools):
+    server = mcp_server.build_server(["todos"])
+    with pytest.raises(ToolError, match="'open'"):
+        asyncio.run(server.call_tool("todos", {"status": "late"}))
 
 
 def test_changed_blocks_lists_a_freshly_created_block(tools, pkm_client):
@@ -324,6 +388,39 @@ def test_save_note_todo_and_outline(tools, pkm_client):
     assert pkm_client.todos(page="AI").total == 1
 
 
+@pytest.mark.usefixtures("a_wednesday")
+@pytest.mark.parametrize("due, stored", [
+    (None, "{{TODO | due: 2026-12-23}} x"), ("none", "{{TODO}} x"),
+    ("friday", "{{TODO | due: 2026-12-25}} x")])
+def test_save_note_dates_a_todo(tools, pkm_client, due, stored):
+    tools.save_note("x", page="New Todos", todo=True, due=due)
+    assert [n.text for n in pkm_client.get_page("New Todos").blocks] == [
+        stored]
+
+
+@pytest.mark.usefixtures("a_day_per_read")
+def test_a_todo_with_no_page_goes_to_the_todo_page(tools, pkm_client):
+    tools.save_note("x", todo=True, due="today")
+    assert [n.text for n in pkm_client.get_page("TODO").blocks] == [
+        "{{TODO | due: 2026-12-23}} x"]
+    tools.save_note("a note")
+    assert [n.text for n in pkm_client.get_page(
+        "December 24th, 2026").blocks] == ["a note"]
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_a_date_that_cannot_be_used_is_refused_before_any_request(tools):
+    with pytest.raises(ValueError, match="todo"):
+        tools.save_note("x", due="today")
+    with pytest.raises(TodoWordError, match='"soon" is not a date'):
+        tools.save_note("x", todo=True, due="soon")
+    with pytest.raises(TodoWordError, match='"soon" is not a date'):
+        tools.update_block("uid_b6", due="soon")
+    with pytest.raises(BuildError, match=r'batch\[0\]: .*"soon"'):
+        tools.batch([{"command": "todo", "params": {
+            "page": "AI", "text": "x", "due": "soon"}}])
+
+
 def test_save_note_twice_to_a_control_whitespace_titled_page_appends_and_reuses_the_heading(
         tools, pkm_client):
     """Mirrors the CLI regression: a title with control whitespace
@@ -338,13 +435,28 @@ def test_save_note_twice_to_a_control_whitespace_titled_page_appends_and_reuses_
     assert [c.text for c in headings[0].children] == ["first", "second"]
 
 
+@pytest.mark.usefixtures("a_wednesday")
 def test_update_block_text_and_mark(tools, pkm_client):
     tools.save_note("temp", page="AI")
     uid = next(n.uid for n in pkm_client.get_page("AI").blocks
                if n.text == "temp")
     assert tools.update_block(uid, text="edited") == f"updated ^{uid}"
     assert tools.update_block(uid, mark="TODO") == f"updated ^{uid}"
-    assert pkm_client.get_block(uid).block.text == "{{TODO}} edited"
+    assert pkm_client.get_block(uid).block.text == \
+        "{{TODO | due: 2026-12-23}} edited"
+
+
+@pytest.mark.usefixtures("a_wednesday")
+def test_update_block_sets_status_and_date(tools, pkm_client):
+    def after(**kw) -> str:
+        tools.update_block("uid_b6", **kw)
+        return pkm_client.get_block("uid_b6").block.text
+    tools.update_block("uid_b6", text="x")
+    assert after(due="tomorrow") == "{{TODO | due: 2026-12-24}} x"
+    assert after(mark="DOING") == "{{DOING | due: 2026-12-24}} x"
+    assert after(mark="WAITING", due="friday") == \
+        "{{WAITING | due: 2026-12-25}} x"
+    assert after(mark="DONE", due="none") == "{{DONE}} x"
 
 
 def test_update_block_requires_exactly_one_change(tools):
@@ -352,12 +464,15 @@ def test_update_block_requires_exactly_one_change(tools):
         tools.update_block("uid_b6")
     with pytest.raises(ValueError, match="exactly one"):
         tools.update_block("uid_b6", text="x", mark="DONE")
+    with pytest.raises(ValueError, match="exactly one"):
+        tools.update_block("uid_b6", text="x", due="today")
 
 
+@pytest.mark.usefixtures("no_requests")
 def test_update_block_rejects_an_unknown_mark(tools):
-    # Only the two task markers the todo syntax defines; anything else
+    # Only the four states the todo syntax defines; anything else
     # would be written into the block text verbatim.
-    with pytest.raises(ValueError, match="TODO"):
+    with pytest.raises(ValueError, match="TODO, DOING, WAITING, DONE"):
         tools.update_block("uid_b6", mark="MAYBE")
 
 
@@ -591,6 +706,7 @@ def test_save_note_heading_levels(tools, pkm_client):
                for n in page.blocks)
 
 
+@pytest.mark.usefixtures("a_wednesday")
 def test_update_block_sets_heading_and_mark_preserves_it(tools, pkm_client):
     tools.save_note("temp", page="AI")
     uid = next(n.uid for n in pkm_client.get_page("AI").blocks
@@ -600,7 +716,8 @@ def test_update_block_sets_heading_and_mark_preserves_it(tools, pkm_client):
     assert (block.text, block.heading) == ("Section", 3)
     tools.update_block(uid, mark="TODO")
     block = pkm_client.get_block(uid).block
-    assert (block.text, block.heading) == ("{{TODO}} Section", 3)
+    assert (block.text, block.heading) == (
+        "{{TODO | due: 2026-12-23}} Section", 3)
 
 
 def test_rename_page_renames(tools, pkm_client):

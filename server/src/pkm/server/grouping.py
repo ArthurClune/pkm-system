@@ -3,21 +3,21 @@
 shares: `{page_id, page_title, items: [...]}`, groups in first-appearance
 order (callers order their rows by page title, then uid).
 
-Backlinks keep their own loop rather than routing through `group_by_page`:
-their rows name the page differently (`src_page_*`, since the row's own
-page is the reference target) and each item carries a breadcrumb trail,
-as positions in its group's list of ancestor texts.
+Backlinks and query results keep loops of their own rather than using
+`_by_page`: each of their items carries a breadcrumb trail, as positions in
+its group's list of ancestor texts.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import TypedDict
 
 from pkm.changed import ChangeStatus
 from pkm.contracts.ops import BlockUid, PageId
 from pkm.contracts.responses import (BacklinkGroup, BacklinkItem,
                                      BlockGroup, ChangedGroup, ChangedItem,
-                                     GroupItem, QueryGroup, QueryItem)
+                                     GroupItem, QueryGroup, QueryItem,
+                                     TodoGroup, TodoItem)
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
 from pkm.server.tree import Ancestors
@@ -35,39 +35,53 @@ class ChangedRow(TypedDict):
     status: ChangeStatus
 
 
-def group_by_page(rows: Sequence[Row]) -> list[BlockGroup]:
-    """Rows of `uid, text, page_id, page_title` -> page groups. Shared by
-    query results, todos and unlinked references, whose items are the bare
-    `{uid, text}` pair."""
+def _by_page[Item](
+        placed: Iterable[tuple[PageId, CanonicalTitle, Item]],
+) -> list[tuple[PageId, CanonicalTitle, list[Item]]]:
+    """Items with the page each is on -> each page once, with its items."""
     # Models copy the list they are given, so items are collected first
     # and each group is built once, after its rows are all in.
     titles: dict[PageId, CanonicalTitle] = {}
-    index: dict[PageId, list[GroupItem]] = {}
-    for r in rows:
-        items = index.setdefault(r["page_id"], [])
-        titles.setdefault(r["page_id"], r["page_title"])
-        items.append(GroupItem(uid=r["uid"], text=r["text"]))
-    return [BlockGroup(page_id=pid, page_title=titles[pid], items=items)
-            for pid, items in index.items()]
+    index: dict[PageId, list[Item]] = {}
+    for page_id, page_title, item in placed:
+        titles.setdefault(page_id, page_title)
+        index.setdefault(page_id, []).append(item)
+    return [(pid, titles[pid], items) for pid, items in index.items()]
+
+
+def group_by_page(rows: Sequence[Row]) -> list[BlockGroup]:
+    """Rows of `uid, text, page_id, page_title` -> page groups, for the
+    reads whose items are the bare `{uid, text}` pair."""
+    return [
+        BlockGroup(page_id=pid, page_title=title, items=items)
+        for pid, title, items in _by_page(
+            (r["page_id"], r["page_title"],
+             GroupItem(uid=r["uid"], text=r["text"])) for r in rows)]
+
+
+def group_todos(rows: Sequence[Row]) -> list[TodoGroup]:
+    """Rows of `uid, text, page_id, page_title, created_at, updated_at` ->
+    page groups, for /api/todos."""
+    return [
+        TodoGroup(page_id=pid, page_title=title, items=items)
+        for pid, title, items in _by_page(
+            (r["page_id"], r["page_title"],
+             TodoItem(uid=r["uid"], text=r["text"],
+                      created_at=r["created_at"],
+                      updated_at=r["updated_at"])) for r in rows)]
 
 
 def group_changed(rows: Sequence[ChangedRow]) -> list[ChangedGroup]:
     """Rows of `uid, text, page_id, page_title, created_at, updated_at,
-    status` -> page groups in first-appearance order, for /api/changed.
-    Kept separate from `group_by_page` rather than generalised onto it:
-    that shape is a public contract (GroupsPayload) three other routes
-    already return; changing its item shape would ripple into all of
-    them for one caller's extra fields."""
-    titles: dict[PageId, CanonicalTitle] = {}
-    index: dict[PageId, list[ChangedItem]] = {}
-    for r in rows:
-        items = index.setdefault(r["page_id"], [])
-        titles.setdefault(r["page_id"], r["page_title"])
-        items.append(ChangedItem(
-            uid=r["uid"], text=r["text"], created_at=r["created_at"],
-            updated_at=r["updated_at"], status=r["status"]))
-    return [ChangedGroup(page_id=pid, page_title=titles[pid], items=items)
-            for pid, items in index.items()]
+    status` -> page groups, for /api/changed."""
+    return [
+        ChangedGroup(page_id=pid, page_title=title, items=items)
+        for pid, title, items in _by_page(
+            (r["page_id"], r["page_title"],
+             ChangedItem(uid=r["uid"], text=r["text"],
+                         created_at=r["created_at"],
+                         updated_at=r["updated_at"],
+                         status=r["status"])) for r in rows)]
 
 
 def group_backlinks(rows: Sequence[Row],

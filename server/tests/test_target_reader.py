@@ -3,6 +3,7 @@ import logging
 import sqlite3
 import sys
 from collections.abc import Collection, Mapping, Sequence
+from datetime import date
 
 from conftest import SEED_BLOCKS, SEED_PAGES
 
@@ -181,7 +182,7 @@ _BATCH = {"commands": [
 
 
 def _checked(short: str, raw: Mapping[str, object]) -> CheckedWrite:
-    out = check_write(short, raw)
+    out = check_write(short, raw, date(2026, 12, 23))
     assert isinstance(out, CheckedWrite), out
     return out
 
@@ -282,9 +283,9 @@ def test_a_preview_validates_its_call_once(monkeypatch):
     calls: list[str] = []
     real = write_preview._validate
 
-    def counting(short, tool_input):
+    def counting(short, tool_input, today):
         calls.append(short)
-        return real(short, tool_input)
+        return real(short, tool_input, today)
     monkeypatch.setattr(write_preview, "_validate", counting)
     parent = uid_of("PARENT01")
     raw = {"commands": [

@@ -469,3 +469,40 @@ describe("create page", () => {
       [{ op: "create_page", page_title: "Odd \uFFFD Page" }]);
   });
 });
+
+describe("GET /api/todos", () => {
+  const seed = (): void => {
+    t.db.exec("INSERT INTO pages(id, title) VALUES (1, 'Shed Jobs')");
+    ["TODO", "DOING", "WAITING", "DONE"].forEach((state, i) => {
+      t.db.exec(
+        "INSERT INTO blocks(uid, page_id, order_idx, text)"
+        + " VALUES (?, 1, ?, ?)",
+        [`uid_${state.toLowerCase()}`, i, `{{${state}}} job`]);
+    });
+  };
+  const texts = (path: string): string[] =>
+    (expectStatus(call("GET", path), 200) as
+      { groups: { items: { text: string }[] }[] })
+      .groups.flatMap((g) => g.items.map((item) => item.text));
+
+  test.each(["todo", "doing", "waiting", "done"])(
+    "status=%s lists that state alone", (status) => {
+      seed();
+      expect(texts(`/api/todos?status=${status}`))
+        .toEqual([`{{${status.toUpperCase()}}} job`]);
+    });
+
+  test.each(["", "DONE", "later", "constructor"])(
+    "refuses the status %j with a 422", (status) => {
+      seed();
+      expectStatus(call("GET", `/api/todos?status=${status}`), 422);
+    });
+
+  test("canonicalises the page title as a page lookup does", () => {
+    setPlainSpaceTitleCanonicalization(t.db, true);
+    seed();
+
+    expect(texts("/api/todos?page=%20Shed%C2%A0%20Jobs%20&status=todo"))
+      .toEqual(["{{TODO}} job"]);
+  });
+});

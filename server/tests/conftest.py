@@ -1,6 +1,9 @@
 import asyncio
+import itertools
 import os
+import time
 from collections.abc import Callable, Iterator, Sequence
+from datetime import date, datetime
 from pathlib import Path
 
 import httpx2
@@ -121,6 +124,86 @@ def pkm_client(anon_client):
     anon_client.cookies.clear()
     cfg = CliConfig(url="http://testserver", token=token)
     return PkmClient(cfg, http=anon_client)
+
+
+@pytest.fixture()
+def a_wednesday(monkeypatch) -> None:
+    """The CLI, the MCP tools and the write workflows run on Wednesday
+    23 December 2026."""
+    from pkm.cli import main as cli_main
+    from pkm.client import workflows
+    from pkm.mcp import tools as mcp_tools
+
+    class Wednesday(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 23)
+
+    for module in (cli_main, workflows, mcp_tools):
+        monkeypatch.setattr(module, "date", Wednesday)
+
+
+@pytest.fixture()
+def a_day_per_read(monkeypatch) -> Callable[[], date]:
+    """A clock for the CLI, the MCP tools and the write workflows that
+    reads 23 December 2026 first and moves on a day at each read. Returns
+    the read, for a test to let a day pass."""
+    from pkm.cli import main as cli_main
+    from pkm.client import workflows
+    from pkm.mcp import tools as mcp_tools
+
+    days = itertools.count(23)
+
+    class Moving(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, next(days))
+
+    for module in (cli_main, workflows, mcp_tools):
+        monkeypatch.setattr(module, "date", Moving)
+    return Moving.today
+
+
+@pytest.fixture()
+def no_requests(pkm_client, monkeypatch) -> None:
+    """Fail the test on any request `pkm_client` sends."""
+    def refuse(*_args, **_kw):
+        raise AssertionError("a request was sent")
+    monkeypatch.setattr(pkm_client._http, "request", refuse)
+
+
+@pytest.fixture()
+def summer_todo_read_in_winter(pkm_client, seeded_config) -> Iterator[None]:
+    """In London on 23 December 2026: page AI holds the undated todo
+    `summertodo01`, written at 00:30 on 10 July, summer time."""
+    from pkm.cli import main as cli_main
+    from pkm.mcp import tools as mcp_tools
+
+    class December(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 23, 12, tzinfo=tz)
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("TZ", "Europe/London")
+            time.tzset()
+            patch.setattr(cli_main, "datetime", December)
+            patch.setattr(mcp_tools, "datetime", December)
+            pkm_client.post_ops(
+                [{"op": "create", "uid": "summertodo01", "page_title": "AI",
+                  "parent_uid": None, "order_idx": 70, "text": "{{TODO}} swim"}],
+                batch_id="summer-todo-0001")
+            con = open_db(seeded_config.db_path)
+            con.execute(
+                "UPDATE blocks SET created_at = ? WHERE uid = 'summertodo01'",
+                (int(datetime(2026, 7, 10, 0, 30).timestamp() * 1000),))
+            con.commit()
+            con.close()
+            yield
+    finally:
+        # after the patch has put TZ back
+        time.tzset()
 
 
 @pytest.fixture()

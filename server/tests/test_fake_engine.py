@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
+from datetime import date
 
 from fake_engine import FakeEngine
 from pkm.assistant.engine import AgentEngine
@@ -47,7 +48,8 @@ def test_confirm_flow_allow():
     events = asyncio.run(scenario())
     assert events[0] == ToolStarted(tool_use_id="fake-tool-1", name="save_note",
                                     summary="saving a note")
-    checked = check_write("save_note", {"text": "Demo", "page": "Demo"})
+    checked = check_write("save_note", {"text": "Demo", "page": "Demo"},
+                          date(2026, 12, 23))
     assert isinstance(checked, CheckedWrite)
     preview = build_write_preview(checked, blocks={})
     assert isinstance(preview, WritePreview)

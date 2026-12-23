@@ -31,17 +31,20 @@ from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, ClientId,
                                ExpectedBlock, OpBatch, Sha256Hex)
 from pkm.contracts.responses import (AssetDeleteAck, AssetSearchPayload,
                                      AssetUploadResponse, Backlinks,
-                                     BlockNode, BlockPayload, ChangedPayload,
+                                     BlockNode, BlockPayload,
+                                     BlockRefsPayload, BlockRefText,
+                                     ChangedPayload,
                                      ChangesPayload,
-                                     GoodlinksCheckPayload, GroupsPayload,
+                                     GoodlinksCheckPayload,
                                      LocalCheckPayload, OpsAck, PagePayload,
                                      QueryPayload, RenamePageResponse,
                                      ScanPayload, SearchPayload,
                                      TitleMigrationApplyRequest,
                                      TitleMigrationApplyResponse,
-                                     TitleMigrationAuditPayload)
+                                     TitleMigrationAuditPayload, TodosPayload)
 from pkm.contracts.titles import NormalizedTitle, RawTitle
-from pkm.refs import normalize_title
+from pkm.refs import normalize_title, parse_block_uid
+from pkm.todo import StatusFilter
 
 if TYPE_CHECKING:
     # httpx2's own parameter types, from a private module: never import it
@@ -50,6 +53,8 @@ if TYPE_CHECKING:
 
 CLIENT_ID = ClientId("pkm-cli")
 _BACKLINK_MAX_ATTEMPTS = 5
+# `/api/block-refs` answers 422 to a longer list.
+_BLOCK_REFS_PER_REQUEST = 50
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -288,6 +293,23 @@ class PkmClient:
         return self._request("GET", f"/api/block/{_segment(uid)}",
                              BlockPayload)
 
+    def block_texts(self, uids: Sequence[BlockUid]
+                    ) -> dict[BlockUid, BlockRefText]:
+        """The text and page of each of `uids` that names a block; one that
+        names none is absent. The route refuses a whole request over one
+        malformed uid, which can name no block, so those are not sent. It
+        also answers with the blocks the texts refer to, dropped here."""
+        wanted = [uid for uid in dict.fromkeys(uids)
+                  if parse_block_uid(uid) is not None]
+        found: dict[BlockUid, BlockRefText] = {}
+        for start in range(0, len(wanted), _BLOCK_REFS_PER_REQUEST):
+            chunk = wanted[start:start + _BLOCK_REFS_PER_REQUEST]
+            texts = self._request("GET", "/api/block-refs", BlockRefsPayload,
+                                  params={"uids": ",".join(chunk)}
+                                  ).block_ref_texts
+            found.update((uid, texts[uid]) for uid in chunk if uid in texts)
+        return found
+
     def search(self, q: str, limit: int = 20,
                exact: bool = False) -> SearchPayload:
         params: dict[str, str | int] = {"q": q, "limit": limit}
@@ -302,10 +324,12 @@ class PkmClient:
             params["expand"] = "true"
         return self._request("GET", "/api/query", QueryPayload, params=params)
 
-    def todos(self, page: str | None = None) -> GroupsPayload:
-        params: dict[str, str] = (
-            {} if page is None else {"page": normalize_title(page)})
-        return self._request("GET", "/api/todos", GroupsPayload,
+    def todos(self, page: str | None = None,
+              status: StatusFilter = "open") -> TodosPayload:
+        params: dict[str, str] = {"status": status}
+        if page is not None:
+            params["page"] = normalize_title(page)
+        return self._request("GET", "/api/todos", TodosPayload,
                              params=params)
 
     def changed(self, since: str, until: str | None = None,

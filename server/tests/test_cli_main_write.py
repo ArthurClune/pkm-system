@@ -102,9 +102,107 @@ def test_save_stdin_outline_nests(run, pkm_client):
     assert "detail line" in texts
 
 
-def test_save_todo_flag(run, pkm_client):
-    run("save", "-p", "AI", "--todo", "follow up")
-    assert "{{TODO}} follow up" in _page_texts(pkm_client, "AI")
+@pytest.mark.usefixtures("a_wednesday")
+@pytest.mark.parametrize("text, flags, stored", [
+    ("follow up", [], ["{{TODO | due: 2026-12-23}} follow up"]),
+    ("x", ["--due", "none"], ["{{TODO}} x"]),
+    ("x", ["--due", "friday"], ["{{TODO | due: 2026-12-25}} x"]),
+    ("x", ["--due", "Wed"], ["{{TODO | due: 2026-12-30}} x"]),
+    ("{{TODO}} x", [], ["{{TODO}} x"]),
+    ("{{TODO}} x", ["--due", "friday"], ["{{TODO | due: 2026-12-25}} x"]),
+    ("a\n  b\nc", ["--due", "2027-01-02"],
+     ["{{TODO | due: 2027-01-02}} a", "b", "{{TODO | due: 2027-01-02}} c"]),
+])
+def test_save_todo_flag(run, pkm_client, text, flags, stored):
+    code, _, _ = run("save", "-p", "New Todos", "--todo", *flags, text)
+    assert code == 0
+    assert _page_texts(pkm_client, "New Todos") == stored
+
+
+@pytest.mark.usefixtures("a_day_per_read")
+@pytest.mark.parametrize("flags", [[], ["--due", "today"]])
+def test_a_todo_with_no_page_goes_to_the_end_of_the_todo_page(
+        run, pkm_client, flags):
+    run("save", "-p", "TODO", "already here")
+    code, _, _ = run("save", "--todo", *flags, "x")
+    assert code == 0
+    # dated on the command's own first reading of the clock, the 24th
+    assert _page_texts(pkm_client, "TODO") == [
+        "already here", "{{TODO | due: 2026-12-24}} x"]
+    assert pkm_client.get_page_blocks("December 24th, 2026") == ([], True)
+
+
+def test_a_todo_with_no_page_creates_the_todo_page_and_its_heading(
+        run, pkm_client):
+    assert pkm_client.get_page_blocks("TODO") == ([], True)
+    code, _, _ = run("save", "--todo", "--parent", "## Home", "x")
+    assert code == 0
+    (heading,) = pkm_client.get_page("TODO").blocks
+    assert (heading.text, heading.heading) == ("Home", 2)
+    assert len(heading.children) == 1
+
+
+@pytest.mark.usefixtures("a_day_per_read")
+def test_a_marker_typed_into_a_note_stays_on_the_daily_note(run, pkm_client):
+    code, _, _ = run("save", "{{TODO}} x")
+    assert code == 0
+    assert "{{TODO}} x" in _page_texts(pkm_client, "December 23rd, 2026")
+
+
+@pytest.mark.parametrize("flags, page, stored", [
+    ([], "December 24th, 2026", "x"),
+    (["--todo", "--due", "today"], "TODO", "{{TODO | due: 2026-12-24}} x")])
+def test_a_save_reads_the_day_after_its_stdin(
+        run, pkm_client, monkeypatch, a_day_per_read, flags, page, stored):
+    class Slow(io.StringIO):
+        def read(self, *args):
+            a_day_per_read()
+            return super().read(*args)
+    monkeypatch.setattr("sys.stdin", Slow("x"))
+    code, _, _ = run("save", "-", *flags)
+    assert code == 0
+    assert _page_texts(pkm_client, page) == [stored]
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_save_refuses_a_date_without_todo(run):
+    code, out, err = run("save", "-p", "AI", "--due", "today", "x")
+    assert (code, out) == (1, "")
+    assert "--due" in err and "--todo" in err
+
+
+@pytest.mark.usefixtures("no_requests")
+@pytest.mark.parametrize("argv", [
+    ["save", "--todo", "--due", "soon", "x"],
+    ["update", "uid_b6", "--due", "soon"],
+    ["update", "uid_b6", "-D", "--due", "soon"]])
+def test_a_mistyped_date_is_refused_before_any_request(run, argv):
+    code, out, err = run(*argv)
+    assert (code, out) == (1, "")
+    assert '"soon"' in err
+    for word in ("YYYY-MM-DD", "today", "tomorrow", "weekday", "none"):
+        assert word in err
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_a_mistyped_date_in_a_batch_is_refused_before_any_request(run):
+    code, out, err = run("batch", stdin=json.dumps([
+        {"command": "create", "params": {"page": "AI", "text": "a"}},
+        {"command": "todo", "params": {"page": "AI", "text": "b",
+                                       "due": "soon"}}]))
+    assert (code, out) == (1, "")
+    assert err.startswith("batch[1]: ") and '"soon"' in err
+
+
+@pytest.mark.usefixtures("a_wednesday")
+def test_batch_todo_takes_a_date(run, pkm_client):
+    code, _, _ = run("batch", stdin=json.dumps([
+        {"command": "todo", "params": {"page": "New Todos", "text": "a"}},
+        {"command": "todo", "params": {"page": "New Todos", "text": "b",
+                                       "due": "tomorrow"}}]))
+    assert code == 0
+    assert _page_texts(pkm_client, "New Todos") == [
+        "{{TODO | due: 2026-12-23}} a", "{{TODO | due: 2026-12-24}} b"]
 
 
 def test_save_under_new_heading(run, pkm_client):
@@ -141,13 +239,51 @@ def test_update_text(run, pkm_client):
     assert pkm_client.get_block("uid_b6").block.text == "rewritten"
 
 
+@pytest.mark.usefixtures("a_wednesday")
 def test_update_done_and_todo_flags(run, pkm_client):
     run("save", "-p", "AI", "--todo", "task x")
     uid = pkm_client.todos(page="AI").groups[0].items[0].uid
     run("update", uid, "-D")
-    assert pkm_client.get_block(uid).block.text == "{{DONE}} task x"
+    assert pkm_client.get_block(uid).block.text == \
+        "{{DONE | due: 2026-12-23}} task x"
     run("update", uid, "-T")
-    assert pkm_client.get_block(uid).block.text == "{{TODO}} task x"
+    assert pkm_client.get_block(uid).block.text == \
+        "{{TODO | due: 2026-12-23}} task x"
+
+
+@pytest.mark.usefixtures("a_wednesday")
+@pytest.mark.parametrize("text, flags, stored", [
+    ("{{TODO | due: 2026-12-25}} x", ["--waiting"],
+     "{{WAITING | due: 2026-12-25}} x"),
+    ("{{TODO | due: 2026-12-25}} x", ["--doing", "--due", "MON"],
+     "{{DOING | due: 2026-12-28}} x"),
+    ("{{TODO | due: 2026-12-25}} x", ["-D", "--due", "none"], "{{DONE}} x"),
+    ("{{DONE}} x", ["--due", "today"], "{{DONE | due: 2026-12-23}} x"),
+    ("x", ["--due", "tomorrow"], "{{TODO | due: 2026-12-24}} x"),
+    ("x", ["-T"], "{{TODO | due: 2026-12-23}} x"),
+    ("x", ["-D"], "{{DONE}} x"),
+    ("x", ["-D", "-D"], "{{DONE}} x"),
+])
+def test_update_sets_status_and_date_and_keeps_the_heading(
+        run, pkm_client, text, flags, stored):
+    run("update", "uid_b6", f"## {text}")
+    code, out, _ = run("update", "uid_b6", *flags)
+    assert (code, out) == (0, "updated ^uid_b6\n")
+    block = pkm_client.get_block("uid_b6").block
+    assert (block.text, block.heading) == (stored, 2)
+
+
+@pytest.mark.usefixtures("no_requests")
+@pytest.mark.parametrize("argv", [
+    [], ["-D", "-T"], ["--doing", "--waiting"], ["-T", "--doing"],
+    ["-D", "-T", "--doing", "--waiting", "--due", "today"],
+    ["new text", "-D"], ["new text", "--waiting"],
+    ["new text", "--due", "today"], ["-", "--due", "today"]])
+def test_update_refuses_no_change_or_two(run, argv):
+    code, out, err = run("update", "uid_b6", *argv)
+    assert (code, out) == (1, "")
+    for choice in ("TEXT", "-D", "-T", "--doing", "--waiting", "--due"):
+        assert choice in err
 
 
 def test_update_stdin_strips_trailing_newline(run, pkm_client):

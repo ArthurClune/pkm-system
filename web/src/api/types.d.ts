@@ -437,11 +437,15 @@ export interface paths {
         };
         /**
          * Todos
-         * @description Blocks whose text starts with an open todo marker (TODO, DOING or
-         *     WAITING), grouped by page. SQL narrows to blocks holding `{{`, which
-         *     every marker does; the shared pkm.todo matcher (the grammar's block-start
-         *     rule, both bracket variants, '> ' quote prefix) decides. A single
-         *     substring test, because it runs on every block.
+         * @description Blocks whose text starts with a todo marker of the asked status,
+         *     grouped by page; `open` is every status but done. The copies a conflict
+         *     saves below a `[[conflict]]` header are left out. There is no filter by
+         *     due date: what is overdue depends on the reader's day, not the
+         *     server's.
+         *     SQL narrows to blocks holding `{{`, which every marker does; the shared
+         *     pkm.todo matcher (the grammar's block-start rule, both bracket variants,
+         *     '> ' quote prefix) decides. A single substring test, because it runs on
+         *     every block.
          *     Marker-based rather than refs-based: the editor emits the bracket-less
          *     {{TODO}}, which creates no ref row to query.
          */
@@ -1674,7 +1678,7 @@ export interface components {
         };
         /**
          * GroupsPayload
-         * @description Shared by /api/unlinked and /api/todos.
+         * @description GET /api/unlinked.
          */
         GroupsPayload: {
             /** Groups */
@@ -2317,6 +2321,36 @@ export interface components {
             /** Titles */
             titles: Brands.CanonicalTitle[];
         };
+        /** TodoGroup */
+        TodoGroup: {
+            /** Page Id */
+            page_id: Brands.PageId;
+            /** Page Title */
+            page_title: Brands.CanonicalTitle;
+            /** Items */
+            items: components["schemas"]["TodoItem"][];
+        };
+        /** TodoItem */
+        TodoItem: {
+            /** Uid */
+            uid: Brands.BlockUid;
+            /** Text */
+            text: string;
+            /** Created At */
+            created_at: number | null;
+            /** Updated At */
+            updated_at: number | null;
+        };
+        /**
+         * TodosPayload
+         * @description GET /api/todos: the todos with the asked status, grouped by page.
+         */
+        TodosPayload: {
+            /** Groups */
+            groups: components["schemas"]["TodoGroup"][];
+            /** Total */
+            total: number;
+        };
         /** UpdateTextOp */
         UpdateTextOp: {
             /**
@@ -2955,6 +2989,7 @@ export interface operations {
         parameters: {
             query?: {
                 page?: string | null;
+                status?: "open" | "todo" | "doing" | "waiting" | "done";
             };
             header?: never;
             path?: never;
@@ -2968,7 +3003,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GroupsPayload"];
+                    "application/json": components["schemas"]["TodosPayload"];
                 };
             };
             /** @description Validation Error */

@@ -242,8 +242,27 @@ class BlockGroup(StrictModel):
 
 
 class GroupsPayload(StrictModel):
-    """Shared by /api/unlinked and /api/todos."""
+    """GET /api/unlinked."""
     groups: list[BlockGroup]
+    total: int
+
+
+class TodoItem(StrictModel):
+    uid: BlockUid
+    text: str
+    created_at: int | None
+    updated_at: int | None
+
+
+class TodoGroup(StrictModel):
+    page_id: PageId
+    page_title: CanonicalTitle
+    items: list[TodoItem]
+
+
+class TodosPayload(StrictModel):
+    """GET /api/todos: the todos with the asked status, grouped by page."""
+    groups: list[TodoGroup]
     total: int
 
 

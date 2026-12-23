@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
+from datetime import date
 from pathlib import Path
 
 from pkm.assistant.policy import CURRENT_TEXT_ENTRIES, SUBTREE_DELETE_ENTRIES
@@ -109,7 +110,7 @@ async def preview_write(short: str, tool_input: Mapping[str, object],
     could not be previewed (nested past the deep copy's recursion limit,
     say). "Could not be read" means only that the read, or the guard built
     from it, failed."""
-    checked = check_write(short, tool_input)
+    checked = check_write(short, tool_input, date.today())
     if isinstance(checked, Refusal):
         return checked
     try:

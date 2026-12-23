@@ -9,18 +9,24 @@ replay into the clean suite's key, and it reports one bug and skips the
 shrink, which only costs time here."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from datetime import date
 
 import pytest
 from hypothesis import Phase, given, settings, strategies as st
 from hypothesis.stateful import run_state_machine_as_test
 
-from pkm import planning, unlink
+from pkm import batch, planning, unlink
 from pkm.assistant.claude_engine import ClaudeConversation
+from pkm.contracts.ops import BlockOp, BlockUid, MoveOp, UpdateTextOp, text_hash
+from pkm.contracts.responses import BlockRefText
+from pkm.contracts.titles import RawTitle
 from pkm.server import ops_core
+from pkm.todo import Due, TodoState
+from props import test_planner_props
 from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import OpsMachine
-from props.test_planner_props import cli_batch_positions
+from props.test_planner_props import batch_marks, cli_batch_positions
 from props.test_unlink_props import delete_rewrite_properties, scenario
 
 pytestmark = pytest.mark.proptest
@@ -67,6 +73,96 @@ def test_planner_places_each_index(monkeypatch: pytest.MonkeyPatch) -> None:
     expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(cli_batch_positions)),
         "children_match_positions_after")
+
+
+def test_planner_marks_the_text_the_batch_left(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch mark goes by the text as fetched or created, whatever the
+    batch has written to the block since."""
+    real = batch._TextModel.apply
+
+    def creates_only(self: batch._TextModel, op: BlockOp) -> None:
+        if not isinstance(op, UpdateTextOp):
+            real(self, op)
+
+    monkeypatch.setattr(batch._TextModel, "apply", creates_only)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "marked_text_is_the_fold", "no_live_text_is_kept")
+
+
+def test_planner_hashes_the_text_a_mark_was_based_on(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch mark writes the right text but hashes the one it writes, so
+    the server keeps a conflict copy nobody needs."""
+    real = batch.plan_mark
+
+    def rehashed(uid: BlockUid, current_text: str, mark: TodoState | None,
+                 due: Due | None, today: date,
+                 page_title: RawTitle | None = None) -> list[UpdateTextOp]:
+        return [UpdateTextOp(op="update_text", uid=op.uid, text=op.text,
+                             base_text_hash=text_hash(op.text),
+                             page_title=op.page_title)
+                for op in real(uid, current_text, mark, due, today,
+                               page_title)]
+
+    monkeypatch.setattr(batch, "plan_mark", rehashed)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "no_live_text_is_kept")
+
+
+def test_planner_guards_every_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch mark carries no hash, so it overwrites a concurrent edit."""
+    real = batch.plan_mark
+
+    def unguarded(uid: BlockUid, current_text: str, mark: TodoState | None,
+                  due: Due | None, today: date,
+                  page_title: RawTitle | None = None) -> list[UpdateTextOp]:
+        return [UpdateTextOp(op="update_text", uid=op.uid, text=op.text,
+                             page_title=op.page_title)
+                for op in real(uid, current_text, mark, due, today,
+                               page_title)]
+
+    monkeypatch.setattr(batch, "plan_mark", unguarded)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "every_mark_is_guarded")
+
+
+def test_the_card_follows_a_batchs_updates(monkeypatch: pytest.MonkeyPatch
+                                           ) -> None:
+    """The approval card reads a mark as if no update came before it."""
+    real = batch.mark_changes
+
+    def no_updates(commands: Sequence[batch.BatchCommand],
+                   marked: Mapping[BlockUid, BlockRefText], today: date
+                   ) -> Iterator[batch.MarkChange]:
+        return real([c for c in commands
+                     if not isinstance(c, batch.UpdateCommand)],
+                    marked, today)
+
+    monkeypatch.setattr(test_planner_props, "mark_changes", no_updates)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "the_card_reads_marks_as_planned")
+
+
+def test_planner_hashes_what_was_moved_into_a_delete(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A block moved under one the batch deletes is left out of the
+    delete's hash. As few as one example in forty reaches it, hence the
+    count."""
+    real = batch._TreeModel.apply
+
+    def no_moves_in(self: batch._TreeModel, op: BlockOp) -> None:
+        if not isinstance(op, MoveOp) or op.parent_uid not in self.parents:
+            real(self, op)
+
+    monkeypatch.setattr(batch._TreeModel, "apply", no_moves_in)
+    expect_caught(settings(TEETH, max_examples=1000)(
+        given(st.data())(batch_marks)),
+        "every_delete_is_guarded")
 
 
 def test_unlink_keeps_other_refs(monkeypatch: pytest.MonkeyPatch) -> None:

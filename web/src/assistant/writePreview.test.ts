@@ -16,7 +16,7 @@ const validOp = {
 const deleteOp = (current: unknown) => ({ action: "delete block",
   targets: [["uid", "VICTIMUID01"]], content: [], warnings: [], current });
 
-const saveOp = { action: "save note", targets: [["page", null]],
+const saveOp = { action: "save note", targets: [["page", "Inbox"]],
   content: [["text", "hi", 2]], warnings: [], current: null };
 
 describe("quoteValue", () => {
@@ -93,12 +93,15 @@ describe("quoteValue", () => {
 });
 
 describe("formatTarget", () => {
-  test("a null page is today's daily note", () => {
-    expect(formatTarget("page", null)).toBe("today's daily note");
+  test("a null is none", () => {
+    expect(formatTarget("parent", null)).toBe("none");
   });
 
-  test("any other null is none", () => {
-    expect(formatTarget("parent", null)).toBe("none");
+  // "none" is what a write sends to clear the date
+  test("a status or date not given does not read as clearing it", () => {
+    expect(formatTarget("due", null)).toBe("not given");
+    expect(formatTarget("mark", null)).toBe("not given");
+    expect(formatTarget("due", "none")).toBe('"none"');
   });
 
   test("a string is quoted", () => {
@@ -208,6 +211,16 @@ describe("parseWritePreview", () => {
       .toEqual({ ops: [validOp], summary: "s", writes_in_flight: true });
   });
 
+  test("a mark carries the current block and the text it becomes", () => {
+    const op = { action: "mark block",
+      targets: [["uid", "VICTIMUID01"], ["mark", "DONE"], ["due", null]],
+      content: [["becomes", "{{DONE}} Old wording.", 21]], warnings: [],
+      current: found };
+    expect(parsed(op)?.ops[0]).toEqual(op);
+    expect(parsed({ ...op, current: null })).toBeNull();
+    expect(parsed({ ...op, content: [["text", "x", 1]] })).toBeNull();
+  });
+
   test("an op that touches no existing block carries current null", () => {
     expect(parsed(saveOp)?.ops[0].current).toBeNull();
   });
@@ -303,7 +316,7 @@ describe("parseWritePreview", () => {
     ["an action named __proto__", { ...validOp, action: "__proto__" }],
     ["an action spelling an escape", { ...saveOp, action: "save\\u0020note" }],
     ["a save note carrying a uid target",
-      { ...saveOp, targets: [["page", null], ["uid", "VICTIMUID01"]] }],
+      { ...saveOp, targets: [["page", "Inbox"], ["uid", "VICTIMUID01"]] }],
     ["a target key with a bidi override", { ...validOp, targets: [["uid‮", "x"]] }],
     ["a target key spelling an escape", { ...validOp, targets: [["uid\\u0022", "x"]] }],
     ["a target key named constructor", { ...validOp, targets: [["constructor", "x"]] }],

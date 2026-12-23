@@ -11,6 +11,7 @@ import sys
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import get_args
 
 import httpx2
 from pydantic import BaseModel
@@ -19,6 +20,7 @@ from pkm.changed import ChangedWindowError, local_tz, resolve_day
 from pkm.client import api as client_api
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError, CliConfig, ConfigError
+from pkm.client.local_day import local_day
 from pkm.client.workflows import (apply_batch, edit_block, raw_page,
                                   save_blocks, upload_and_link)
 from pkm.contracts.ops import UID_RE
@@ -33,9 +35,15 @@ from pkm.render import (RenderError, clip_depth, render_assets,
                         render_rename,
                         render_search,
                         render_title_migration_apply,
-                        render_title_migration_audit, select_section)
+                        render_title_migration_audit, render_todos,
+                        select_section)
+from pkm.todo import (StatusFilter, TodoState, TodoWordError, given_due,
+                      parse_when)
+from pkm.todo_list import filter_todos
 
 _RELATIVE = {"today": 0, "yesterday": -1, "tomorrow": 1}
+
+_DATE_HELP = "YYYY-MM-DD, today, tomorrow, a weekday name or none"
 
 _LOGIN_EPILOG = """\
 example:
@@ -122,10 +130,28 @@ example:
 
 _TODOS_EPILOG = """\
 lists every open todo block ({{TODO}}, {{DOING}} or {{WAITING}}, not
-{{DONE}}), grouped by page.
+{{DONE}}), grouped by page. A due date is shown in the marker, as in
+{{TODO | due: 2026-12-25}}; a todo with none has "(written <day>)", the
+day the block was created, after its ^uid.
 
-example:
+--due keeps the todos due in a period:
+  overdue      before today
+  today        today
+  week         today and the next six days
+  none         no due date
+  YYYY-MM-DD   that day
+"today" is this machine's day. --status lists one status, done
+included; the default, open, is every status but done. The total counts
+the todos shown.
+
+Everything below a block starting with "[[conflict]] " is left out: that
+is where a conflict saves its copies, but a todo you put there yourself
+is not listed either.
+
+examples:
   pkm todos -p "Project Alpha"
+  pkm todos --due overdue
+  pkm todos --due week --status waiting
 """
 
 _CHANGED_EPILOG = """\
@@ -162,9 +188,18 @@ if more than one matches, the first in document order; created at
 page top level first if no heading at that level and text exists) or
 "((uid))" (an existing block's uid). Without --parent, blocks are
 appended at page top level. Without -p/--page, the target is today's
-daily note.
+daily note or, with --todo, the page "TODO".
 
---todo prefixes only the top-level item(s) with {{TODO}}.
+--todo makes only the top-level item(s) todos, due today:
+{{TODO | due: YYYY-MM-DD}}. --due DATE sets another date. An item that
+already starts with a todo marker, whatever its status, becomes {{TODO}}
+and keeps the date it has, or its lack of one, unless --due is given.
+DATE is one of:
+  YYYY-MM-DD        that day
+  today, tomorrow
+  a weekday name    the next one, never today (friday or fri)
+  none              no due date
+"today" is this machine's day.
 
 A line beginning "# ", "## " or "### " becomes a real heading block at
 that level (1-3); the hashes are not stored as text. "#Tag" (no space)
@@ -173,14 +208,27 @@ deeper, since blocks only carry levels 1-3.
 
 example:
   pkm save "Buy milk" --todo
+  pkm save "Book the room" --todo --due friday
   printf "Groceries\\n  Milk\\n  Eggs\\n" | pkm save - --parent "## Notes"
 """
 
 _UPDATE_EPILOG = """\
-updates a block's text or task state. Exactly one of TEXT, -D/--done,
-or -T/--todo is required. TEXT may be "-" to read replacement text
-from stdin. -D marks the block {{DONE}}; -T marks it {{TODO}} (both
-keep the existing text, only changing the task marker).
+updates a block's text, or its status and date as a todo. The uid goes
+without the ^ it is printed with. Give either TEXT or a todo change, not
+both. TEXT may be "-" to read replacement
+text from stdin.
+
+A todo change is one status (-D {{DONE}}, -T {{TODO}}, --doing
+{{DOING}}, --waiting {{WAITING}}), --due DATE, or both. It changes only
+the todo marker: a status alone keeps the date, and --due alone keeps
+the status. A block that is not a todo becomes one, {{TODO}} unless a
+status is given, and due today unless --due is given or it is marked
+done. DATE is one of:
+  YYYY-MM-DD        that day
+  today, tomorrow
+  a weekday name    the next one, never today (friday or fri)
+  none              clears the due date
+"today" is this machine's day.
 
 Text updates are hash-guarded, but the write always wins -- it is
 never rejected. `update` records the hash of the text you fetched; if
@@ -195,18 +243,19 @@ under a header saying the server no longer has the block (plus a
 
 A TEXT beginning "# ", "## " or "### " makes the block a heading at
 that level; TEXT without those hashes makes it plain text, clearing any
-heading it had. -D and -T only change the task marker and never touch
-the heading level. Since `pkm get` prints a heading AS "## text", a
-fetch-then-update round trip preserves the level on its own.
+heading it had. A todo change never touches the heading level. Since
+`pkm get` prints a heading AS "## text", a fetch-then-update round trip
+preserves the level on its own.
 
 A uid starting with "-" (from an import, or created by an older version --
 no uid this CLI mints ever starts that way) looks like an option to
-argparse -- address it with "--", putting any -D/-T flag before it:
+argparse -- address it with "--", putting any flag before it:
 pkm update -- -abc123wxyz9 "new text" or pkm update -D -- -abc123wxyz9
 
 example:
   pkm update abcd1234wxyz "Finalize the report"
   pkm update abcd1234wxyz -D
+  pkm update abcd1234wxyz --waiting --due friday
 """
 
 _UPLOAD_EPILOG = """\
@@ -237,7 +286,12 @@ read from stdin, as one atomic write. Commands and their params:
       heading block at that level (1-3), hashes not stored; a heading
       created this way also satisfies a later "## Heading" parent for
       the same level and text rather than creating a second one.
-  todo     same params as create; text is stored {{TODO}}-prefixed.
+  todo     same params as create, plus due?; the text is stored as a
+      todo due today, or on "due": "YYYY-MM-DD", "today", "tomorrow", a
+      weekday name (the next one, never today), or "none" for no date.
+      A text that already starts with a todo marker, whatever its
+      status, becomes {{TODO}} and keeps the date it has, or its lack of
+      one, unless "due" is given.
   update   {uid, text}
       replaces a block's text (uid may be "{{alias}}"). A text
       beginning "# ", "## " or "### " sets the heading level; text
@@ -248,6 +302,18 @@ read from stdin, as one atomic write. Commands and their params:
       batch limit, so an update-heavy batch tops out at half the command
       count you might expect -- the client does not split an oversized
       batch, it just rejects it.
+  mark     {uid, mark?, due?}
+      sets a todo's status and date, leaving the rest of its text and
+      its heading level alone (uid may be "{{alias}}"). "mark" is "TODO",
+      "DOING", "WAITING" or "DONE"; "due" is as for todo, "none"
+      clearing the date. Give one or both; what is not given stays as it
+      is. A block that is not a todo becomes one, due today unless "due"
+      says otherwise or it is marked "DONE". It applies to the text as
+      earlier commands in this batch left it, and is hash-guarded like
+      `pkm update`: text changed by another writer since the batch read
+      it is kept under a "[[conflict]] ..." header on today's daily note.
+      A uid no block has fails the whole batch before anything is sent,
+      where an update of one is skipped.
   move     {uid, page, parent?, index?}
       relocates a block to page/parent (uid and parent may use
       "{{alias}}"). Unlike create/todo/outline, move's "## Heading"
@@ -293,10 +359,12 @@ whose parent no longer exists, or a move under the block itself or one
 of its descendants, is skipped by the server rather than failing the
 batch: the other commands still apply, each skipped op is printed with
 where its note or text landed on today's daily page, and the command
-exits 1. The batch is committed by then, so
-fix the skipped ops on their own; re-running it repeats the rest. A
-"((uid))" parent is checked before anything is sent, so a mistyped one
-fails the whole batch instead.
+exits 1. A mark of a block deleted earlier in the batch, or since the
+batch read it, is skipped the same way. The batch is committed by then,
+so fix the skipped ops on their own; re-running it repeats the rest. A
+"((uid))" parent and the uid of a mark are checked before anything is
+sent, so a mistyped one fails the whole batch instead. So does any
+malformed uid, such as one with the ^ it is printed with.
 
 example:
   pkm batch <<'EOF'
@@ -306,10 +374,13 @@ example:
                 "as": "list"}},
     {"command": "todo",
      "params": {"page": "Groceries", "parent": "{{list}}",
-                "text": "Buy milk"}},
+                "text": "Buy milk", "due": "friday"}},
     {"command": "outline",
      "params": {"page": "Groceries", "parent": "## Notes",
-                "items": ["Aisle 4", ["Oat milk", "Almond milk"]]}}
+                "items": ["Aisle 4", ["Oat milk", "Almond milk"]]}},
+    {"command": "mark",
+     "params": {"uid": "abcd1234wxyz", "mark": "WAITING",
+                "due": "friday"}}
   ]
   EOF
 """
@@ -476,8 +547,12 @@ def cmd_query(args: argparse.Namespace, client: PkmClient) -> int:
 
 
 def cmd_todos(args: argparse.Namespace, client: PkmClient) -> int:
-    payload = client.todos(page=args.page)
-    _emit(payload, render_groups(payload), args.json)
+    today = datetime.now().date()
+    when = None if args.due is None else parse_when(args.due, today)
+    payload = client.todos(page=args.page, status=args.status)
+    if when is not None:
+        payload = filter_todos(payload, when)
+    _emit(payload, render_todos(payload, local_day), args.json)
     return 0
 
 
@@ -510,26 +585,35 @@ def _read_text_arg(text: str | None) -> str:
 
 
 def cmd_save(args: argparse.Namespace, client: PkmClient) -> int:
-    save_ops = save_blocks(client, _read_text_arg(args.text),
-                           page=raw_page(args.page),
-                           parent=args.parent, todo=args.todo)
+    if args.due is not None and not args.todo:
+        print("--due needs --todo", file=sys.stderr)
+        return 1
+    text = _read_text_arg(args.text)
+    today = date.today()  # after stdin, which can take past midnight
+    save_ops = save_blocks(client, text, page=raw_page(args.page),
+                           parent=args.parent, todo=args.todo,
+                           due=given_due(args.due, today), today=today)
     for op in save_ops:
         print(f"created ^{op.uid}")
     return 0
 
 
 def cmd_update(args: argparse.Namespace, client: PkmClient) -> int:
-    changes = [args.text is not None, args.done, args.todo]
-    if sum(changes) != 1:
-        print("exactly one of TEXT, -D, or -T is required", file=sys.stderr)
+    marks: set[TodoState] = set(args.marks or ())
+    todo_change = bool(marks) or args.due is not None
+    if len(marks) > 1 or (args.text is not None) == todo_change:
+        print("give either TEXT, or a todo change: one of -D, -T, --doing or"
+              " --waiting, and/or --due DATE", file=sys.stderr)
         return 1
-    if args.done or args.todo:
-        edit_block(client, args.uid, mark="DONE" if args.done else "TODO")
+    if todo_change:
+        today = date.today()
+        edit_block(client, args.uid, mark=marks.pop() if marks else None,
+                   due=given_due(args.due, today), today=today)
     else:
         new_text = _read_text_arg(args.text)
         if args.text in (None, "-"):
             new_text = new_text.rstrip("\n")
-        edit_block(client, args.uid, text=new_text)
+        edit_block(client, args.uid, text=new_text, today=date.today())
     print(f"updated ^{args.uid}")
     return 0
 
@@ -555,7 +639,7 @@ def cmd_batch(args: argparse.Namespace, client: PkmClient) -> int:
         return 1
     # BuildError from validation/planning propagates to main()'s handler
     # below, same as every other planning error.
-    ack = apply_batch(client, commands)
+    ack = apply_batch(client, commands, today=date.today())
     print(render_ops_ack(ack))
     # a skipped op usually means a mistyped or stale uid: not a clean run.
     # Exit 1 here means "committed, partly skipped", never "nothing
@@ -688,8 +772,13 @@ def build_parser() -> argparse.ArgumentParser:
                         " itself references X (one hop)")
     _common(p)
 
-    p = _add("todos", "list open todo blocks", _TODOS_EPILOG)
+    p = _add("todos", "list todo blocks by date and status", _TODOS_EPILOG)
     p.add_argument("-p", "--page", default=None)
+    p.add_argument("--due", default=None, metavar="WHEN",
+                   help="overdue, today, week, none or YYYY-MM-DD")
+    p.add_argument("--status", type=str.lower, default="open",
+                   choices=get_args(StatusFilter),
+                   help="default: open, every status but done")
     _common(p)
 
     p = _add("changed", "list blocks changed in a time window",
@@ -710,19 +799,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("text", nargs="?", default=None,
                    help='block text, or "-" for stdin (multi-line = outline)')
     p.add_argument("-p", "--page", default=None,
-                   help="target page (default: today's daily note)")
+                   help="target page (default: today's daily note, or TODO "
+                        "with --todo)")
     p.add_argument("--parent", default=None,
                    help='"## Heading" (created if missing) or "((uid))"')
     p.add_argument("--todo", action="store_true",
-                   help="prefix top-level items with {{TODO}}")
+                   help="make each top-level item a todo, due today")
+    p.add_argument("--due", default=None, metavar="DATE",
+                   help=f"with --todo: {_DATE_HELP}")
 
     p = _add("update", "update a block's text or task state", _UPDATE_EPILOG)
     p.add_argument("uid")
     p.add_argument("text", nargs="?", default=None)
-    p.add_argument("-D", "--done", action="store_true",
-                   help="mark {{DONE}}")
-    p.add_argument("-T", "--todo", action="store_true",
-                   help="mark {{TODO}}")
+    states: list[tuple[list[str], TodoState]] = [
+        (["-D", "--done"], "DONE"), (["-T", "--todo"], "TODO"),
+        (["--doing"], "DOING"), (["--waiting"], "WAITING")]
+    for flags, state in states:
+        p.add_argument(*flags, dest="marks", action="append_const",
+                       const=state, help=f"mark {{{{{state}}}}}")
+    p.add_argument("--due", default=None, metavar="DATE",
+                   help=f"set the due date: {_DATE_HELP}")
 
     p = _add("upload", "upload a file and link it in a page",
              _UPLOAD_EPILOG)
@@ -793,7 +889,8 @@ def main(argv: list[str] | None = None,
         if make_client is None:
             make_client = lambda: PkmClient(client_api.load_config())  # noqa: E731
         return _HANDLERS[args.command](args, make_client())
-    except (ApiError, BuildError, ConfigError, RenderError) as e:
+    except (ApiError, BuildError, ConfigError, RenderError,
+            TodoWordError) as e:
         print(str(e), file=sys.stderr)
         return 1
 

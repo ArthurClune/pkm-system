@@ -9,16 +9,19 @@ import asyncio
 import json
 from collections.abc import Callable, Sequence
 from datetime import date
+from typing import Self
 
 import pytest
 from claude_agent_sdk import PermissionResultAllow
 from fake_sdk_client import FakeSDKClient, make_engine, make_result
 from tool_runner import run_tool, sdk_tool_input
 
+from pkm.assistant import target_reader
 from pkm.assistant.events import ConfirmRequest
 from pkm.assistant.policy import SYSTEM_PROMPT
 from pkm.assistant.write_preview import CURRENT_EXCERPT_CHARS
 from pkm.assistant.target_reader import db_block_reader
+from pkm.batch import BatchItemError
 from pkm.client.core import ApiError
 from pkm.contracts.ops import BlockUid, text_hash
 from pkm.contracts.responses import BlockNode
@@ -59,10 +62,11 @@ def posted_ops(anon_client) -> list[dict[str, object]]:
 
 
 def _allow(tmp_path, db_path, short: str, tool_input: dict[str, object],
-           meanwhile: Callable[[], object] = lambda: None
-           ) -> dict[str, object]:
-    """Park the card for `short`, run `meanwhile` while it waits on the
-    user, then Allow it: the input the SDK would send the CLI."""
+           meanwhile: Callable[[], object] = lambda: None,
+           cards: list[ConfirmRequest] | None = None) -> dict[str, object]:
+    """Park the card for `short`, add it to `cards`, run `meanwhile` while
+    it waits on the user, then Allow it: the input the SDK would send the
+    CLI."""
     engine = make_engine(tmp_path, read_blocks=db_block_reader(db_path))
 
     async def scenario():
@@ -79,6 +83,8 @@ def _allow(tmp_path, db_path, short: str, tool_input: dict[str, object],
         stream = conv.send("go")
         card = await asyncio.wait_for(anext(stream), timeout=5)
         assert isinstance(card, ConfirmRequest)
+        if cards is not None:
+            cards.append(card)
         await asyncio.to_thread(meanwhile)
         conv.resolve_confirm(card.confirm_id, True)
         decision = await asyncio.wait_for(task, timeout=5)
@@ -294,6 +300,8 @@ def test_an_alias_target_needs_no_expectation(
     ("batch", _batch(("update", {"uid": _B4, "text": "Replaced."})),
      [(_B4, "text")]),
     ("batch", _batch(("move", {"uid": _B4, "page": "AI"})), [(_B4, "text")]),
+    ("batch", _batch(("mark", {"uid": _B4, "mark": "DONE"})),
+     [(_B4, "text")]),
     ("batch", _batch(("delete", {"uid": _B2})), [(_B2, "subtree")]),
     ("batch", _batch(("update", {"uid": _B4, "text": "Replaced."}),
                      ("delete", {"uid": _B2})),
@@ -320,15 +328,180 @@ def test_every_allowed_guarded_write_posts_its_expectations(
 def test_a_uid_spelling_the_card_does_not_read_writes_nothing(
         tmp_path, seeded_config, pkm_client, tools, spec):
     # the card guards no stored block for it, so the write must not reach
-    # one: the server refuses the uid no block can have
+    # one: the tool refuses the uid no block can have
     sent = _allow(tmp_path, seeded_config.db_path, "batch",
                   _batch(("update", {"uid": spec, "text": "Replaced."})),
                   lambda: _edit(pkm_client, _B4, _B4_TEXT, _EDITED))
 
     assert sent["expect"] == []
-    with pytest.raises(ApiError) as caught:
+    with pytest.raises(BatchItemError, match="malformed uid"):
         run_tool("batch", sent)
-    assert caught.value.status == 400
     assert pkm_client.get_block(_B4).block.text == _EDITED
     today = raw_title_of(canonical_daily_title(date.today()))
     assert not any("Replaced." in t for t in _page_texts(pkm_client, today))
+
+
+# -- a todo's status and date are written as the card showed them ----------
+
+_CARD_DAY = date(2026, 12, 23)
+_ALLOW_DAY = date(2026, 12, 24)
+
+
+def _calendar(monkeypatch, day: date) -> None:
+    """Make `day` today for the card's reader and for the tools."""
+    class Calendar(date):
+        @classmethod
+        def today(cls) -> Self:
+            return cls(day.year, day.month, day.day)
+    monkeypatch.setattr(target_reader, "date", Calendar)
+    monkeypatch.setattr(mcp_tools, "date", Calendar)
+
+
+@pytest.fixture()
+def overnight(tmp_path, seeded_config, tools, monkeypatch):
+    """Run a write whose card was made the day before it was allowed: what
+    the card showed as each block's new text."""
+    def run(short: str, tool_input: dict[str, object]) -> list[str]:
+        cards: list[ConfirmRequest] = []
+        _calendar(monkeypatch, _CARD_DAY)
+        sent = _allow(tmp_path, seeded_config.db_path, short, tool_input,
+                      lambda: _calendar(monkeypatch, _ALLOW_DAY), cards)
+        run_tool(short, sent)
+        (card,) = cards
+        assert card.preview is not None
+        return [text for op in card.preview.ops
+                for key, text, _ in op.content if key == "becomes"]
+    return run
+
+
+_B4_TODAY = "{{DOING | due: 2026-12-23}} " + _B4_TEXT
+
+
+@pytest.mark.parametrize(("short", "tool_input"), [
+    ("update_block", {"uid": _B4, "mark": "DOING"}),
+    ("update_block", {"uid": _B4, "mark": "DOING", "due": "today"}),
+    ("batch", _batch(("mark", {"uid": _B4, "mark": "DOING"}))),
+    ("batch", _batch(("mark", {"uid": _B4, "mark": "DOING",
+                               "due": "Today"}))),
+])
+def test_a_mark_allowed_after_midnight_has_the_cards_date(
+        overnight, pkm_client, short, tool_input):
+    assert overnight(short, tool_input) == [_B4_TODAY]
+    assert pkm_client.get_block(_B4).block.text == _B4_TODAY
+
+
+def test_a_weekday_allowed_after_midnight_is_the_cards(overnight,
+                                                       pkm_client):
+    # 24 December 2026 is a Thursday: read again that day, "thursday" would
+    # be a week later
+    shown = overnight("update_block", {"uid": _B4, "due": "thursday"})
+    stored = "{{TODO | due: 2026-12-24}} " + _B4_TEXT
+    assert shown == [stored]
+    assert pkm_client.get_block(_B4).block.text == stored
+
+
+@pytest.mark.parametrize(("short", "tool_input", "stored"), [
+    ("save_note", {"text": "milk\neggs", "page": "AI", "todo": True},
+     ["{{TODO | due: 2026-12-23}} milk", "{{TODO | due: 2026-12-23}} eggs"]),
+    ("save_note", {"text": "milk\n{{DONE}} eggs", "page": "AI",
+                   "todo": True},
+     ["{{TODO | due: 2026-12-23}} milk", "{{TODO}} eggs"]),
+    ("save_note", {"text": "milk", "page": "AI", "todo": True,
+                   "due": "none"}, ["{{TODO}} milk"]),
+    ("batch", _batch(("todo", {"page": "AI", "text": "milk"})),
+     ["{{TODO | due: 2026-12-23}} milk"]),
+    ("batch", _batch(("todo", {"page": "AI", "text": "{{TODO}} milk"})),
+     ["{{TODO}} milk"]),
+])
+def test_a_new_todo_allowed_after_midnight_has_the_cards_date(
+        overnight, pkm_client, short, tool_input, stored):
+    before = _page_texts(pkm_client, raw_title_of("AI"))
+    overnight(short, tool_input)
+    after = _page_texts(pkm_client, raw_title_of("AI"))
+    assert after == [*before, *stored]
+
+
+@pytest.mark.parametrize("page", [{}, {"page": None}])
+def test_a_note_with_no_page_allowed_after_midnight_is_on_the_cards_day(
+        overnight, pkm_client, page):
+    overnight("save_note", {"text": "milk", **page})
+    card_day, allow_day = (raw_title_of(canonical_daily_title(day))
+                           for day in (_CARD_DAY, _ALLOW_DAY))
+    assert _page_texts(pkm_client, card_day) == ["milk"]
+    assert _page_texts(pkm_client, allow_day) == []
+
+
+@pytest.mark.parametrize("page", [{}, {"page": None}])
+def test_a_todo_with_no_page_is_on_the_todo_page_with_the_cards_date(
+        overnight, pkm_client, page):
+    overnight("save_note", {"text": "milk", "todo": True, **page})
+    assert _page_texts(pkm_client, raw_title_of("TODO")) == [
+        "{{TODO | due: 2026-12-23}} milk"]
+
+
+@pytest.mark.parametrize("before", [
+    [("delete", {"uid": _B4})],
+    [("delete", {"uid": _B2}),
+     ("create", {"page": "Machine Learning", "parent": f"(({_B2}))",
+                 "text": "new", "as": "x"})],
+], ids=["deleted", "created under a deleted block"])
+def test_a_mark_the_server_skips_puts_its_text_on_a_daily_note(
+        overnight, pkm_client, before):
+    # what the card's warnings say of these two batches
+    spec = _B4 if len(before) == 1 else "{{x}}"
+    text = _B4_TEXT if len(before) == 1 else "new"
+    overnight("batch", _batch(*before, ("mark", {"uid": spec,
+                                                 "mark": "DOING"})))
+    today = raw_title_of(canonical_daily_title(date.today()))
+    assert "{{DOING | due: 2026-12-23}} " + text in _page_texts(
+        pkm_client, today)
+
+
+@pytest.mark.parametrize("commands", [
+    [("update", {"uid": _B4, "text": "## Errands"}),
+     ("mark", {"uid": _B4, "mark": "DOING"}),
+     ("mark", {"uid": _B4, "mark": "WAITING", "due": "none"})],
+    [("mark", {"uid": _B4, "due": "friday"}),
+     ("update", {"uid": _B4, "text": "{{DONE}} plain"}),
+     ("mark", {"uid": _B4, "mark": "TODO"})],
+    [("create", {"page": "AI", "text": "# Shop", "as": "s"}),
+     ("mark", {"uid": "{{s}}", "mark": "TODO"}),
+     ("todo", {"page": "Machine Learning", "text": "{{WAITING}} milk",
+               "parent": "{{s}}", "index": 0, "as": "m"}),
+     ("mark", {"uid": "{{m}}", "mark": "DOING"}),
+     ("move", {"uid": _B4, "page": "AI", "parent": "{{m}}"}),
+     ("mark", {"uid": _B4, "mark": "DONE"})],
+    [("outline", {"page": "AI", "items": ["a", ["b"]]}),
+     ("mark", {"uid": _B4, "mark": "TODO"}),
+     ("mark", {"uid": _B2, "due": "tomorrow"}),
+     ("delete", {"uid": _B2})],
+], ids=["updated", "marked-updated", "created-moved", "deleted"])
+def test_the_new_texts_on_the_card_are_the_ones_sent(
+        overnight, posted_ops, commands):
+    shown = overnight("batch", _batch(*commands))
+    (body,) = [b for b in posted_ops if b["expect"]]
+    ops = body["ops"]
+    assert isinstance(ops, list)
+    # of a batch's updates, only a mark carries a hash
+    assert shown == [op["text"] for op in ops
+                     if op["op"] == "update_text" and op["base_text_hash"]]
+    assert len(shown) == sum(command == "mark" for command, _ in commands)
+
+
+@pytest.mark.parametrize(("short", "tool_input"), [
+    ("update_block", {"uid": _B4, "due": "friday"}),
+    ("batch", _batch(("mark", {"uid": _B4, "due": "friday"}))),
+    ("batch", _batch(("create", {"page": "AI", "text": "new"}),
+                     ("mark", {"uid": _B4, "mark": "DONE"}))),
+])
+def test_allow_refuses_a_mark_whose_block_was_edited_after_the_card(
+        tmp_path, seeded_config, pkm_client, tools, short, tool_input):
+    sent = _allow(tmp_path, seeded_config.db_path, short, tool_input,
+                  lambda: _edit(pkm_client, _B4, _B4_TEXT, _EDITED))
+
+    with pytest.raises(ApiError) as caught:
+        run_tool(short, sent)
+    assert caught.value.status == 412
+    assert "changed after the approval card showed it" in caught.value.message
+    assert pkm_client.get_block(_B4).block.text == _EDITED
+    assert "new" not in _page_texts(pkm_client, raw_title_of("AI"))

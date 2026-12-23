@@ -159,6 +159,8 @@ the losing text lands under a `[[conflict]]` header on the day's daily page
 The `page_title` hint never changes whether or where an op applies, and
 `find_op_title_violation` never reads it. A header never links a page that
 does not exist, or the ref indexer would create it (`conflict_notes.py`).
+Every header starts with `HEADER_START`, which is how the todo list
+[knows the copies below it](backend.md#breadcrumbs-and-recursive-traversal).
 
 A hashed edit made before a rename or page delete replays the server's
 `block_rewrites` rows over its text. So a stale edit cannot re-create a

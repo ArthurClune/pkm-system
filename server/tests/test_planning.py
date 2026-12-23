@@ -1,19 +1,29 @@
 import itertools
+from datetime import date
+from functools import partial
 
 import pytest
 
-from pkm.batch import (batch_aliases, delete_uids, plan_batch, referenced_pages,
-                       validate_batch)
+from pkm import batch
+from pkm.batch import (BatchItemError, batch_aliases, referenced_pages,
+                       subtree_uids)
 from pkm.contracts.ops import (BlockUid, CreateOp, CreatePageOp, DeleteOp,
                                MoveOp, OrderIdx, SetHeadingOp, UpdateTextOp,
                                subtree_hash, text_hash)
-from pkm.contracts.responses import Backlinks, BlockNode, PageMeta, PagePayload
-from pkm.planning import (BuildError, asset_block_text, create_page_ops,
+from pkm.contracts.responses import (Backlinks, BlockNode, BlockRefText,
+                                     PageMeta, PagePayload)
+from pkm.planning import (BuildError, NewTodo, Planner, asset_block_text, create_page_ops,
                           order_idx_at_position, parse_outline, plan_mark,
                           plan_save, plan_update, resolve_parent,
                           split_heading)
 from pkm.render import render_page
 from pkm.test_data.ids import canonical_title_of, order_idx_of, page_id_of, raw_title_of, uid_of
+from pkm.todo import NO_DATE, Due, TodoState
+
+TODAY = date(2026, 12, 23)  # a Wednesday
+FRIDAY = date(2026, 12, 25)
+plan_batch = partial(batch.plan_batch, today=TODAY)
+validate_batch = partial(batch.validate_batch, today=TODAY)
 
 
 def _node(uid: BlockUid, text, children=(), heading=None,
@@ -144,7 +154,7 @@ def test_resolve_parent_duplicate_headings_picks_first_in_document_order():
 
 def test_plan_save_appends_at_end_of_page():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None, "new note",
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert ops == [CreateOp(op="create", uid=uid_of("gen_uid_0"),
                             page_title=raw_title_of("Machine Learning"), parent_uid=None,
                             order_idx=order_idx_of(2), text="new note")]
@@ -152,21 +162,40 @@ def test_plan_save_appends_at_end_of_page():
 
 def test_plan_save_outline_nests():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), "((tuid-u2))",
-                    "item\n  sub item", todo=False, uids=uid_gen())
+                    "item\n  sub item", todo=None, uids=uid_gen())
     assert [o.parent_uid for o in ops] == ["tuid-u2", "gen_uid_0"]
     assert [o.order_idx for o in ops] == [1, 0]
 
 
 def test_plan_save_todo_marks_top_level_items_only():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None,
-                    "task\n  detail", todo=True, uids=uid_gen())
-    assert ops[0].text == "{{TODO}} task"
+                    "task\n  detail", todo=NewTodo(None, TODAY), uids=uid_gen())
+    assert ops[0].text == "{{TODO | due: 2026-12-23}} task"
     assert ops[1].text == "detail"
+
+
+@pytest.mark.parametrize("text, due, stored", [
+    ("x", None, "{{TODO | due: 2026-12-23}} x"),
+    ("x", FRIDAY, "{{TODO | due: 2026-12-25}} x"),
+    ("x", NO_DATE, "{{TODO}} x"),
+    # already a todo: only a date that was given changes its date
+    ("{{TODO}} x", None, "{{TODO}} x"),
+    ("{{TODO}} x", FRIDAY, "{{TODO | due: 2026-12-25}} x"),
+    ("{{TODO | due: 2026-12-01}} x", None, "{{TODO | due: 2026-12-01}} x"),
+    ("{{TODO | due: 2026-12-01}} x", NO_DATE, "{{TODO}} x"),
+])
+def test_a_new_todo_is_dated(text: str, due: Due | None, stored: str):
+    todo = NewTodo(due, TODAY)
+    [saved] = plan_save([], raw_title_of("P"), None, text, todo,
+                        uids=uid_gen())
+    placed = Planner(uid_gen()).create_at([], raw_title_of("P"), None, 0,
+                                          text, todo)
+    assert (saved.text, placed.text) == (stored, stored)
 
 
 def test_plan_save_creates_missing_heading_first():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), "## Notes", "under it",
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert ops[0] == CreateOp(op="create", uid=uid_of("gen_uid_0"),
                               page_title=raw_title_of("Machine Learning"), parent_uid=None,
                               order_idx=order_idx_of(2), text="Notes", heading=2)
@@ -176,13 +205,13 @@ def test_plan_save_creates_missing_heading_first():
 
 def test_plan_save_multiple_appends_increment_order():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None, "a\nb",
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert [o.order_idx for o in ops] == [2, 3]
 
 
 def test_plan_save_appends_after_the_last_sibling_when_keys_have_a_gap():
     ops = plan_save(BLOCKS_WITH_GAP, raw_title_of("Machine Learning"), None, "new note",
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert ops[0].order_idx == 6
 
 
@@ -250,12 +279,206 @@ def test_plan_batch_todo_update_move_delete():
         {"command": "delete", "params": {"uid": "tuid-u3"}},
     ]
     ops = plan_batch(cmds, {"Machine Learning": BLOCKS}, uid_gen())
-    assert as_create(ops[0]).text == "{{TODO}} follow up"
+    assert as_create(ops[0]).text == "{{TODO | due: 2026-12-23}} follow up"
     assert ops[1] == UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text="edited")
     assert ops[2] == SetHeadingOp(op="set_heading", uid=uid_of("tuid-u3"), heading=None)
     assert ops[3] == MoveOp(op="move", uid=uid_of("tuid-u1"), parent_uid=uid_of("tuid-u2"),
                             order_idx=order_idx_of(1), page_title=None)
     assert ops[4] == DeleteOp(op="delete", uid=uid_of("tuid-u3"))
+
+
+@pytest.mark.parametrize("due, stored", [
+    ({}, "{{TODO | due: 2026-12-23}} x"),
+    ({"due": None}, "{{TODO | due: 2026-12-23}} x"),
+    ({"due": "Friday"}, "{{TODO | due: 2026-12-25}} x"),
+    ({"due": "none"}, "{{TODO}} x"),
+])
+@pytest.mark.parametrize("index", [{}, {"index": 0}])
+def test_plan_batch_todo_takes_a_date(due, stored, index):
+    ops = creates(plan_batch(
+        [{"command": "todo",
+          "params": {"page": "P", "text": "x", **due, **index}}],
+        {"P": []}, uid_gen()))
+    assert [o.text for o in ops] == [stored]
+
+
+@pytest.mark.parametrize("word", ["soon", "", "2026-02-30"])
+def test_a_bad_date_word_in_a_batch_names_its_item(word: str):
+    cmds = [{"command": "create", "params": {"page": "P", "text": "a"}},
+            {"command": "todo", "params": {"page": "P", "text": "b",
+                                           "due": word}}]
+    with pytest.raises(BatchItemError) as checked:
+        validate_batch(cmds)
+    assert checked.value.index == 1
+    assert checked.value.problem.startswith(f'params.due: "{word}" is not a')
+    with pytest.raises(BatchItemError) as planned:
+        plan_batch(cmds, {"P": []}, uid_gen())
+    assert str(planned.value) == str(checked.value)
+
+
+# -- batch `mark` ----------------------------------------------------------
+
+OVERDUE = "{{DOING | due: 2026-12-20 | p: 1}} ring Bob"
+
+
+def _marked(**texts: str) -> dict[BlockUid, BlockRefText]:
+    return {uid_of(uid): BlockRefText(text=text,
+                                      page_title=canonical_title_of("P"))
+            for uid, text in texts.items()}
+
+
+def _mark(spec: str, **change: str | None) -> dict:
+    return {"command": "mark", "params": {"uid": spec, **change}}
+
+
+def _edit(uid: BlockUid, before: str, after: str,
+          page: str = "P") -> UpdateTextOp:
+    return UpdateTextOp(op="update_text", uid=uid, text=after,
+                        base_text_hash=text_hash(before),
+                        page_title=raw_title_of(page))
+
+
+@pytest.mark.parametrize("change, after", [
+    ({"due": "tomorrow"}, "{{DOING | due: 2026-12-24 | p: 1}} ring Bob"),
+    ({"due": "none"}, "{{DOING | p: 1}} ring Bob"),
+    ({"mark": "DONE"}, "{{DONE | due: 2026-12-20 | p: 1}} ring Bob"),
+    ({"mark": "WAITING", "due": "Fri"},
+     "{{WAITING | due: 2026-12-25 | p: 1}} ring Bob"),
+])
+def test_a_batch_mark_changes_only_what_it_names(change, after):
+    ops = plan_batch([_mark("block001", **change)], {}, uid_gen(),
+                     marked=_marked(block001=OVERDUE))
+    assert ops == [_edit(uid_of("block001"), OVERDUE, after)]
+
+
+def test_a_batch_mark_makes_a_plain_block_a_todo():
+    ops = plan_batch([_mark("block001", mark="TODO"),
+                      _mark("block002", mark="DONE")], {}, uid_gen(),
+                     marked=_marked(block001="one", block002="two"))
+    assert ops == [
+        _edit(uid_of("block001"), "one", "{{TODO | due: 2026-12-23}} one"),
+        _edit(uid_of("block002"), "two", "{{DONE}} two")]
+
+
+def test_a_batch_mark_applies_to_the_text_an_update_left():
+    ops = plan_batch(
+        [{"command": "update", "params": {"uid": "block001",
+                                          "text": "## {{TODO}} new"}},
+         _mark("block001", due="friday")], {}, uid_gen(),
+        marked=_marked(block001="old"))
+    # the text as stored: the update's hashes are its heading level
+    assert ops == [
+        UpdateTextOp(op="update_text", uid=uid_of("block001"),
+                     text="{{TODO}} new"),
+        SetHeadingOp(op="set_heading", uid=uid_of("block001"), heading=2),
+        _edit(uid_of("block001"), "{{TODO}} new",
+              "{{TODO | due: 2026-12-25}} new")]
+
+
+@pytest.mark.parametrize("command, stored", [
+    ("create", "Plan"), ("todo", "{{TODO | due: 2026-12-23}} Plan")])
+def test_a_batch_mark_applies_to_the_text_a_create_stored(command, stored):
+    ops = plan_batch(
+        [{"command": command, "params": {"page": "Q", "text": "## Plan",
+                                         "as": "a"}},
+         _mark("{{a}}", mark="DOING", due="2026-12-31")],
+        {"Q": []}, uid_gen())
+    made = as_create(ops[0])
+    assert (made.text, made.heading) == (stored, 2)
+    assert ops[1:] == [_edit(made.uid, stored,
+                             "{{DOING | due: 2026-12-31}} Plan", page="Q")]
+
+
+def test_two_batch_marks_on_one_block_both_hold():
+    ops = plan_batch([_mark("block001", mark="WAITING"),
+                      _mark("block001", due="none")], {}, uid_gen(),
+                     marked=_marked(block001=OVERDUE))
+    between = "{{WAITING | due: 2026-12-20 | p: 1}} ring Bob"
+    assert ops == [
+        _edit(uid_of("block001"), OVERDUE, between),
+        _edit(uid_of("block001"), between, "{{WAITING | p: 1}} ring Bob")]
+
+
+def test_a_batch_delete_hashes_the_marked_text():
+    ops = plan_batch([_mark("block001", mark="DONE"),
+                      {"command": "delete", "params": {"uid": "block001"}}],
+                     {}, uid_gen(), marked=_marked(block001="x"),
+                     subtrees={"block001": _node(uid_of("block001"), "x")})
+    assert ops[1] == DeleteOp(
+        op="delete", uid=uid_of("block001"),
+        base_subtree_hash=subtree_hash([("block001", "{{DONE}} x")]))
+
+
+def test_a_batch_mark_after_a_delete_is_sent_as_an_update_is():
+    # the server skips it and keeps its text on today's page
+    ops = plan_batch([{"command": "delete", "params": {"uid": "block001"}},
+                      _mark("block001", mark="DONE")],
+                     {}, uid_gen(), marked=_marked(block001="x"))
+    assert ops[1] == _edit(uid_of("block001"), "x", "{{DONE}} x")
+
+
+@pytest.mark.parametrize("before", [
+    [], [{"command": "update", "params": {"uid": "gone0001",
+                                          "text": "made up"}}]])
+def test_a_batch_mark_on_no_block_names_its_item(before):
+    # an update of the same missing uid gives it no text: the server skips it
+    with pytest.raises(BatchItemError) as caught:
+        plan_batch([*before, _mark("block001", mark="DONE"),
+                    _mark("gone0001", mark="DONE")], {}, uid_gen(),
+                   marked=_marked(block001="x"))
+    assert caught.value.index == len(before) + 1
+    assert caught.value.problem == 'params.uid: no block has uid "gone0001"'
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({}, "params: "), ({"mark": None, "due": None}, "params: "),
+    ({"mark": "LATER"}, "params.mark: "), ({"mark": "done"}, "params.mark: "),
+    ({"due": "soon"}, 'params.due: "soon" is not a date'),
+    ({"due": ""}, 'params.due: "" is not a date'),
+    ({"mark": "DONE", "text": "x"}, "params.text: ")])
+def test_a_malformed_batch_mark_names_its_item(change, problem):
+    cmds = [_mark("block001", mark="DONE"), _mark("block001", **change)]
+    with pytest.raises(BatchItemError) as checked:
+        validate_batch(cmds)
+    assert checked.value.index == 1
+    assert checked.value.problem.startswith(problem)
+    with pytest.raises(BatchItemError) as planned:
+        plan_batch(cmds, {}, uid_gen(), marked=_marked(block001="x"))
+    assert str(planned.value) == str(checked.value)
+
+
+def test_a_batch_mark_on_an_unknown_alias_is_refused():
+    with pytest.raises(BatchItemError, match='unknown alias: "a"'):
+        validate_batch([_mark("{{a}}", mark="DONE")])
+
+
+def test_mark_uids_are_first_seen_without_aliases():
+    parsed = validate_batch([
+        {"command": "create", "params": {"page": "P", "text": "x", "as": "n"}},
+        _mark("{{n}}", mark="DONE"), _mark("b0000002", mark="DONE"),
+        {"command": "update", "params": {"uid": "b0000009", "text": "y"}},
+        _mark("b0000001", mark="DONE"), _mark("b0000002", due="none"),
+    ])
+    assert batch.mark_uids(parsed) == ["b0000002", "b0000001"]
+
+
+def test_only_a_batch_todo_takes_a_date():
+    with pytest.raises(BatchItemError, match="due"):
+        validate_batch([{"command": "create", "params": {
+            "page": "P", "text": "a", "due": "today"}}])
+
+
+def test_a_dated_todo_heading_resolves_as_a_later_parent():
+    # the memo holds the stored text, as a later fetch would match it
+    ops = creates(plan_batch(
+        [{"command": "todo", "params": {"page": "P", "text": "## Plan"}},
+         {"command": "create", "params": {
+             "page": "P", "text": "beneath",
+             "parent": "## {{TODO | due: 2026-12-23}} Plan"}}],
+        {"P": []}, uid_gen()))
+    assert [(o.text, o.heading) for o in ops] == [
+        ("{{TODO | due: 2026-12-23}} Plan", 2), ("beneath", None)]
+    assert ops[1].parent_uid == ops[0].uid
 
 
 def test_plan_batch_unknown_command_and_alias():
@@ -369,7 +592,7 @@ def test_plan_batch_todo_with_index_under_parent():
     ops = creates(plan_batch(cmds, {"Machine Learning": BLOCKS}, uid_gen()))
     assert ops[0].order_idx == 0
     assert ops[0].parent_uid == "tuid-u2"
-    assert ops[0].text == "{{TODO}} urgent"
+    assert ops[0].text == "{{TODO | due: 2026-12-23}} urgent"
 
 
 def test_plan_batch_indexed_create_composes_with_later_appends():
@@ -639,7 +862,7 @@ def test_batch_delete_is_stamped_from_its_fetched_subtree():
                                         ("c0000001", "child")]))]
 
 
-def test_batch_delete_of_an_alias_is_unhashed():
+def test_batch_delete_of_an_alias_hashes_what_the_batch_created():
     cmds = [
         {"command": "create",
          "params": {"page": "Machine Learning", "text": "x", "as": "n"}},
@@ -647,7 +870,9 @@ def test_batch_delete_of_an_alias_is_unhashed():
     ]
     ops = plan_batch(cmds, {"Machine Learning": BLOCKS}, uid_gen(),
                      subtrees={"r0000001": SUBTREE})
-    assert ops[1] == DeleteOp(op="delete", uid=as_create(ops[0]).uid)
+    made = as_create(ops[0]).uid
+    assert ops[1] == DeleteOp(op="delete", uid=made,
+                              base_subtree_hash=subtree_hash([(made, "x")]))
 
 
 def test_batch_delete_without_a_fetched_subtree_is_unhashed():
@@ -681,16 +906,47 @@ def test_batch_create_under_then_delete_includes_the_created_block():
         [("r0000001", "root"), ("c0000001", "child"), (created.uid, "new")])
 
 
-def test_batch_move_into_the_subtree_leaves_the_delete_unhashed():
-    # tuid-u1's own subtree was never fetched, so the delete cannot know what
-    # the server's copy of it holds: no stamp, a plain delete as before.
+def test_batch_move_into_the_subtree_brings_the_moved_blocks_subtree():
     cmds = [{"command": "move",
-             "params": {"uid": "tuid-u1", "page": "Machine Learning",
+             "params": {"uid": "tuid-u2", "page": "Machine Learning",
                         "parent": "((r0000001))", "index": 0}},
             {"command": "delete", "params": {"uid": "r0000001"}}]
     ops = plan_batch(cmds, {"Machine Learning": [*BLOCKS, SUBTREE]},
-                     uid_gen(), subtrees={"r0000001": SUBTREE})
-    assert _delete_of(ops, uid_of("r0000001")).base_subtree_hash is None
+                     uid_gen(), subtrees={"tuid-u2": BLOCKS[1],
+                                          "r0000001": SUBTREE})
+    assert _delete_of(ops, uid_of("r0000001")).base_subtree_hash == subtree_hash(
+        [("r0000001", "root"), ("c0000001", "child"),
+         ("tuid-u2", "Papers"), ("tuid-u3", "existing child")])
+
+
+@pytest.mark.parametrize("order", [("r0000001", "c0000001"),
+                                   ("c0000001", "r0000001")])
+def test_batch_overlapping_subtrees_are_one_tree(order):
+    # the child leaves its parent, whichever of the two was fetched first
+    trees = {"r0000001": SUBTREE, "c0000001": SUBTREE.children[0]}
+    cmds = [{"command": "move", "params": {"uid": "c0000001",
+                                           "page": "Machine Learning"}},
+            {"command": "delete", "params": {"uid": "r0000001"}},
+            {"command": "delete", "params": {"uid": "c0000001"}}]
+    ops = plan_batch(cmds, {"Machine Learning": [SUBTREE]}, uid_gen(),
+                     subtrees={uid: trees[uid] for uid in order})
+    assert [o.base_subtree_hash for o in ops if isinstance(o, DeleteOp)] == [
+        subtree_hash([("r0000001", "root")]),
+        subtree_hash([("c0000001", "child")])]
+
+
+def test_batch_subtrees_that_contradict_each_other_still_plan():
+    # two reads either side of another device's moves, each block under the
+    # other: whatever hash is sent, planning must end
+    one = _node(uid_of("loop0001"), "one", children=[
+        _node(uid_of("loop0002"), "two")])
+    two = _node(uid_of("loop0002"), "two", children=[
+        _node(uid_of("loop0001"), "one")])
+    ops = plan_batch([{"command": "delete", "params": {"uid": "loop0001"}},
+                      {"command": "delete", "params": {"uid": "loop0002"}}],
+                     {}, uid_gen(),
+                     subtrees={"loop0001": one, "loop0002": two})
+    assert [type(o) for o in ops] == [DeleteOp, DeleteOp]
 
 
 def test_batch_move_out_of_the_subtree_drops_it_from_the_hash():
@@ -751,27 +1007,39 @@ def test_batch_delete_of_a_child_then_its_parent_hashes_without_the_child():
                  base_subtree_hash=subtree_hash([("r0000001", "root")]))]
 
 
-def test_batch_second_delete_of_the_same_uid_is_unhashed():
+def test_batch_delete_of_a_block_already_deleted_keeps_its_last_hash():
+    # the server skips it, unless another device took it out of the parent
     cmds = [{"command": "delete", "params": {"uid": "r0000001"}},
-            {"command": "delete", "params": {"uid": "r0000001"}}]
-    ops = plan_batch(cmds, {}, uid_gen(), subtrees={"r0000001": SUBTREE})
-    assert ops == [
+            {"command": "update", "params": {"uid": "c0000001", "text": "y"}},
+            {"command": "delete", "params": {"uid": "c0000001"}}]
+    ops = plan_batch(cmds, {}, uid_gen(),
+                     subtrees={"r0000001": SUBTREE,
+                               "c0000001": SUBTREE.children[0]})
+    assert [o for o in ops if isinstance(o, DeleteOp)] == [
         DeleteOp(op="delete", uid=uid_of("r0000001"),
                  base_subtree_hash=subtree_hash([("r0000001", "root"),
                                                  ("c0000001", "child")])),
-        DeleteOp(op="delete", uid=uid_of("r0000001"))]
+        DeleteOp(op="delete", uid=uid_of("c0000001"),
+                 base_subtree_hash=subtree_hash([("c0000001", "child")]))]
 
 
-def test_delete_uids_skips_aliases():
-    parsed = validate_batch([
-        {"command": "create", "params": {"page": "P", "text": "x", "as": "n"}},
-        {"command": "delete", "params": {"uid": "{{n}}"}},
-        {"command": "delete", "params": {"uid": "b0000002"}},
-        {"command": "update", "params": {"uid": "b0000009", "text": "y"}},
-        {"command": "delete", "params": {"uid": "b0000001"}},
-        {"command": "delete", "params": {"uid": "b0000002"}},
-    ])
-    assert delete_uids(parsed) == ["b0000002", "b0000001"]
+def test_subtree_uids_are_the_deleted_blocks_and_those_moved_before():
+    def move(spec: str) -> dict:
+        return {"command": "move", "params": {"uid": spec, "page": "P"}}
+
+    def delete(spec: str) -> dict:
+        return {"command": "delete", "params": {"uid": spec}}
+
+    create = {"command": "create", "params": {"page": "P", "text": "x",
+                                              "as": "n"}}
+    update = {"command": "update", "params": {"uid": "b0000009", "text": "y"}}
+    assert subtree_uids(validate_batch([
+        create, move("{{n}}"), delete("{{n}}"), move("b0000003"),
+        delete("b0000002"), update, move("b0000002"), delete("b0000001"),
+        delete("b0000002"), move("b0000004")])) == [
+        "b0000003", "b0000002", "b0000001"]
+    assert subtree_uids(validate_batch([create, update,
+                                        move("b0000003")])) == []
 
 
 # -- validate_batch: schema validation of the raw envelope, before any page
@@ -940,7 +1208,7 @@ def test_split_heading_leaves_non_headings_alone(text):
 
 def test_plan_save_outline_sets_heading_levels():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None,
-                    "## Overview\n  detail\n### Deeper", todo=False,
+                    "## Overview\n  detail\n### Deeper", todo=None,
                     uids=uid_gen())
     assert [(o.text, o.heading) for o in ops] == [
         ("Overview", 2), ("detail", None), ("Deeper", 3)]
@@ -948,8 +1216,8 @@ def test_plan_save_outline_sets_heading_levels():
 
 def test_plan_save_todo_marker_rides_on_a_heading():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None, "## Do it",
-                    todo=True, uids=uid_gen())
-    assert ops[0].text == "{{TODO}} Do it"
+                    todo=NewTodo(None, TODAY), uids=uid_gen())
+    assert ops[0].text == "{{TODO | due: 2026-12-23}} Do it"
     assert ops[0].heading == 2
 
 
@@ -990,7 +1258,7 @@ def test_render_then_save_round_trips_a_heading():
                 if "Papers" in ln)
     assert line == "- ## Papers"
     ops = plan_save([], raw_title_of("P"), None, line.removeprefix("- "),
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert (ops[0].text, ops[0].heading) == ("Papers", 2)
 
 
@@ -1050,14 +1318,14 @@ def test_plan_mark_applies_marker_and_hash_guard_no_heading_op():
     # A bare update_text with the task marker applied plus a base_text_hash
     # guard -- and deliberately no set_heading, since `current_text` is
     # already bare (the heading level lives in its own column).
-    ops = plan_mark(uid_of("tuid-u3"), "buy milk", "TODO")
+    ops = plan_mark(uid_of("tuid-u3"), "buy milk", "TODO", None, TODAY)
     assert ops == [
-        UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text="{{TODO}} buy milk",
+        UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text="{{TODO | due: 2026-12-23}} buy milk",
                      base_text_hash=text_hash("buy milk"))]
 
 
 def test_plan_mark_done_toggles_existing_marker():
-    ops = plan_mark(uid_of("tuid-u3"), "{{TODO}} buy milk", "DONE")
+    ops = plan_mark(uid_of("tuid-u3"), "{{TODO}} buy milk", "DONE", None, TODAY)
     assert ops == [
         UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text="{{DONE}} buy milk",
                      base_text_hash=text_hash("{{TODO}} buy milk"))]
@@ -1066,9 +1334,30 @@ def test_plan_mark_done_toggles_existing_marker():
 def test_plan_mark_never_emits_set_heading():
     # Even when current_text looks like it has hashes, plan_mark must not
     # interpret them as a heading marker -- it never splits the text at all.
-    ops = plan_mark(uid_of("tuid-u3"), "## Overview", "TODO")
+    ops = plan_mark(uid_of("tuid-u3"), "## Overview", "TODO", None, TODAY)
     assert all(op.op != "set_heading" for op in ops)
-    assert ops[0].text == "{{TODO}} ## Overview"
+    assert ops[0].text == "{{TODO | due: 2026-12-23}} ## Overview"
+
+
+@pytest.mark.parametrize("text, mark, due, stored", [
+    ("{{TODO | due: 2026-12-01}} x", "WAITING", None,
+     "{{WAITING | due: 2026-12-01}} x"),
+    ("{{TODO | due: 2026-12-01}} x", "DONE", NO_DATE, "{{DONE}} x"),
+    ("{{TODO}} x", "DONE", FRIDAY, "{{DONE | due: 2026-12-25}} x"),
+    ("{{DONE}} x", None, FRIDAY, "{{DONE | due: 2026-12-25}} x"),
+    ("{{DONE}} x", "TODO", None, "{{TODO}} x"),
+    ("x", "DOING", None, "{{DOING | due: 2026-12-23}} x"),
+    ("x", "DONE", None, "{{DONE}} x"),
+    ("x", None, FRIDAY, "{{TODO | due: 2026-12-25}} x"),
+    ("x", None, NO_DATE, "{{TODO}} x"),
+    ("> {{[[TODO]] | a: b | due: 2026-12-01}}  x\n{{TODO}} y ", None, FRIDAY,
+     "> {{[[TODO]] | a: b | due: 2026-12-25}}  x\n{{TODO}} y "),
+])
+def test_plan_mark_sets_status_and_date(
+        text: str, mark: TodoState | None, due: Due | None, stored: str):
+    assert plan_mark(uid_of("tuid-u3"), text, mark, due, TODAY) == [
+        UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text=stored,
+                     base_text_hash=text_hash(text))]
 
 
 def test_plan_update_carries_page_title_hint():
@@ -1079,7 +1368,8 @@ def test_plan_update_carries_page_title_hint():
 
 
 def test_plan_mark_carries_page_title_hint():
-    ops = plan_mark(uid_of("tuid-u3"), "buy milk", "TODO", page_title=raw_title_of("AI"))
+    ops = plan_mark(uid_of("tuid-u3"), "buy milk", "TODO", None, TODAY,
+                    page_title=raw_title_of("AI"))
     assert ops[0].page_title == "AI"
 
 
@@ -1182,14 +1472,14 @@ def test_validate_batch_echoes_an_extra_param_key_bounded():
 
 @pytest.mark.parametrize("spec", ["uid_b4", "((uid_b4))", " uid_b4",
                                   "uid_b4 ", "{{x}}"])
-@pytest.mark.parametrize("command", ["update", "move", "delete"])
+@pytest.mark.parametrize("command", ["update", "mark", "move", "delete"])
 def test_uid_specs_the_card_reads_are_the_uids_planned(command, spec):
     """The approval card guards the uid `_target_uid` reads from a spec, and
     the write lands on the uid `plan_batch` puts on the op. Every planned
     op that names an existing block either names the guarded uid, or names
     a block this batch creates (nothing stored to guard), or carries a uid
     no block can have, which `ops_core.impossible_uid_reason` refuses with
-    400 before anything is written."""
+    400 before anything is written. A mark of such a uid plans nothing."""
     from pkm.assistant.write_preview import (CheckedWrite, _target_uid,
                                              check_write)
     from pkm.contracts.ops import UID_RE
@@ -1197,17 +1487,27 @@ def test_uid_specs_the_card_reads_are_the_uids_planned(command, spec):
     params: dict[str, object] = {"uid": spec}
     if command == "update":
         params["text"] = "t"
+    if command == "mark":
+        params["mark"] = "DONE"
     if command == "move":
         params["page"] = "Machine Learning"
     commands = [
         {"command": "create", "params": {"page": "Machine Learning",
                                          "text": "x", "as": "x"}},
         {"command": command, "params": params}]
-    checked = check_write("batch", {"commands": commands})
+    checked = check_write("batch", {"commands": commands}, TODAY)
     assert isinstance(checked, CheckedWrite), checked
     guarded = {_target_uid(entry, validated)
                for entry, validated in checked.ops} - {None}
-    ops = plan_batch(commands, {"Machine Learning": BLOCKS}, uid_gen())
+    marked = {uid: BlockRefText(text="t", page_title=canonical_title_of("P"))
+              for uid in batch.mark_uids(validate_batch(commands))}
+    if command == "mark" and spec not in ("uid_b4", "{{x}}"):
+        with pytest.raises(BuildError, match="malformed uid"):
+            plan_batch(commands, {"Machine Learning": BLOCKS}, uid_gen(),
+                       marked=marked)
+        return
+    ops = plan_batch(commands, {"Machine Learning": BLOCKS}, uid_gen(),
+                     marked=marked)
     created = {o.uid for o in ops if isinstance(o, CreateOp)}
     named = [o.uid for o in ops if not isinstance(o, (CreateOp,
                                                        CreatePageOp))]

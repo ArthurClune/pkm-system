@@ -7,7 +7,7 @@ from pkm.client import api as client_api
 from pkm.client.api import PkmClient, login
 from pkm.client.core import ApiError, CliConfig, ConfigError
 from pkm.contracts.ops import UID_RE, BlockUid, CreateOp, CreatePageOp, new_uid
-from pkm.contracts.responses import BacklinkGroup, Backlinks, PageMeta, PagePayload
+from pkm.contracts.responses import BacklinkGroup, Backlinks, PageMeta, PagePayload, TodosPayload
 from pkm.contracts.titles import RawTitle
 from pkm.refs import normalize_title
 from pkm.server.db import open_db
@@ -199,6 +199,21 @@ def test_todos_normalizes_page_argument(pkm_client, monkeypatch):
     monkeypatch.setattr(pkm_client._http, "request", spy)
     pkm_client.todos(page="\nAI\t")
     assert calls[0]["page"] == "AI"
+
+
+def test_todos_asks_for_the_status(pkm_client):
+    pkm_client.post_ops(
+        [CreateOp(op="create", uid=uid_of(uid), page_title=raw_title_of("AI"),
+                  parent_uid=None, order_idx=order_idx_of(9), text=text)
+         for uid, text in (("tuid-open", "{{TODO}} a"),
+                           ("tuid-done", "{{DONE}} b"))],
+        batch_id="todos-status-0001")
+
+    def listed(payload: TodosPayload) -> list[str]:
+        return [i.uid for g in payload.groups for i in g.items]
+
+    assert listed(pkm_client.todos()) == ["tuid-open"]
+    assert listed(pkm_client.todos(page="AI", status="done")) == ["tuid-done"]
 
 
 def test_changed_normalizes_page_argument(pkm_client, monkeypatch):

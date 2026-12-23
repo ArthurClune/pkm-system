@@ -1,4 +1,5 @@
 import json
+from datetime import date, timedelta
 
 import pytest
 
@@ -289,6 +290,83 @@ def test_todos_empty(run):
     code, out, _ = run("todos")
     assert code == 0
     assert "(0 total)" in out
+
+
+def _seed_dated_todos(pkm_client) -> None:
+    today = date.today()
+    texts = {
+        "clitodolate": f"{{{{TODO | due: {today - timedelta(days=1)}}}}} late",
+        "clitodonow0": f"{{{{DOING | due: {today}}}}} now",
+        "clitodonone": "{{TODO}} whenever",
+        "clitododone": f"{{{{DONE | due: {today - timedelta(days=1)}}}}} did"}
+    pkm_client.post_ops(
+        [{"op": "create", "uid": uid, "page_title": "AI", "parent_uid": None,
+          "order_idx": 60 + i, "text": text}
+         for i, (uid, text) in enumerate(texts.items())],
+        batch_id="cli-todos-dated-1")
+
+
+def _todo_uids(out: str) -> list[str]:
+    return [line.rpartition("  ^")[2].split()[0]
+            for line in out.splitlines() if line.startswith("- ")]
+
+
+@pytest.mark.parametrize("flags, expected", [
+    ((), ["clitodolate", "clitodonone", "clitodonow0"]),
+    (("--due", "overdue"), ["clitodolate"]),
+    (("--due", "TODAY"), ["clitodonow0"]),
+    (("--due", "week", "-p", "AI"), ["clitodonow0"]),
+    (("--due", "none"), ["clitodonone"]),
+    (("--status", "done"), ["clitododone"]),
+    (("--status", "DOING"), ["clitodonow0"]),
+    (("--due", "overdue", "--status", "done"), ["clitododone"]),
+    (("--due", "today", "--status", "waiting"), []),
+])
+def test_todos_filters_by_date_and_status(run, pkm_client, flags, expected):
+    _seed_dated_todos(pkm_client)
+    code, out, _ = run("todos", *flags)
+    assert code == 0
+    assert _todo_uids(out) == expected
+    assert out.endswith(f"({len(expected)} total)\n")
+
+    code, out, _ = run("todos", *flags, "--json")
+    assert code == 0
+    payload = json.loads(out)
+    assert [i["uid"] for g in payload["groups"]
+            for i in g["items"]] == expected
+    assert payload["total"] == len(expected)
+
+
+def test_todos_shows_the_day_an_undated_todo_was_written(run, pkm_client):
+    _seed_dated_todos(pkm_client)
+    _, out, _ = run("todos", "--due", "none")
+    assert (f"- {{{{TODO}}}} whenever  ^clitodonone"
+            f"  (written {date.today()})") in out
+
+
+@pytest.mark.usefixtures("summer_todo_read_in_winter")
+def test_todos_written_day_follows_the_clock_change(run):
+    _, out, _ = run("todos")
+    assert ("- {{TODO}} swim  ^summertodo01  (written 2026-07-10)"
+            in out.splitlines())
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_todos_refuses_a_mistyped_date_before_any_request(run):
+    code, out, err = run("todos", "--due", "soon")
+    assert (code, out) == (1, "")
+    assert '"soon"' in err
+    for word in ("overdue", "today", "week", "none", "YYYY-MM-DD"):
+        assert word in err
+
+
+def test_todos_refuses_a_mistyped_status_naming_the_words(run, capsys):
+    with pytest.raises(SystemExit) as e:
+        run("todos", "--status", "late")
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    for word in ("open", "todo", "doing", "waiting", "done"):
+        assert word in err
 
 
 def test_changed_default_is_today(run, pkm_client):

@@ -20,6 +20,10 @@ from pkm.refs import extract, normalize_title, title_syntax_reason
 from pkm.text_limits import text_limit_violation
 
 LONG_TITLE_LABEL = "(page title too long)"
+# The page every header links to, and how every header starts: the todo list
+# finds saved copies by the two.
+CONFLICT_PAGE = "conflict"
+HEADER_START = f"[[{CONFLICT_PAGE}]] "
 
 
 def _fitted(label: str, build: Callable[[str], str]) -> str:
@@ -87,7 +91,7 @@ def overwritten_header_text(page_title: CanonicalTitle, uid: BlockUid) -> str:
     """Header for a conflict: the live block's own page, read straight from
     its row -- always a real title, never a client-supplied hint."""
     return _fitted(existing_page_label(page_title),
-                   lambda label: f"[[conflict]] {label}"
+                   lambda label: f"{HEADER_START}{label}"
                                  f" — overwritten by (({uid}))")
 
 
@@ -98,7 +102,7 @@ def deleted_header_text(page_title: CanonicalTitle) -> str:
     `live_block_header_text` -- by the time this lands the block is gone, so
     there is nothing left for the ref to point at."""
     return _fitted(existing_page_label(page_title),
-                   lambda label: f"[[conflict]] {label}"
+                   lambda label: f"{HEADER_START}{label}"
                                  " — deleted while edited elsewhere")
 
 
@@ -110,7 +114,7 @@ def orphan_header_text(page_title: RawTitle | None,
     Also heads every other entry grouped under a missing block's uid (see
     `ops_core.classify_skip`), so whichever lands first, they share it."""
     def build(label: str) -> str:
-        return (f"[[conflict]] {label}"
+        return (f"{HEADER_START}{label}"
                 " — edit to a block the server no longer has")
 
     span = missing_page_code_span(page_title)
@@ -126,7 +130,7 @@ def live_block_header_text(page_title: CanonicalTitle, uid: BlockUid) -> str:
     move whose target parent is gone): names the block's own page, read
     from its row like a conflict's, and embeds the block itself."""
     return _fitted(existing_page_label(page_title),
-                   lambda label: f"[[conflict]] {label} — (({uid}))")
+                   lambda label: f"{HEADER_START}{label} — (({uid}))")
 
 
 # What a move / set_heading / set_view_type of a missing block was, for its

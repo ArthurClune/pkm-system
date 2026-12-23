@@ -1044,8 +1044,8 @@ async def _next_card(conv) -> ConfirmRequest:
 
 async def _two_parked_writes(conv):
     """Park two write-tool approvals: (task_a, task_b, card_a, card_b)."""
-    ta = asyncio.create_task(conv.can_use_tool("mcp__pkm__update_block", {"uid": "AAA"}, None))
-    tb = asyncio.create_task(conv.can_use_tool("mcp__pkm__update_block", {"uid": "BBB"}, None))
+    ta = asyncio.create_task(conv.can_use_tool("mcp__pkm__update_block", {"uid": "AAA", "text": "t"}, None))
+    tb = asyncio.create_task(conv.can_use_tool("mcp__pkm__update_block", {"uid": "BBB", "text": "t"}, None))
     card_a = await _next_card(conv)
     card_b = await _next_card(conv)
     return ta, tb, card_a, card_b
@@ -1092,7 +1092,7 @@ def test_late_confirm_after_resolution_is_a_no_op(tmp_path):
 
     async def scenario():
         conv = await engine.create_conversation(SYSTEM_PROMPT, "sonnet")
-        task = asyncio.create_task(conv.can_use_tool("mcp__pkm__update_block", {"uid": "AAA"}, None))
+        task = asyncio.create_task(conv.can_use_tool("mcp__pkm__update_block", {"uid": "AAA", "text": "t"}, None))
         card = await _next_card(conv)
         conv.resolve_confirm(card.confirm_id, True)
         decision = await asyncio.wait_for(task, timeout=5)

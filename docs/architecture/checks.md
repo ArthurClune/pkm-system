@@ -208,7 +208,7 @@ Each suite states its invariants in its module docstring or file header.
 | Suite | Checks against |
 |---|---|
 | `test_ops_state.py` | `props/model.py`, through `POST /api/ops` ([contracts/write-path.md](contracts/write-path.md), [contracts/backend.md](contracts/backend.md)) |
-| `test_planner_props.py` | sibling order from `positions_after` ([contracts/cli-and-mcp.md](contracts/cli-and-mcp.md)) |
+| `test_planner_props.py` | sibling order from `positions_after` ([contracts/cli-and-mcp.md](contracts/cli-and-mcp.md)); for batches of marks and deletes, the texts and hashes from `props/model.py` ([cli-and-mcp.md § Pure planners](cli-and-mcp.md#pure-planners)) |
 | `test_unlink_props.py` | the page-delete rewriter's anti-goals; a second pass is inert |
 | `test_assistant_turn_props.py` | [the turn phase](contracts/assistant.md#the-turn-phase), on a virtual clock (`props/virtual_loop.py`) |
 | `sync/` | `sync/oracle.ts`, over clients that run `createSyncSession`, including each session's banner against `sync/bannerModel.ts` ([What the UI shows](contracts/sync-recovery.md#what-the-ui-shows)); `queue.prop.ts` checks `sync/queueModel.ts` ([contracts/sync-recovery.md](contracts/sync-recovery.md)) without a server |

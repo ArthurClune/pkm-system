@@ -12,6 +12,7 @@ Requests run through tests/asgi_harness.py, which restores the seeded
 database before every example."""
 import json
 import typing
+from datetime import date
 from urllib.parse import quote
 
 import httpx2
@@ -376,7 +377,8 @@ def test_a_hostile_cli_batch_is_applied_or_refused(harness, data, plain_space):
     _reset(harness, data, plain_space)
     config = CliConfig(url="http://testserver", token=harness.token)
     try:
-        apply_batch(PkmClient(config, http=TestClient(harness.app)), commands)
+        apply_batch(PkmClient(config, http=TestClient(harness.app)), commands,
+                    today=date(2026, 12, 23))
         event("batch: applied")
     except BuildError:
         event("batch: refused by the planner")

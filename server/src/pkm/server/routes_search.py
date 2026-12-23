@@ -11,16 +11,17 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from pkm.changed import ChangedWindowError, classify, local_tz, parse_window
 from pkm.contracts.responses import (
-    ChangedPayload, GroupsPayload, QueryGroup, QueryPayload, QueryRecordsPayload,
-    SearchBlockHit, SearchPageHit, SearchPayload, TitlesPayload)
+    ChangedPayload, QueryGroup, QueryPayload, QueryRecordsPayload,
+    SearchBlockHit, SearchPageHit, SearchPayload, TitlesPayload, TodosPayload)
 from pkm.contracts.int64 import Int64
 from pkm.database import Db
 from pkm.server.ancestors_db import fetch_parents
 from pkm.server.auth import require_auth
+from pkm.server.conflict_notes import CONFLICT_PAGE, HEADER_START
 from pkm.server.db import get_db, read_txn
 from pkm.server.fts import escape_fts_query, like_escape
-from pkm.server.grouping import (ChangedRow, group_by_page, group_changed,
-                                    group_query_results)
+from pkm.server.grouping import (ChangedRow, group_changed,
+                                    group_query_results, group_todos)
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
 from pkm.server.query import (
@@ -30,7 +31,7 @@ from pkm.server.query_exec import (
     parse_canonical_query)
 from pkm.server.query_records_db import records_in_snapshot
 from pkm.server.sync_meta import read_title
-from pkm.todo import is_open
+from pkm.todo import StatusFilter, status_matches
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -151,27 +152,49 @@ def _page_filter(title: CanonicalTitle) -> tuple[str, CanonicalTitle]:
     return " AND p.title = ?", title
 
 
-@router.get("/api/todos", response_model=GroupsPayload)
-def todos(page: str | None = None,
-          db: Db = Depends(get_db)) -> GroupsPayload:
-    """Blocks whose text starts with an open todo marker (TODO, DOING or
-    WAITING), grouped by page. SQL narrows to blocks holding `{{`, which
-    every marker does; the shared pkm.todo matcher (the grammar's block-start
-    rule, both bracket variants, '> ' quote prefix) decides. A single
-    substring test, because it runs on every block.
+# Every block below a conflict header, found from the header down: walking up
+# from each todo would cost its depth. UNION queues a uid once, so a corrupt
+# parent cycle ends the walk.
+_CONFLICT_COPIES = """WITH RECURSIVE copies(uid) AS (
+      SELECT c.uid FROM pages p
+        JOIN refs r ON r.target_page_id = p.id
+        JOIN blocks h ON h.uid = r.src_block_uid
+        JOIN blocks c ON c.parent_uid = h.uid
+       WHERE p.title = ? AND instr(h.text, ?) = 1
+      UNION
+      SELECT b.uid FROM copies JOIN blocks b ON b.parent_uid = copies.uid
+    )"""
+
+
+@router.get("/api/todos", response_model=TodosPayload)
+def todos(page: str | None = None, status: StatusFilter = "open",
+          db: Db = Depends(get_db)) -> TodosPayload:
+    """Blocks whose text starts with a todo marker of the asked status,
+    grouped by page; `open` is every status but done. The copies a conflict
+    saves below a `[[conflict]]` header are left out. There is no filter by
+    due date: what is overdue depends on the reader's day, not the
+    server's.
+    SQL narrows to blocks holding `{{`, which every marker does; the shared
+    pkm.todo matcher (the grammar's block-start rule, both bracket variants,
+    '> ' quote prefix) decides. A single substring test, because it runs on
+    every block.
     Marker-based rather than refs-based: the editor emits the bracket-less
     {{TODO}}, which creates no ref row to query."""
-    sql = ("SELECT b.uid, b.text, p.id AS page_id, p.title AS page_title"
+    sql = (f"{_CONFLICT_COPIES}"
+           " SELECT b.uid, b.text, p.id AS page_id, p.title AS page_title,"
+           "        b.created_at, b.updated_at"
            "  FROM blocks b JOIN pages p ON p.id = b.page_id"
-           " WHERE instr(b.text, '{{') > 0")
-    params: list[str] = []
+           " WHERE instr(b.text, '{{') > 0"
+           "   AND b.uid NOT IN (SELECT uid FROM copies)")
+    params: list[str] = [CONFLICT_PAGE, HEADER_START]
     if page is not None:
         clause, bound = _page_filter(read_title(db, page))
         sql += clause
         params.append(bound)
     sql += " ORDER BY p.title, b.uid"
-    rows = [r for r in db.select(sql, params) if is_open(r["text"])]
-    return GroupsPayload(groups=group_by_page(rows), total=len(rows))
+    rows = [r for r in db.select(sql, params)
+            if status_matches(r["text"], status)]
+    return TodosPayload(groups=group_todos(rows), total=len(rows))
 
 
 @router.get("/api/changed", response_model=ChangedPayload)

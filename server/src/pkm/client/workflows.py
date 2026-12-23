@@ -20,18 +20,20 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from pkm.batch import (BatchCommand, delete_uids, page_keys, plan_batch,
-                       referenced_pages, title_flag_needed, validate_batch)
+from pkm.batch import (BatchCommand, check_uids, mark_uids, page_keys,
+                       plan_batch, referenced_pages, subtree_uids,
+                       title_flag_needed, validate_batch)
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError
 from pkm.contracts.titles import RawTitle, as_raw_title
-from pkm.refs import canonical_daily_title
 from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp,
                                ExpectedBlock, new_uid)
 from pkm.contracts.responses import BlockNode, OpsAck
-from pkm.planning import (asset_block_text, create_page_ops, find_block,
-                          plan_mark, plan_save, plan_update, resolve_parent)
-from pkm.todo import TaskMark
+from pkm.planning import (NewTodo, asset_block_text, check_edit,
+                          check_new_todo, check_uid, create_page_ops,
+                          default_page_title, find_block, plan_mark,
+                          plan_save, plan_update, resolve_parent)
+from pkm.todo import Due, TodoState
 
 
 def _uids() -> Iterator[BlockUid]:
@@ -40,14 +42,6 @@ def _uids() -> Iterator[BlockUid]:
 
 def _batch_id() -> BatchId:
     return BatchId(uuid.uuid4().hex)
-
-
-def default_page_title(page: RawTitle | None) -> RawTitle:
-    """`page`, or today's daily note when none was given -- the default
-    target for every write the CLI and MCP server can perform without an
-    explicit page."""
-    return (page if page is not None
-            else canonical_daily_title(date.today()))
 
 
 def raw_page(page: str | None) -> RawTitle | None:
@@ -63,17 +57,24 @@ class LinkedUpload:
 
 
 def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
-                parent: str | None = None,
-                todo: bool = False) -> list[CreateOp]:
+                parent: str | None = None, todo: bool = False,
+                due: Due | None = None, *, today: date) -> list[CreateOp]:
     """Create the block(s) `text` outlines, returning the create ops that
-    were applied so the caller can report their uids.
+    were applied so the caller can report their uids. `todo` makes the
+    top-level ones todos, due `due` or, when that is None, as `NewTodo`
+    says. `today` must be the reading `due` was worked out from: it also
+    dates a todo with no `due` and names a note's default page, and a second
+    reading could be the next day's.
 
     A missing page is created by an op *inside* the same batch rather than
     by a separate request, so a plan that fails validation later leaves no
     empty page behind."""
-    title = default_page_title(page)
+    check_new_todo(todo, due)
+    title = default_page_title(page, today, todo=todo)
     blocks, missing = client.get_page_blocks(title)
-    save_ops = plan_save(blocks, title, parent, text, todo, uids=_uids())
+    save_ops = plan_save(blocks, title, parent, text,
+                         NewTodo(due, today) if todo else None,
+                         uids=_uids())
     ops: list[BlockOp] = [*(create_page_ops([title]) if missing else []),
                           *save_ops]
     client.post_ops(ops, batch_id=_batch_id())
@@ -81,64 +82,71 @@ def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
 
 
 def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
-               mark: TaskMark | None = None,
-               expect: Sequence[ExpectedBlock] = ()) -> None:
-    """Replace a block's text, or set its task marker. Exactly one of
-    `text`/`mark`.
+               mark: TodoState | None = None, due: Due | None = None,
+               expect: Sequence[ExpectedBlock] = (), *, today: date) -> None:
+    """Replace a block's text, or change it as a todo: its status (`mark`),
+    its date (`due`) or both. A block that is not a todo becomes one.
 
     Both paths read the block first, and must: a text edit rides a
     `base_text_hash` guard computed from what was actually stored, and
     passes the block's current heading level so an unchanged level emits
     no `set_heading` (which, on a block deleted meanwhile, would add a
     "heading change skipped" note beside the rescued text -- see
-    `plan_update`). A marker change goes through
+    `plan_update`). A todo change goes through
     `plan_mark` precisely so it does NOT re-derive the heading from text
     the API already returned bare. The same fetch also hands both paths
     the block's page title, which rides along as the `update_text` op's
     conflict-label hint (`page_title`) for the edit-vs-delete race."""
-    if (text is None) == (mark is None):
-        raise ValueError("provide exactly one of text or mark")
-    if mark is not None and mark not in ("TODO", "DONE"):
-        raise ValueError("mark must be 'TODO' or 'DONE'")
+    check_edit(text, mark, due)
+    uid = check_uid(uid)
     fetched = client.get_block(uid)
     block = fetched.block
     page_title = fetched.page.title
-    if mark is not None:
-        ops: list[BlockOp] = list(plan_mark(uid, block.text, mark,
-                                            page_title=page_title))
+    if text is None:
+        ops: list[BlockOp] = list(plan_mark(uid, block.text, mark, due,
+                                            today, page_title=page_title))
     else:
-        assert text is not None
         ops = plan_update(uid, text, block.text, block.heading,
                           page_title=page_title)
     client.post_ops(ops, batch_id=_batch_id(), expect=expect)
 
 
 def apply_batch(client: PkmClient, commands: object,
-                expect: Sequence[ExpectedBlock] = ()) -> OpsAck:
+                expect: Sequence[ExpectedBlock] = (), *,
+                today: date) -> OpsAck:
     """Apply a `{command, params}` batch atomically; returns the server's
     ack. Its `skipped` list names ops whose uid no longer exists, creates
     and moves whose parent no longer exists, and moves that would make a
     cycle: the server skips those (noting them on today's daily page)
     rather than failing the batch, and update/move uids are sent
-    unchecked, so the shells must report it.
+    without a lookup, so the shells must report it.
 
     Validation runs before any page is fetched or created, so a malformed
-    batch triggers no I/O at all. Two spellings of one page are then joined
-    under one key (`page_keys`), asking the server for its plain-space flag
-    only when boundary spaces alone tell them apart. Then every page the
-    batch names is fetched once up front -- planning needs each page's
-    existing blocks to compute append positions -- and so is the subtree
-    of every block a `delete` names, which the planner hashes so the
-    server can keep the texts if another device edited them since. A
-    delete whose block is not found (404) goes unhashed and is skipped and
-    reported like any other missing uid.
+    batch triggers no I/O at all. The text of every block a `mark` names is
+    read next, since the op carries the whole new text; one whose block is
+    not found fails the batch before anything is sent. Two spellings of one
+    page are then joined under one key (`page_keys`), asking the server for
+    its plain-space flag only when boundary spaces alone tell them apart.
+    Then every page the batch names is fetched once up front -- planning
+    needs each page's existing blocks to compute append positions -- and so
+    is the subtree of every block a `delete` names, and of every block moved
+    before one, which the move may carry into it. The planner hashes what
+    each delete removes, so the server can keep the texts if another device
+    edited them since. A delete whose block is not found (404) goes unhashed
+    and is skipped and reported like any other missing uid.
 
     Delete subtrees are cut from those same fetched pages wherever
     possible, so fetch count scales with the pages a batch touches, not
     with how many blocks it deletes -- see `_delete_subtrees`.
 
     `expect` is the approval card's guard, passed through to the server."""
-    parsed = validate_batch(commands)
+    parsed = validate_batch(commands, today)
+    check_uids(parsed)
+    # Before the pages, which the delete subtrees are cut from. Read after
+    # them, a mark would hash text another device wrote in between and hide
+    # it from the delete's hash, and a batch that marks and deletes the block
+    # would lose that text without a conflict copy.
+    marked = client.block_texts(mark_uids(parsed))
     spellings = referenced_pages(parsed)
     plain_space = (client.plain_space_title_canonicalization()
                    if title_flag_needed(spellings) else None)
@@ -152,7 +160,8 @@ def apply_batch(client: PkmClient, commands: object,
     subtrees = _delete_subtrees(client, parsed, pages)
     ops: list[BlockOp] = [*create_page_ops(missing),
                           *plan_batch(parsed, pages, uids=_uids(),
-                                      subtrees=subtrees, keys=keys)]
+                                      subtrees=subtrees, keys=keys,
+                                      marked=marked, today=today)]
     return client.post_ops(ops, batch_id=_batch_id(), expect=expect)
 
 
@@ -160,15 +169,16 @@ def _delete_subtrees(
     client: PkmClient, parsed: Sequence[BatchCommand],
     pages: dict[str, list[BlockNode]],
 ) -> dict[str, BlockNode | None]:
-    """The subtree for every uid `delete_uids` names.
+    """The subtree for every uid `subtree_uids` names: the blocks the batch
+    deletes, and those it moves before a delete.
 
     Pages the batch already fetched (for its `create`/`outline`/`move`
     targets) are searched first, at no extra cost. A uid not on any of
     those is looked up once with `get_block`, which names its page; that
     page is then fetched with `get_page_blocks` and cached, so every later
-    delete uid that turns out to live on it is found without another
-    request -- one `get_page_blocks` per page a delete touches, not one
-    `get_block` per delete. A 404 from `get_block` maps the uid to None
+    uid that turns out to live on it is found without another request --
+    one `get_page_blocks` per page these blocks live on, not one `get_block`
+    per block. A 404 from `get_block` maps the uid to None
     (unchanged: skipped and reported like any other missing uid); any
     other `ApiError` propagates and fails the batch closed.
 
@@ -178,7 +188,7 @@ def _delete_subtrees(
     subtree is used instead."""
     cached: dict[str, Sequence[BlockNode]] = dict(pages)
     subtrees: dict[str, BlockNode | None] = {}
-    for uid in delete_uids(parsed):
+    for uid in subtree_uids(parsed):
         found: BlockNode | None = None
         for blocks in cached.values():
             found = find_block(blocks, uid)
@@ -213,12 +223,12 @@ def upload_and_link(client: PkmClient, path: Path, page: RawTitle | None = None,
     batch fails afterwards, the asset is deleted again -- but only when
     this call is what created it, since the same bytes may already be
     referenced by an older block."""
-    title = default_page_title(page)
+    title = default_page_title(page, date.today(), todo=False)
     blocks, missing = client.get_page_blocks(title)
     resolve_parent(blocks, parent)
     asset = client.upload(path)
     text = asset_block_text(asset.filename, asset.mime, asset.url)
-    save_ops = plan_save(blocks, title, parent, text, todo=False,
+    save_ops = plan_save(blocks, title, parent, text, todo=None,
                          uids=_uids())
     ops: list[BlockOp] = [*(create_page_ops([title]) if missing else []),
                           *save_ops]

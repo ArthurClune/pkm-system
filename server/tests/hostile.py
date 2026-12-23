@@ -190,6 +190,7 @@ _FIELD_VALUES: dict[tuple[str, str], st.SearchStrategy[object]] = {
     ("CreateOp", "uid"): st.from_regex(r"new[a-z0-9]{6}", fullmatch=True),
     ("RenamePageRequest", "new_title"): hostile_text,
     ("UpdateParams", "uid_spec"): _seeded_uid,
+    ("MarkParams", "uid_spec"): _seeded_uid,
     ("MoveParams", "uid_spec"): _seeded_uid,
     ("DeleteParams", "uid_spec"): _seeded_uid,
     ("CreateParams", "parent"): _seeded_uid,

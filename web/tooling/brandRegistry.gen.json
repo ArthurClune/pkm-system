@@ -291,6 +291,12 @@
     ],
     "revision": [
       "Revision"
+    ],
+    "iso_date": [
+      "IsoDate"
+    ],
+    "isoDate": [
+      "IsoDate"
     ]
   },
   "mintSites": {
@@ -427,6 +433,9 @@
     ],
     "ParkedTitle": [
       "web/src/replica/apply.ts"
+    ],
+    "IsoDate": [
+      "web/src/grammar/isoDate.ts"
     ]
   },
   "testMintSites": [
@@ -453,13 +462,15 @@
     "TicketId": "ticketId",
     "RequestId": "requestId",
     "Revision": "revision",
-    "ParkedTitle": "parkedTitle"
+    "ParkedTitle": "parkedTitle",
+    "IsoDate": "isoDate"
   },
   "malformed": {
     "BlockUid": "uid",
     "Sha256Hex": "sha",
     "SyncSeq": "seq",
-    "CanonicalTitle": "canonicalTitle"
+    "CanonicalTitle": "canonicalTitle",
+    "IsoDate": "isoDate"
   },
   "testCode": [
     "server/tests/",

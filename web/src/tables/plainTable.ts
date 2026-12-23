@@ -90,6 +90,12 @@ export function headerSegments(text: string): BlockSegment[] {
     switch (seg.kind) {
       case "todo":
         return [{ kind: "text", text: seg.done ? "[x]" : "[ ]" }];
+      case "todo-meta": {
+        const status = seg.state === "DOING" || seg.state === "WAITING"
+          ? ` ${seg.state.toLowerCase()}` : "";
+        const due = seg.due === null ? "" : ` ${seg.due}`;
+        return [{ kind: "text", text: status + due }];
+      }
       case "query":
         return [{ kind: "text", text: text.slice(seg.span[0], seg.span[1]) }];
       case "code-block":

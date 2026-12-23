@@ -2,9 +2,9 @@
 // Dispatches each tokenized segment to its renderer. The pure decisions
 // live in externalMedia.ts and goodlinks.ts; the module as a whole composes
 // several Imperative Shell components (AssetImage, BlockRef, PageLink,
-// TodoCheckbox, BlueskyEmbed, MermaidDiagram, QueryBlock, GoodlinksLink) that
-// read React context, fetch, or navigate, so it's a shell rather than a pure
-// rendering decision.
+// TodoCheckbox, TodoMeta, BlueskyEmbed, MermaidDiagram, QueryBlock,
+// GoodlinksLink) that read React context, fetch, subscribe or navigate, so
+// it's a shell rather than a pure rendering decision.
 import { useContext } from "react";
 import { CellMediaContext } from "../contexts";
 import type { BlockSegment } from "../grammar/tokenize";
@@ -27,12 +27,18 @@ import { PageLink } from "./PageLink";
 import { PdfEmbed } from "./PdfEmbed";
 import { QueryBlock } from "./QueryBlock";
 import { TodoCheckbox } from "./TodoCheckbox";
+import { TodoMeta } from "./TodoMeta";
 
 export function InlineSegments({ segments, depth = 0 }:
     { segments: BlockSegment[]; depth?: number }) {
   return (
     <>
-      {segments.map((seg, i) => <Segment key={i} seg={seg} depth={depth} />)}
+      {segments.map((seg, i) => (
+        // The chip is always last, so by index it would remount, and shut
+        // its open popover, when another device's edit adds a segment.
+        <Segment key={seg.kind === "todo-meta" ? seg.kind : i} seg={seg}
+                 depth={depth} />
+      ))}
     </>
   );
 }
@@ -113,6 +119,9 @@ function Segment({ seg, depth }: { seg: BlockSegment; depth: number }) {
       return <mark className="highlight"><InlineSegments segments={seg.children} depth={depth} /></mark>;
     case "todo":
       return <TodoCheckbox done={seg.done} />;
+    case "todo-meta":
+      // the space keeps the text and the chip apart in the accessible text
+      return <>{" "}<TodoMeta state={seg.state} due={seg.due} /></>;
     case "code-block":
       if (seg.lang === "mermaid") return <MermaidDiagram code={seg.code} />;
       return <CodeBlock lang={seg.lang} code={seg.code} />;

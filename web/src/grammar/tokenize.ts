@@ -9,13 +9,17 @@
 // math, and line breaks. Ref *extraction* lives in refs.ts on the same
 // scanner.
 
-import type { BlockUid, NormalizedTitle, Sha256Hex } from "../api/brands";
+import type {
+  BlockUid, IsoDate, NormalizedTitle, Sha256Hex,
+} from "../api/brands";
 import { parseSha256Hex } from "../replica/sha256";
 import {
   QUERY_OPENER, splitMacroOptions, type MacroOptions,
 } from "./macroOptions";
 import { markdownLinkScanner, type MarkdownSpan } from "./markdown";
-import { isRefTitle, normalizeRefTitle, scanGrammar, type GrammarToken } from "./scan";
+import {
+  isRefTitle, normalizeRefTitle, scanGrammar, type GrammarToken, type TodoState,
+} from "./scan";
 
 export type EmphasisKind = "bold" | "italic" | "strike" | "highlight";
 
@@ -35,6 +39,10 @@ export type InlineSegment =
 export type BlockSegment =
   | InlineSegment
   | { kind: "todo"; done: boolean }
+  // Always last, and only for a todo with a status or date to show. It holds
+  // the date as written: segments are cached by text, so nothing in one may
+  // depend on today.
+  | { kind: "todo-meta"; state: TodoState; due: IsoDate | null }
   | { kind: "code-block"; lang: string | null; code: string }
   // `expr` is the query without its options; `span` is the whole
   // `{{...}}` in the block text, for rewriteMacroOptions; `source` is that
@@ -430,5 +438,9 @@ function tokenizeBlockUncached(text: string): BlockSegment[] {
     i += 1;
   }
   flush(text.length);
+  if (todo && (todo.due !== null
+      || todo.state === "DOING" || todo.state === "WAITING")) {
+    out.push({ kind: "todo-meta", state: todo.state, due: todo.due });
+  }
   return out;
 }

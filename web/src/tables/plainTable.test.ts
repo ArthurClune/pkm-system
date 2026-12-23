@@ -129,6 +129,20 @@ describe("planTableSave", () => {
 describe("headerSegments", () => {
   const plain = headerSegments;
 
+  it.each([
+    ["{{DOING | due: 2026-12-25}} x", " doing 2026-12-25"],
+    ["{{TODO | due: 2026-12-25}} x", " 2026-12-25"],
+    ["{{WAITING}} x", " waiting"],
+  ])("says the status and date of %j in words", (text, words) => {
+    expect(headerSegments(text).at(-1)).toEqual({ kind: "text", text: words });
+  });
+
+  it("leaves an undated todo header as it was", () => {
+    expect(plain("{{TODO}} x")).toEqual([
+      { kind: "text", text: "[ ]" }, { kind: "text", text: "x" },
+    ]);
+  });
+
   it("turns a page ref, a tag and a block ref into text", () => {
     expect(plain("[[Page X]]")).toEqual([{ kind: "text", text: "Page X" }]);
     expect(plain("#tag")).toEqual([{ kind: "text", text: "#tag" }]);

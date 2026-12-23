@@ -138,13 +138,12 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
 - `.top-bar-search-input` sets `outline: none`, because its desktop width
   growth is the affordance; the `@media (max-width: 600px)` block re-enables
   the ring.
-- `DatePickerPopup`'s buttons get no ring. The popup is mouse-only, and every
-  element `preventDefault`s on mousedown so the textarea keeps focus.
-  `styles.test.ts` asserts the absence.
 - `.data-table-sort`, `.data-table-menu` and a focused `td.editable` take
   `outline-offset: -2px`. The table's scroll box clips a ring drawn outside
   an edge column, and a cell's ring outside its collapsed border would sit
   under the neighbouring cells.
+- `.due-popover` sets `outline: none`. It takes focus only from a press
+  inside it, never by Tab.
 - `.cell-editor` sets `outline: none`. It exists only while focused, so its
   border is the focus signal.
 - `.bullet` uses the standard ring inside a `4px solid transparent` border
@@ -200,6 +199,10 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   scroll, so no ancestor between it and the document may set `overflow`.
   The column and gap widths of `.outline-with-toc` are counted in
   `FLOATING_TOC_MIN_PANE_PX`; change them together.
+- **Screen-reader words.** `.visually-hidden` text is absolutely positioned,
+  so its parent takes a position, as `.todo-meta` does, or a scrolling
+  ancestor counts it where the page does not. In-app find skips it (`SKIPPED`
+  in `find/pageText.ts`), since a match there would highlight nothing.
 - **Stacking.** Every `z-index` reads one of the `--z-*` tokens declared
   together on `:root` in `styles.css`, bottom to top. `styles.test.ts` ("the
   z-index scale") pins that order, so a new layer takes a token between its

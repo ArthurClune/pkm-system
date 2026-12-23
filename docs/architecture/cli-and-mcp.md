@@ -46,7 +46,7 @@ state in `mcp/tools.py` is set before `run()` and only read after.
 | `search` | read | full-text over page titles and block text |
 | `query` | read | structured block query (`{and: [[A]] [[B]]}`, Roam syntax) |
 | `backlinks` | read | everything referencing `[[title]]`, grouped by source page |
-| `todos` | read | open `{{TODO}}` blocks, grouped by page |
+| `todos` | read | open todo blocks, grouped by page |
 | `changed_blocks` | read | blocks edited/created in a `since`/`until` window, grouped by page, tagged new/edited |
 | `search_assets` | read | uploads by image description or filename |
 | `save_note` | write | create block(s); multi-line text becomes an outline, default page is today's daily note |

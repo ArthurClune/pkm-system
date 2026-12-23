@@ -280,7 +280,9 @@ files outside the new one ([contract](contracts/frontend.md#the-files-browser)).
 Every anchored popover renders through `Popover.tsx`, `position: fixed` at its
 anchor. It measures after layout and clamps into the viewport
 (`clampPopoverPosition`), since an overflowing fixed element grows no
-scrollbar. Its `remeasure` prop names values whose change resizes the content.
+scrollbar. A popover that must not cover its anchor passes `above`: it is then
+placed by `placeUnderAnchor`, which flips it above the anchor where only that
+fits. The `remeasure` prop names values whose change resizes the content.
 `Popover` and `BlockMenu` portal into `document.body`
 ([styling.md](styling.md#layout-invariants) says why). A portal moves the DOM
 node, not the React node, so a portalled surface stops its own clicks.
@@ -288,6 +290,7 @@ node, not the React node, so a portalled surface stops its own clicks.
 | Surface | Dismissal |
 |---|---|
 | `BlockRefBacklinksPopover`, `FileCardPopovers` | `Popover`'s own `useDismiss` (outside `mousedown` or Escape) |
+| `TodoMeta`'s date popover | the same, plus its own Escape handlers, since its `island` keeps the key from `document`. It takes focus on opening and gives it back to the chip |
 | `BlockMenu` | `useDismiss`; roving focus and Tab stay in the component |
 | `TopBar`'s page menu, `SearchBar` | `useDismiss` with `enabled` |
 | `ConfirmDialog` (Enter on a focused dialog button is left to that button), `DeleteBlockedDialog`, `PdfViewer`'s overlay | `useModal`, `trap: "cycle"` |

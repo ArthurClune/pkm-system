@@ -67,8 +67,13 @@ def test_every_test_helper_exists():
     for brand, stem in TEST_HELPERS.items():
         if brand not in WEB_BRANDS:
             assert callable(getattr(ids, f"{stem}_of", None)), brand
-    for stem in MALFORMED.values():
-        assert callable(getattr(ids, f"malformed_{stem}", None)), stem
+    web_mint = (Path(__file__).parents[2] / "web/src/test-mint.ts").read_text()
+    for brand, stem in MALFORMED.items():
+        if brand in WEB_BRANDS:
+            camel = "".join(part.title() for part in stem.split("_"))
+            assert f"export function malformed{camel}(" in web_mint, brand
+        else:
+            assert callable(getattr(ids, f"malformed_{stem}", None)), stem
 
 
 # A valid value for every server helper, so each one is seen to pass.

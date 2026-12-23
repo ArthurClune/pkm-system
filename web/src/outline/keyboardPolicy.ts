@@ -7,9 +7,9 @@
 // semantic decision. All DOM effects (preventDefault, blur, navigation,
 // setState) stay in the shells. Ordering mirrors the former inline onKeyDown
 // chains exactly, so behaviour is unchanged.
-import type { NormalizedTitle } from "../api/brands";
+import type { IsoDate, NormalizedTitle } from "../api/brands";
 import type { HeadingLevel } from "../api/ops";
-import { cycleTodo } from "../grammar/todo";
+import { caretAfterEdit, cycleTodo } from "../grammar/todo";
 import { autoPairBracket, BRACKET_CHARS, toggleEmphasis, wrapLink,
          type TextSelection } from "./keyEdits";
 import { refTitleAtCaret } from "./refAtCaret";
@@ -43,6 +43,8 @@ export interface EditorKeyInput {
   composing: boolean;
   /** The inline /date picker is open, and owns Escape. */
   datePickerOpen: boolean;
+  /** The day a todo made by this keystroke is due. */
+  today: IsoDate;
 }
 
 export type KeyDecision =
@@ -272,17 +274,16 @@ export function decideEditorKey(i: EditorKeyInput): KeyDecision {
     const edit = autoPairBracket(i.draft, pos, i.selEnd, i.key);
     if (edit) return { type: "key-edit", edit };
   }
-  // Cmd-Enter (Ctrl-Enter on non-Mac) cycles plain -> TODO -> DONE -> plain.
+  // Cmd-Enter (Ctrl-Enter on non-Mac) cycles plain -> dated TODO -> DONE ->
+  // plain.
   // Treated as a key-edit on the live draft (not the block-tree text) so the
   // textarea updates synchronously and the change rides the normal draft
   // pipeline — a debounced flush that lands after this can only see the
   // cycled text, never revert it. Checked before plain Enter so the modifier
-  // wins over a split. The caret shifts by the same delta as the text length
-  // change, clamped to the new text, to stay near where the user was.
+  // wins over a split.
   if (isMetaOrCtrlOnly(i) && i.key === "Enter") {
-    const cycled = cycleTodo(i.draft);
-    const caret = Math.max(0, Math.min(cycled.length,
-      pos + (cycled.length - i.draft.length)));
+    const cycled = cycleTodo(i.draft, i.today);
+    const caret = caretAfterEdit(i.draft, cycled, pos);
     return { type: "key-edit", edit: { text: cycled, selStart: caret, selEnd: caret } };
   }
   if (i.key === "Enter" && !i.shiftKey) return { type: "split", cursor: pos };

@@ -127,7 +127,8 @@ def backlinks(title: RawTitle) -> str:
 
 
 def todos(page: str | None = None) -> str:
-    """List open {{TODO}} blocks, grouped by page; optionally one page.
+    """List open todo blocks ({{TODO}}, {{DOING}} or {{WAITING}}, not
+    {{DONE}}), grouped by page; optionally one page.
     Past a size limit the list is cut, says so, and says how to narrow it."""
     return render_groups_bounded(
         _client().todos(page=page), _max_chars, "Narrow it with page=.")

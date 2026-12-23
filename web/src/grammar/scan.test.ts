@@ -141,7 +141,8 @@ describe("scanGrammar: TODO markers", () => {
   it("records spelling flags and the whitespace-suffix offset", () => {
     expect(tokens("{{[[TODO]]}} buy")).toEqual([
       { kind: "todo", start: 0, end: 12, state: "TODO",
-        openBrackets: true, closeBrackets: true, suffixEnd: 13 },
+        openBrackets: true, closeBrackets: true, suffixEnd: 13,
+        options: [], due: null },
       { kind: "page-ref", start: 2, end: 10, content: { start: 4, end: 8 },
         title: "TODO", tag: false, depth: 0, parentStart: null },
     ]);
@@ -150,18 +151,21 @@ describe("scanGrammar: TODO markers", () => {
   it("short form without a trailing space keeps suffixEnd at end", () => {
     expect(tokens("{{DONE}}x")).toEqual([
       { kind: "todo", start: 0, end: 8, state: "DONE",
-        openBrackets: false, closeBrackets: false, suffixEnd: 8 },
+        openBrackets: false, closeBrackets: false, suffixEnd: 8,
+        options: [], due: null },
     ]);
   });
 
   it("accepts each bracket side independently (documented leniency)", () => {
     expect(ofKind("{{TODO]]}} a", "todo")).toEqual([
       { kind: "todo", start: 0, end: 10, state: "TODO",
-        openBrackets: false, closeBrackets: true, suffixEnd: 11 },
+        openBrackets: false, closeBrackets: true, suffixEnd: 11,
+        options: [], due: null },
     ]);
     expect(ofKind("{{[[DONE}} a", "todo")).toEqual([
       { kind: "todo", start: 0, end: 10, state: "DONE",
-        openBrackets: true, closeBrackets: false, suffixEnd: 11 },
+        openBrackets: true, closeBrackets: false, suffixEnd: 11,
+        options: [], due: null },
     ]);
     // the dangling [[ of {{[[DONE}} never becomes a page ref
     expect(ofKind("{{[[DONE}} a", "page-ref")).toEqual([]);
@@ -169,6 +173,23 @@ describe("scanGrammar: TODO markers", () => {
 
   it("counts a newline as the one-char suffix", () => {
     expect(ofKind("{{TODO}}\nx", "todo")[0]).toMatchObject({ suffixEnd: 9 });
+  });
+
+  it("reads the state, the raw options and the last valid date", () => {
+    const text = "{{WAITING | a: b | DUE: 2026-12-25  | due: nope}} x";
+    expect(ofKind(text, "todo")[0]).toMatchObject({
+      state: "WAITING", end: text.length - 2, suffixEnd: text.length - 1,
+      options: ["a: b", "DUE: 2026-12-25 ", "due: nope"],
+      due: "2026-12-25",
+    });
+    expect(ofKind("{{DOING}} x", "todo")[0])
+      .toMatchObject({ state: "DOING", options: [], due: null });
+  });
+
+  it("is no marker when the options hold code, which stays code", () => {
+    const text = "{{TODO | `a}} b`";
+    expect(ofKind(text, "todo")).toEqual([]);
+    expect(ofKind(text, "inline-code")).toHaveLength(1);
   });
 
   it("only recognizes the marker at offset 0", () => {

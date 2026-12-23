@@ -33,6 +33,13 @@ function handlers(): OutlineHandlers {
   };
 }
 
+/** Fixes the day a new todo is due, leaving timers real. */
+function freezeToday() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 25));
+}
+afterEach(() => { vi.useRealTimers(); });
+
 const NODE = block("tuid-u1", "hello [[World]]", { order_idx: orderIdxOf(0) });
 
 function inputElement(
@@ -320,6 +327,7 @@ test("typing / opens the command menu; Enter wraps the block in a code fence", (
 });
 
 test("/t filters to text+todo; ArrowDown+Enter picks /todo", () => {
+  freezeToday();
   const h = handlers();
   mount(h, 0);
   const ta = focusedTextarea();
@@ -329,10 +337,12 @@ test("/t filters to text+todo; ArrowDown+Enter picks /todo", () => {
   expect(screen.getByRole("option", { name: "to-do" })).toBeInTheDocument();
   fireEvent.keyDown(ta, { key: "ArrowDown" }); // "text" -> "to-do"
   fireEvent.keyDown(ta, { key: "Enter" });
-  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO}} ");
+  expect(h.onDraftChange).toHaveBeenLastCalledWith(
+    "tuid-u1", "{{TODO | due: 2026-12-25}} ");
 });
 
 test("Option/Alt+Arrow stays unhandled while autocomplete is open", () => {
+  freezeToday();
   const h = handlers();
   mount(h, 0);
   const ta = focusedTextarea();
@@ -350,7 +360,8 @@ test("Option/Alt+Arrow stays unhandled while autocomplete is open", () => {
   fireEvent.keyDown(ta, { key: "ArrowDown" });
   expect(fireEvent.keyDown(ta, { key: "ArrowUp", altKey: true })).toBe(true);
   fireEvent.keyDown(ta, { key: "Enter" });
-  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO}} ");
+  expect(h.onDraftChange).toHaveBeenLastCalledWith(
+    "tuid-u1", "{{TODO | due: 2026-12-25}} ");
 
   expect(h.onArrow).not.toHaveBeenCalled();
   expect(h.onMoveSubtreeUp).not.toHaveBeenCalled();
@@ -983,22 +994,24 @@ test("Ctrl-K is left alone (mac kill-line, not link)", () => {
 });
 
 test("Cmd-Enter cycles the block's TODO state, updating the textarea immediately", () => {
+  freezeToday();
   const h = handlers();
   mount(h, 0);
   const ta = focusedTextarea();
   fireEvent.keyDown(ta, { key: "Enter", metaKey: true });
-  expect(ta).toHaveValue("{{TODO}} hello [[World]]");
-  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO}} hello [[World]]");
+  expect(ta).toHaveValue("{{TODO | due: 2026-12-25}} hello [[World]]");
+  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO | due: 2026-12-25}} hello [[World]]");
   expect(h.onSplit).not.toHaveBeenCalled();
 });
 
 test("Ctrl-Enter also cycles the block's TODO state", () => {
+  freezeToday();
   const h = handlers();
   mount(h, 0);
   const ta = focusedTextarea();
   fireEvent.keyDown(ta, { key: "Enter", ctrlKey: true });
-  expect(ta).toHaveValue("{{TODO}} hello [[World]]");
-  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO}} hello [[World]]");
+  expect(ta).toHaveValue("{{TODO | due: 2026-12-25}} hello [[World]]");
+  expect(h.onDraftChange).toHaveBeenLastCalledWith("tuid-u1", "{{TODO | due: 2026-12-25}} hello [[World]]");
 });
 
 test("Cmd-Shift-Enter does not cycle the TODO state", () => {
@@ -1508,6 +1521,21 @@ describe("/date picker", () => {
     expect(screen.queryByRole("dialog", { name: "pick a date" })).toBeNull();
   });
 
+  test("Escape while paused editing hides the picker blurs the block", () => {
+    const h = handlers();
+    const view = mount(h, 0);
+    const ta = focusedTextarea();
+    fireEvent.change(ta, { target: { value: "/date" } });
+    ta.setSelectionRange(5, 5);
+    fireEvent.keyDown(ta, { key: "Enter" });
+    expect(screen.getByRole("dialog", { name: "pick a date" }))
+      .toBeInTheDocument();
+    view.rerender(inputElement(h, NODE, 0, true));
+    expect(screen.queryByRole("dialog", { name: "pick a date" })).toBeNull();
+    fireEvent.keyDown(ta, { key: "Escape" });
+    expect(document.activeElement).not.toBe(ta);
+  });
+
   test("readOnly tree never renders a picker", () => {
     const h = handlers();
     mount(h, 0, true);
@@ -1516,6 +1544,159 @@ describe("/date picker", () => {
     ta.setSelectionRange(5, 5);
     fireEvent.keyDown(ta, { key: "Enter" });
     expect(screen.queryByRole("dialog", { name: "pick a date" })).toBeNull();
+  });
+});
+
+describe("/todo picker", () => {
+  const MARK = "{{TODO | due: 2026-12-25}} ";
+  const dialog = () => screen.queryByRole("dialog", { name: "due date" });
+  const lastDraft = (h: OutlineHandlers) =>
+    vi.mocked(h.onDraftChange).mock.lastCall?.[1];
+
+  /** Types `typed` (which holds "/todo") and picks the command. */
+  function pickTodo(h: OutlineHandlers, typed: string) {
+    freezeToday();
+    const view = mount(h);
+    const ta = focusedTextarea();
+    const caret = typed.indexOf("/todo") + 5;
+    fireEvent.change(ta, {
+      target: { value: typed, selectionStart: caret, selectionEnd: caret },
+    });
+    ta.setSelectionRange(caret, caret);
+    fireEvent.keyDown(ta, { key: "Enter" });
+    return { view, ta };
+  }
+  const press = (name: string) =>
+    fireEvent.mouseDown(screen.getByRole("button", { name }));
+
+  test("on a plain block it writes today and opens with today selected", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "buy /todo milk");
+    expect(lastDraft(h)).toBe(`${MARK}buy  milk`);
+    expect(ta.selectionStart).toBe(`${MARK}buy `.length);
+    expect(ta.selectionEnd).toBe(ta.selectionStart);
+    expect(dialog()).toBeInTheDocument();
+    expect(screen.getByText("December 2026")).toBeInTheDocument();
+    expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("25");
+  });
+
+  test("Tomorrow changes only the date and leaves focus and caret alone", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "buy /todo milk");
+    press("Tomorrow");
+    expect(ta.value).toBe("{{TODO | due: 2026-12-26}} buy  milk");
+    expect(lastDraft(h)).toBe(ta.value);
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(ta);
+    expect(ta.selectionStart).toBe(`${MARK}buy `.length);
+  });
+
+  test("No date clears it, the caret staying by the character it is at now", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "buy milk /todo");
+    const at = ta.value.indexOf("ilk"); // moved since the picker opened
+    ta.setSelectionRange(at, at);
+    press("No date");
+    expect(ta.value).toBe("{{TODO}} buy milk ");
+    expect(ta.selectionStart).toBe(ta.value.indexOf("ilk"));
+  });
+
+  test("a pick moves a caret that was before the marker past it", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "{{TODO}} x /todo");
+    ta.setSelectionRange(0, 0);
+    press("Today");
+    expect(ta.value).toBe(`${MARK}x `);
+    expect(ta.selectionStart).toBe(MARK.length);
+  });
+
+  test("a day in the grid sets that day", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "/todo");
+    press("28");
+    expect(ta.value).toBe("{{TODO | due: 2026-12-28}} ");
+  });
+
+  test("typing closes it and keeps the date", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "buy milk /todo");
+    expect(dialog()).toBeInTheDocument();
+    fireEvent.change(ta, { target: { value: `${ta.value}now` } });
+    expect(dialog()).toBeNull();
+    expect(lastDraft(h)).toBe(`${MARK}buy milk now`);
+  });
+
+  test("Escape closes it without a blur or an edit", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "buy milk /todo");
+    const edits = vi.mocked(h.onDraftChange).mock.calls.length;
+    fireEvent.keyDown(ta, { key: "Escape" });
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(ta);
+    expect(h.onDraftChange).toHaveBeenCalledTimes(edits);
+  });
+
+  test("Cmd-Enter closes it and moves the todo on", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "buy milk /todo");
+    expect(dialog()).toBeInTheDocument();
+    fireEvent.keyDown(ta, { key: "Enter", metaKey: true });
+    expect(dialog()).toBeNull();
+    expect(lastDraft(h)).toBe("{{DONE | due: 2026-12-25}} buy milk ");
+  });
+
+  test("on a dated todo it opens on that date and only drops the trigger", () => {
+    const h = handlers();
+    pickTodo(h, "{{TODO | due: 2027-03-05}} x /todo");
+    expect(lastDraft(h)).toBe("{{TODO | due: 2027-03-05}} x ");
+    expect(screen.getByText("March 2027")).toBeInTheDocument();
+    expect(screen.getByRole("button", { pressed: true })).toHaveTextContent("5");
+  });
+
+  test("on an undated todo nothing is selected and Escape leaves it undated", () => {
+    const h = handlers();
+    const { ta } = pickTodo(h, "{{TODO}} x /todo");
+    expect(dialog()).toBeInTheDocument();
+    expect(screen.queryByRole("button", { pressed: true })).toBeNull();
+    fireEvent.keyDown(ta, { key: "Escape" });
+    expect(dialog()).toBeNull();
+    expect(lastDraft(h)).toBe("{{TODO}} x ");
+  });
+
+  test("a remote edit adopted while it is open closes it", () => {
+    const h = handlers();
+    const { view, ta } = pickTodo(h, "x /todo");
+    expect(dialog()).toBeInTheDocument();
+    const remote = `${MARK}their words`; // still a todo
+    view.rerender(inputElement(h, { ...NODE, text: remote }));
+    expect(ta.value).toBe(remote);
+    expect(dialog()).toBeNull();
+  });
+
+  test("a refused draft opens nothing", () => {
+    const h = handlers();
+    vi.mocked(h.onDraftStart).mockReturnValueOnce(true).mockReturnValue(false);
+    const { ta } = pickTodo(h, "{{TODO}} x /todo");
+    expect(ta.value).toBe("{{TODO}} x /todo");
+    expect(dialog()).toBeNull();
+  });
+
+  test("a read-only tree never opens it, and pausing edits hides it", () => {
+    const h = handlers();
+    const { view, ta } = pickTodo(h, "x /todo");
+    expect(dialog()).toBeInTheDocument();
+    view.rerender(inputElement(h, NODE, 0, true));
+    expect(dialog()).toBeNull();
+    fireEvent.keyDown(ta, { key: "Escape" }); // nothing on screen to close
+    expect(document.activeElement).not.toBe(ta);
+    view.unmount();
+
+    mount(h, 0, true);
+    const locked = focusedTextarea();
+    fireEvent.change(locked, { target: { value: "/todo" } });
+    locked.setSelectionRange(5, 5);
+    fireEvent.keyDown(locked, { key: "Enter" });
+    expect(dialog()).toBeNull();
   });
 });
 

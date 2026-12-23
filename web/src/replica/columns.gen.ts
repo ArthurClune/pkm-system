@@ -289,5 +289,9 @@ export const BRAND_SHAPES: { readonly [brand: string]: { readonly base: string; 
   "CanonicalTitle": {
     "base": "text",
     "pattern": null
+  },
+  "IsoDate": {
+    "base": "text",
+    "pattern": "[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}"
   }
 };

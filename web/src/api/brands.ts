@@ -111,3 +111,8 @@ export type OrderIdx = number & { readonly __brand: "OrderIdx" };
 // assigns it and the web reorders by array position, so it never meets block
 // order code. Its own brand keeps a block's OrderIdx from standing in for it.
 export type SidebarOrderIdx = number & { readonly __brand: "SidebarOrderIdx" };
+
+// A calendar day as `YYYY-MM-DD`, naming a date that exists. Minted only by
+// grammar/isoDate.ts (`isoDate`, `parseIsoDate`); a test mints one with
+// `isoDateOf` (test-mint.ts).
+export type IsoDate = string & { readonly __brand: "IsoDate" };

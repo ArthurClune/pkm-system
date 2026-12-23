@@ -1,6 +1,6 @@
 // Window-level undo keys fire only when no editable element owns
 // the keystroke, so the search bar keeps native input undo.
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { SyncContext } from "../sync/SyncProvider";
@@ -28,6 +28,7 @@ function setup(sync = makeSync()) {
       <SyncContext.Provider value={sync}>
         <UndoRedoKeys />
         <input aria-label="other-input" />
+        <input aria-label="tick" type="checkbox" />
       </SyncContext.Provider>
     </MemoryRouter>);
   return sync;
@@ -58,6 +59,14 @@ it("ignores keystrokes from editable elements (native undo wins there)", () => {
   input.focus();
   fireEvent.keyDown(input, { key: "z", metaKey: true });
   expect(sync.sent).toEqual([]);
+});
+
+it("undoes from a focused checkbox, which has no undo of its own", async () => {
+  const sync = setup();
+  recordHistory(entry());
+  fireEvent.keyDown(screen.getByRole("checkbox"), { key: "z", metaKey: true });
+  await historyIdle();
+  expect(sync.sent).toEqual([[{ op: "update_text", uid: "tuid-a", text: "before" }]]);
 });
 
 it("does nothing when editing is read-only", () => {

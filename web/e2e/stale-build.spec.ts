@@ -69,7 +69,9 @@ test("a different build shows the banner, and Reload clears the shell " +
   await page.reload();
   const banner = page.locator(".stale-build");
   await expect(banner).toHaveText(/A newer version of pkm is available\./);
-  await page.unroute(API);
+  // a plain unroute answers requests still in the handler itself, and the
+  // handler's own fulfill then fails the test
+  await page.unrouteAll({ behavior: "wait" });
 
   await banner.getByRole("button", { name: "Reload" }).click();
   await page.waitForURL((url) => url.pathname === "/");

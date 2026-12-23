@@ -38,7 +38,7 @@ def test_every_scenario_measured(result):
 
 
 def test_aliased_table_scans_are_counted(result):
-    # todos/all reads `FROM blocks b ... WHERE instr(b.text, 'TODO') > 0`,
+    # todos/all reads `FROM blocks b ... WHERE instr(b.text, '{{') > 0`,
     # which plans as `SCAN b`: the alias, not the table name
     assert result["scenarios"]["todos/all"]["full_scans"]["value"] >= 1
 

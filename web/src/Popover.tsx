@@ -2,21 +2,25 @@
 // The chrome shared by every anchored popover: a labelled dialog
 // at a fixed position, measured after layout and clamped into the viewport
 // (popoverPosition.ts), dismissed by Escape or an outside mousedown
-// (useDismiss.ts). Mouse/touch-only by the accepted popover convention
-// — there is no focus trap and nothing steals focus on open.
+// (useDismiss.ts). It traps no focus and takes none on open; one that is
+// also for the keyboard moves focus in and back itself (TodoMeta.tsx).
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { clampPopoverPosition } from "./popoverPosition";
+import { clampPopoverPosition, placeUnderAnchor } from "./popoverPosition";
 import { useDismiss } from "./useDismiss";
 
 /** Distance kept between the popover and every viewport edge. */
 const VIEWPORT_MARGIN = 12;
 
-export function Popover({ label, x, y, onClose, remeasure, children }: {
+export function Popover(
+  { label, x, y, above, onClose, remeasure, children }: {
   /** The dialog's accessible name. */
   label: string;
   x: number;
   y: number;
+  /** Where its bottom goes instead when it does not fit under `y`. Without
+   * this it is clamped, and near the window's foot covers its anchor. */
+  above?: number;
   onClose: () => void;
   /** The one thing callers differ on: which of their values, when they
    * change, resize the content and so invalidate the clamp — a loading
@@ -39,13 +43,18 @@ export function Popover({ label, x, y, onClose, remeasure, children }: {
     const el = ref.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    setPos(clampPopoverPosition({
-      x, y, width: rect.width, height: rect.height,
+    const sizes = {
+      width: rect.width, height: rect.height,
       viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
       margin: VIEWPORT_MARGIN,
-    }));
+    };
+    setPos(above === undefined
+      ? clampPopoverPosition({ x, y, ...sizes })
+      : placeUnderAnchor({
+        anchor: { left: x, top: above, bottom: y }, gap: 0, ...sizes,
+      }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [x, y, ...remeasure]);
+  }, [x, y, above, ...remeasure]);
 
   useDismiss(ref, onClose, { preventDefaultOnEscape: true });
 

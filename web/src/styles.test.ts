@@ -149,6 +149,42 @@ describe("metadata chips", () => {
   });
 });
 
+describe("todo chip", () => {
+  test("the chip is muted, and red once overdue", () => {
+    expect(ruleFor(".todo-due")).toContain("color: var(--color-text-muted);");
+    expect(ruleFor(".todo-due.overdue"))
+      .toContain("color: var(--color-error);");
+  });
+
+  // muted text on the week tint is far below a readable contrast
+  test("today's chip is the fresh-stamp tint under full-strength text", () => {
+    const today = ruleFor(".todo-due.today");
+    expect(today).toContain("background: var(--color-stamp-week);");
+    expect(today).toContain("color: var(--color-text);");
+  });
+
+  // a button inherits neither, so the chip would change where it is editable
+  test("the button chip is drawn like the read-only one", () => {
+    const button = ruleFor("button.todo-due");
+    expect(button).toContain("font: inherit;");
+    expect(button).toContain("background: none;");
+    expect(button).toContain("cursor: pointer;");
+  });
+
+  test("the popover's content takes focus without an outline", () => {
+    expect(ruleFor(".due-popover")).toContain("outline: none;");
+  });
+
+  test("screen-reader words take no room on screen", () => {
+    const hidden = ruleFor(".visually-hidden");
+    expect(hidden).toContain("position: absolute;");
+    expect(hidden).toContain("clip-path: inset(50%);");
+    // or copied text carries them, and find is seeded from a selection
+    expect(hidden).toContain(" user-select: none;");
+    expect(hidden).toContain("-webkit-user-select: none;");
+  });
+});
+
 describe("top bar cohesion", () => {
   // the pill moved to the shared .search-field-input class (see "control
   // polish" below) so the /files search is the same object, not a lookalike
@@ -249,13 +285,23 @@ describe("ghost icon button focus ring", () => {
     expect(ruleFor(".bullet.closed")).toContain("border-color: var(--color-bullet-ring);");
   });
 
-  // deliberate exclusion, so a later audit doesn't "fix" it back: the date
-  // picker is mouse-only by design -- its buttons preventDefault on
-  // mousedown so they never take focus, and Tab inside a block indents instead
-  // of moving focus, so a ring there could never be seen.
-  test("the mouse-only date picker is left without a ring", () => {
-    expect(styles).not.toContain(".date-picker-day:focus-visible");
-    expect(styles).not.toContain(".date-picker-header button:focus-visible");
+  // Tab reaches these only where the picker opens in a popover.
+  test.each([
+    ".date-picker-header button:focus-visible, .date-picker-day:focus-visible",
+    "button.todo-due:focus-visible",
+  ])("%s gets the themed ring", (selector) => {
+    expect(ruleFor(selector))
+      .toContain("outline: 2px solid var(--color-link);");
+  });
+});
+
+describe("date picker days", () => {
+  // The same specificity as :hover, so it has to come after it to win.
+  test("a disabled day does not answer the pointer", () => {
+    expect(ruleFor(".date-picker-day:disabled"))
+      .toContain("cursor: default; background: none;");
+    expect(styles.indexOf(".date-picker-day:disabled {"))
+      .toBeGreaterThan(styles.indexOf(".date-picker-day:hover {"));
   });
 });
 

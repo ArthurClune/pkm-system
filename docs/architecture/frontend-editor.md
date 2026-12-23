@@ -381,8 +381,10 @@ top of `KeyboardBar`, since an on-screen keyboard shrinks nothing else. Where
 neither side fits, the picker stays under the block and is scrolled to, so it
 never covers what is being written.
 
-The chip is a button inside a row whose click opens the editor, so it spreads
-`island` ([Tables](#tables)), as does its popover.
+The checkbox and the chip sit inside a row whose click opens the editor, so
+each spreads `island` ([Tables](#tables)), as does the chip's popover. A ticked
+checkbox keeps the focus, so `isEditableTarget` does not count it as a text
+field: Cmd-Z there must undo the tick.
 
 ### Page templates
 

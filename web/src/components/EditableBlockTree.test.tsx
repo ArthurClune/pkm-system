@@ -150,7 +150,9 @@ test("todo checkbox is enabled in the editable tree and reports its uid", () => 
   const box = screen.getByRole("checkbox");
   expect(box).toBeEnabled();
   fireEvent.click(box);
-  expect(h.onToggleTodo).toHaveBeenCalledWith("tuid-u2");
+  expect(h.onToggleTodo).toHaveBeenCalledExactlyOnceWith("tuid-u2");
+  // a click on the row's text opens the editor; one on the box must not
+  expect(h.onFocusBlock).not.toHaveBeenCalled();
 });
 
 test("chevron is disabled on a childless block; enabled on a block with children", () => {
@@ -435,6 +437,18 @@ test("keys typed into a field inside a block leave a selection alone", () => {
   expect(h.onMoveSelectionUp).not.toHaveBeenCalled();
   expect(h.onDeleteBlockSelection).not.toHaveBeenCalled();
   expect(writeText).not.toHaveBeenCalled();
+});
+
+test("keys on a focused todo checkbox leave a selection alone", () => {
+  const h = handlers();
+  mountSelected(h, { anchor: uidOf("tuid-u1"), head: uidOf("tuid-u2") });
+  const box = screen.getByRole("checkbox");
+  box.focus();
+  fireEvent.keyDown(box, { key: "Backspace" });
+  fireEvent.keyDown(box, { key: "Backspace", metaKey: true });
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(h.onDeleteBlockSelection).not.toHaveBeenCalled();
+  expect(h.onFocusBlock).not.toHaveBeenCalled();
 });
 
 // A key close leaves focus on the cell, a `<td>` that isEditableTarget does

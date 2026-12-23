@@ -127,13 +127,25 @@ test("a ticked todo keeps its chip and loses its colour",
     const clear = "rgba(0, 0, 0, 0)";
     await expect(chip(page)).not.toHaveCSS("background-color", clear);
     await checkbox(page).click();
-    // The click ticks it and also opens the block, as a click on text does.
-    await expect(input(page))
-      .toHaveValue(`{{DONE | due: ${todayIso()}}} buy milk`);
-    await input(page).press("Escape");
     await expect(checkbox(page)).toBeChecked();
     await expect(chip(page)).toContainText("Today");
     await expect(chip(page)).toHaveCSS("background-color", clear);
+  });
+
+test("a click on the checkbox ticks it without opening the block",
+  async ({ page, ownPage }) => {
+    const todo = `{{TODO | due: ${todayIso()}}} buy milk`;
+    await writeBlock(page, ownPage, todo);
+    await checkbox(page).click();
+    await waitForServerText(page, ownPage.title,
+      `{{DONE | due: ${todayIso()}}} buy milk`);
+    await expect(input(page)).toHaveCount(0);
+
+    // The box keeps the focus, and undo still works from there.
+    await expect(checkbox(page)).toBeFocused();
+    await undo(page);
+    await expect(checkbox(page)).not.toBeChecked();
+    await waitForServerText(page, ownPage.title, todo);
   });
 
 test("the chip by keyboard alone", async ({ page, ownPage }) => {

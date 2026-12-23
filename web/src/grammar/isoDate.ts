@@ -9,19 +9,30 @@ const ISO_DATE_RE = /^([1-9][0-9]{3})-([0-9]{2})-([0-9]{2})$/;
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 
-/** The local calendar day `d` falls on. */
-export function isoDate(d: Date): IsoDate {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` as
-    IsoDate;
+/** The local calendar day `d` falls on, or null for one a marker cannot
+ * hold: a year outside 1000 to 9999, or no time at all. */
+export function isoDateOrNull(d: Date): IsoDate | null {
+  return parseIsoDate(
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
 }
 
-/** `text` as a day, or null unless the whole of it names a real one. */
+/** The local calendar day `d` falls on; throws where there is none. */
+export function isoDate(d: Date): IsoDate {
+  const day = isoDateOrNull(d);
+  if (day === null) throw new RangeError(`no ISO day for ${String(d)}`);
+  return day;
+}
+
+/** `text` as a day, or null unless the whole of it names a real one. In UTC,
+ * as a local zone may have skipped a day that the server accepts. */
 export function parseIsoDate(text: string): IsoDate | null {
   const m = ISO_DATE_RE.exec(text);
   if (m === null) return null;
-  // Date rolls 30 February over into March, so the parts must come back.
-  const day = isoDate(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  return day === text ? day : null;
+  const [year, month, day] = m.slice(1).map(Number);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  // Date rolls 30 February over into March.
+  return d.getUTCMonth() === month - 1 && d.getUTCDate() === day
+    ? text as IsoDate : null;
 }
 
 /** Local midnight of the day. */

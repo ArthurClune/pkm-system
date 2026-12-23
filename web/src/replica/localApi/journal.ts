@@ -6,16 +6,13 @@
 
 import type { BlockUid } from "../../api/brands";
 import type { JournalDay, JournalPayload } from "../../api/payloads";
+import { isoDate } from "../../grammar/isoDate";
 import { dateForTitle, selectJournalDays, titleForDate } from "../daily";
 import type { ReplicaDb } from "../db";
 import { getOrCreateLocalPage } from "../localOps";
 import { backlinks, fetchPage } from "./pages";
 import { BLOCK_COLS, blockRefCounts, blockRefTexts,
          buildTree } from "./tree";
-
-const isoDate = (d: Date): string =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-` +
-  `${String(d.getDate()).padStart(2, "0")}`;
 
 // Identical SQL to the server's _NONEMPTY_DAILY_SQL so both engines agree
 // byte-for-byte on which days are non-empty (docs/architecture/backend.md

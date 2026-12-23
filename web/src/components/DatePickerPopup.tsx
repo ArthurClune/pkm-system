@@ -8,7 +8,9 @@
 import { useLayoutEffect, useRef, useState, type MouseEvent,
          type ReactNode } from "react";
 import type { IsoDate } from "../api/brands";
-import { addDays, dateOfIso, isoDate, nextMonday } from "../grammar/isoDate";
+import {
+  addDays, dateOfIso, isoDate, isoDateOrNull, nextMonday,
+} from "../grammar/isoDate";
 import { calendarWeeks, monthLabel, WEEKDAY_HEADERS } from "../outline/calendar";
 import { placeUnderAnchor } from "../popoverPosition";
 
@@ -66,16 +68,19 @@ export function DatePicker(props: {
           <span key={h} className="date-picker-dow">{h}</span>
         ))}
         {calendarWeeks(view.year, view.month).flat().map((cell) => {
-          const day = isoDate(cell.date);
+          // Null beside the first and last months a date can name.
+          const day = isoDateOrNull(cell.date);
           return (
-            <button key={day} type="button"
+            <button key={cell.date.getTime()} type="button"
+                    disabled={day === null}
                     className={"date-picker-day"
                       + (cell.inMonth ? "" : " outside")
                       + (day === today ? " today" : "")
-                      + (day === selected ? " selected" : "")}
+                      + (day !== null && day === selected ? " selected" : "")}
                     aria-current={day === today ? "date" : undefined}
-                    aria-pressed={day === selected ? true : undefined}
-                    {...press(() => props.onPick(day))}>
+                    aria-pressed={day !== null && day === selected
+                      ? true : undefined}
+                    {...press(() => { if (day !== null) props.onPick(day); })}>
               {cell.day}
             </button>
           );

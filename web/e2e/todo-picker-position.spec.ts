@@ -32,11 +32,14 @@ async function pickCommand(page: Page, command: string, option: string) {
   await page.keyboard.press("Enter");
 }
 
-/** Read without scrolling, which a Playwright click would do. */
+/** Read without scrolling, which a Playwright click would do. A phone's
+ * keyboard bar covers the foot of the window. */
 async function expectOnScreen(target: Locator) {
   const seen = await target.evaluate((el) => {
     const { top, bottom, left, right } = el.getBoundingClientRect();
-    return top >= 0 && left >= 0 && bottom <= window.innerHeight
+    const bar = document.querySelector(".keyboard-bar");
+    const foot = bar?.getBoundingClientRect().top ?? window.innerHeight;
+    return top >= 0 && left >= 0 && bottom <= foot
       && right <= document.documentElement.clientWidth;
   });
   expect(seen, `${String(target)} is on screen`).toBe(true);
@@ -104,8 +107,10 @@ test.describe("phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, userAgent: IPHONE });
   test("/todo on a phone, above the bar", async ({ page, ownPage: _ }) => {
     await expectTodoPickerWorks(page);
+    await expect(page.locator(".keyboard-bar")).toBeVisible();
   });
   test("/date on a phone, above the bar", async ({ page, ownPage: _ }) => {
     await expectDatePickerWorks(page);
+    await expect(page.locator(".keyboard-bar")).toBeVisible();
   });
 });

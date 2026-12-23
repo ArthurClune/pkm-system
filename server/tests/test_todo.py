@@ -157,6 +157,7 @@ def test_with_state_changes_only_the_state(drawn, state):
     assert before is not None
     after = with_state(text, state)
     assert parse_marker(after) == TodoMarker(state, before.due)
+    assert after.startswith("> ") == text.startswith("> ")
     assert after.endswith("}}" + tail)
 
 
@@ -167,6 +168,7 @@ def test_with_due_changes_only_the_date(drawn, due):
     assert before is not None
     after = with_due(text, due)
     assert parse_marker(after) == TodoMarker(before.state, due)
+    assert after.startswith("> ") == text.startswith("> ")
     assert after.endswith("}}" + tail)
 
 

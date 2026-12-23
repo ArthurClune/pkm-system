@@ -219,7 +219,7 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
     "Revision": ("web/src/outline/outlineState.ts",),
     # `parkedTitle` names the placeholder title a parked row holds.
     "ParkedTitle": ("web/src/replica/apply.ts",),
-    # `isoDate` formats a Date's local day; `parseIsoDate` checks text.
+    # `parseIsoDate` checks text; `isoDate` puts a Date's day through it.
     "IsoDate": ("web/src/grammar/isoDate.ts",),
 }
 

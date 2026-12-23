@@ -64,6 +64,21 @@ describe("DatePicker for a link", () => {
 
 describe("DatePicker for a due date", () => {
   test.each([
+    ["9999-12-31", "December 9999"], ["1000-01-01", "January 1000"],
+  ])("opens on %s, beside days no marker can hold", (date, month) => {
+    const onPick = vi.fn();
+    const { container } = render(
+      <DatePicker kind="due" today={TODAY} selected={isoDateOf(date)}
+                  press="focusable" onPick={onPick} />);
+    expect(screen.getByText(month)).toBeTruthy();
+    const beyond = container.querySelectorAll(".date-picker-day:disabled");
+    expect(beyond.length).toBeGreaterThan(0);
+    beyond.forEach((day) => expect(day.className).toContain("outside"));
+    fireEvent.click(beyond[0]);
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  test.each([
     ["Today", "2026-07-29"],
     ["Tomorrow", "2026-07-30"],
     ["Next week", "2026-08-03"],

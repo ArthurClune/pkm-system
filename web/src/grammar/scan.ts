@@ -22,10 +22,13 @@
 //   recursive rescanning — so 10k-deep nesting cannot overflow the JS stack.
 // - A ref is a tag when a # directly precedes its [[ and no MATCHED pair
 //   encloses it (a ref inside an unclosed [[ is effectively top-level).
-// - The TODO marker is only recognized at offset 0 and keeps each lenient
+// - The todo marker is only recognized at offset 0 and keeps each lenient
 //   bracket side ({{[[TODO}} etc.) so togglers can echo the spelling back.
+//   Its ` | ` options may hold no brace, bracket, backtick or newline.
 
-import type { BlockUid, NormalizedTitle } from "../api/brands";
+import type { BlockUid, IsoDate, NormalizedTitle } from "../api/brands";
+import { parseIsoDate } from "./isoDate";
+import { strip } from "./macroOptions";
 import { TAG_WORD_CLASS } from "./tagChars.gen";
 import { TITLE_WHITESPACE } from "./titleWhitespace.gen";
 
@@ -34,6 +37,8 @@ export interface Span {
   end: number;
 }
 
+export type TodoState = "TODO" | "DOING" | "WAITING" | "DONE";
+
 export type GrammarToken =
   | ({ kind: "page-ref"; content: Span; title: NormalizedTitle; tag: boolean;
        depth: number; parentStart: number | null } & Span)
@@ -41,8 +46,9 @@ export type GrammarToken =
   | ({ kind: "hashtag"; title: NormalizedTitle } & Span)
   | ({ kind: "attribute"; title: NormalizedTitle } & Span)
   | ({ kind: "embed" } & Span)
-  | ({ kind: "todo"; state: "TODO" | "DONE";
+  | ({ kind: "todo"; state: TodoState;
        openBrackets: boolean; closeBrackets: boolean;
+       options: readonly string[]; due: IsoDate | null;
        suffixEnd: number } & Span)
   | ({ kind: "inline-code" | "code-fence" } & Span);
 
@@ -127,7 +133,31 @@ export function isRefTitle(text: string): boolean {
   return !isBlankRefTitle(text) && !hasUnreachableSegment(text);
 }
 
-const TODO_RE = /^\{\{(\[\[)?(TODO|DONE)(\]\])?\}\}/;
+// Mirrors todo.py _MARKER_RE, which also takes the quote prefix.
+const TODO_RE =
+  /^\{\{(\[\[)?(TODO|DOING|WAITING|DONE)(\]\])?( +\| [^{}\[\]`\n]*)?\}\}/;
+
+/** Is this raw option segment of a todo marker a `due: ...` one? */
+export function isDueOption(segment: string): boolean {
+  const colon = segment.indexOf(":");
+  return colon !== -1
+    && strip(segment.slice(0, colon)).toLowerCase() === "due";
+}
+
+/** The raw segments of a matched marker's options, and the day the last
+ * `due` among them that names a real one gives. */
+function todoOptions(
+  written: string,
+): { options: string[]; due: IsoDate | null } {
+  if (!written) return { options: [], due: null };
+  const options = written.slice(written.indexOf("| ") + 2).split(" | ");
+  let due: IsoDate | null = null;
+  for (const segment of options.filter(isDueOption)) {
+    const value = strip(segment.slice(segment.indexOf(":") + 1));
+    due = parseIsoDate(value) ?? due;
+  }
+  return { options, due };
+}
 // No leading \s* in the pattern: it overlaps the lazy name class and is
 // quadratic to fail on an all-blank text (a block that is one big fence).
 // scanGrammar skips the leading whitespace itself, as refs.py does.
@@ -408,7 +438,9 @@ export function scanGrammar(text: string): { tokens: readonly GrammarToken[] } {
     const end = todo[0].length;
     tokens.push({
       kind: "todo", start: 0, end,
-      state: todo[2] === "DONE" ? "DONE" : "TODO",
+      // TODO_RE's second group admits these four words only.
+      state: todo[2] as TodoState,
+      ...todoOptions(todo[4] ?? ""),
       openBrackets: todo[1] !== undefined,
       closeBrackets: todo[3] !== undefined,
       suffixEnd: end < text.length && /\s/.test(text[end]) ? end + 1 : end,

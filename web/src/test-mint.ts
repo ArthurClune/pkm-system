@@ -1,6 +1,7 @@
 import type { BatchId, BlockUid, CanonicalTitle, ClientId, ConfirmId, ConversationId,
-             GoodlinksId, NormalizedTitle, OrderIdx, PageId, RawTitle, Sha256Hex,
+             GoodlinksId, IsoDate, NormalizedTitle, OrderIdx, PageId, RawTitle, Sha256Hex,
              SidebarEntryId, SidebarOrderIdx, SyncSeq } from "./api/brands";
+import { parseIsoDate } from "./grammar/isoDate";
 import type { RequestId, Revision } from "./outline/outlineState";
 import type { ParkedTitle } from "./replica/apply";
 import type { PendingRowId } from "./replica/client";
@@ -140,6 +141,14 @@ export function parkedTitleOf(value: string): ParkedTitle {
   return value as ParkedTitle;
 }
 
+export function isoDateOf(value: string): IsoDate {
+  check("IsoDate", value);
+  // The shape admits 30 February; the parser does not.
+  const day = parseIsoDate(value);
+  if (day === null) throw new Error(`${value} is not a day that exists`);
+  return day;
+}
+
 /** A deliberately bad uid for a negative test, unchecked. */
 export function malformedUid(value: string | null): BlockUid { return value as BlockUid; }
 /** A deliberately bad digest for a negative test, unchecked. */
@@ -149,6 +158,11 @@ export function malformedSeq(value: number): SyncSeq { return value as SyncSeq; 
 /** A deliberately bad title (null: a missing one) for a negative test. */
 export function malformedCanonicalTitle(value: string | null): CanonicalTitle {
   return value as CanonicalTitle;
+}
+
+/** A deliberately bad day for a negative test, unchecked. */
+export function malformedIsoDate(value: string): IsoDate {
+  return value as IsoDate;
 }
 
 /** Deliberate junk for a runtime guard (an exhaustiveness throw, defensive

@@ -76,12 +76,14 @@ NAMES: dict[str, tuple[str, ...]] = {
     "ticket_id": ("TicketId",),
     "request_id": ("RequestId",),
     "revision": ("Revision",),
+    "iso_date": ("IsoDate",),
 }
 
 # Brands that exist only in the web (a `__brand` type in web/src), named
 # here so a NAMES entry for one of them is not mistaken for a typo.
 WEB_BRANDS: tuple[str, ...] = (
     "PendingRowId", "TicketId", "RequestId", "Revision", "ParkedTitle",
+    "IsoDate",
 )
 
 # Brand -> repo-relative files, or directory prefixes ending `/`, allowed
@@ -217,6 +219,8 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
     "Revision": ("web/src/outline/outlineState.ts",),
     # `parkedTitle` names the placeholder title a parked row holds.
     "ParkedTitle": ("web/src/replica/apply.ts",),
+    # `isoDate` formats a Date's local day; `parseIsoDate` checks text.
+    "IsoDate": ("web/src/grammar/isoDate.ts",),
 }
 
 # Server files where `typing.cast` is allowed.
@@ -285,6 +289,7 @@ TEST_HELPERS: dict[str, str] = {
     "RequestId": "request_id",
     "Revision": "revision",
     "ParkedTitle": "parked_title",
+    "IsoDate": "iso_date",
 }
 
 # Brands whose deliberately bad values a negative test forges through
@@ -297,6 +302,7 @@ MALFORMED: dict[str, str] = {
     "Sha256Hex": "sha",
     "SyncSeq": "seq",
     "CanonicalTitle": "canonical_title",
+    "IsoDate": "iso_date",
 }
 
 # Files that are tests by location (web `*.test.*` files are tests by
@@ -391,6 +397,8 @@ SHAPES: dict[str, tuple[str, str | None]] = {
     "RawTitle": ("text", None),
     "NormalizedTitle": ("text", None),
     "CanonicalTitle": ("text", None),
+    # The spelling only; the web's mints also check the date exists.
+    "IsoDate": ("text", r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}"),
 }
 
 # Web-only row keys, for the client-only tables: key -> (TS type name,

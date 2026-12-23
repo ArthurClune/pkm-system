@@ -9,7 +9,7 @@
 // chains exactly, so behaviour is unchanged.
 import type { NormalizedTitle } from "../api/brands";
 import type { HeadingLevel } from "../api/ops";
-import { cycleTodo } from "../grammar/todo";
+import { caretAfterEdit, cycleTodo } from "../grammar/todo";
 import { autoPairBracket, BRACKET_CHARS, toggleEmphasis, wrapLink,
          type TextSelection } from "./keyEdits";
 import { refTitleAtCaret } from "./refAtCaret";
@@ -277,12 +277,10 @@ export function decideEditorKey(i: EditorKeyInput): KeyDecision {
   // textarea updates synchronously and the change rides the normal draft
   // pipeline — a debounced flush that lands after this can only see the
   // cycled text, never revert it. Checked before plain Enter so the modifier
-  // wins over a split. The caret shifts by the same delta as the text length
-  // change, clamped to the new text, to stay near where the user was.
+  // wins over a split.
   if (isMetaOrCtrlOnly(i) && i.key === "Enter") {
     const cycled = cycleTodo(i.draft);
-    const caret = Math.max(0, Math.min(cycled.length,
-      pos + (cycled.length - i.draft.length)));
+    const caret = caretAfterEdit(i.draft, cycled, pos);
     return { type: "key-edit", edit: { text: cycled, selStart: caret, selEnd: caret } };
   }
   if (i.key === "Enter" && !i.shiftKey) return { type: "split", cursor: pos };

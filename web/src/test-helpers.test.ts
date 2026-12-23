@@ -39,6 +39,7 @@ function webBrands(): Map<string, "string" | "number"> {
 const VALID: { readonly [brand: string]: string } = {
   BlockUid: "tuid-a",
   Sha256Hex: "a".repeat(64),
+  IsoDate: "2026-12-25",
 };
 
 const capitalised = (s: string): string => s[0].toUpperCase() + s.slice(1);

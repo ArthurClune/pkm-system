@@ -60,3 +60,77 @@ describe("useToday", () => {
     expect(focus(removed)).toBe(1);
   });
 });
+
+describe("useToday at midnight", () => {
+  const HOUR = 60 * 60 * 1000;
+
+  function Probe() {
+    return <>{useToday()}</>;
+  }
+  const shows = (day: string) =>
+    expect(screen.getByText(day)).toBeInTheDocument();
+  const advance = (ms: number) =>
+    act(() => { vi.advanceTimersByTime(ms); });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 30));
+  });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("turns the day with no event, night after night", () => {
+    render(<Probe />);
+    advance(30_000 - 1);
+    shows("2026-12-23");
+    advance(1);
+    shows("2026-12-24");
+    advance(24 * HOUR);
+    shows("2026-12-25");
+  });
+
+  it("keeps one timer for all subscribers, and none without them", () => {
+    const before = vi.getTimerCount();
+    const view = render(<><Probe /><Probe /></>);
+    expect(vi.getTimerCount()).toBe(before + 1);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(vi.getTimerCount()).toBe(before + 1);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(before);
+    render(<Probe />);
+    expect(vi.getTimerCount()).toBe(before + 1);
+  });
+
+  it("waits again when the timer comes before the day has turned", () => {
+    render(<Probe />);
+    vi.setSystemTime(new Date(2026, 11, 23, 23, 59));
+    advance(30_000);
+    shows("2026-12-23");
+    advance(30_000);
+    shows("2026-12-24");
+  });
+
+  it("re-aims at the next midnight after waking on a later day", () => {
+    render(<Probe />);
+    vi.setSystemTime(new Date(2026, 11, 26, 23));
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    shows("2026-12-26");
+    advance(HOUR);
+    shows("2026-12-27");
+  });
+
+  it.each([
+    ["23 hour", [2027, 2, 27], 23, "2027-03-28", "2027-03-29"],
+    ["25 hour", [2026, 9, 24], 25, "2026-10-25", "2026-10-26"],
+  ] as const)("turns at local midnight across a %s day",
+    (_, [year, month, day], hours, short, next) => {
+      vi.stubEnv("TZ", "Europe/London");
+      vi.setSystemTime(new Date(year, month, day, 23, 59, 30));
+      render(<Probe />);
+      advance(30_000);
+      shows(short);
+      advance(hours * HOUR - 1);
+      shows(short);
+      advance(1);
+      shows(next);
+    });
+});

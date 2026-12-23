@@ -9,11 +9,39 @@ from __future__ import annotations
 import datetime
 import re
 from dataclasses import dataclass
-from typing import Literal
+from enum import Enum
+from typing import Final, Literal
+
+from pkm.echo import echo
 
 TodoState = Literal["TODO", "DOING", "WAITING", "DONE"]
 # what the CLI and MCP tools accept
 TaskMark = Literal["TODO", "DONE"]
+
+# the read filter's status: "open" is every state but DONE
+StatusFilter = Literal["open", "todo", "doing", "waiting", "done"]
+
+
+class NoDate(Enum):
+    """A date asked to be cleared; None stands for a date not given."""
+    NO_DATE = "none"
+
+
+NO_DATE: Final = NoDate.NO_DATE
+Due = datetime.date | NoDate
+
+
+class TodoWordError(ValueError):
+    """A date or date filter word that names nothing."""
+
+
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday",
+             "saturday", "sunday")
+_WEEKDAY_NUMBERS = {word: number for number, name in enumerate(_WEEKDAYS)
+                    for word in (name, name[:3])}
+_STATUS_STATES: dict[StatusFilter, tuple[TodoState, ...]] = {
+    "open": ("TODO", "DOING", "WAITING"), "todo": ("TODO",),
+    "doing": ("DOING",), "waiting": ("WAITING",), "done": ("DONE",)}
 
 _STATES: dict[str, TodoState] = {
     "TODO": "TODO", "DOING": "DOING", "WAITING": "WAITING", "DONE": "DONE"}
@@ -43,15 +71,19 @@ def _is_due(segment: str) -> bool:
     return bool(colon) and name.strip().lower() == "due"
 
 
-def _due_value(segment: str) -> datetime.date | None:
-    """The date of a `due` segment, or None when it names no real day."""
-    value = segment.partition(":")[2].strip()
+def _iso_day(value: str) -> datetime.date | None:
+    """The day `value` spells as YYYY-MM-DD, or None."""
     if not _ISO_DATE_RE.fullmatch(value):
         return None
     try:
         return datetime.date.fromisoformat(value)
     except ValueError:
         return None
+
+
+def _due_value(segment: str) -> datetime.date | None:
+    """The date of a `due` segment, or None when it names no real day."""
+    return _iso_day(segment.partition(":")[2].strip())
 
 
 def parse_marker(text: str) -> TodoMarker | None:
@@ -111,5 +143,83 @@ def with_due(text: str, due: datetime.date | None) -> str:
                    lead + " | ".join(kept) if kept else "")
 
 
-__all__ = ["TaskMark", "TodoMarker", "TodoState", "is_open", "parse_marker",
-           "with_due", "with_state"]
+def parse_due(word: str, today: datetime.date) -> Due:
+    """The date a write is asked for. A weekday is the next one, never
+    today."""
+    wanted = word.lower()
+    if wanted == "none":
+        return NO_DATE
+    if wanted == "today":
+        return today
+    if wanted == "tomorrow":
+        return today + datetime.timedelta(days=1)
+    if wanted in _WEEKDAY_NUMBERS:
+        ahead = (_WEEKDAY_NUMBERS[wanted] - today.weekday()) % 7 or 7
+        return today + datetime.timedelta(days=ahead)
+    day = _iso_day(wanted)
+    if day is None:
+        raise TodoWordError(
+            f"{echo(word)} is not a date: use YYYY-MM-DD, today, tomorrow, "
+            "a weekday name or none")
+    return day
+
+
+@dataclass(frozen=True)
+class DueFilter:
+    # first and last day matched; None matches the undated instead
+    days: tuple[datetime.date, datetime.date] | None
+
+    def matches(self, due: datetime.date | None) -> bool:
+        if self.days is None or due is None:
+            return self.days is None and due is None
+        first, last = self.days
+        return first <= due <= last
+
+
+def parse_when(word: str, today: datetime.date) -> DueFilter:
+    """The days a read is asked for; "week" is today and the next six."""
+    wanted = word.lower()
+    if wanted == "none":
+        return DueFilter(None)
+    if wanted == "overdue":
+        yesterday = today - datetime.timedelta(days=1)
+        return DueFilter((datetime.date.min, yesterday))
+    if wanted == "today":
+        return DueFilter((today, today))
+    if wanted == "week":
+        return DueFilter((today, today + datetime.timedelta(days=6)))
+    day = _iso_day(wanted)
+    if day is None:
+        raise TodoWordError(
+            f"{echo(word)} is not a date filter: use overdue, today, week, "
+            "none or YYYY-MM-DD")
+    return DueFilter((day, day))
+
+
+def status_matches(text: str, status: StatusFilter) -> bool:
+    marker = parse_marker(text)
+    return marker is not None and marker.state in _STATUS_STATES[status]
+
+
+def change_todo(text: str, state: TodoState | None, due: Due | None,
+                today: datetime.date) -> str:
+    """Return `text` as a todo with the asked state and date; None leaves
+    either as it is. Text with no marker becomes a todo, dated today when no
+    date is given unless it is made DONE. Every tool write to a todo goes
+    through here."""
+    if state is None and due is None:
+        raise ValueError("change_todo needs a state or a due date")
+    before = parse_marker(text)
+    wanted: TodoState = state or (before.state if before else "TODO")
+    if due is None and before is None and wanted != "DONE":
+        due = today
+    after = with_state(text, wanted)
+    if due is None:
+        return after
+    return with_due(after, None if isinstance(due, NoDate) else due)
+
+
+__all__ = ["NO_DATE", "Due", "DueFilter", "NoDate", "StatusFilter",
+           "TaskMark", "TodoMarker", "TodoState", "TodoWordError",
+           "change_todo", "is_open", "parse_due", "parse_marker",
+           "parse_when", "status_matches", "with_due", "with_state"]

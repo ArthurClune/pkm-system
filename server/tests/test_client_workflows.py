@@ -5,14 +5,16 @@ page a delete's block turns out to live on, not one `get_block` per
 deleted uid. These tests pin the fetch counts a raw `pkm batch` never
 did: see `_delete_subtrees` in `pkm.client.workflows`."""
 from collections.abc import Sequence
+from datetime import date
 
 import pytest
 
 from pkm.client.core import ApiError
-from pkm.client.workflows import apply_batch, edit_block
+from pkm.client.workflows import apply_batch, edit_block, save_blocks
 from pkm.contracts.ops import (BatchId, BlockUid, DeleteOp, ExpectedBlock,
-                               subtree_hash, text_hash)
-from pkm.test_data.ids import batch_id_of, uid_of
+                               UpdateTextOp, subtree_hash, text_hash)
+from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
+from pkm.todo import NO_DATE
 
 
 def _spy(monkeypatch, pkm_client, name):
@@ -165,3 +167,28 @@ def test_apply_batch_sends_expect(pkm_client):
                 expect=[_text_expect(uid, f"leaf text {uid}")])
     blocks, _ = pkm_client.get_page_blocks("ExpectB")
     assert len(blocks) == 2
+
+
+@pytest.mark.usefixtures("a_wednesday")
+def test_edit_block_guards_a_status_and_date_change(pkm_client, monkeypatch):
+    uid = uid_of("todo-guard1")
+    _seed_leaves(pkm_client, "Todo Guard", [uid], batch_id_of("todo-guard"))
+    sent = _spy(monkeypatch, pkm_client, "post_ops")
+    edit_block(pkm_client, uid, mark="WAITING", due=date(2026, 12, 25))
+    read = f"leaf text {uid}"
+    assert sent == [([UpdateTextOp(
+        op="update_text", uid=uid,
+        text=f"{{{{WAITING | due: 2026-12-25}}}} {read}",
+        base_text_hash=text_hash(read),
+        page_title=raw_title_of("Todo Guard"))],)]
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_a_date_with_nothing_to_date_is_refused_before_any_request(
+        pkm_client):
+    # clearing a date is a change too, so NO_DATE is refused as a date is
+    for due in (date(2026, 12, 25), NO_DATE):
+        with pytest.raises(ValueError, match="exactly one"):
+            edit_block(pkm_client, uid_of("uid_b6"), text="x", due=due)
+        with pytest.raises(ValueError, match="todo"):
+            save_blocks(pkm_client, "x", due=due)

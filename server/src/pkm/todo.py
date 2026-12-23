@@ -15,8 +15,6 @@ from typing import Final, Literal
 from pkm.echo import echo
 
 TodoState = Literal["TODO", "DOING", "WAITING", "DONE"]
-# what the CLI and MCP tools accept
-TaskMark = Literal["TODO", "DONE"]
 
 # the read filter's status: "open" is every state but DONE
 StatusFilter = Literal["open", "todo", "doing", "waiting", "done"]
@@ -165,6 +163,11 @@ def parse_due(word: str, today: datetime.date) -> Due:
     return day
 
 
+def given_due(word: str | None, today: datetime.date) -> Due | None:
+    """`parse_due` for an optional argument: None stays "not given"."""
+    return None if word is None else parse_due(word, today)
+
+
 @dataclass(frozen=True)
 class DueFilter:
     # first and last day matched; None matches the undated instead
@@ -221,6 +224,6 @@ def change_todo(text: str, state: TodoState | None, due: Due | None,
 
 
 __all__ = ["NO_DATE", "Due", "DueFilter", "NoDate", "StatusFilter",
-           "TaskMark", "TodoMarker", "TodoState", "TodoWordError",
-           "change_todo", "due_date", "parse_due", "parse_marker",
+           "TodoMarker", "TodoState", "TodoWordError", "change_todo",
+           "due_date", "given_due", "parse_due", "parse_marker",
            "parse_when", "status_matches", "with_due", "with_state"]

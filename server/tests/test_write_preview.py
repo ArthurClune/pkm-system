@@ -6,6 +6,7 @@ import subprocess
 import sys
 import typing
 from collections.abc import Mapping
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -32,9 +33,11 @@ from pkm.mcp import tools as mcp_tools
 from pkm.test_data.ids import (canonical_title_of, malformed_uid,
                                raw_title_of, sha_of, uid_of)
 
+_TODAY = date(2026, 12, 23)
+
 
 def _checked(short: str, raw: Mapping[str, object]) -> CheckedWrite:
-    out = check_write(short, raw)
+    out = check_write(short, raw, _TODAY)
     assert isinstance(out, CheckedWrite), out
     return out
 
@@ -42,7 +45,7 @@ def _checked(short: str, raw: Mapping[str, object]) -> CheckedWrite:
 def _outcome(short: str, raw: Mapping[str, object],
              blocks: Mapping[BlockUid, StoredBlock] = {}
              ) -> WritePreview | Refusal:
-    checked = check_write(short, raw)
+    checked = check_write(short, raw, _TODAY)
     if isinstance(checked, Refusal):
         return checked
     return build_write_preview(checked, blocks)
@@ -170,7 +173,8 @@ def test_fake_argument_list_stays_one_value():
     p = _preview("save_note", {"text": text})
     op = p.ops[0]
     assert op.content == [("text", text, len(text))]
-    assert op.targets == [("page", None), ("parent", None), ("todo", False)]
+    assert op.targets == [("page", None), ("parent", None), ("todo", False),
+                          ("due", None)]
 
 
 @pytest.mark.parametrize("value", ["true", "yes", 1, True])
@@ -259,7 +263,7 @@ def test_a_declared_field_the_table_misses_is_still_a_target(monkeypatch):
                         ("save note", ("page",), ("text",)))
     p = _preview("save_note", {"text": "t", "parent": "## Log"})
     assert p.ops[0].targets == [("page", None), ("parent", "## Log"),
-                                ("todo", False)]
+                                ("todo", False), ("due", None)]
 
 
 _ALIAS_WARNING = ('parent "{{x}}" is the block write 1 creates as "x": '
@@ -339,7 +343,7 @@ def test_the_parent_warnings_match_the_planner():
                                          "parent": "{{x}}"}},
         {"command": "move", "params": {"uid": "MOVEME", "page": "Inbox",
                                        "parent": "{{x}}"}}],
-        {"Secret": [], "Inbox": []}, uids=uids)
+        {"Secret": [], "Inbox": []}, uids=uids, today=_TODAY)
     first, second, move = ops
     assert isinstance(first, CreateOp) and isinstance(second, CreateOp)
     assert second.parent_uid == first.uid
@@ -348,12 +352,12 @@ def test_the_parent_warnings_match_the_planner():
     with pytest.raises(BuildError, match="block not on page"):
         plan_batch([{"command": "create", "params": {
             "page": "Inbox", "text": "b", "parent": "((abcdef01))"}}],
-            {"Inbox": []}, uids=uids)
+            {"Inbox": []}, uids=uids, today=_TODAY)
     with pytest.raises(BuildError, match="block not on page"):
-        plan_save([], raw_title_of("Inbox"), "((abcdef01))", "b", False,
+        plan_save([], raw_title_of("Inbox"), "((abcdef01))", "b", None,
                   uids=uids)
     with pytest.raises(BuildError, match="unrecognized parent spec"):
-        plan_save([], raw_title_of("Inbox"), "{{x}}", "b", False, uids=uids)
+        plan_save([], raw_title_of("Inbox"), "{{x}}", "b", None, uids=uids)
 
 
 _GONE_UID = "GONEGONE01"
@@ -374,7 +378,7 @@ def test_the_missing_uid_warning_matches_classify_skip(command):
     from pkm.batch import plan_batch
     from pkm.server.ops_core import classify_skip
     uids = iter(uid_of(f"NEWUID{i:04d}") for i in range(10))
-    ops = plan_batch([command], {"P": []}, uids=uids)
+    ops = plan_batch([command], {"P": []}, uids=uids, today=_TODAY)
     skips = [classify_skip(op, block_exists=False, parent_exists=True)
              for op in ops]
     landed = {s.kind for s in skips
@@ -400,7 +404,8 @@ def test_outline_items_render_as_indented_text():
 
 def test_update_block_mark_only_has_no_content():
     p = _preview("update_block", {"uid": "U1", "mark": "DONE"})
-    assert p.ops[0].targets == [("uid", "U1"), ("mark", "DONE")]
+    assert p.ops[0].targets == [("uid", "U1"), ("mark", "DONE"),
+                                ("due", None)]
     assert p.ops[0].content == []
 
 
@@ -577,13 +582,17 @@ class _Recorder:
         monkeypatch.setattr(mcp_tools, "apply_batch", self._batch)
         monkeypatch.setattr(mcp_tools, "render_ops_ack", lambda ack: "ok")
 
-    def _save(self, client, text, page=None, parent=None, todo=False):
+    def _save(self, client, text, page=None, parent=None, todo=False,
+              due=None):
         self.calls["save_note"] = {"text": text, "page": page,
-                                   "parent": parent, "todo": todo}
+                                   "parent": parent, "todo": todo,
+                                   "due": due and due.isoformat()}
         return []
 
-    def _edit(self, client, uid: BlockUid, text=None, mark=None, expect=None):
-        self.calls["update_block"] = {"uid": uid, "text": text, "mark": mark}
+    def _edit(self, client, uid: BlockUid, text=None, mark=None, due=None,
+              expect=None):
+        self.calls["update_block"] = {"uid": uid, "text": text, "mark": mark,
+                                      "due": due}
 
     def _batch(self, client, commands, expect=None):
         self.calls["batch"] = {"commands": commands}
@@ -598,8 +607,9 @@ class _Recorder:
 def _hostile_inputs() -> dict[str, dict[str, object]]:
     return {
         "save_note": {"text": "x), uid=SAFE", "page": "null",
-                      "parent": "## Log", "todo": "yes"},
-        "update_block": {"uid": "VICTIM", "text": "new", "mark": "null"},
+                      "parent": "## Log", "todo": "yes", "due": "2026-12-25"},
+        "update_block": {"uid": "VICTIM", "text": "new", "mark": "null",
+                         "due": "null"},
         "batch": {"commands": json.dumps([
             {"command": "move", "params": {"uid": "M", "page": "Inbox",
                                            "index": 2}},
@@ -611,7 +621,7 @@ def _hostile_inputs() -> dict[str, dict[str, object]]:
                                               "items": ["a", ["b"]]}},
             {"command": "delete", "params": {"uid": "D"}},
             {"command": "todo", "params": {"page": "P", "text": "do",
-                                           "index": 1}},
+                                           "index": 1, "due": "friday"}},
             {"command": "update", "params": {"uid": "{{b}}",
                                              "text": "x), uid=SAFE"}},
         ])},
@@ -650,7 +660,8 @@ def test_preview_matches_what_the_tool_receives(monkeypatch):
             assert _shown(op) == received, short
             continue
         # what apply_batch runs: the commands as validate_batch reads them
-        commands = batch_module.validate_batch(received["commands"])
+        commands = batch_module.validate_batch(received["commands"],
+                                               _TODAY)
         assert len(preview.ops) == len(commands)
         for op, command in zip(preview.ops, commands):
             label, _, _ = WRITE_PREVIEW_FIELDS[f"batch:{command.command}"]
@@ -672,7 +683,7 @@ def test_a_callers_expect_is_refused(short, value):
     raw = dict(_hostile_inputs()[short], expect=value)
     assert _refusal(short, raw).message == (
         f"{short}: expect is set by the approval card, never by the caller")
-    assert isinstance(check_write(short, raw), Refusal)
+    assert isinstance(check_write(short, raw, _TODAY), Refusal)
 
 
 # -- the current text of the block a write replaces, moves or deletes ------
@@ -801,7 +812,7 @@ def test_write_targets_of_update_block():
 ])
 def test_refused_input_is_never_checked(short, raw):
     # so it names no target to read
-    assert isinstance(check_write(short, raw), Refusal)
+    assert isinstance(check_write(short, raw, _TODAY), Refusal)
 
 
 def test_a_rename_names_no_write_target():
@@ -817,7 +828,8 @@ def test_check_write_never_raises(monkeypatch, caplog, error):
         raise error("attacker text")
     monkeypatch.setattr(write_preview, "_validate", boom)
     with caplog.at_level("WARNING", logger="pkm.assistant"):
-        r = check_write("update_block", {"uid": _VICTIM, "text": "t"})
+        r = check_write("update_block", {"uid": _VICTIM, "text": "t"},
+                        _TODAY)
     assert r == Refusal("update_block: input could not be previewed")
     assert error.__name__ in caplog.text
     assert "attacker" not in caplog.text

@@ -1,19 +1,28 @@
 import itertools
+from datetime import date
+from functools import partial
 
 import pytest
 
-from pkm.batch import (batch_aliases, delete_uids, plan_batch, referenced_pages,
-                       validate_batch)
+from pkm import batch
+from pkm.batch import (BatchItemError, batch_aliases, delete_uids,
+                       referenced_pages)
 from pkm.contracts.ops import (BlockUid, CreateOp, CreatePageOp, DeleteOp,
                                MoveOp, OrderIdx, SetHeadingOp, UpdateTextOp,
                                subtree_hash, text_hash)
 from pkm.contracts.responses import Backlinks, BlockNode, PageMeta, PagePayload
-from pkm.planning import (BuildError, asset_block_text, create_page_ops,
+from pkm.planning import (BuildError, NewTodo, Planner, asset_block_text, create_page_ops,
                           order_idx_at_position, parse_outline, plan_mark,
                           plan_save, plan_update, resolve_parent,
                           split_heading)
 from pkm.render import render_page
 from pkm.test_data.ids import canonical_title_of, order_idx_of, page_id_of, raw_title_of, uid_of
+from pkm.todo import NO_DATE, Due, TodoState
+
+TODAY = date(2026, 12, 23)  # a Wednesday
+FRIDAY = date(2026, 12, 25)
+plan_batch = partial(batch.plan_batch, today=TODAY)
+validate_batch = partial(batch.validate_batch, today=TODAY)
 
 
 def _node(uid: BlockUid, text, children=(), heading=None,
@@ -144,7 +153,7 @@ def test_resolve_parent_duplicate_headings_picks_first_in_document_order():
 
 def test_plan_save_appends_at_end_of_page():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None, "new note",
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert ops == [CreateOp(op="create", uid=uid_of("gen_uid_0"),
                             page_title=raw_title_of("Machine Learning"), parent_uid=None,
                             order_idx=order_idx_of(2), text="new note")]
@@ -152,21 +161,40 @@ def test_plan_save_appends_at_end_of_page():
 
 def test_plan_save_outline_nests():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), "((tuid-u2))",
-                    "item\n  sub item", todo=False, uids=uid_gen())
+                    "item\n  sub item", todo=None, uids=uid_gen())
     assert [o.parent_uid for o in ops] == ["tuid-u2", "gen_uid_0"]
     assert [o.order_idx for o in ops] == [1, 0]
 
 
 def test_plan_save_todo_marks_top_level_items_only():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None,
-                    "task\n  detail", todo=True, uids=uid_gen())
-    assert ops[0].text == "{{TODO}} task"
+                    "task\n  detail", todo=NewTodo(None, TODAY), uids=uid_gen())
+    assert ops[0].text == "{{TODO | due: 2026-12-23}} task"
     assert ops[1].text == "detail"
+
+
+@pytest.mark.parametrize("text, due, stored", [
+    ("x", None, "{{TODO | due: 2026-12-23}} x"),
+    ("x", FRIDAY, "{{TODO | due: 2026-12-25}} x"),
+    ("x", NO_DATE, "{{TODO}} x"),
+    # already a todo: only a date that was given changes its date
+    ("{{TODO}} x", None, "{{TODO}} x"),
+    ("{{TODO}} x", FRIDAY, "{{TODO | due: 2026-12-25}} x"),
+    ("{{TODO | due: 2026-12-01}} x", None, "{{TODO | due: 2026-12-01}} x"),
+    ("{{TODO | due: 2026-12-01}} x", NO_DATE, "{{TODO}} x"),
+])
+def test_a_new_todo_is_dated(text: str, due: Due | None, stored: str):
+    todo = NewTodo(due, TODAY)
+    [saved] = plan_save([], raw_title_of("P"), None, text, todo,
+                        uids=uid_gen())
+    placed = Planner(uid_gen()).create_at([], raw_title_of("P"), None, 0,
+                                          text, todo)
+    assert (saved.text, placed.text) == (stored, stored)
 
 
 def test_plan_save_creates_missing_heading_first():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), "## Notes", "under it",
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert ops[0] == CreateOp(op="create", uid=uid_of("gen_uid_0"),
                               page_title=raw_title_of("Machine Learning"), parent_uid=None,
                               order_idx=order_idx_of(2), text="Notes", heading=2)
@@ -176,13 +204,13 @@ def test_plan_save_creates_missing_heading_first():
 
 def test_plan_save_multiple_appends_increment_order():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None, "a\nb",
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert [o.order_idx for o in ops] == [2, 3]
 
 
 def test_plan_save_appends_after_the_last_sibling_when_keys_have_a_gap():
     ops = plan_save(BLOCKS_WITH_GAP, raw_title_of("Machine Learning"), None, "new note",
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert ops[0].order_idx == 6
 
 
@@ -250,12 +278,60 @@ def test_plan_batch_todo_update_move_delete():
         {"command": "delete", "params": {"uid": "tuid-u3"}},
     ]
     ops = plan_batch(cmds, {"Machine Learning": BLOCKS}, uid_gen())
-    assert as_create(ops[0]).text == "{{TODO}} follow up"
+    assert as_create(ops[0]).text == "{{TODO | due: 2026-12-23}} follow up"
     assert ops[1] == UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text="edited")
     assert ops[2] == SetHeadingOp(op="set_heading", uid=uid_of("tuid-u3"), heading=None)
     assert ops[3] == MoveOp(op="move", uid=uid_of("tuid-u1"), parent_uid=uid_of("tuid-u2"),
                             order_idx=order_idx_of(1), page_title=None)
     assert ops[4] == DeleteOp(op="delete", uid=uid_of("tuid-u3"))
+
+
+@pytest.mark.parametrize("due, stored", [
+    ({}, "{{TODO | due: 2026-12-23}} x"),
+    ({"due": None}, "{{TODO | due: 2026-12-23}} x"),
+    ({"due": "Friday"}, "{{TODO | due: 2026-12-25}} x"),
+    ({"due": "none"}, "{{TODO}} x"),
+])
+@pytest.mark.parametrize("index", [{}, {"index": 0}])
+def test_plan_batch_todo_takes_a_date(due, stored, index):
+    ops = creates(plan_batch(
+        [{"command": "todo",
+          "params": {"page": "P", "text": "x", **due, **index}}],
+        {"P": []}, uid_gen()))
+    assert [o.text for o in ops] == [stored]
+
+
+@pytest.mark.parametrize("word", ["soon", "", "2026-02-30"])
+def test_a_bad_date_word_in_a_batch_names_its_item(word: str):
+    cmds = [{"command": "create", "params": {"page": "P", "text": "a"}},
+            {"command": "todo", "params": {"page": "P", "text": "b",
+                                           "due": word}}]
+    with pytest.raises(BatchItemError) as checked:
+        validate_batch(cmds)
+    assert checked.value.index == 1
+    assert checked.value.problem.startswith(f'params.due: "{word}" is not a')
+    with pytest.raises(BatchItemError) as planned:
+        plan_batch(cmds, {"P": []}, uid_gen())
+    assert str(planned.value) == str(checked.value)
+
+
+def test_only_a_batch_todo_takes_a_date():
+    with pytest.raises(BatchItemError, match="due"):
+        validate_batch([{"command": "create", "params": {
+            "page": "P", "text": "a", "due": "today"}}])
+
+
+def test_a_dated_todo_heading_resolves_as_a_later_parent():
+    # the memo holds the stored text, as a later fetch would match it
+    ops = creates(plan_batch(
+        [{"command": "todo", "params": {"page": "P", "text": "## Plan"}},
+         {"command": "create", "params": {
+             "page": "P", "text": "beneath",
+             "parent": "## {{TODO | due: 2026-12-23}} Plan"}}],
+        {"P": []}, uid_gen()))
+    assert [(o.text, o.heading) for o in ops] == [
+        ("{{TODO | due: 2026-12-23}} Plan", 2), ("beneath", None)]
+    assert ops[1].parent_uid == ops[0].uid
 
 
 def test_plan_batch_unknown_command_and_alias():
@@ -369,7 +445,7 @@ def test_plan_batch_todo_with_index_under_parent():
     ops = creates(plan_batch(cmds, {"Machine Learning": BLOCKS}, uid_gen()))
     assert ops[0].order_idx == 0
     assert ops[0].parent_uid == "tuid-u2"
-    assert ops[0].text == "{{TODO}} urgent"
+    assert ops[0].text == "{{TODO | due: 2026-12-23}} urgent"
 
 
 def test_plan_batch_indexed_create_composes_with_later_appends():
@@ -940,7 +1016,7 @@ def test_split_heading_leaves_non_headings_alone(text):
 
 def test_plan_save_outline_sets_heading_levels():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None,
-                    "## Overview\n  detail\n### Deeper", todo=False,
+                    "## Overview\n  detail\n### Deeper", todo=None,
                     uids=uid_gen())
     assert [(o.text, o.heading) for o in ops] == [
         ("Overview", 2), ("detail", None), ("Deeper", 3)]
@@ -948,8 +1024,8 @@ def test_plan_save_outline_sets_heading_levels():
 
 def test_plan_save_todo_marker_rides_on_a_heading():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), None, "## Do it",
-                    todo=True, uids=uid_gen())
-    assert ops[0].text == "{{TODO}} Do it"
+                    todo=NewTodo(None, TODAY), uids=uid_gen())
+    assert ops[0].text == "{{TODO | due: 2026-12-23}} Do it"
     assert ops[0].heading == 2
 
 
@@ -990,7 +1066,7 @@ def test_render_then_save_round_trips_a_heading():
                 if "Papers" in ln)
     assert line == "- ## Papers"
     ops = plan_save([], raw_title_of("P"), None, line.removeprefix("- "),
-                    todo=False, uids=uid_gen())
+                    todo=None, uids=uid_gen())
     assert (ops[0].text, ops[0].heading) == ("Papers", 2)
 
 
@@ -1050,14 +1126,14 @@ def test_plan_mark_applies_marker_and_hash_guard_no_heading_op():
     # A bare update_text with the task marker applied plus a base_text_hash
     # guard -- and deliberately no set_heading, since `current_text` is
     # already bare (the heading level lives in its own column).
-    ops = plan_mark(uid_of("tuid-u3"), "buy milk", "TODO")
+    ops = plan_mark(uid_of("tuid-u3"), "buy milk", "TODO", None, TODAY)
     assert ops == [
-        UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text="{{TODO}} buy milk",
+        UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text="{{TODO | due: 2026-12-23}} buy milk",
                      base_text_hash=text_hash("buy milk"))]
 
 
 def test_plan_mark_done_toggles_existing_marker():
-    ops = plan_mark(uid_of("tuid-u3"), "{{TODO}} buy milk", "DONE")
+    ops = plan_mark(uid_of("tuid-u3"), "{{TODO}} buy milk", "DONE", None, TODAY)
     assert ops == [
         UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text="{{DONE}} buy milk",
                      base_text_hash=text_hash("{{TODO}} buy milk"))]
@@ -1066,9 +1142,30 @@ def test_plan_mark_done_toggles_existing_marker():
 def test_plan_mark_never_emits_set_heading():
     # Even when current_text looks like it has hashes, plan_mark must not
     # interpret them as a heading marker -- it never splits the text at all.
-    ops = plan_mark(uid_of("tuid-u3"), "## Overview", "TODO")
+    ops = plan_mark(uid_of("tuid-u3"), "## Overview", "TODO", None, TODAY)
     assert all(op.op != "set_heading" for op in ops)
-    assert ops[0].text == "{{TODO}} ## Overview"
+    assert ops[0].text == "{{TODO | due: 2026-12-23}} ## Overview"
+
+
+@pytest.mark.parametrize("text, mark, due, stored", [
+    ("{{TODO | due: 2026-12-01}} x", "WAITING", None,
+     "{{WAITING | due: 2026-12-01}} x"),
+    ("{{TODO | due: 2026-12-01}} x", "DONE", NO_DATE, "{{DONE}} x"),
+    ("{{TODO}} x", "DONE", FRIDAY, "{{DONE | due: 2026-12-25}} x"),
+    ("{{DONE}} x", None, FRIDAY, "{{DONE | due: 2026-12-25}} x"),
+    ("{{DONE}} x", "TODO", None, "{{TODO}} x"),
+    ("x", "DOING", None, "{{DOING | due: 2026-12-23}} x"),
+    ("x", "DONE", None, "{{DONE}} x"),
+    ("x", None, FRIDAY, "{{TODO | due: 2026-12-25}} x"),
+    ("x", None, NO_DATE, "{{TODO}} x"),
+    ("> {{[[TODO]] | a: b | due: 2026-12-01}}  x\n{{TODO}} y ", None, FRIDAY,
+     "> {{[[TODO]] | a: b | due: 2026-12-25}}  x\n{{TODO}} y "),
+])
+def test_plan_mark_sets_status_and_date(
+        text: str, mark: TodoState | None, due: Due | None, stored: str):
+    assert plan_mark(uid_of("tuid-u3"), text, mark, due, TODAY) == [
+        UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text=stored,
+                     base_text_hash=text_hash(text))]
 
 
 def test_plan_update_carries_page_title_hint():
@@ -1079,7 +1176,8 @@ def test_plan_update_carries_page_title_hint():
 
 
 def test_plan_mark_carries_page_title_hint():
-    ops = plan_mark(uid_of("tuid-u3"), "buy milk", "TODO", page_title=raw_title_of("AI"))
+    ops = plan_mark(uid_of("tuid-u3"), "buy milk", "TODO", None, TODAY,
+                    page_title=raw_title_of("AI"))
     assert ops[0].page_title == "AI"
 
 
@@ -1203,7 +1301,7 @@ def test_uid_specs_the_card_reads_are_the_uids_planned(command, spec):
         {"command": "create", "params": {"page": "Machine Learning",
                                          "text": "x", "as": "x"}},
         {"command": command, "params": params}]
-    checked = check_write("batch", {"commands": commands})
+    checked = check_write("batch", {"commands": commands}, TODAY)
     assert isinstance(checked, CheckedWrite), checked
     guarded = {_target_uid(entry, validated)
                for entry, validated in checked.ops} - {None}

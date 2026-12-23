@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import date
 from typing import Literal, cast
 
 from pkm.assets_core import asset_label
@@ -25,7 +27,7 @@ from pkm.contracts.ops import (BlockOp, BlockUid, CreateOp, CreatePageOp,
                                UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockNode, walk_blocks
 from pkm.contracts.titles import RawTitle
-from pkm.todo import TaskMark, with_state
+from pkm.todo import Due, TodoState, change_todo
 
 _HEADING_SPEC = re.compile(r"^(#{1,3}) (.+)\Z")
 _UID_SPEC = re.compile(r"^\(\((.+)\)\)\Z")
@@ -33,6 +35,15 @@ _UID_SPEC = re.compile(r"^\(\((.+)\)\)\Z")
 
 class BuildError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class NewTodo:
+    """Asks a create to store its text as a todo. `due` None means no date
+    was given: plain text is then dated today, and text that is already a
+    todo keeps the date it has, or its lack of one."""
+    due: Due | None
+    today: date
 
 
 def parse_outline(text: str) -> list[tuple[int, str]]:
@@ -299,7 +310,7 @@ class Planner:
         return uid, [_create(uid, page, None, idx, text, level)]
 
     def _one(self, uid: BlockUid, page: RawTitle, parent: BlockUid | None, idx: OrderIdx,
-            text: str, todo: bool) -> CreateOp:
+            text: str, todo: NewTodo | None) -> CreateOp:
         """One create op at a decided (uid, position): heading marker split
         off the text, task marker applied when asked.
 
@@ -307,23 +318,24 @@ class Planner:
         `parent: "## Notes"` in the same batch nests under this block
         instead of creating a second heading -- `resolve_parent` can't find
         it, since it walks only the fetched page's blocks, which predate
-        this batch. Keyed on the stored text (TODO prefix included, if any)
-        so the memo agrees with what a later fetch would match."""
+        this batch. Keyed on the stored text (marker and date included, if
+        any) so the memo agrees with what a later fetch would match."""
         body, level = split_heading(text)
-        if todo:
-            body = with_state(body, "TODO")
+        if todo is not None:
+            body = change_todo(body, "TODO", todo.due, todo.today)
         if level is not None:
             self._headings.setdefault((page, level, body), uid)
         return _create(uid, page, parent, idx, body, level)
 
     def creates(self, blocks: Sequence[BlockNode], page: RawTitle,
-                parent: BlockUid | None, items: list[tuple[int, str]], todo: bool,
+                parent: BlockUid | None, items: list[tuple[int, str]],
+                todo: NewTodo | None,
                 parent_off_page: bool = False) -> list[CreateOp]:
         """Plan appended creates for `items` (depth, text) pairs under the
         resolved `parent` uid (`None` = page top level), maintaining a
         depth->uid stack so a nested item attaches to the most recently
-        created ancestor at the right depth. `todo` marks depth-0 items
-        only.
+        created ancestor at the right depth. `todo` applies to depth-0
+        items only.
 
         `parent_off_page` is the off-page flag for `parent` itself. Every
         block this call creates is off-page too, so nesting under one
@@ -344,7 +356,8 @@ class Planner:
             siblings = self._group(blocks, page, target, off_page)
             idx = order_idx_at_position(siblings, len(siblings))
             self._land(_sibling_key(page, target), uid, idx)
-            op = self._one(uid, page, target, idx, text, todo and depth == 0)
+            op = self._one(uid, page, target, idx, text,
+                           todo if depth == 0 else None)
             ops.append(op)
             created.add(op.uid)
             if len(stack) == depth + 1:
@@ -354,7 +367,8 @@ class Planner:
         return ops
 
     def create_at(self, blocks: Sequence[BlockNode], page: RawTitle,
-                  parent: BlockUid | None, position: int, text: str, todo: bool,
+                  parent: BlockUid | None, position: int, text: str,
+                  todo: NewTodo | None,
                   parent_off_page: bool = False) -> CreateOp:
         """One create landing at `position`: 0-based among (page, parent)'s
         current children as the batch has left them so far -- past the end
@@ -396,7 +410,7 @@ class Planner:
 
 
 def plan_save(blocks: Sequence[BlockNode], page_title: RawTitle,
-              parent_spec: str | None, text: str, todo: bool,
+              parent_spec: str | None, text: str, todo: NewTodo | None,
               uids: Iterator[BlockUid]) -> list[CreateOp]:
     """Plan the create ops for `pkm save`: an outline of `text` nested
     under `parent_spec` (page top level if None). A "## Heading" spec not
@@ -455,7 +469,7 @@ def plan_update(uid: BlockUid, text: str, base_text: str | None = None,
     lands (`UpdateTextOp.page_title`). It only labels a rescue header; it
     never changes where or whether the edit applies.
 
-    Callers must NOT route a task-marker change (`-D`/`-T`/`mark=`)
+    Callers must NOT route a todo change (`-D`/`--due`/`mark=`...)
     through here: the text those read back from the API is already bare,
     so it would split to no hashes and demote a real heading.
     """
@@ -469,12 +483,14 @@ def plan_update(uid: BlockUid, text: str, base_text: str | None = None,
     return ops
 
 
-def plan_mark(uid: BlockUid, current_text: str, mark: TaskMark,
-             page_title: RawTitle | None = None) -> list[UpdateTextOp]:
-    """Ops for a task-marker change (`pkm update -D`/`-T`, `update_block
-    mark=`): `update_text` with the marker applied to `current_text`, plus
-    the `base_text_hash` concurrent-edit guard. Deliberately never
-    `plan_update` and never emits `set_heading`: `current_text` is read
+def plan_mark(uid: BlockUid, current_text: str,
+              mark: TodoState | None, due: Due | None, today: date,
+              page_title: RawTitle | None = None) -> list[UpdateTextOp]:
+    """Ops for a todo change (`pkm update -D`/`--due`..., `update_block
+    mark=`/`due=`): `update_text` with the status and date applied to
+    `current_text` as `change_todo` applies them (it raises when both are
+    None), plus the `base_text_hash` concurrent-edit guard. Deliberately
+    never `plan_update` and never emits `set_heading`: `current_text` is read
     back from the API already bare (the heading level lives in its own
     column), so splitting it would find no hashes and demote a real
     heading to plain text.
@@ -482,7 +498,7 @@ def plan_mark(uid: BlockUid, current_text: str, mark: TaskMark,
     `page_title`, when given, is the same conflict-label hint
     `plan_update` attaches -- see its docstring."""
     return [UpdateTextOp(op="update_text", uid=uid,
-                        text=with_state(current_text, mark),
+                        text=change_todo(current_text, mark, due, today),
                         base_text_hash=text_hash(current_text),
                         page_title=page_title)]
 
@@ -509,7 +525,7 @@ def create_page_ops(titles: Iterable[RawTitle]) -> list[CreatePageOp]:
 
 
 __all__ = [
-    "BuildError", "Planner", "parse_outline",
+    "BuildError", "NewTodo", "Planner", "parse_outline",
     "order_idx_at_position", "resolve_parent", "parse_uid_spec",
     "split_heading", "plan_save", "plan_update", "plan_mark",
     "asset_block_text", "create_page_ops",

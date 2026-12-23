@@ -11,7 +11,7 @@ assistant's write preview) without running an MCP server."""
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from pkm.client import api as client_api
@@ -22,7 +22,7 @@ from pkm.client.workflows import (apply_batch, edit_block, raw_page,
                                   save_blocks, upload_and_link)
 from pkm.contracts.ops import BlockUid, ExpectedBlock
 from pkm.contracts.titles import RawTitle
-from pkm.todo import StatusFilter, TaskMark, parse_when
+from pkm.todo import StatusFilter, TodoState, given_due, parse_when
 from pkm.todo_list import filter_todos
 from pkm.render import (render_assets, render_backlinks_bounded,
                         render_block_bounded, render_changed_bounded,
@@ -170,34 +170,44 @@ def changed_blocks(since: str, until: str | None = None,
 
 
 def save_note(text: str, page: str | None = None,
-              parent: str | None = None, todo: bool = False) -> str:
+              parent: str | None = None, todo: bool = False,
+              due: str | None = None) -> str:
     """Create block(s). Multi-line `text` becomes an outline (2-space
     indent = nesting). A line beginning '# ', '## ' or '### ' becomes a
     real heading at that level (1-3) with the hashes stripped; '#Tag' (no
     space) and '#### ' or deeper stay literal text. `page` defaults to
     today's daily note and is created if missing. `parent` is '## Heading'
-    (created if missing) or '((uid))'. todo=True prefixes top-level items
-    with {{TODO}}. Markdown pipe tables do not render; a table is a
+    (created if missing) or '((uid))'. todo=True makes each top-level
+    item a todo due today, as in {{TODO | due: 2026-12-25}}; an item that
+    already starts with a todo marker keeps the date it has, or its lack
+    of one. `due`, only with todo=True, sets another date: 'YYYY-MM-DD',
+    'today', 'tomorrow', a weekday name (the next one, never today), or
+    'none' for no date. Markdown pipe tables do not render; a table is a
     '{{table}}' block whose children are rows (first = header), each
     row's cells a chain of single children nested one level per column."""
     save_ops = save_blocks(_client(), text, page=raw_page(page), parent=parent,
-                           todo=todo)
+                           todo=todo, due=given_due(due, date.today()))
     return "\n".join(f"created ^{op.uid}" for op in save_ops)
 
 
 def update_block(uid: BlockUid, text: str | None = None,
-                 mark: TaskMark | None = None,
+                 mark: TodoState | None = None, due: str | None = None,
                  expect: list[ExpectedBlock] | None = None) -> str:
-    """Replace a block's text, or set its task marker (mark='TODO' or
-    'DONE'). Provide exactly one of text/mark. A `text` beginning '# ',
-    '## ' or '### ' makes the block a heading at that level (1-3); '#Tag'
-    (no space) and '#### ' or deeper stay literal text. Text without
-    those hashes clears any heading it had. `mark` only changes the task
-    marker and never the heading level. Concurrent-edit safe: the current
+    """Replace a block's text, or change it as a todo. Provide either
+    `text`, or `mark` ('TODO', 'DOING', 'WAITING' or 'DONE'), `due` or both.
+    `due` is 'YYYY-MM-DD', 'today', 'tomorrow', a weekday name (the next
+    one, never today), or 'none' to clear the date. `mark` alone keeps the
+    date and `due` alone keeps the status. A block that is not a todo
+    becomes one, due today unless `due` says otherwise or it is marked
+    'DONE'. A `text` beginning '# ', '## ' or '### ' makes the block a
+    heading at that level (1-3); '#Tag' (no space) and '#### ' or deeper
+    stay literal text. Text without those hashes clears any heading it
+    had. `mark` and `due` change only the todo marker, never the rest of
+    the text or the heading level. Concurrent-edit safe: the current
     text's hash rides along. `expect` is set by the PKM assistant's
     approval card, which refuses it from anyone else; leave it out."""
     guard = _card_expect("update_block", expect)
-    edit_block(_client(), uid, text=text, mark=mark, expect=guard)
+    edit_block(_client(), uid, text=text, mark=mark, due=given_due(due, date.today()), expect=guard)
     return f"updated ^{uid}"
 
 
@@ -205,7 +215,8 @@ def batch(commands: list[dict[str, object]],
           expect: list[ExpectedBlock] | None = None) -> str:
     """Apply several commands in ONE atomic transaction. Each item is
     {"command": ..., "params": {...}} with commands: create (page, text,
-    parent?, index?, as?), todo (like create, {{TODO}}-prefixed), update
+    parent?, index?, as?), todo (like create, plus due?: stored as a
+    todo due today, or on `due`, which takes save_note's date words), update
     (uid, text), move (uid, page, parent?, index?), delete (uid), outline
     (page, parent?, items: nested string arrays). 'as' names a created
     block; later parents may reference it as '{{alias}}'; use each 'as'

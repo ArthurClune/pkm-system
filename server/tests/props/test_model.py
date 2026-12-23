@@ -3,6 +3,7 @@ these run in the default suite on every commit, guarding the oracle the
 property tests trust. One test per doc table row the model encodes."""
 import ast
 import copy
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -846,7 +847,7 @@ def test_cli_batches_pass_the_command_schema(data):
             if r.page == PAGES[0]]
     commands = data.draw(cli_batch(rows, PAGES[0]))
     assert commands
-    validate_batch(commands)
+    validate_batch(commands, date(2026, 12, 23))
     # Every block a command names is a seeded uid or an alias: never the
     # internal key of an unaliased create.
     seeded = {r.uid for r in rows}

@@ -46,6 +46,7 @@ import json
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Any, Literal
 
 from mcp.server.mcpserver.utilities.func_metadata import (FuncMetadata,
@@ -514,15 +515,15 @@ def _unknown_key(meta: FuncMetadata, tool_input: Mapping[str, object]
     return next((k for k in tool_input if k not in declared), None)
 
 
-def check_write(short: str, tool_input: Mapping[str, object]
-                ) -> CheckedWrite | Refusal:
-    """`tool_input` as write tool `short` receives it, or why the tool would
-    not run it as sent. An input the check cannot handle (an outline nested
-    past pydantic's depth limit, say) is refused too: raised out of
-    `can_use_tool`, it would reach the SDK as a control error instead of a
-    reason the model can act on. Never raises."""
+def check_write(short: str, tool_input: Mapping[str, object],
+                today: date) -> CheckedWrite | Refusal:
+    """`tool_input` as write tool `short` receives it on `today`, or why the
+    tool would not run it as sent. An input the check cannot handle (an
+    outline nested past pydantic's depth limit, say) is refused too: raised
+    out of `can_use_tool`, it would reach the SDK as a control error instead
+    of a reason the model can act on. Never raises."""
     try:
-        checked = _validate(short, copy.deepcopy(dict(tool_input)))
+        checked = _validate(short, copy.deepcopy(dict(tool_input)), today)
     except Exception as exc:  # noqa: BLE001 - documented never-raises boundary
         # The type only: the message can quote the attacker's input.
         logger.warning("checking the input of %s failed: %s", short,
@@ -636,8 +637,8 @@ def build_write_preview(checked: CheckedWrite,
     return _bounded(out) if isinstance(out, Refusal) else out
 
 
-def _validate(short: str, tool_input: Mapping[str, object]
-              ) -> CheckedWrite | Refusal:
+def _validate(short: str, tool_input: Mapping[str, object],
+              today: date) -> CheckedWrite | Refusal:
     """`check_write`'s check, which may raise."""
     meta = _ARG_MODELS.get(short)
     if meta is None:
@@ -666,7 +667,7 @@ def _validate(short: str, tool_input: Mapping[str, object]
         return Refusal(f"batch: {len(commands)} commands; at most "
                        f"{MAX_PREVIEW_OPS} fit one batch, so split it")
     try:
-        parsed = validate_batch(commands)
+        parsed = validate_batch(commands, today)
         aliases = batch_aliases(parsed)
     except BatchItemError as exc:
         return Refusal(f"batch item {exc.index}: {exc.problem}")

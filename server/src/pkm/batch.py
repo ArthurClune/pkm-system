@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Annotated, Literal, Union
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, model_validator
@@ -27,8 +28,9 @@ from pkm.contracts.responses import BlockNode, walk_blocks
 from pkm.contracts.titles import UNTITLED_PAGE_TITLE, RawTitle
 from pkm.echo import echo, loc_text
 from pkm.refs import canonicalize_title, is_blank_title, normalize_title
-from pkm.planning import (BuildError, Planner, parse_uid_spec, plan_update,
-                          resolve_parent)
+from pkm.planning import (BuildError, NewTodo, Planner, parse_uid_spec,
+                          plan_update, resolve_parent)
+from pkm.todo import TodoWordError, given_due
 
 _ALIAS_SPEC = re.compile(r"^\{\{(.+)\}\}\Z")
 
@@ -109,8 +111,6 @@ class _Strict(WellFormedModel):
 
 
 class CreateParams(_Strict):
-    """Shared by `create` and `todo` -- identical shape, `todo` only
-    changes how the planner stores the text."""
     page: RawTitle = Field(min_length=1)
     text: str
     parent: str | None = None
@@ -119,6 +119,11 @@ class CreateParams(_Strict):
     # OrderIdx -- this is a position, never itself an order key.
     index: int | None = Field(default=None, ge=0)
     as_: str | None = Field(default=None, alias="as")
+
+
+class TodoParams(CreateParams):
+    # a date word (`parse_due`); None is no date given, "none" is undated
+    due: str | None = None
 
 
 class OutlineParams(_Strict):
@@ -166,7 +171,7 @@ class CreateCommand(_Strict):
 
 class TodoCommand(_Strict):
     command: Literal["todo"]
-    params: CreateParams
+    params: TodoParams
 
 
 class OutlineCommand(_Strict):
@@ -230,14 +235,19 @@ class BatchItemError(BuildError):
         self.problem = problem
 
 
-def _parse_command(raw: object, index: int) -> BatchCommand:
+def _parse_command(raw: object, index: int, today: date) -> BatchCommand:
     try:
-        return BATCH_COMMAND_ADAPTER.validate_python(raw)
+        cmd = BATCH_COMMAND_ADAPTER.validate_python(raw)
+        if isinstance(cmd, TodoCommand):
+            given_due(cmd.params.due, today)
     except ValidationError as exc:
         raise BatchItemError(index, _command_problem(exc)) from None
+    except TodoWordError as exc:
+        raise BatchItemError(index, f"params.due: {exc}") from None
+    return cmd
 
 
-def validate_batch(commands: object) -> list[BatchCommand]:
+def validate_batch(commands: object, today: date) -> list[BatchCommand]:
     """Validate a full batch envelope against the command schema before any
     page discovery or I/O -- the CLI/MCP shells call this first, right
     after decoding the request body, so a malformed batch never triggers a
@@ -245,10 +255,12 @@ def validate_batch(commands: object) -> list[BatchCommand]:
     as its own first step (see `_parse_command`), so a batch fails with an
     identical message whether caught here or by calling `plan_batch`
     directly -- one stable error contract regardless of which caller
-    validates first."""
+    validates first. `today` is the caller's day, which the date words are
+    read against."""
     if not isinstance(commands, list):
         raise BuildError("batch input must be a JSON array")
-    parsed = [_parse_command(cmd, i) for i, cmd in enumerate(commands)]
+    parsed = [_parse_command(cmd, i, today)
+              for i, cmd in enumerate(commands)]
     batch_aliases(parsed)
     return parsed
 
@@ -413,6 +425,7 @@ class _BatchCtx:
     subtree as the batch has changed it so far."""
     planner: Planner
     pages: PageBlocks
+    today: date
     keys: Mapping[RawTitle, RawTitle] = field(default_factory=dict)
     aliases: dict[str, BlockUid] = field(default_factory=dict)
     created: set[BlockUid] = field(default_factory=set)
@@ -465,7 +478,8 @@ def _batch_create(cmd: CreateCommand | TodoCommand,
     blocks = ctx.blocks(page)
     spec = _resolve_alias(p.parent, ctx.aliases)
     parent, off_page, ops = ctx.resolve_parent(blocks, page, spec)
-    todo = cmd.command == "todo"
+    todo = (NewTodo(given_due(cmd.params.due, ctx.today), ctx.today)
+            if isinstance(cmd, TodoCommand) else None)
     if p.index is None:
         ops = [*ops, *ctx.planner.creates(blocks, page, parent,
                                           [(0, p.text)], todo, off_page)]
@@ -486,7 +500,7 @@ def _batch_outline(cmd: OutlineCommand, ctx: _BatchCtx) -> list[CreateOp]:
     spec = _resolve_alias(p.parent, ctx.aliases)
     parent, off_page, ops = ctx.resolve_parent(blocks, page, spec)
     return [*ops, *ctx.planner.creates(blocks, page, parent,
-                                       nested_items(p.items), todo=False,
+                                       nested_items(p.items), todo=None,
                                        parent_off_page=off_page)]
 
 
@@ -530,7 +544,7 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
                uids: Iterator[BlockUid],
                subtrees: Mapping[str, BlockNode | None] | None = None,
                keys: Mapping[RawTitle, RawTitle] | None = None,
-               ) -> list[BlockOp]:
+               *, today: date) -> list[BlockOp]:
     """Translate a batch of `{command, params}` items into one op list.
 
     The first step parses every item against the command schema (see
@@ -550,18 +564,23 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
     fetch; one without (None, never fetched, or an alias) is a plain
     delete, as is every delete when `subtrees` is omitted.
 
+    `today` is the caller's day: a `todo` with no `due` is dated by it, and
+    date words are read against it.
+
     Every fetched page is seeded into the planner's sibling model up
     front, before any command plans -- `delete` and an off-page `move`
     target carry no `blocks` of their own to seed from, so a page only
     some OTHER command in the batch references still has to be in the
     model by the time a `delete`/`move` earlier in the batch needs it.
     """
-    parsed = [_parse_command(cmd, i) for i, cmd in enumerate(commands)]
+    parsed = [_parse_command(cmd, i, today)
+              for i, cmd in enumerate(commands)]
     batch_aliases(parsed)
     planner = Planner(uids)
     for title, blocks in pages.items():
         planner.seed_page(title, blocks)
-    ctx = _BatchCtx(planner=planner, pages=pages, keys=keys or {},
+    ctx = _BatchCtx(planner=planner, pages=pages, today=today,
+                    keys=keys or {},
                     subtrees={uid: _SubtreeModel.of(node)
                               for uid, node in (subtrees or {}).items()
                               if node is not None})

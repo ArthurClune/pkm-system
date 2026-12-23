@@ -19,6 +19,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import get_args
 
 from pkm.batch import (BatchCommand, delete_uids, page_keys, plan_batch,
                        referenced_pages, title_flag_needed, validate_batch)
@@ -29,9 +30,10 @@ from pkm.refs import canonical_daily_title
 from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp,
                                ExpectedBlock, new_uid)
 from pkm.contracts.responses import BlockNode, OpsAck
-from pkm.planning import (asset_block_text, create_page_ops, find_block,
-                          plan_mark, plan_save, plan_update, resolve_parent)
-from pkm.todo import TaskMark
+from pkm.planning import (NewTodo, asset_block_text, create_page_ops,
+                          find_block, plan_mark, plan_save, plan_update,
+                          resolve_parent)
+from pkm.todo import Due, TodoState
 
 
 def _uids() -> Iterator[BlockUid]:
@@ -42,12 +44,11 @@ def _batch_id() -> BatchId:
     return BatchId(uuid.uuid4().hex)
 
 
-def default_page_title(page: RawTitle | None) -> RawTitle:
-    """`page`, or today's daily note when none was given -- the default
+def default_page_title(page: RawTitle | None, today: date) -> RawTitle:
+    """`page`, or `today`'s daily note when none was given -- the default
     target for every write the CLI and MCP server can perform without an
     explicit page."""
-    return (page if page is not None
-            else canonical_daily_title(date.today()))
+    return page if page is not None else canonical_daily_title(today)
 
 
 def raw_page(page: str | None) -> RawTitle | None:
@@ -63,17 +64,24 @@ class LinkedUpload:
 
 
 def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
-                parent: str | None = None,
-                todo: bool = False) -> list[CreateOp]:
+                parent: str | None = None, todo: bool = False,
+                due: Due | None = None) -> list[CreateOp]:
     """Create the block(s) `text` outlines, returning the create ops that
-    were applied so the caller can report their uids.
+    were applied so the caller can report their uids. `todo` makes the
+    top-level ones todos, due `due` or, when that is None, as `NewTodo`
+    says.
 
     A missing page is created by an op *inside* the same batch rather than
     by a separate request, so a plan that fails validation later leaves no
     empty page behind."""
-    title = default_page_title(page)
+    if due is not None and not todo:
+        raise ValueError("due needs todo: only a todo has a due date")
+    today = date.today()
+    title = default_page_title(page, today)
     blocks, missing = client.get_page_blocks(title)
-    save_ops = plan_save(blocks, title, parent, text, todo, uids=_uids())
+    save_ops = plan_save(blocks, title, parent, text,
+                         NewTodo(due, today) if todo else None,
+                         uids=_uids())
     ops: list[BlockOp] = [*(create_page_ops([title]) if missing else []),
                           *save_ops]
     client.post_ops(ops, batch_id=_batch_id())
@@ -81,33 +89,35 @@ def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
 
 
 def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
-               mark: TaskMark | None = None,
+               mark: TodoState | None = None, due: Due | None = None,
                expect: Sequence[ExpectedBlock] = ()) -> None:
-    """Replace a block's text, or set its task marker. Exactly one of
-    `text`/`mark`.
+    """Replace a block's text, or change it as a todo: its status (`mark`),
+    its date (`due`) or both. A block that is not a todo becomes one.
 
     Both paths read the block first, and must: a text edit rides a
     `base_text_hash` guard computed from what was actually stored, and
     passes the block's current heading level so an unchanged level emits
     no `set_heading` (which, on a block deleted meanwhile, would add a
     "heading change skipped" note beside the rescued text -- see
-    `plan_update`). A marker change goes through
+    `plan_update`). A todo change goes through
     `plan_mark` precisely so it does NOT re-derive the heading from text
     the API already returned bare. The same fetch also hands both paths
     the block's page title, which rides along as the `update_text` op's
     conflict-label hint (`page_title`) for the edit-vs-delete race."""
-    if (text is None) == (mark is None):
-        raise ValueError("provide exactly one of text or mark")
-    if mark is not None and mark not in ("TODO", "DONE"):
-        raise ValueError("mark must be 'TODO' or 'DONE'")
+    if (text is None) == (mark is None and due is None):
+        raise ValueError("provide exactly one of text, or a todo change"
+                         " (mark, due or both)")
+    states = get_args(TodoState)
+    if mark is not None and mark not in states:
+        raise ValueError(f"mark must be one of {', '.join(states)}")
     fetched = client.get_block(uid)
     block = fetched.block
     page_title = fetched.page.title
-    if mark is not None:
-        ops: list[BlockOp] = list(plan_mark(uid, block.text, mark,
+    if text is None:
+        ops: list[BlockOp] = list(plan_mark(uid, block.text, mark, due,
+                                            date.today(),
                                             page_title=page_title))
     else:
-        assert text is not None
         ops = plan_update(uid, text, block.text, block.heading,
                           page_title=page_title)
     client.post_ops(ops, batch_id=_batch_id(), expect=expect)
@@ -138,7 +148,8 @@ def apply_batch(client: PkmClient, commands: object,
     with how many blocks it deletes -- see `_delete_subtrees`.
 
     `expect` is the approval card's guard, passed through to the server."""
-    parsed = validate_batch(commands)
+    today = date.today()
+    parsed = validate_batch(commands, today)
     spellings = referenced_pages(parsed)
     plain_space = (client.plain_space_title_canonicalization()
                    if title_flag_needed(spellings) else None)
@@ -152,7 +163,8 @@ def apply_batch(client: PkmClient, commands: object,
     subtrees = _delete_subtrees(client, parsed, pages)
     ops: list[BlockOp] = [*create_page_ops(missing),
                           *plan_batch(parsed, pages, uids=_uids(),
-                                      subtrees=subtrees, keys=keys)]
+                                      subtrees=subtrees, keys=keys,
+                                      today=today)]
     return client.post_ops(ops, batch_id=_batch_id(), expect=expect)
 
 
@@ -213,12 +225,12 @@ def upload_and_link(client: PkmClient, path: Path, page: RawTitle | None = None,
     batch fails afterwards, the asset is deleted again -- but only when
     this call is what created it, since the same bytes may already be
     referenced by an older block."""
-    title = default_page_title(page)
+    title = default_page_title(page, date.today())
     blocks, missing = client.get_page_blocks(title)
     resolve_parent(blocks, parent)
     asset = client.upload(path)
     text = asset_block_text(asset.filename, asset.mime, asset.url)
-    save_ops = plan_save(blocks, title, parent, text, todo=False,
+    save_ops = plan_save(blocks, title, parent, text, todo=None,
                          uids=_uids())
     ops: list[BlockOp] = [*(create_page_ops([title]) if missing else []),
                           *save_ops]

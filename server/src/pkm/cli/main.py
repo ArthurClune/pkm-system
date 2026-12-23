@@ -37,10 +37,13 @@ from pkm.render import (RenderError, clip_depth, render_assets,
                         render_title_migration_apply,
                         render_title_migration_audit, render_todos,
                         select_section)
-from pkm.todo import StatusFilter, TodoWordError, parse_when
+from pkm.todo import (StatusFilter, TodoState, TodoWordError, given_due,
+                      parse_when)
 from pkm.todo_list import filter_todos
 
 _RELATIVE = {"today": 0, "yesterday": -1, "tomorrow": 1}
+
+_DATE_HELP = "YYYY-MM-DD, today, tomorrow, a weekday name or none"
 
 _LOGIN_EPILOG = """\
 example:
@@ -185,7 +188,15 @@ page top level first if no heading at that level and text exists) or
 appended at page top level. Without -p/--page, the target is today's
 daily note.
 
---todo prefixes only the top-level item(s) with {{TODO}}.
+--todo makes only the top-level item(s) todos, due today:
+{{TODO | due: YYYY-MM-DD}}. --due DATE sets another date. An item that
+already starts with a todo marker keeps the date it has, or its lack of
+one, unless --due is given. DATE is one of:
+  YYYY-MM-DD        that day
+  today, tomorrow
+  a weekday name    the next one, never today (friday or fri)
+  none              no due date
+"today" is this machine's day.
 
 A line beginning "# ", "## " or "### " becomes a real heading block at
 that level (1-3); the hashes are not stored as text. "#Tag" (no space)
@@ -194,14 +205,26 @@ deeper, since blocks only carry levels 1-3.
 
 example:
   pkm save "Buy milk" --todo
+  pkm save "Book the room" --todo --due friday
   printf "Groceries\\n  Milk\\n  Eggs\\n" | pkm save - --parent "## Notes"
 """
 
 _UPDATE_EPILOG = """\
-updates a block's text or task state. Exactly one of TEXT, -D/--done,
-or -T/--todo is required. TEXT may be "-" to read replacement text
-from stdin. -D marks the block {{DONE}}; -T marks it {{TODO}} (both
-keep the existing text, only changing the task marker).
+updates a block's text, or its status and date as a todo. Give either
+TEXT or a todo change, not both. TEXT may be "-" to read replacement
+text from stdin.
+
+A todo change is one status (-D {{DONE}}, -T {{TODO}}, --doing
+{{DOING}}, --waiting {{WAITING}}), --due DATE, or both. It changes only
+the todo marker: a status alone keeps the date, and --due alone keeps
+the status. A block that is not a todo becomes one, {{TODO}} unless a
+status is given, and due today unless --due is given or it is marked
+done. DATE is one of:
+  YYYY-MM-DD        that day
+  today, tomorrow
+  a weekday name    the next one, never today (friday or fri)
+  none              clears the due date
+"today" is this machine's day.
 
 Text updates are hash-guarded, but the write always wins -- it is
 never rejected. `update` records the hash of the text you fetched; if
@@ -216,18 +239,19 @@ under a header saying the server no longer has the block (plus a
 
 A TEXT beginning "# ", "## " or "### " makes the block a heading at
 that level; TEXT without those hashes makes it plain text, clearing any
-heading it had. -D and -T only change the task marker and never touch
-the heading level. Since `pkm get` prints a heading AS "## text", a
-fetch-then-update round trip preserves the level on its own.
+heading it had. A todo change never touches the heading level. Since
+`pkm get` prints a heading AS "## text", a fetch-then-update round trip
+preserves the level on its own.
 
 A uid starting with "-" (from an import, or created by an older version --
 no uid this CLI mints ever starts that way) looks like an option to
-argparse -- address it with "--", putting any -D/-T flag before it:
+argparse -- address it with "--", putting any flag before it:
 pkm update -- -abc123wxyz9 "new text" or pkm update -D -- -abc123wxyz9
 
 example:
   pkm update abcd1234wxyz "Finalize the report"
   pkm update abcd1234wxyz -D
+  pkm update abcd1234wxyz --waiting --due friday
 """
 
 _UPLOAD_EPILOG = """\
@@ -258,7 +282,11 @@ read from stdin, as one atomic write. Commands and their params:
       heading block at that level (1-3), hashes not stored; a heading
       created this way also satisfies a later "## Heading" parent for
       the same level and text rather than creating a second one.
-  todo     same params as create; text is stored {{TODO}}-prefixed.
+  todo     same params as create, plus due?; the text is stored as a
+      todo due today, or on "due": "YYYY-MM-DD", "today", "tomorrow", a
+      weekday name (the next one, never today), or "none" for no date.
+      A text that already starts with a todo marker keeps the date it
+      has, or its lack of one, unless "due" is given.
   update   {uid, text}
       replaces a block's text (uid may be "{{alias}}"). A text
       beginning "# ", "## " or "### " sets the heading level; text
@@ -327,7 +355,7 @@ example:
                 "as": "list"}},
     {"command": "todo",
      "params": {"page": "Groceries", "parent": "{{list}}",
-                "text": "Buy milk"}},
+                "text": "Buy milk", "due": "friday"}},
     {"command": "outline",
      "params": {"page": "Groceries", "parent": "## Notes",
                 "items": ["Aisle 4", ["Oat milk", "Almond milk"]]}}
@@ -535,21 +563,28 @@ def _read_text_arg(text: str | None) -> str:
 
 
 def cmd_save(args: argparse.Namespace, client: PkmClient) -> int:
+    if args.due is not None and not args.todo:
+        print("--due needs --todo", file=sys.stderr)
+        return 1
+    due = given_due(args.due, date.today())
     save_ops = save_blocks(client, _read_text_arg(args.text),
                            page=raw_page(args.page),
-                           parent=args.parent, todo=args.todo)
+                           parent=args.parent, todo=args.todo, due=due)
     for op in save_ops:
         print(f"created ^{op.uid}")
     return 0
 
 
 def cmd_update(args: argparse.Namespace, client: PkmClient) -> int:
-    changes = [args.text is not None, args.done, args.todo]
-    if sum(changes) != 1:
-        print("exactly one of TEXT, -D, or -T is required", file=sys.stderr)
+    marks: list[TodoState] = args.marks or []
+    todo_change = bool(marks) or args.due is not None
+    if len(marks) > 1 or (args.text is not None) == todo_change:
+        print("give either TEXT, or a todo change: one of -D, -T, --doing or"
+              " --waiting, and/or --due DATE", file=sys.stderr)
         return 1
-    if args.done or args.todo:
-        edit_block(client, args.uid, mark="DONE" if args.done else "TODO")
+    if todo_change:
+        edit_block(client, args.uid, mark=marks[0] if marks else None,
+                   due=given_due(args.due, date.today()))
     else:
         new_text = _read_text_arg(args.text)
         if args.text in (None, "-"):
@@ -744,15 +779,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--parent", default=None,
                    help='"## Heading" (created if missing) or "((uid))"')
     p.add_argument("--todo", action="store_true",
-                   help="prefix top-level items with {{TODO}}")
+                   help="make each top-level item a todo, due today")
+    p.add_argument("--due", default=None, metavar="DATE",
+                   help=f"with --todo: {_DATE_HELP}")
 
     p = _add("update", "update a block's text or task state", _UPDATE_EPILOG)
     p.add_argument("uid")
     p.add_argument("text", nargs="?", default=None)
-    p.add_argument("-D", "--done", action="store_true",
-                   help="mark {{DONE}}")
-    p.add_argument("-T", "--todo", action="store_true",
-                   help="mark {{TODO}}")
+    states: list[tuple[list[str], TodoState]] = [
+        (["-D", "--done"], "DONE"), (["-T", "--todo"], "TODO"),
+        (["--doing"], "DOING"), (["--waiting"], "WAITING")]
+    for flags, state in states:
+        p.add_argument(*flags, dest="marks", action="append_const",
+                       const=state, help=f"mark {{{{{state}}}}}")
+    p.add_argument("--due", default=None, metavar="DATE",
+                   help=f"set the due date: {_DATE_HELP}")
 
     p = _add("upload", "upload a file and link it in a page",
              _UPLOAD_EPILOG)

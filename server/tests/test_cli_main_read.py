@@ -351,11 +351,8 @@ def test_todos_written_day_follows_the_clock_change(run):
             in out.splitlines())
 
 
-def test_todos_refuses_a_mistyped_date_before_any_request(
-        run, pkm_client, monkeypatch):
-    def refuse(*_args, **_kw):
-        raise AssertionError("a request was sent")
-    monkeypatch.setattr(pkm_client._http, "request", refuse)
+@pytest.mark.usefixtures("no_requests")
+def test_todos_refuses_a_mistyped_date_before_any_request(run):
     code, out, err = run("todos", "--due", "soon")
     assert (code, out) == (1, "")
     assert '"soon"' in err

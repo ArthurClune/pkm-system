@@ -39,12 +39,13 @@ GUARDED_TOOLS: frozenset[str] = frozenset({"update_block", "batch"})
 # is shown as a target, so an unclassified argument is never clipped; a
 # test fails when a tool or batch params model gains one.
 WRITE_PREVIEW_FIELDS: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
-    "save_note": ("save note", ("page", "parent", "todo"), ("text",)),
-    "update_block": ("update block", ("uid", "mark"), ("text",)),
+    "save_note": ("save note", ("page", "parent", "todo", "due"),
+                  ("text",)),
+    "update_block": ("update block", ("uid", "mark", "due"), ("text",)),
     "rename_page": ("rename page", ("title", "new_title", "allow_merge"), ()),
     "batch:create": ("create block", ("page", "parent", "index", "as"),
                      ("text",)),
-    "batch:todo": ("create TODO", ("page", "parent", "index", "as"),
+    "batch:todo": ("create TODO", ("page", "parent", "index", "as", "due"),
                    ("text",)),
     "batch:update": ("update block", ("uid",), ("text",)),
     "batch:move": ("move block", ("uid", "page", "parent", "index"), ()),

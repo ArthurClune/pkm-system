@@ -2,7 +2,7 @@ import asyncio
 import os
 import time
 from collections.abc import Callable, Iterator, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 import httpx2
@@ -123,6 +123,31 @@ def pkm_client(anon_client):
     anon_client.cookies.clear()
     cfg = CliConfig(url="http://testserver", token=token)
     return PkmClient(cfg, http=anon_client)
+
+
+@pytest.fixture()
+def a_wednesday(monkeypatch) -> None:
+    """The CLI, the MCP tools and the write workflows run on Wednesday
+    23 December 2026."""
+    from pkm.cli import main as cli_main
+    from pkm.client import workflows
+    from pkm.mcp import tools as mcp_tools
+
+    class Wednesday(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, 23)
+
+    for module in (cli_main, workflows, mcp_tools):
+        monkeypatch.setattr(module, "date", Wednesday)
+
+
+@pytest.fixture()
+def no_requests(pkm_client, monkeypatch) -> None:
+    """Fail the test on any request `pkm_client` sends."""
+    def refuse(*_args, **_kw):
+        raise AssertionError("a request was sent")
+    monkeypatch.setattr(pkm_client._http, "request", refuse)
 
 
 @pytest.fixture()

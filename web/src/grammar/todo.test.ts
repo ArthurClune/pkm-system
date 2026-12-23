@@ -58,6 +58,8 @@ describe("caretAfterEdit", () => {
     ["date set, before the marker", "^{{TODO}} x", `${D25} ^x`],
     ["date set, inside the marker", "> {{TODO}^} x", `> ${D25} ^x`],
     ["date set, right after the marker", "{{TODO}}^ x", `${D25}^ x`],
+    ["date set, inside a bracketed marker", "{{[[TODO]^]}} x",
+     "{{[[TODO]] | due: 2026-12-25}} ^x"],
     ["date set, no space after the marker", "{{TO^DO}}x", `${D25}^x`],
     ["date cleared, in the text", `${D25} ab^c`, "{{TODO}} ab^c"],
     ["TODO to DONE, inside the marker", "{{TO^DO}} x", "{{DONE}} ^x"],

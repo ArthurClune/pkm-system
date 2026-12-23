@@ -132,15 +132,74 @@ describe("DatePickerPopup", () => {
       screen.getByRole("dialog", { name: "due date" }))).toBe(false);
   });
 
-  test.each([
-    ["stays under its block where it fits", 40, "0px"],
-    ["moves left to end inside a narrow window", 200, "-72px"],
-  ])("%s", (_name, left, shift) => {
+  const scrollIntoView = vi.fn();
+  const realScrollIntoView = Element.prototype.scrollIntoView;
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    Element.prototype.scrollIntoView = realScrollIntoView;
+    scrollIntoView.mockClear();
+  });
+
+  /** Opens the 250x300 popup for a block 20px high at (left, top), in a
+   * window 390 wide and 800 high. `barTop`: the phone's keyboard bar. */
+  function openAt(left: number, top: number, barTop?: number) {
+    Element.prototype.scrollIntoView = scrollIntoView;
     vi.spyOn(document.documentElement, "clientWidth", "get")
       .mockReturnValue(390);
+    vi.spyOn(document.documentElement, "clientHeight", "get")
+      .mockReturnValue(800);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
-      .mockReturnValue(new DOMRect(left, 100, 250, 300));
-    render(<DatePickerPopup kind="due" selected={TODAY} onPick={vi.fn()} />);
-    expect(screen.getByRole("dialog").style.left).toBe(shift);
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.className === "keyboard-bar") {
+          return new DOMRect(0, barTop, 390, 50);
+        }
+        return this.getAttribute("role") === "dialog"
+          ? new DOMRect(left, top + 20, 250, 300)
+          : new DOMRect(left, top, 330, 20);
+      });
+    render(
+      <>
+        {barTop !== undefined && <div className="keyboard-bar" />}
+        <div>
+          <DatePickerPopup kind="due" selected={TODAY} onPick={vi.fn()} />
+        </div>
+      </>);
+    return screen.getByRole("dialog").style;
+  }
+
+  test("stays under its block where it fits", () => {
+    const style = openAt(40, 100);
+    expect(style.left).toBe("0px");
+    expect(style.top).toBe("");
+    expect(scrollIntoView).not.toHaveBeenCalled();
   });
+
+  test("moves left to end inside a narrow window", () => {
+    expect(openAt(200, 100).left).toBe("-72px");
+  });
+
+  test("goes above a block at the foot of the window", () => {
+    expect(openAt(40, 770).top).toBe("-300px");
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
+
+  test("counts the keyboard bar as the window's foot", () => {
+    expect(openAt(40, 450, 750).top).toBe("-300px");
+  });
+
+  test("ends above the bar when its block is behind it", () => {
+    // the bar's top less the margin, and the popup's own height
+    expect(openAt(40, 770, 750).top).toBe(`${750 - 12 - 300 - 770}px`);
+  });
+
+  test("counts an on-screen keyboard, which only shrinks the visual viewport",
+    () => {
+      vi.stubGlobal("visualViewport",
+        { offsetLeft: 0, offsetTop: 100, width: 390, height: 400 });
+      // 100-500 shows: 30 above the block is not enough, nor 310 below it.
+      expect(openAt(40, 170).top).toBe("");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+      expect(screen.getByRole("dialog").style.scrollMarginBottom)
+        .toBe(`${800 - 500 + 12}px`);
+    });
 });

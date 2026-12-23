@@ -1521,6 +1521,21 @@ describe("/date picker", () => {
     expect(screen.queryByRole("dialog", { name: "pick a date" })).toBeNull();
   });
 
+  test("Escape while paused editing hides the picker blurs the block", () => {
+    const h = handlers();
+    const view = mount(h, 0);
+    const ta = focusedTextarea();
+    fireEvent.change(ta, { target: { value: "/date" } });
+    ta.setSelectionRange(5, 5);
+    fireEvent.keyDown(ta, { key: "Enter" });
+    expect(screen.getByRole("dialog", { name: "pick a date" }))
+      .toBeInTheDocument();
+    view.rerender(inputElement(h, NODE, 0, true));
+    expect(screen.queryByRole("dialog", { name: "pick a date" })).toBeNull();
+    fireEvent.keyDown(ta, { key: "Escape" });
+    expect(document.activeElement).not.toBe(ta);
+  });
+
   test("readOnly tree never renders a picker", () => {
     const h = handlers();
     mount(h, 0, true);

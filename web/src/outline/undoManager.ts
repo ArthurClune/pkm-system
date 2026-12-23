@@ -190,6 +190,13 @@ export function resetHistory(): void {
   queued = 0;
 }
 
+/** Whether an outline of `title` is mounted, and so keeps the page's session
+ * up to date. A session outlives its outlines while a write is undelivered,
+ * and then hears of no other device's edits. */
+export function isOutlineMounted(title: CanonicalTitle): boolean {
+  return hooks.has(title);
+}
+
 /** Saves the draft an outline of `title` holds, for a write made outside
  * the outline: a draft saved after that write would put back the text it was
  * typed over. False when an outline kept a draft it may not save. */

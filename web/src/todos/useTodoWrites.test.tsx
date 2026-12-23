@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen,
          within } from "@testing-library/react";
+import { useState } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanonicalTitle, IsoDate } from "../api/brands";
@@ -10,7 +11,7 @@ import { EditableBlockTree } from "../components/EditableBlockTree";
 import { TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
 import { todoOf } from "../grammar/todo";
 import { applyOps, findNode } from "../outline/tree";
-import { registerOutlineHistory, resetHistory } from "../outline/undoManager";
+import { resetHistory } from "../outline/undoManager";
 import { useOutline } from "../outline/useOutline";
 import { handleLocalApi } from "../replica/localApi/router";
 import { enqueueBatch, pendingCount } from "../replica/queue";
@@ -50,7 +51,7 @@ interface Server {
   stale: boolean;
   /** Page reads answer 500. */
   down: boolean;
-  /** Runs before each page read answers. */
+  /** Runs before each page or block read answers. */
   hold: (() => Promise<void>) | null;
   asked: string[];
 }
@@ -86,6 +87,7 @@ function serve(sync: SyncFake, pages: Record<string, BlockNode[]>): Server {
       return jsonResponse(todos(url.searchParams.get("status") === "done"));
     }
     if (url.pathname === "/api/block-refs") {
+      if (server.hold) await server.hold();
       if (server.down) return jsonResponse({ detail: "down" }, 500);
       const uids = url.searchParams.get("uids")!.split(",").map(uidOf);
       const found = [...now()].flatMap(([title, blocks]) =>
@@ -139,6 +141,17 @@ function Page({ title, blocks }: {
   );
 }
 
+/** Changes which pages' outlines are on screen. */
+let show: (titles: CanonicalTitle[]) => void;
+
+function Outlines({ first, pages }: {
+  first: CanonicalTitle[]; pages: Record<string, BlockNode[]>;
+}) {
+  const [titles, setTitles] = useState(first);
+  show = (next) => act(() => setTitles(next));
+  return titles.map((t) => <Page key={t} title={t} blocks={pages[t]} />);
+}
+
 const wait = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 interface Mounted { sync: SyncFake; server: Server }
@@ -154,7 +167,7 @@ async function mount(
     <SyncContext.Provider value={sync}>
       <MemoryRouter>
         <TodoFeedProvider>
-          {open.map((t) => <Page key={t} title={t} blocks={pages[t]} />)}
+          <Outlines first={open} pages={pages} />
           <Surface />
         </TodoFeedProvider>
       </MemoryRouter>
@@ -212,6 +225,16 @@ function deliverAs(sync: SyncFake, server: Server,
   };
 }
 
+let release: (() => void)[] = [];
+
+/** Not delivered before the test ends. A page's session lasts as long as a
+ * write to it is out, so the next test must not find one. */
+function undelivered(): Promise<DeliveryOutcome> {
+  const out = defer<DeliveryOutcome>();
+  release.push(() => out.resolve({ status: "delivered" }));
+  return out.promise;
+}
+
 const failed = (error: string): Promise<DeliveryOutcome> =>
   Promise.resolve({ status: "failed", error });
 
@@ -219,8 +242,11 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 11, 23, 12));
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  release.forEach((deliver) => deliver());
+  release = [];
+  await vi.advanceTimersByTimeAsync(0);
   resetHistory();
   setOfflineGateway(null);
   vi.useRealTimers();
@@ -262,15 +288,16 @@ describe("a change to a todo being typed into in its outline", () => {
 
   it("changes nothing, and says so, while the draft may not be saved",
     async () => {
-      const { sync } = await mount(PAGES);
-      const unregister = registerOutlineHistory(ALPHA, {
-        flushPending: () => false, applyFocus: () => undefined,
-        showNotice: () => undefined,
-      });
+      const { sync } = await mount(PAGES, [ALPHA]);
+      fireEvent.click(within(page(ALPHA)).getByText("milk"));
+      const refused = "{{TODO}} milk [[a#b]]";
+      // with the caret inside the title, which a page cannot have
+      fireEvent.change(textarea(), { target: {
+        value: refused, selectionStart: 18, selectionEnd: 18 } });
       act(() => writes.change(entries, TOGGLE));
       expect(sync.sent).toEqual([]);
       expect(notice()).toMatch(/^A block on Alpha/);
-      unregister();
+      expect(textarea().value).toBe(refused);
     });
 
   it("Undo keeps words typed since", async () => {
@@ -316,10 +343,43 @@ describe("a change", () => {
     expect(sync.sent).toEqual([[update("{{DONE}} oat milk", "{{TODO}} oat milk")]]);
   });
 
+  describe("on a page left with a write undelivered", () => {
+    const PAGES = {
+      Alpha: [at("tuid-a", "{{TODO}} milk", 0), at("tuid-b", "tea", 1)],
+    };
+    const leave = async (text: string, next: string) => {
+      const { sync, server } = await mount(PAGES, [ALPHA]);
+      deliverAs(sync, server, undelivered());
+      type(text, next);
+      show([]);
+      expect(sync.sent).toHaveLength(1);
+      return { sync, server };
+    };
+
+    it("keeps another device's words", async () => {
+      const { sync, server } = await leave("tea", "green tea");
+      remote(server, sync, [
+        { op: "update_text", uid: A, text: "{{TODO}} oat milk" }]);
+      fireEvent.click(list().getByRole("checkbox"));
+      expect(sync.sent.slice(1)).toEqual([
+        [update("{{DONE}} oat milk", "{{TODO}} oat milk")]]);
+      undo();
+      expect(sync.sent.slice(2)).toEqual([
+        [update("{{TODO}} oat milk", "{{DONE}} oat milk")]]);
+    });
+
+    it("keeps the words this device typed there", async () => {
+      const { sync } = await leave("milk", "{{TODO}} oat milk");
+      fireEvent.click(list().getByRole("checkbox"));
+      expect(sync.sent.slice(1)).toEqual([
+        [update("{{DONE}} oat milk", "{{TODO}} oat milk")]]);
+    });
+  });
+
   it("follows an edit that is not delivered yet", async () => {
     const { sync, server } =
       await mount({ Alpha: [at("tuid-a", "{{TODO}} milk", 0)] });
-    deliverAs(sync, server, new Promise(() => undefined));
+    deliverAs(sync, server, undelivered());
     act(() => writes.change(entries, dueOn(TODAY)));
     act(() => writes.change(entries, TOGGLE));
     const dated = "{{TODO | due: 2026-12-23}} milk";
@@ -363,6 +423,68 @@ describe("a change", () => {
     expect(sync.sent.map((b) => b.length))
       .toEqual([MAX_OPS_PER_BATCH, 1, MAX_OPS_PER_BATCH, 1]);
     expect(notice()).toBeUndefined();
+  });
+
+  describe("past a batch's size, when a part is refused", () => {
+    const last = `${MAX_OPS_PER_BATCH}`;
+    const big = async (...outcomes: Promise<DeliveryOutcome>[]) => {
+      const { sync, server } = await mount({ Alpha: Array.from(
+        { length: MAX_OPS_PER_BATCH + 1 },
+        (_, i) => at(`tuid-n${i}`, `{{TODO}} ${i}`, i)) });
+      deliverAs(sync, server, ...outcomes);
+      act(() => writes.change(entries, dueOn(TODAY)));
+      return sync;
+    };
+    const landed = Promise.resolve<DeliveryOutcome>({ status: "delivered" });
+
+    it("names the part, and Undo puts back the others", async () => {
+      const sync = await big(landed, failed("no room"));
+      await wait();
+      expect(notice()).toBe(`The change to "${last}" failed: no room`);
+      undo();
+      await wait();
+      expect(sync.sent.slice(2).map((b) => b.length))
+        .toEqual([MAX_OPS_PER_BATCH]);
+      expect(notice()).toBeUndefined();
+    });
+
+    it("counts every refused part, with nothing to undo", async () => {
+      await big(failed("no room"), failed("no room"));
+      await wait();
+      expect(notice()).toBe(
+        `The change to ${MAX_OPS_PER_BATCH + 1} todos failed: no room`);
+      expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    });
+
+    it("offers a refused part of an Undo again, alone", async () => {
+      const sync = await big(landed, landed, landed, failed("no room"));
+      await wait();
+      undo();
+      await wait();
+      expect(notice()).toBe(`The Undo for "${last}" failed: no room`);
+      undo();
+      await wait();
+      expect(sync.sent.slice(4)).toEqual([[update(
+        `{{TODO}} ${last}`, `{{TODO | due: 2026-12-23}} ${last}`,
+        uidOf(`tuid-n${last}`))]]);
+      expect(notice()).toBeUndefined();
+    });
+
+    it("tells the same when the refusal comes during a press on Undo",
+      async () => {
+        const refusal = defer<DeliveryOutcome>();
+        const sync = await big(landed, refusal.promise);
+        const button = screen.getByRole("button", { name: "Undo" });
+        fireEvent.mouseDown(button);
+        refusal.resolve({ status: "failed", error: "no room" });
+        await act(() => refusal.promise);
+        fireEvent.mouseUp(button);
+        fireEvent.click(button);
+        expect(sync.sent.slice(2).map((b) => b.length))
+          .toEqual([MAX_OPS_PER_BATCH]);
+        await wait();
+        expect(notice()).toBe(`The change to "${last}" failed: no room`);
+      });
   });
 
   it("that changes nothing sends nothing and says nothing", async () => {
@@ -431,6 +553,55 @@ describe("Undo", () => {
     await wait();
     expect(sync.sent.slice(1)).toEqual([
       [update("{{DOING}} milk", "{{DONE}} milk")]]);
+  });
+
+  it("saves a draft typed while it was reading", async () => {
+    const { sync, server } = await mount({
+      Alpha: [at("tuid-a", "{{TODO}} milk", 0)],
+      Beta: [at("tuid-b", "{{TODO}} tea", 0)],
+    }, [ALPHA]);
+    act(() => writes.change(entries, dueOn(TODAY)));
+    await wait();
+    // finished elsewhere, so the next load leaves it out
+    remote(server, sync, [
+      { op: "update_text", uid: B, text: "{{DONE | due: 2026-12-23}} tea" }]);
+    server.pages.set("Beta", [at("tuid-b", "{{DONE | due: 2026-12-23}} tea", 0)]);
+    const [first] = sync.sent.splice(0);
+    server.pages.set("Alpha", applyOps(server.pages.get("Alpha")!, first, ALPHA));
+    await wait(1000);
+    expect(entries.map((e) => e.uid)).toEqual([A]);
+
+    const read = defer();
+    server.hold = () => read.promise;
+    undo();
+    const draft = "{{TODO | due: 2026-12-23}} oat milk";
+    type("milk", draft);
+    read.resolve();
+    await wait();
+    expect(sync.sent).toEqual([
+      [update(draft, "{{TODO | due: 2026-12-23}} milk")],
+      [update("{{TODO}} oat milk", draft),
+       update("{{DONE}} tea", "{{DONE | due: 2026-12-23}} tea", B, BETA)],
+    ]);
+    await wait(2000);
+    expect(sync.sent).toHaveLength(2);
+  });
+
+  it("that is refused says so, and can be tried again", async () => {
+    const { sync, server } = await mount(PAGES);
+    act(() => writes.change(entries, TOGGLE));
+    await wait();
+    server.pages.set("Alpha", [at("tuid-a", "{{DONE}} milk", 0)]);
+    sync.sent.length = 0;
+    deliverAs(sync, server, failed("no room"));
+    undo();
+    await wait();
+    expect(notice()).toBe('The Undo for "milk" failed: no room');
+    undo();
+    await wait();
+    const back = [update("{{DOING}} milk", "{{DONE}} milk")];
+    expect(sync.sent).toEqual([back, back]);
+    expect(notice()).toBeUndefined();
   });
 
   it("says so when nothing is left to undo", async () => {
@@ -521,6 +692,41 @@ describe("add", () => {
     expect(added(sync)).toEqual([last("{{TODO}} milk", 7)]);
   });
 
+  it("goes after lines a left page has not delivered, and after others'",
+    async () => {
+      const { sync, server } = await mount({ TODO: KEPT }, [TODO]);
+      deliverAs(sync, server, undelivered());
+      fireEvent.click(within(page(TODO)).getByText("two"));
+      fireEvent.change(textarea(), { target: { value: "two!" } });
+      show([]);
+      server.pages.set("TODO", [...KEPT, at("tuid-z", "theirs", 30)]);
+      sync.sent.length = 0;
+      expect(await add("milk", null)).toBe(true);
+      expect(added(sync)).toEqual([last("{{TODO}} milk", 31)]);
+    });
+
+  it.each(["open", "left"])(
+    "goes after a new line of this tab's that the read lacks, page %s",
+    async (how) => {
+      const { sync, server } = await mount({ TODO: KEPT });
+      const read = defer();
+      server.stale = true;
+      server.hold = () => read.promise;
+      const adding = writes.add("milk", null);
+      await wait();
+      show([TODO]);
+      deliverAs(sync, server, undelivered());
+      fireEvent.click(within(page(TODO)).getByText("two"));
+      textarea().setSelectionRange(3, 3);
+      fireEvent.keyDown(textarea(), { key: "Enter" });
+      if (how === "left") show([]);
+      expect(sync.sent).toMatchObject([[{ op: "create", order_idx: 7 }]]);
+      read.resolve();
+      await act(() => adding);
+      expect(sync.sent[1]).toMatchObject([
+        { op: "create", order_idx: 8, text: "{{TODO}} milk" }]);
+    });
+
   it("keeps the order typed when the reads are stale or answer out of order",
     async () => {
       const { sync, server } = await mount({ TODO: KEPT });
@@ -577,6 +783,35 @@ describe("add", () => {
       base_subtree_hash: subtreeHash([[created.uid, "{{TODO}} milk"]]),
     }]]);
     expect(screen.queryByText(/milk/)).toBeNull();
+  });
+
+  it("Undo keeps words being typed into the added todo", async () => {
+    const { sync } = await mount({ TODO: KEPT }, [TODO]);
+    await add("milk", null);
+    fireEvent.click(within(page(TODO)).getByText("milk"));
+    fireEvent.change(textarea(), { target: { value: "{{TODO}} oat milk" } });
+    undo();
+    await wait();
+    expect(sync.sent.slice(1)).toMatchObject([
+      [{ op: "update_text", text: "{{TODO}} oat milk" }]]);
+    expect(notice()).toBe('"milk" has changed since it was added, so it stays.');
+  });
+
+  it("an Undo that is refused can be tried again", async () => {
+    const { sync, server } = await mount({ TODO: KEPT });
+    await add("milk", null);
+    await wait();
+    server.pages.set("TODO", applyOps(KEPT, sync.sent[0], TODO));
+    sync.sent.length = 0;
+    deliverAs(sync, server, failed("no room"));
+    undo();
+    await wait(1000);
+    expect(notice()).toBe("Undo failed: no room");
+    undo();
+    await wait();
+    expect(sync.sent.map((b) => b.map((op) => op.op)))
+      .toEqual([["delete"], ["delete"]]);
+    expect(notice()).toBeUndefined();
   });
 
   it.each(["edited", "given a line under it"])(

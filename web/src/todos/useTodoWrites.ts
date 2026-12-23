@@ -5,7 +5,7 @@
 // notice, with an Undo. Nothing is held by row, so a notice and its Undo
 // work after the todo has left the list.
 //
-// A write starts from the block's live text: the open outline's, once any
+// A write starts from the block's live text: a mounted outline's, once any
 // draft typed there is saved, else the feed's. A block neither knows, such as
 // one done and gone from a list of open todos, is read again for its Undo.
 import { useCallback } from "react";
@@ -19,7 +19,7 @@ import { statusOf } from "../outline/loadOutlineBlocks";
 import { FIRST_ORDER_IDX } from "../outline/orderIdx";
 import { peekOutlineSession } from "../outline/outlineSessions";
 import { findNode } from "../outline/tree";
-import { flushOutlineDrafts } from "../outline/undoManager";
+import { flushOutlineDrafts, isOutlineMounted } from "../outline/undoManager";
 import { MAX_OPS_PER_BATCH } from "../sync/batchLimits";
 import { useSyncActions, type SyncActions } from "../sync/SyncProvider";
 import { useWriteNotice } from "../tables/useWriteNotice";
@@ -29,8 +29,8 @@ import type { TodoEntry } from "./sections";
 import { useTodoText } from "./TodoFeedProvider";
 import { addFailedMessage, addKeptMessage, addMessage, addOp, changeMessage,
          deleteAddedOp, editOps, failureMessage, nextAddKey, planAdd,
-         planChange, planUndo, TODO_PAGE, unsavedDraftMessage,
-         type TodoChange, type TodoEdit } from "./todoWrites";
+         planChange, planUndo, TODO_PAGE, undoFailureMessage,
+         unsavedDraftMessage, type TodoChange, type TodoEdit } from "./todoWrites";
 
 const NOTHING_TO_UNDO = "Nothing to undo: it has changed since.";
 
@@ -61,9 +61,9 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
   return out;
 }
 
-/** The page's tree as an outline in this tab holds it; empty with none, or
- * while its page is still loading. */
-function openBlocks(title: CanonicalTitle): BlockNode[] {
+/** The page's tree as this tab's session holds it; empty with none, or while
+ * its page is still loading. Out of date once no outline is mounted. */
+function sessionBlocks(title: CanonicalTitle): BlockNode[] {
   const handle = peekOutlineSession(title);
   if (!handle) return [];
   try {
@@ -73,25 +73,24 @@ function openBlocks(title: CanonicalTitle): BlockNode[] {
   }
 }
 
+/** Sets each uid's stored text in `texts`, null for one that is gone. */
 async function readTexts(
-  uids: readonly BlockUid[],
-): Promise<Map<string, string>> {
-  const texts = new Map<string, string>();
+  uids: readonly BlockUid[], texts: Map<BlockUid, string | null>,
+): Promise<void> {
   for (const some of chunks(uids, UIDS_PER_READ)) {
     const { block_ref_texts } = await apiGet(
       "/api/block-refs", { query: { uids: some.join(",") } });
-    for (const [uid, { text }] of Object.entries(block_ref_texts)) {
-      texts.set(uid, text);
-    }
+    for (const uid of some) texts.set(uid, block_ref_texts[uid]?.text ?? null);
   }
-  return texts;
 }
 
-/** The blocks a new todo goes after. A missing page has none, and is made by
- * the write. */
-async function todoPageBlocks(): Promise<BlockNode[]> {
-  const open = openBlocks(TODO_PAGE);
-  if (open.length > 0) return open;
+/** The key for a new todo on TODO, after everything this tab knows there. A
+ * missing page has no blocks, and is made by the write. */
+async function readAddKey(last: OrderIdx | null): Promise<OrderIdx> {
+  const open = sessionBlocks(TODO_PAGE);
+  if (open.length > 0 && isOutlineMounted(TODO_PAGE)) {
+    return nextAddKey(open, last);
+  }
   let read: BlockNode[] = [];
   try {
     const page = await apiGet("/api/page/{title}",
@@ -100,8 +99,11 @@ async function todoPageBlocks(): Promise<BlockNode[]> {
   } catch (e: unknown) {
     if (statusOf(e) !== 404) throw e;
   }
-  const opened = openBlocks(TODO_PAGE);
-  return opened.length > 0 ? opened : read;
+  // The read can lack a line this tab has not delivered, and a session one
+  // from another device.
+  const afterRead = nextAddKey(read, last);
+  const afterSession = nextAddKey(sessionBlocks(TODO_PAGE), last);
+  return afterSession > afterRead ? afterSession : afterRead;
 }
 
 /** Sends one batch and shows it in the pages' open outlines. `onFailed` runs
@@ -133,6 +135,15 @@ function saveDrafts(titles: readonly CanonicalTitle[]): string | null {
   return kept.length > 0 ? unsavedDraftMessage(kept[0]) : null;
 }
 
+/** Why some batch of `edits` must not be sent, or null. */
+function refusalOf(edits: readonly TodoEdit[]): string | null {
+  for (const batch of chunks(edits, MAX_OPS_PER_BATCH)) {
+    const refusal = editRefusal(null, editOps(batch), []);
+    if (refusal !== null) return refusal;
+  }
+  return null;
+}
+
 export function useTodoWrites() {
   const sync = useSyncActions();
   const today = useToday();
@@ -140,62 +151,80 @@ export function useTodoWrites() {
   const { notice, noticeRef, show, dismiss } = useWriteNotice();
 
   const liveText = useCallback(
-    (title: CanonicalTitle, uid: BlockUid): string | null =>
-      findNode(openBlocks(title), uid)?.text ?? textOf(uid),
-    [textOf]);
+    (title: CanonicalTitle, uid: BlockUid): string | null => {
+      const inSession = findNode(sessionBlocks(title), uid)?.text ?? null;
+      const inFeed = textOf(uid);
+      return isOutlineMounted(title)
+        ? inSession ?? inFeed : inFeed ?? inSession;
+    }, [textOf]);
 
-  /** False when a notice says why not all of it was sent. */
-  const sendEdits = useCallback((edits: readonly TodoEdit[],
-                                 undo?: () => void): boolean => {
-    const batches = chunks(edits, MAX_OPS_PER_BATCH);
-    for (const batch of batches) {
-      const refusal = editRefusal(null, editOps(batch), []);
-      if (refusal !== null) {
-        show(refusal);
-        return false;
-      }
-    }
-    for (const batch of batches) {
-      // The other batches may have landed, so their Undo stays on offer.
-      const onFailed = (error: unknown) => show(
-        failureMessage(batch, error), batches.length > 1 ? undo : undefined);
+  /** `onFailed` gets every edit refused so far, each time a batch is. */
+  const sendEdits = useCallback((
+    edits: readonly TodoEdit[],
+    onFailed: (failed: readonly TodoEdit[], error: unknown) => void,
+  ): void => {
+    const failed: TodoEdit[] = [];
+    for (const batch of chunks(edits, MAX_OPS_PER_BATCH)) {
+      const fail = (error: unknown) => {
+        failed.push(...batch);
+        onFailed([...failed], error);
+      };
       try {
-        send(sync, editOps(batch), titlesOf(batch), onFailed);
+        send(sync, editOps(batch), titlesOf(batch), fail);
       } catch (e: unknown) {
-        onFailed(e);
-        return false;
+        fail(e);
       }
     }
-    return true;
-  }, [sync, show]);
+  }, [sync]);
 
   // Runs to its end in the click's own task unless a block must be read.
   const undoEdits = useCallback(async function run(
     edits: readonly TodoEdit[],
   ): Promise<void> {
+    if (edits.length === 0) return;
     const again = () => { void run(edits); };
-    const unsaved = saveDrafts(titlesOf(edits));
-    if (unsaved !== null) {
-      show(unsaved, again);
-      return;
-    }
-    const unknown = edits.filter((e) => liveText(e.title, e.uid) === null);
-    let read = new Map<string, string>();
-    if (unknown.length > 0) {
+    const read = new Map<BlockUid, string | null>();
+    // Again after each read: a draft may have been typed during it.
+    for (;;) {
+      const unsaved = saveDrafts(titlesOf(edits));
+      if (unsaved !== null) {
+        show(unsaved, again);
+        return;
+      }
+      const unknown = edits.filter((e) =>
+        liveText(e.title, e.uid) === null && !read.has(e.uid));
+      if (unknown.length === 0) break;
       try {
-        read = await readTexts(unknown.map((e) => e.uid));
+        await readTexts(unknown.map((e) => e.uid), read);
       } catch (e: unknown) {
         show(`Undo failed: ${String(e)}`, again);
         return;
       }
     }
-    const inverse = edits.flatMap((e) => planUndo(
-      e, liveText(e.title, e.uid) ?? read.get(e.uid) ?? null) ?? []);
-    if (inverse.length === 0) show(NOTHING_TO_UNDO);
-    else if (sendEdits(inverse) && inverse.length < edits.length) {
-      show(`${inverse.length} of ${edits.length} put back.`
+    const undone = new Map<TodoEdit, TodoEdit>();
+    for (const e of edits) {
+      const live = liveText(e.title, e.uid) ?? read.get(e.uid) ?? null;
+      const inverse = planUndo(e, live);
+      if (inverse !== null) undone.set(inverse, e);
+    }
+    const inverses = [...undone.keys()];
+    if (inverses.length === 0) {
+      show(NOTHING_TO_UNDO);
+      return;
+    }
+    const onFailed = (failed: readonly TodoEdit[], error: unknown) => show(
+      undoFailureMessage(failed, error),
+      () => { void run(failed.flatMap((e) => undone.get(e) ?? [])); });
+    const refusal = refusalOf(inverses);
+    if (refusal !== null) {
+      onFailed(inverses, refusal);
+      return;
+    }
+    if (inverses.length < edits.length) {
+      show(`${inverses.length} of ${edits.length} put back.`
         + " The rest have changed since.");
     }
+    sendEdits(inverses, onFailed);
   }, [liveText, sendEdits, show]);
 
   /** Makes `change` to each target that it would alter, as one change. */
@@ -212,31 +241,46 @@ export function useTodoWrites() {
         : planChange(uid, title, live, asked) ?? [];
     });
     if (edits.length === 0) return;
-    const undo = () => { void undoEdits(edits); };
-    if (sendEdits(edits, undo)) show(changeMessage(edits, asked, today), undo);
+    const refusal = refusalOf(edits);
+    if (refusal !== null) {
+      show(refusal);
+      return;
+    }
+    // What Undo puts back: a part that was refused was never changed.
+    let made: readonly TodoEdit[] = edits;
+    const undo = () => { void undoEdits(made); };
+    // Before sending, which can fail at once.
+    show(changeMessage(edits, asked, today), undo);
+    sendEdits(edits, (failed, error) => {
+      made = edits.filter((e) => !failed.includes(e));
+      show(failureMessage(failed, error), made.length > 0 ? undo : undefined);
+    });
   }, [liveText, sendEdits, undoEdits, show, today]);
 
   const undoAdd = useCallback(async function run(
     uid: BlockUid, text: string,
   ): Promise<void> {
     const again = () => { void run(uid, text); };
-    const unsaved = saveDrafts([TODO_PAGE]);
-    if (unsaved !== null) {
-      show(unsaved, again);
-      return;
-    }
+    const onFailed = (error: unknown) =>
+      show(`Undo failed: ${String(error)}`, again);
+    const read = new Map<BlockUid, string | null>();
     try {
-      const live = liveText(TODO_PAGE, uid)
-        ?? (await readTexts([uid])).get(uid) ?? null;
-      const under = findNode(openBlocks(TODO_PAGE), uid)?.children ?? [];
+      for (;;) {
+        const unsaved = saveDrafts([TODO_PAGE]);
+        if (unsaved !== null) {
+          show(unsaved, again);
+          return;
+        }
+        if (liveText(TODO_PAGE, uid) !== null || read.has(uid)) break;
+        await readTexts([uid], read);
+      }
+      const live = liveText(TODO_PAGE, uid) ?? read.get(uid) ?? null;
+      const under = findNode(sessionBlocks(TODO_PAGE), uid)?.children ?? [];
       if (live === null) show(NOTHING_TO_UNDO);
       else if (live !== text || under.length > 0) show(addKeptMessage(text));
-      else {
-        send(sync, [deleteAddedOp(uid, text)], [TODO_PAGE],
-             (error) => show(`Undo failed: ${String(error)}`));
-      }
+      else send(sync, [deleteAddedOp(uid, text)], [TODO_PAGE], onFailed);
     } catch (e: unknown) {
-      show(`Undo failed: ${String(e)}`, again);
+      onFailed(e);
     }
   }, [sync, liveText, show]);
 
@@ -256,7 +300,7 @@ export function useTodoWrites() {
     const onFailed = (error: unknown) => show(addFailedMessage(text, error));
     const adds = addsOf(sync);
     const mine = adds.turn.then(async () => {
-      const key = nextAddKey(await todoPageBlocks(), adds.last);
+      const key = await readAddKey(adds.last);
       send(sync, [addOp(uid, text, key)], [TODO_PAGE], onFailed);
       adds.last = key;
       show(addMessage(text, today), () => { void undoAdd(uid, text); });

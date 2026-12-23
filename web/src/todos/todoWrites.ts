@@ -108,12 +108,19 @@ export function changeMessage(
     : `Due ${dueWords(change.due, today)}: ${quoted(after)}`;
 }
 
+const named = (edits: readonly TodoEdit[]): string =>
+  edits.length === 1 ? quoted(edits[0].after) : `${edits.length} todos`;
+
 export function failureMessage(
   edits: readonly TodoEdit[], error: unknown,
 ): string {
-  const what = edits.length === 1
-    ? quoted(edits[0].after) : `${edits.length} todos`;
-  return `The change to ${what} failed: ${String(error)}`;
+  return `The change to ${named(edits)} failed: ${String(error)}`;
+}
+
+export function undoFailureMessage(
+  edits: readonly TodoEdit[], error: unknown,
+): string {
+  return `The Undo for ${named(edits)} failed: ${String(error)}`;
 }
 
 /** A list's change waits while an outline holds a draft the server would

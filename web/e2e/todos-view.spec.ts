@@ -162,3 +162,35 @@ test("added todos go to the end of TODO in the order typed",
     await expect(page.locator(".block-row", { hasText: `ring ${mine}` }))
       .toBeVisible();
   });
+
+test("a line stays in view while its add waits on a slow page read",
+  async ({ page }) => {
+    await page.goto("/todos");
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    let fail = false;
+    await page.route("**/api/page/TODO", async (route) => {
+      await held;
+      if (fail) await route.fulfill({ status: 400, json: { detail: "no" } });
+      else await route.continue();
+    });
+    const pending = page.locator(".add-todo-sent li");
+    await addLine(page).click();
+    await page.keyboard.type(`ring ${mine}`);
+    await page.keyboard.press("Enter");
+    await expect(pending).toBeVisible();
+    await expect(pending).toHaveText(`Adding… ring ${mine}`);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("next");
+    answer();
+    await expect(pending).toHaveCount(0);
+    await expect(row(page, mine)).toHaveCount(1);
+    await expect(addLine(page)).toHaveValue("next");
+
+    fail = true;
+    await addLine(page).fill(`lost ${mine}`);
+    await page.keyboard.press("Enter");
+    await expect(notice(page)).toContainText("was not added");
+    await expect(addLine(page)).toHaveValue(`lost ${mine}`);
+    await expect(row(page, `lost ${mine}`)).toHaveCount(0);
+  });

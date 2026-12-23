@@ -21,6 +21,7 @@ from pkm.assistant.events import ConfirmRequest
 from pkm.assistant.policy import SYSTEM_PROMPT
 from pkm.assistant.write_preview import CURRENT_EXCERPT_CHARS
 from pkm.assistant.target_reader import db_block_reader
+from pkm.batch import BatchItemError
 from pkm.client.core import ApiError
 from pkm.contracts.ops import BlockUid, text_hash
 from pkm.contracts.responses import BlockNode
@@ -327,15 +328,14 @@ def test_every_allowed_guarded_write_posts_its_expectations(
 def test_a_uid_spelling_the_card_does_not_read_writes_nothing(
         tmp_path, seeded_config, pkm_client, tools, spec):
     # the card guards no stored block for it, so the write must not reach
-    # one: the server refuses the uid no block can have
+    # one: the tool refuses the uid no block can have
     sent = _allow(tmp_path, seeded_config.db_path, "batch",
                   _batch(("update", {"uid": spec, "text": "Replaced."})),
                   lambda: _edit(pkm_client, _B4, _B4_TEXT, _EDITED))
 
     assert sent["expect"] == []
-    with pytest.raises(ApiError) as caught:
+    with pytest.raises(BatchItemError, match="malformed uid"):
         run_tool("batch", sent)
-    assert caught.value.status == 400
     assert pkm_client.get_block(_B4).block.text == _EDITED
     today = raw_title_of(canonical_daily_title(date.today()))
     assert not any("Replaced." in t for t in _page_texts(pkm_client, today))

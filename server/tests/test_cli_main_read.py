@@ -307,8 +307,8 @@ def _seed_dated_todos(pkm_client) -> None:
 
 
 def _todo_uids(out: str) -> list[str]:
-    return [line.rpartition("^")[2] for line in out.splitlines()
-            if line.startswith("- ")]
+    return [line.rpartition("  ^")[2].split()[0]
+            for line in out.splitlines() if line.startswith("- ")]
 
 
 @pytest.mark.parametrize("flags, expected", [
@@ -340,14 +340,14 @@ def test_todos_filters_by_date_and_status(run, pkm_client, flags, expected):
 def test_todos_shows_the_day_an_undated_todo_was_written(run, pkm_client):
     _seed_dated_todos(pkm_client)
     _, out, _ = run("todos", "--due", "none")
-    assert (f"- {{{{TODO}}}} whenever  (written {date.today()})"
-            "  ^clitodonone") in out
+    assert (f"- {{{{TODO}}}} whenever  ^clitodonone"
+            f"  (written {date.today()})") in out
 
 
 @pytest.mark.usefixtures("summer_todo_read_in_winter")
 def test_todos_written_day_follows_the_clock_change(run):
     _, out, _ = run("todos")
-    assert ("- {{TODO}} swim  (written 2026-07-10)  ^summertodo01"
+    assert ("- {{TODO}} swim  ^summertodo01  (written 2026-07-10)"
             in out.splitlines())
 
 

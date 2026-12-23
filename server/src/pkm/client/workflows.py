@@ -20,9 +20,9 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from pkm.batch import (BatchCommand, mark_uids, page_keys, plan_batch,
-                       referenced_pages, subtree_uids, title_flag_needed,
-                       validate_batch)
+from pkm.batch import (BatchCommand, check_uids, mark_uids, page_keys,
+                       plan_batch, referenced_pages, subtree_uids,
+                       title_flag_needed, validate_batch)
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError
 from pkm.contracts.titles import RawTitle, as_raw_title
@@ -31,8 +31,9 @@ from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp,
                                ExpectedBlock, new_uid)
 from pkm.contracts.responses import BlockNode, OpsAck
 from pkm.planning import (NewTodo, asset_block_text, check_edit,
-                          check_new_todo, create_page_ops, find_block,
-                          plan_mark, plan_save, plan_update, resolve_parent)
+                          check_new_todo, check_uid, create_page_ops,
+                          find_block, plan_mark, plan_save, plan_update,
+                          resolve_parent)
 from pkm.todo import Due, TodoState
 
 
@@ -104,6 +105,7 @@ def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
     the block's page title, which rides along as the `update_text` op's
     conflict-label hint (`page_title`) for the edit-vs-delete race."""
     check_edit(text, mark, due)
+    uid = check_uid(uid)
     fetched = client.get_block(uid)
     block = fetched.block
     page_title = fetched.page.title
@@ -124,7 +126,7 @@ def apply_batch(client: PkmClient, commands: object,
     and moves whose parent no longer exists, and moves that would make a
     cycle: the server skips those (noting them on today's daily page)
     rather than failing the batch, and update/move uids are sent
-    unchecked, so the shells must report it.
+    without a lookup, so the shells must report it.
 
     Validation runs before any page is fetched or created, so a malformed
     batch triggers no I/O at all. The text of every block a `mark` names is
@@ -146,6 +148,7 @@ def apply_batch(client: PkmClient, commands: object,
 
     `expect` is the approval card's guard, passed through to the server."""
     parsed = validate_batch(commands, today)
+    check_uids(parsed)
     # Before the pages, which the delete subtrees are cut from. Read after
     # them, a mark would hash text another device wrote in between and hide
     # it from the delete's hash, and a batch that marks and deletes the block

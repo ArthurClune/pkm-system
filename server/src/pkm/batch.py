@@ -29,8 +29,9 @@ from pkm.contracts.responses import BlockNode, BlockRefText, walk_blocks
 from pkm.contracts.titles import UNTITLED_PAGE_TITLE, RawTitle
 from pkm.echo import echo, loc_text
 from pkm.refs import canonicalize_title, is_blank_title, normalize_title
-from pkm.planning import (BuildError, NewTodo, Planner, parse_uid_spec,
-                          plan_mark, plan_update, resolve_parent)
+from pkm.planning import (BuildError, NewTodo, Planner, check_uid,
+                          parse_uid_spec, plan_mark, plan_update,
+                          resolve_parent)
 from pkm.todo import TodoState, TodoWordError, given_due
 
 _ALIAS_SPEC = re.compile(r"^\{\{(.+)\}\}\Z")
@@ -313,6 +314,26 @@ def batch_aliases(commands: Sequence[BatchCommand]) -> dict[str, int]:
                        f"{made[name]} creates")
             made[name] = i
     return made
+
+
+def _named_uid(index: int, cmd: BatchCommand) -> BlockUid | None:
+    """The stored block an item names, or None for one that names none or
+    an `{{alias}}`. Raises `BatchItemError` for a malformed uid."""
+    spec = getattr(cmd.params, "uid_spec", None)
+    if spec is None or alias_name(spec) is not None:
+        return None
+    try:
+        return check_uid(spec)
+    except BuildError as exc:
+        raise BatchItemError(index, f"params.uid: {exc}") from None
+
+
+def check_uids(commands: Sequence[BatchCommand]) -> None:
+    """Refuse a malformed uid, naming its item, for the shell to call before
+    any request. The server refuses the whole batch over one, but names an
+    op number at best."""
+    for i, cmd in enumerate(commands):
+        _named_uid(i, cmd)
 
 
 def referenced_pages(commands: Sequence[BatchCommand]) -> list[RawTitle]:
@@ -619,10 +640,10 @@ def _require_marked(commands: Sequence[BatchCommand],
     for i, cmd in enumerate(commands):
         if not isinstance(cmd, MarkCommand):
             continue
-        spec = cmd.params.uid_spec
-        if alias_name(spec) is None and _alias_uid(spec, {}) not in marked:
+        uid = _named_uid(i, cmd)
+        if uid is not None and uid not in marked:
             raise BatchItemError(
-                i, f"params.uid: no block has uid {echo(spec)}")
+                i, f"params.uid: no block has uid {echo(uid)}")
 
 
 def _batch_mark(cmd: MarkCommand, ctx: _BatchCtx) -> list[UpdateTextOp]:
@@ -680,7 +701,7 @@ def mark_changes(commands: Sequence[BatchCommand],
     planners run, with each create put on an empty page: where a block sits
     changes no text. Moves, deletes and outlines are passed over, since they
     change no text a `mark` can name. Raises `BatchItemError` for a `mark`
-    whose uid is not in `marked`."""
+    whose uid is malformed or not in `marked`."""
     _require_marked(commands, marked)
     # A created block's stand-in uid must be none that a command names, or
     # an update of that uid would change the created block's text here.
@@ -790,7 +811,7 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
 
 __all__ = [
     "NestedItem", "BatchCommand", "PageBlocks", "validate_batch", "alias_name",
-    "batch_aliases",
+    "batch_aliases", "check_uids",
     "referenced_pages", "subtree_uids", "mark_uids", "MarkChange",
     "mark_changes", "plan_batch",
 ]

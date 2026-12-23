@@ -136,11 +136,11 @@ def todos(page: str | None = None, due: str | None = None,
     but done). `due` keeps only the todos that are 'overdue', due 'today',
     due this 'week' (today and the next six days), due on a 'YYYY-MM-DD'
     day, or that have no due date ('none'). A due date is shown in the
-    marker, as in {{TODO | due: 2026-12-25}}; a todo with none ends in
-    '(written <day>)', which is not part of its text. Everything below a
-    block starting with '[[conflict]] ' is left out: that is where a
-    conflict saves its copies, but the user's own todos there are not
-    listed either.
+    marker, as in {{TODO | due: 2026-12-25}}; a todo with none has
+    '(written <day>)', the day the block was created, after its ^uid.
+    Everything below a block starting with '[[conflict]] ' is left out:
+    that is where a conflict saves its copies, but the user's own todos
+    there are not listed either.
     Past a size limit the list is cut, says so, and says how to narrow it."""
     today = datetime.now().date()
     when = None if due is None else parse_when(due, today)
@@ -248,7 +248,8 @@ def batch(commands: list[dict[str, object]],
     'warning:' and lists each skipped op and where its note landed, while
     the other ops were applied and committed (do not re-send the batch).
     A '((uid))' parent and a mark's uid are checked before sending, so a
-    mistyped one fails the whole batch. `expect` is set by the PKM
+    mistyped one fails the whole batch, as does any malformed uid, such
+    as one with its '^'. `expect` is set by the PKM
     assistant's approval card, which refuses it from anyone else; leave
     it out."""
     guard = _card_expect("batch", expect)

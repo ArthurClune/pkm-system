@@ -1479,7 +1479,7 @@ def test_uid_specs_the_card_reads_are_the_uids_planned(command, spec):
     op that names an existing block either names the guarded uid, or names
     a block this batch creates (nothing stored to guard), or carries a uid
     no block can have, which `ops_core.impossible_uid_reason` refuses with
-    400 before anything is written."""
+    400 before anything is written. A mark of such a uid plans nothing."""
     from pkm.assistant.write_preview import (CheckedWrite, _target_uid,
                                              check_write)
     from pkm.contracts.ops import UID_RE
@@ -1501,6 +1501,11 @@ def test_uid_specs_the_card_reads_are_the_uids_planned(command, spec):
                for entry, validated in checked.ops} - {None}
     marked = {uid: BlockRefText(text="t", page_title=canonical_title_of("P"))
               for uid in batch.mark_uids(validate_batch(commands))}
+    if command == "mark" and spec not in ("uid_b4", "{{x}}"):
+        with pytest.raises(BuildError, match="malformed uid"):
+            plan_batch(commands, {"Machine Learning": BLOCKS}, uid_gen(),
+                       marked=marked)
+        return
     ops = plan_batch(commands, {"Machine Learning": BLOCKS}, uid_gen(),
                      marked=marked)
     created = {o.uid for o in ops if isinstance(o, CreateOp)}

@@ -271,7 +271,7 @@ def _bounded_list(head: Sequence[str],
     for title, items in groups:
         for i, item in enumerate(items):
             line = (f"- {item.before}{_clip_first_line(item.text)[0]}"
-                    f"{item.after}  ^{item.uid}")
+                    f"  ^{item.uid}{item.after}")
             trial = [*body, [f"## {title}", line]] if i == 0 \
                 else [*body[:-1], [*body[-1], line]]
             if len(build(shown + 1, trial)) > max_chars:
@@ -316,7 +316,7 @@ def render_todos(payload: TodosPayload, day_of: LocalDay) -> str:
     lines: list[str] = []
     for g in payload.groups:
         lines.append(f"## {g.page_title}")
-        lines.extend(f"- {i.text}{_written(i, day_of)}  ^{i.uid}"
+        lines.extend(f"- {i.text}  ^{i.uid}{_written(i, day_of)}"
                      for i in g.items)
         lines.append("")
     lines.append(f"({payload.total} total)")

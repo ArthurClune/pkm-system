@@ -128,7 +128,7 @@ it, so a child added beneath refuses Allow too. A uid that a batch both
 deletes and updates, marks or moves gets the one `subtree` entry, whichever op
 comes first. An `absent` entry refuses when a block with the uid exists at Allow,
 such as a synced offline create. A malformed uid needs no entry, because
-`ops_core.impossible_uid_reason` refuses its batch with 400.
+the tool refuses the whole call over it (`planning.check_uid`).
 
 | Rule | Reason |
 |---|---|

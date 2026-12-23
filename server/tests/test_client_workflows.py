@@ -17,8 +17,10 @@ from pkm.batch import BatchItemError
 from pkm.contracts.ops import (BatchId, BlockUid, DeleteOp, ExpectedBlock,
                                UpdateTextOp, subtree_hash, text_hash)
 from pkm.contracts.responses import walk_blocks
+from pkm.planning import BuildError
 from pkm.server.db import open_db
-from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
+from pkm.test_data.ids import (batch_id_of, malformed_uid, raw_title_of,
+                               uid_of)
 from pkm.todo import NO_DATE
 
 _TODAY = date(2026, 12, 23)
@@ -286,17 +288,48 @@ def test_an_alias_only_mark_reads_no_blocks(pkm_client, monkeypatch):
     assert [m for m, path in sent if "block-refs" in path] == []
 
 
-@pytest.mark.parametrize("missing", ["nosuchuid1", "not a uid!",
-                                     "uid_b6,uid_b5"])
-def test_a_mark_on_no_block_writes_nothing(pkm_client, monkeypatch, missing):
+def test_a_mark_on_no_block_writes_nothing(pkm_client, monkeypatch):
     posted = _spy(monkeypatch, pkm_client, "post_ops")
     with pytest.raises(BatchItemError) as caught:
         apply_batch(pkm_client, [
             {"command": "mark", "params": {"uid": "uid_b6", "mark": "DONE"}},
-            {"command": "mark", "params": {"uid": missing, "mark": "DONE"}}])
+            {"command": "mark",
+             "params": {"uid": "nosuchuid1", "mark": "DONE"}}])
     assert caught.value.index == 1
-    assert caught.value.problem == f'params.uid: no block has uid "{missing}"'
+    assert caught.value.problem == 'params.uid: no block has uid "nosuchuid1"'
     assert posted == []
+
+
+_BAD_UIDS = pytest.mark.parametrize(("bad", "problem"), [
+    ("^uid_b6", 'malformed uid "^uid_b6": drop the ^'),
+    ("uid_b6,uid_b5", 'malformed uid "uid_b6,uid_b5"'),
+    ("^b6", 'malformed uid "^b6"')])
+
+
+@_BAD_UIDS
+@pytest.mark.parametrize("change", [{"text": "x"}, {"mark": "DONE"}])
+@pytest.mark.usefixtures("no_requests")
+def test_an_edit_of_a_malformed_uid_is_refused_before_any_request(
+        pkm_client, change, bad, problem):
+    with pytest.raises(BuildError) as caught:
+        edit_block(pkm_client, malformed_uid(bad), **change)
+    assert str(caught.value) == problem
+
+
+@_BAD_UIDS
+@pytest.mark.parametrize(("command", "params"), [
+    ("mark", {"mark": "DONE"}), ("delete", {}), ("move", {"page": "AI"}),
+    ("update", {"text": "x"})])
+@pytest.mark.usefixtures("no_requests")
+def test_a_batch_naming_a_malformed_uid_is_refused_before_any_request(
+        pkm_client, command, params, bad, problem):
+    with pytest.raises(BatchItemError) as caught:
+        apply_batch(pkm_client, [
+            {"command": "create", "params": {"page": "AI", "text": "x"}},
+            {"command": command, "params": {"uid": bad, **params}},
+            {"command": "delete", "params": {"uid": "uid_b6"}}])
+    assert caught.value.index == 1
+    assert caught.value.problem == f"params.uid: {problem}"
 
 
 @pytest.mark.parametrize("change", [{}, {"mark": "LATER"}, {"due": "soon"}])

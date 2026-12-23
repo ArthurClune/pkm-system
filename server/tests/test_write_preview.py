@@ -1401,13 +1401,16 @@ def test_a_todo_change_of_a_missing_block_shows_no_new_text():
     assert allowed == {"uid": _A, "mark": "DOING"}
 
 
-@pytest.mark.parametrize("spec", [_A, "((AAAAAAAA))"])
-def test_a_batch_mark_of_a_missing_block_is_refused(spec):
+@pytest.mark.parametrize(("spec", "problem"), [
+    (_A, f'no block has uid "{_A}"'),
+    ("((AAAAAAAA))", 'malformed uid "((AAAAAAAA))"'),
+    (f"^{_A}", f'malformed uid "^{_A}": drop the ^')])
+def test_a_batch_mark_of_a_missing_block_is_refused(spec, problem):
     # the tool fails the whole batch over it, so nothing on the card runs
     raw = {"commands": [_cmd("create", page="P", text="x"),
                         _cmd("mark", uid=spec, mark="DONE")]}
     assert _refusal("batch", raw).message == (
-        f'batch item 1: params.uid: no block has uid "{spec}"')
+        f"batch item 1: params.uid: {problem}")
     with pytest.raises(ValueError):
         approved_input(_checked("batch", raw), {})
 

@@ -131,8 +131,8 @@ example:
 _TODOS_EPILOG = """\
 lists every open todo block ({{TODO}}, {{DOING}} or {{WAITING}}, not
 {{DONE}}), grouped by page. A due date is shown in the marker, as in
-{{TODO | due: 2026-12-25}}; a todo with none ends in "(written <day>)",
-which is not part of its text.
+{{TODO | due: 2026-12-25}}; a todo with none has "(written <day>)", the
+day the block was created, after its ^uid.
 
 --due keeps the todos due in a period:
   overdue      before today
@@ -213,8 +213,9 @@ example:
 """
 
 _UPDATE_EPILOG = """\
-updates a block's text, or its status and date as a todo. Give either
-TEXT or a todo change, not both. TEXT may be "-" to read replacement
+updates a block's text, or its status and date as a todo. The uid goes
+without the ^ it is printed with. Give either TEXT or a todo change, not
+both. TEXT may be "-" to read replacement
 text from stdin.
 
 A todo change is one status (-D {{DONE}}, -T {{TODO}}, --doing
@@ -362,7 +363,8 @@ exits 1. A mark of a block deleted earlier in the batch, or since the
 batch read it, is skipped the same way. The batch is committed by then,
 so fix the skipped ops on their own; re-running it repeats the rest. A
 "((uid))" parent and the uid of a mark are checked before anything is
-sent, so a mistyped one fails the whole batch instead.
+sent, so a mistyped one fails the whole batch instead. So does any
+malformed uid, such as one with the ^ it is printed with.
 
 example:
   pkm batch <<'EOF'

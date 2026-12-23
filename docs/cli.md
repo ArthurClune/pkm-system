@@ -110,11 +110,11 @@ A todo is a block that starts with a marker: `{{TODO}}`, `{{DOING}}`,
 | `pkm update <uid> -D`, `-T`, `--doing`, `--waiting` | sets the status to `{{DONE}}`, `{{TODO}}`, `{{DOING}}` or `{{WAITING}}`, and keeps the date |
 | `pkm update <uid> --due DATE` | sets the date and keeps the status |
 
-A status and `--due` can be given together, but not with new text. A block that
-is not a todo becomes one, due today unless `--due` says otherwise or it is
-marked done. `save --todo` turns an item that starts with any marker into
-`{{TODO}}`. It keeps the date that item has, or its lack of one, unless `--due`
-is given.
+Give the uid without the `^` it is printed with. A status and `--due` can be
+given together, but not with new text. A block that is not a todo becomes one,
+due today unless `--due` says otherwise or it is marked done. `save --todo`
+turns an item that starts with any marker into `{{TODO}}`. It keeps the date
+that item has, or its lack of one, unless `--due` is given.
 
 `DATE` is `YYYY-MM-DD`, `today`, `tomorrow`, a weekday name (`friday` or `fri`:
 the next one, never today) or `none`, which clears the date.
@@ -131,10 +131,11 @@ in a period:
 | `none` | with no due date |
 | `YYYY-MM-DD` | due that day |
 
-The list shows each marker as stored. A todo with no date ends in
-`(written 2026-12-23)`, which is not part of its text. Everything below a
-block starting with `[[conflict]] ` is left out: that is where a conflict saves
-its copies, but your own todos there are not listed either.
+The list shows each marker as stored. A todo with no date has
+`(written 2026-12-23)`, the day the block was created, after its `^uid`, so
+the text before the uid can be copied whole. Everything below a block starting
+with `[[conflict]] ` is left out: that is where a conflict saves its copies,
+but your own todos there are not listed either.
 
 "Today" is the day on the machine running the command.
 
@@ -225,7 +226,7 @@ Some bad ops are skipped and some fail the whole batch:
 | `create` or `move` whose parent no longer exists | skipped |
 | `move` under the block itself or one of its descendants | skipped |
 | `((uid))` parent that is not on the named page | batch fails |
-| `delete` uid that is not a valid uid | batch fails |
+| malformed uid, such as one with the `^` it is printed with | batch fails |
 | an `as` name given twice, or used before the command that makes it | batch fails |
 | `move` to a `"## Heading"` the page does not have | batch fails |
 | unknown command, param or `{{alias}}` | batch fails |

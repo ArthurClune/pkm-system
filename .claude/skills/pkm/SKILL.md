@@ -141,8 +141,9 @@ A todo is a block starting `{{TODO}}`, `{{DOING}}`, `{{WAITING}}` or
   batch of `mark` commands, each with `mark`, `due` or both.
 - A weekday is the next one, never today. `week` is today and the next six
   days.
-- In `todos` output, `(written 2026-12-23)` after an undated todo is not part
-  of its text. The marker is, so keep it if you do rewrite the block.
+- A `todos` line is the block's text, its `^uid`, then, for an undated todo,
+  `(written 2026-12-23)`: the day the block was created. The marker is part of
+  the text, so keep it if you do rewrite the block.
 - `todos` leaves out everything below a block starting `[[conflict]] `, where
   conflicts save copies of blocks.
 

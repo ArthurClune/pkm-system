@@ -27,6 +27,8 @@ from pkm.contracts.ops import (BlockOp, BlockUid, CreateOp, CreatePageOp,
                                UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockNode, walk_blocks
 from pkm.contracts.titles import RawTitle
+from pkm.echo import echo
+from pkm.refs import parse_block_uid
 from pkm.todo import Due, TodoState, change_todo
 
 _HEADING_SPEC = re.compile(r"^(#{1,3}) (.+)\Z")
@@ -52,6 +54,17 @@ def check_new_todo(todo: bool, due: Due | None) -> None:
     the card refuses what the tool would, in the same words."""
     if due is not None and not todo:
         raise BuildError("due needs todo: only a todo has a due date")
+
+
+def check_uid(text: str) -> BlockUid:
+    """`text` as the uid of a block to change, or a `BuildError`. The CLI
+    prints a uid as `^uid`, so one pasted whole is told what to drop."""
+    uid = parse_block_uid(text)
+    if uid is not None:
+        return uid
+    hint = (": drop the ^" if text.startswith("^")
+            and parse_block_uid(text[1:]) is not None else "")
+    raise BuildError(f"malformed uid {echo(text)}{hint}")
 
 
 def check_edit(text: str | None, mark: TodoState | None,
@@ -551,8 +564,8 @@ def create_page_ops(titles: Iterable[RawTitle]) -> list[CreatePageOp]:
 
 
 __all__ = [
-    "BuildError", "NewTodo", "check_new_todo", "check_edit", "Planner",
-    "parse_outline",
+    "BuildError", "NewTodo", "check_new_todo", "check_uid", "check_edit",
+    "Planner", "parse_outline",
     "order_idx_at_position", "resolve_parent", "parse_uid_spec",
     "split_heading", "created_text", "plan_save", "plan_update", "plan_mark",
     "asset_block_text", "create_page_ops",

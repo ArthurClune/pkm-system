@@ -186,8 +186,8 @@ def test_render_todos_says_when_an_undated_one_was_written():
                      "{{DOING | due: soon}} z")
     assert render_todos(payload, _day_of) == (
         "## P0\n- {{TODO | due: 2026-12-25}} x  ^tuid-t0\n\n"
-        "## P1\n- {{TODO}} y  (written 2026-11-02)  ^tuid-t1\n\n"
-        "## P2\n- {{DOING | due: soon}} z  (written 2026-11-02)  ^tuid-t2\n"
+        "## P1\n- {{TODO}} y  ^tuid-t1  (written 2026-11-02)\n\n"
+        "## P2\n- {{DOING | due: soon}} z  ^tuid-t2  (written 2026-11-02)\n"
         "\n(3 total)\n")
 
 
@@ -207,7 +207,7 @@ def test_bounded_todos_keep_the_written_day_of_a_clipped_line():
     out = render_todos_bounded(p, _day_of, 1200, HINT)
     assert len(out) <= 1200
     assert re.search(r"showing \d of 6 blocks", out)
-    assert "\u2026[clipped]  (written 2026-11-02)  ^tuid-t0" in out
+    assert "\u2026[clipped]  ^tuid-t0  (written 2026-11-02)" in out
 
 
 def test_filter_todos_drops_empty_groups_and_recounts():

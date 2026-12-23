@@ -110,7 +110,7 @@ same way.
 | batch `move` | nothing, or the subtree when a `delete` follows it | none | skipped by the server |
 | batch `delete` | the subtree (`_delete_subtrees`) | `base_subtree_hash` | sent unhashed, then skipped |
 | batch `mark` or `delete` of an `{{alias}}` | nothing: the batch holds the text | as for a stored block | — (the batch created it) |
-| batch `delete`, or `move` before one, of a malformed uid | the fetch 422s | — | the whole batch is refused, nothing sent |
+| any of these with a malformed uid | nothing | — | refused before any request, naming the batch item (`planning.check_uid`) |
 
 A `mark` of a missing block fails the batch where an `update` is skipped. The
 op carries the block's whole new text, and with no text read there is none to
@@ -221,7 +221,8 @@ the rules for both shells, and takes today as an argument.
 | Every tool write to a todo goes through `change_todo` | one place dates a new todo today, keeps the date of text that is a todo already, and leaves the rest of the text alone |
 | `due=None` is "no date given", and `NO_DATE` clears it | only the first lets a new todo default to today |
 | Plain text made DONE gets no date | only an open todo is due |
-| An undated todo's "(written DAY)" goes through `local_day`, not the `local_tz` offset `changed` uses | the block can be months old, and today's offset is an hour out across a clock change |
+| An undated todo's "(written DAY)" comes after the `^uid` | copying all the text before the uid must not store it |
+| The "(written DAY)" day goes through `local_day`, not the `local_tz` offset `changed` uses | the block can be months old, and today's offset is an hour out across a clock change |
 
 ## Section selection
 

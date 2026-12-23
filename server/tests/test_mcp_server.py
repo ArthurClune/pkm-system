@@ -268,7 +268,7 @@ def test_todos_filters_by_date_and_status(tools, pkm_client):
 
     def listed(**kw: str) -> tuple[list[str], str]:
         lines = tools.todos(**kw).splitlines()
-        return ([ln.rpartition("^")[2] for ln in lines
+        return ([ln.rpartition("  ^")[2].split()[0] for ln in lines
                  if ln.startswith("- ")], lines[-1])
 
     assert listed() == (["mcptodo0", "mcptodo1", "mcptodo2"], "(3 total)")
@@ -294,7 +294,7 @@ def test_a_filtered_todo_list_is_cut_with_the_filtered_count(
 
 @pytest.mark.usefixtures("summer_todo_read_in_winter")
 def test_todos_written_day_follows_the_clock_change(tools):
-    line = "- {{TODO}} swim  (written 2026-07-10)  ^summertodo01"
+    line = "- {{TODO}} swim  ^summertodo01  (written 2026-07-10)"
     out = tools.todos()
     assert line in out.splitlines()
 

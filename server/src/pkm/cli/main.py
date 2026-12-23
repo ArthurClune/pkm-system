@@ -190,8 +190,9 @@ daily note.
 
 --todo makes only the top-level item(s) todos, due today:
 {{TODO | due: YYYY-MM-DD}}. --due DATE sets another date. An item that
-already starts with a todo marker keeps the date it has, or its lack of
-one, unless --due is given. DATE is one of:
+already starts with a todo marker, whatever its status, becomes {{TODO}}
+and keeps the date it has, or its lack of one, unless --due is given.
+DATE is one of:
   YYYY-MM-DD        that day
   today, tomorrow
   a weekday name    the next one, never today (friday or fri)
@@ -285,8 +286,9 @@ read from stdin, as one atomic write. Commands and their params:
   todo     same params as create, plus due?; the text is stored as a
       todo due today, or on "due": "YYYY-MM-DD", "today", "tomorrow", a
       weekday name (the next one, never today), or "none" for no date.
-      A text that already starts with a todo marker keeps the date it
-      has, or its lack of one, unless "due" is given.
+      A text that already starts with a todo marker, whatever its
+      status, becomes {{TODO}} and keeps the date it has, or its lack of
+      one, unless "due" is given.
   update   {uid, text}
       replaces a block's text (uid may be "{{alias}}"). A text
       beginning "# ", "## " or "### " sets the heading level; text
@@ -566,30 +568,32 @@ def cmd_save(args: argparse.Namespace, client: PkmClient) -> int:
     if args.due is not None and not args.todo:
         print("--due needs --todo", file=sys.stderr)
         return 1
-    due = given_due(args.due, date.today())
-    save_ops = save_blocks(client, _read_text_arg(args.text),
-                           page=raw_page(args.page),
-                           parent=args.parent, todo=args.todo, due=due)
+    text = _read_text_arg(args.text)
+    today = date.today()  # after stdin, which can take past midnight
+    save_ops = save_blocks(client, text, page=raw_page(args.page),
+                           parent=args.parent, todo=args.todo,
+                           due=given_due(args.due, today), today=today)
     for op in save_ops:
         print(f"created ^{op.uid}")
     return 0
 
 
 def cmd_update(args: argparse.Namespace, client: PkmClient) -> int:
-    marks: list[TodoState] = args.marks or []
+    marks: set[TodoState] = set(args.marks or ())
     todo_change = bool(marks) or args.due is not None
     if len(marks) > 1 or (args.text is not None) == todo_change:
         print("give either TEXT, or a todo change: one of -D, -T, --doing or"
               " --waiting, and/or --due DATE", file=sys.stderr)
         return 1
     if todo_change:
-        edit_block(client, args.uid, mark=marks[0] if marks else None,
-                   due=given_due(args.due, date.today()))
+        today = date.today()
+        edit_block(client, args.uid, mark=marks.pop() if marks else None,
+                   due=given_due(args.due, today), today=today)
     else:
         new_text = _read_text_arg(args.text)
         if args.text in (None, "-"):
             new_text = new_text.rstrip("\n")
-        edit_block(client, args.uid, text=new_text)
+        edit_block(client, args.uid, text=new_text, today=date.today())
     print(f"updated ^{args.uid}")
     return 0
 
@@ -615,7 +619,7 @@ def cmd_batch(args: argparse.Namespace, client: PkmClient) -> int:
         return 1
     # BuildError from validation/planning propagates to main()'s handler
     # below, same as every other planning error.
-    ack = apply_batch(client, commands)
+    ack = apply_batch(client, commands, today=date.today())
     print(render_ops_ack(ack))
     # a skipped op usually means a mistyped or stale uid: not a clean run.
     # Exit 1 here means "committed, partly skipped", never "nothing

@@ -119,6 +119,27 @@ def test_save_todo_flag(run, pkm_client, text, flags, stored):
     assert _page_texts(pkm_client, "New Todos") == stored
 
 
+@pytest.mark.usefixtures("a_day_per_read")
+def test_a_save_past_midnight_is_due_on_the_day_of_its_page(run, pkm_client):
+    code, _, _ = run("save", "--todo", "--due", "today", "x")
+    assert code == 0
+    assert "{{TODO | due: 2026-12-23}} x" in _page_texts(
+        pkm_client, "December 23rd, 2026")
+
+
+def test_a_save_reads_the_day_after_its_stdin(
+        run, pkm_client, monkeypatch, a_day_per_read):
+    class Slow(io.StringIO):
+        def read(self, *args):
+            a_day_per_read()
+            return super().read(*args)
+    monkeypatch.setattr("sys.stdin", Slow("x"))
+    code, _, _ = run("save", "-", "--todo", "--due", "today")
+    assert code == 0
+    assert "{{TODO | due: 2026-12-24}} x" in _page_texts(
+        pkm_client, "December 24th, 2026")
+
+
 @pytest.mark.usefixtures("no_requests")
 def test_save_refuses_a_date_without_todo(run):
     code, out, err = run("save", "-p", "AI", "--due", "today", "x")
@@ -217,6 +238,7 @@ def test_update_done_and_todo_flags(run, pkm_client):
     ("x", ["--due", "tomorrow"], "{{TODO | due: 2026-12-24}} x"),
     ("x", ["-T"], "{{TODO | due: 2026-12-23}} x"),
     ("x", ["-D"], "{{DONE}} x"),
+    ("x", ["-D", "-D"], "{{DONE}} x"),
 ])
 def test_update_sets_status_and_date_and_keeps_the_heading(
         run, pkm_client, text, flags, stored):

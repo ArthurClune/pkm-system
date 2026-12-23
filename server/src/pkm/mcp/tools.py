@@ -179,14 +179,16 @@ def save_note(text: str, page: str | None = None,
     today's daily note and is created if missing. `parent` is '## Heading'
     (created if missing) or '((uid))'. todo=True makes each top-level
     item a todo due today, as in {{TODO | due: 2026-12-25}}; an item that
-    already starts with a todo marker keeps the date it has, or its lack
-    of one. `due`, only with todo=True, sets another date: 'YYYY-MM-DD',
-    'today', 'tomorrow', a weekday name (the next one, never today), or
-    'none' for no date. Markdown pipe tables do not render; a table is a
+    already starts with a todo marker, whatever its status, becomes
+    {{TODO}} and keeps the date it has, or its lack of one. `due`, only
+    with todo=True, sets another date: 'YYYY-MM-DD', 'today', 'tomorrow',
+    a weekday name (the next one, never today), or 'none' for no date.
+    Markdown pipe tables do not render; a table is a
     '{{table}}' block whose children are rows (first = header), each
     row's cells a chain of single children nested one level per column."""
+    today = date.today()
     save_ops = save_blocks(_client(), text, page=raw_page(page), parent=parent,
-                           todo=todo, due=given_due(due, date.today()))
+                           todo=todo, due=given_due(due, today), today=today)
     return "\n".join(f"created ^{op.uid}" for op in save_ops)
 
 
@@ -207,7 +209,9 @@ def update_block(uid: BlockUid, text: str | None = None,
     text's hash rides along. `expect` is set by the PKM assistant's
     approval card, which refuses it from anyone else; leave it out."""
     guard = _card_expect("update_block", expect)
-    edit_block(_client(), uid, text=text, mark=mark, due=given_due(due, date.today()), expect=guard)
+    today = date.today()
+    edit_block(_client(), uid, text=text, mark=mark,
+               due=given_due(due, today), expect=guard, today=today)
     return f"updated ^{uid}"
 
 
@@ -240,7 +244,8 @@ def batch(commands: list[dict[str, object]],
     assistant's approval card, which refuses it from anyone else; leave
     it out."""
     guard = _card_expect("batch", expect)
-    return render_ops_ack(apply_batch(_client(), commands, expect=guard))
+    return render_ops_ack(apply_batch(_client(), commands, expect=guard,
+                                      today=date.today()))
 
 
 def upload_asset(path: str, page: str | None = None,

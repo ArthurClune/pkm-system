@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import os
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -140,6 +141,27 @@ def a_wednesday(monkeypatch) -> None:
 
     for module in (cli_main, workflows, mcp_tools):
         monkeypatch.setattr(module, "date", Wednesday)
+
+
+@pytest.fixture()
+def a_day_per_read(monkeypatch) -> Callable[[], date]:
+    """A clock for the CLI, the MCP tools and the write workflows that
+    reads 23 December 2026 first and moves on a day at each read. Returns
+    the read, for a test to let a day pass."""
+    from pkm.cli import main as cli_main
+    from pkm.client import workflows
+    from pkm.mcp import tools as mcp_tools
+
+    days = itertools.count(23)
+
+    class Moving(date):
+        @classmethod
+        def today(cls):
+            return cls(2026, 12, next(days))
+
+    for module in (cli_main, workflows, mcp_tools):
+        monkeypatch.setattr(module, "date", Moving)
+    return Moving.today
 
 
 @pytest.fixture()

@@ -65,18 +65,18 @@ class LinkedUpload:
 
 def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
                 parent: str | None = None, todo: bool = False,
-                due: Due | None = None) -> list[CreateOp]:
+                due: Due | None = None, *, today: date) -> list[CreateOp]:
     """Create the block(s) `text` outlines, returning the create ops that
     were applied so the caller can report their uids. `todo` makes the
     top-level ones todos, due `due` or, when that is None, as `NewTodo`
-    says.
+    says. `today` must be the reading `due` was worked out from: it also
+    names the default page, and a second reading could be the next day's.
 
     A missing page is created by an op *inside* the same batch rather than
     by a separate request, so a plan that fails validation later leaves no
     empty page behind."""
     if due is not None and not todo:
         raise ValueError("due needs todo: only a todo has a due date")
-    today = date.today()
     title = default_page_title(page, today)
     blocks, missing = client.get_page_blocks(title)
     save_ops = plan_save(blocks, title, parent, text,
@@ -90,7 +90,7 @@ def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
 
 def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
                mark: TodoState | None = None, due: Due | None = None,
-               expect: Sequence[ExpectedBlock] = ()) -> None:
+               expect: Sequence[ExpectedBlock] = (), *, today: date) -> None:
     """Replace a block's text, or change it as a todo: its status (`mark`),
     its date (`due`) or both. A block that is not a todo becomes one.
 
@@ -115,8 +115,7 @@ def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
     page_title = fetched.page.title
     if text is None:
         ops: list[BlockOp] = list(plan_mark(uid, block.text, mark, due,
-                                            date.today(),
-                                            page_title=page_title))
+                                            today, page_title=page_title))
     else:
         ops = plan_update(uid, text, block.text, block.heading,
                           page_title=page_title)
@@ -124,7 +123,8 @@ def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
 
 
 def apply_batch(client: PkmClient, commands: object,
-                expect: Sequence[ExpectedBlock] = ()) -> OpsAck:
+                expect: Sequence[ExpectedBlock] = (), *,
+                today: date) -> OpsAck:
     """Apply a `{command, params}` batch atomically; returns the server's
     ack. Its `skipped` list names ops whose uid no longer exists, creates
     and moves whose parent no longer exists, and moves that would make a
@@ -148,7 +148,6 @@ def apply_batch(client: PkmClient, commands: object,
     with how many blocks it deletes -- see `_delete_subtrees`.
 
     `expect` is the approval card's guard, passed through to the server."""
-    today = date.today()
     parsed = validate_batch(commands, today)
     spellings = referenced_pages(parsed)
     plain_space = (client.plain_space_title_canonicalization()

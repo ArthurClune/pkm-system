@@ -583,18 +583,18 @@ class _Recorder:
         monkeypatch.setattr(mcp_tools, "render_ops_ack", lambda ack: "ok")
 
     def _save(self, client, text, page=None, parent=None, todo=False,
-              due=None):
+              due=None, *, today):
         self.calls["save_note"] = {"text": text, "page": page,
                                    "parent": parent, "todo": todo,
                                    "due": due and due.isoformat()}
         return []
 
     def _edit(self, client, uid: BlockUid, text=None, mark=None, due=None,
-              expect=None):
+              expect=None, *, today):
         self.calls["update_block"] = {"uid": uid, "text": text, "mark": mark,
                                       "due": due}
 
-    def _batch(self, client, commands, expect=None):
+    def _batch(self, client, commands, expect=None, *, today):
         self.calls["batch"] = {"commands": commands}
 
     def _rename(self, title: RawTitle, new_title: RawTitle,

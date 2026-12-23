@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
 from typing import Any
 
 import httpx2
@@ -185,7 +186,7 @@ def _check(app: FreshApp, rows: Sequence[MBlock], commands: list[dict],
     client = Racing(CliConfig(url="http://testserver", token=token),
                     app.client, concurrent)
     try:
-        ack = apply_batch(client, commands)
+        ack = apply_batch(client, commands, today=date(2026, 12, 23))
     except BuildError:
         event("build_error")
         return

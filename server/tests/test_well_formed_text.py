@@ -149,7 +149,8 @@ def test_mcp_and_cli_batch_commands_normalise_before_any_fetch(pkm_client,
     """The batch tool fetches every page it names before planning; a title
     holding a lone surrogate would fail to percent-encode in the client."""
     apply_batch(pkm_client, [{"command": "create", "params": {
-        "page": f"Batch{LONE_HIGH}", "text": f"t{LONE_LOW}"}}])
+        "page": f"Batch{LONE_HIGH}", "text": f"t{LONE_LOW}"}}],
+        today=date.today())
     page = client.get("/api/page/Batch\ufffd").json()
     assert [b["text"] for b in page["blocks"]] == ["t\ufffd"]
 

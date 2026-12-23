@@ -6,15 +6,21 @@ deleted uid. These tests pin the fetch counts a raw `pkm batch` never
 did: see `_delete_subtrees` in `pkm.client.workflows`."""
 from collections.abc import Sequence
 from datetime import date
+from functools import partial
 
 import pytest
 
 from pkm.client.core import ApiError
-from pkm.client.workflows import apply_batch, edit_block, save_blocks
+from pkm.client import workflows
 from pkm.contracts.ops import (BatchId, BlockUid, DeleteOp, ExpectedBlock,
                                UpdateTextOp, subtree_hash, text_hash)
 from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
 from pkm.todo import NO_DATE
+
+_TODAY = date(2026, 12, 23)
+apply_batch = partial(workflows.apply_batch, today=_TODAY)
+edit_block = partial(workflows.edit_block, today=_TODAY)
+save_blocks = partial(workflows.save_blocks, today=_TODAY)
 
 
 def _spy(monkeypatch, pkm_client, name):
@@ -169,7 +175,6 @@ def test_apply_batch_sends_expect(pkm_client):
     assert len(blocks) == 2
 
 
-@pytest.mark.usefixtures("a_wednesday")
 def test_edit_block_guards_a_status_and_date_change(pkm_client, monkeypatch):
     uid = uid_of("todo-guard1")
     _seed_leaves(pkm_client, "Todo Guard", [uid], batch_id_of("todo-guard"))

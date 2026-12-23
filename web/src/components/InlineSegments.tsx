@@ -33,7 +33,12 @@ export function InlineSegments({ segments, depth = 0 }:
     { segments: BlockSegment[]; depth?: number }) {
   return (
     <>
-      {segments.map((seg, i) => <Segment key={i} seg={seg} depth={depth} />)}
+      {segments.map((seg, i) => (
+        // The chip is always last, so by index it would remount, and shut
+        // its open popover, when another device's edit adds a segment.
+        <Segment key={seg.kind === "todo-meta" ? seg.kind : i} seg={seg}
+                 depth={depth} />
+      ))}
     </>
   );
 }

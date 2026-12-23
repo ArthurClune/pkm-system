@@ -138,9 +138,6 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
 - `.top-bar-search-input` sets `outline: none`, because its desktop width
   growth is the affordance; the `@media (max-width: 600px)` block re-enables
   the ring.
-- `DatePickerPopup`'s buttons get no ring. The popup is mouse-only, and every
-  element `preventDefault`s on mousedown so the textarea keeps focus.
-  `styles.test.ts` asserts the absence.
 - `.data-table-sort`, `.data-table-menu` and a focused `td.editable` take
   `outline-offset: -2px`. The table's scroll box clips a ring drawn outside
   an edge column, and a cell's ring outside its collapsed border would sit

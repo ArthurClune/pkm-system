@@ -58,6 +58,18 @@ it("clamps a measured popover anchored past the right/bottom edges", () => {
   expect(popover.style.top).toBe(`${768 - 300 - 12}px`);
 });
 
+it("goes above its anchor, given one, only where it does not fit under", () => {
+  mockPopoverRect(300, 150);
+  const at = (y: number, above: number) => (
+    <Popover label="due date" x={40} y={y} above={above} onClose={vi.fn()}
+             remeasure={[]}>body</Popover>);
+  const view = render(at(700, 670));
+  const popover = screen.getByRole("dialog", { name: "due date" });
+  expect(popover.style.top).toBe(`${670 - 150}px`);
+  view.rerender(at(600, 570));
+  expect(popover.style.top).toBe("600px");
+});
+
 it("re-clamps when a value changes, and only then", () => {
   const resize = mockPopoverRect(200, 100);
   const view = render(

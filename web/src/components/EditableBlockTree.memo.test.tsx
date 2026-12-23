@@ -6,6 +6,7 @@ import { block, orderIdxOf } from "../test-helpers";
 import type { BlockNode } from "../api/payloads";
 import type { OutlineHandlers } from "../outline/handlers";
 import * as tokenize from "../grammar/tokenize";
+import { dueLabel } from "./dueLabel";
 import { EditableBlockTree } from "./EditableBlockTree";
 
 // The real module with one export watched. Every rendered row tokenizes its
@@ -15,6 +16,12 @@ import { EditableBlockTree } from "./EditableBlockTree";
 vi.mock("../grammar/tokenize", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../grammar/tokenize")>();
   return { ...actual, tokenizeBlock: vi.fn(actual.tokenizeBlock) };
+});
+
+// Likewise for chips: each render of one asks for its label.
+vi.mock("./dueLabel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./dueLabel")>();
+  return { ...actual, dueLabel: vi.fn(actual.dueLabel) };
 });
 
 const handlers = () =>
@@ -66,4 +73,19 @@ test("a new block tree still re-renders the rows", () => {
   // The control for the test above: applyOps rebuilds every node object, so a
   // real edit must not be memoised away.
   expect(tokenizeCalls()).toBeGreaterThanOrEqual(20);
+});
+
+test("opening a due chip's popover re-renders that chip alone", () => {
+  render(<Harness blocks={Array.from({ length: 20 }, (_, i) =>
+    block(`tuid-u${i}`, `{{TODO | due: 2026-03-${10 + i}}} row ${i}`,
+      { order_idx: orderIdxOf(i) }))} />);
+  vi.mocked(tokenize.tokenizeBlock).mockClear();
+  vi.mocked(dueLabel).mockClear();
+
+  fireEvent.click(screen.getAllByRole("button", { name: /change date$/ })[4]);
+
+  expect(screen.getByRole("dialog", { name: "due date" })).toBeInTheDocument();
+  expect(tokenizeCalls()).toBe(0);
+  const labelled = vi.mocked(dueLabel).mock.calls.map(([due]) => due);
+  expect(new Set(labelled)).toEqual(new Set(["2026-03-14"]));
 });

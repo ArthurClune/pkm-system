@@ -703,10 +703,6 @@ h3.block-text, .block-input.heading-3 { font-size: 1.1rem; font-weight: 600; }
   padding-bottom: 8px; }
 .date-picker-header { display: flex; align-items: center;
   justify-content: space-between; padding: 0 2px 6px; font-weight: 600; }
-/* no :focus-visible ring on the picker's buttons, unlike every other bare
- * button here: DatePickerPopup is mouse-only by design, its buttons
- * preventDefault on mousedown so they never take focus, and Tab inside a block
- * indents rather than moving focus — so the ring would be unreachable. */
 .date-picker-header button { background: none; border: none; cursor: pointer;
   font: inherit; color: var(--color-text); padding: 2px 8px; }
 /* Always six weeks high, so a month change never moves what is under the
@@ -720,6 +716,10 @@ h3.block-text, .block-input.heading-3 { font-size: 1.1rem; font-weight: 600; }
 .date-picker-day.outside { opacity: 0.45; }
 .date-picker-day.today { font-weight: 600; }
 .date-picker-day.selected { background: var(--color-selection-bg); }
+/* reached from a due chip's popover alone: the block editor's picker acts on
+ * mousedown and never takes focus */
+.date-picker-header button:focus-visible, .date-picker-day:focus-visible {
+  outline: 2px solid var(--color-link); outline-offset: 1px; }
 
 /* == Block menu == */
 .block-menu { position: fixed; z-index: var(--z-popover);
@@ -999,6 +999,11 @@ button.external-media-placeholder:focus-visible { outline: 2px solid var(--color
 .todo-due { display: inline-block; padding: 0 6px; line-height: 16px;
   border: 1px solid var(--color-border); border-radius: var(--radius-control);
   color: var(--color-text-muted); }
+button.todo-due { font: inherit; line-height: 16px; background: none;
+  cursor: pointer; }
+button.todo-due:hover { border-color: var(--color-border-strong); }
+button.todo-due:focus-visible { outline: 2px solid var(--color-link);
+  outline-offset: 1px; }
 .todo-due.overdue { color: var(--color-error); }
 .todo-due.today { background: var(--color-stamp-week);
   border-color: var(--color-stamp-week); color: var(--color-text); }

@@ -163,6 +163,14 @@ describe("todo chip", () => {
     expect(today).toContain("color: var(--color-text);");
   });
 
+  // a button inherits neither, so the chip would change where it is editable
+  test("the button chip is drawn like the read-only one", () => {
+    const button = ruleFor("button.todo-due");
+    expect(button).toContain("font: inherit;");
+    expect(button).toContain("background: none;");
+    expect(button).toContain("cursor: pointer;");
+  });
+
   test("screen-reader words take no room on screen", () => {
     const hidden = ruleFor(".visually-hidden");
     expect(hidden).toContain("position: absolute;");
@@ -273,13 +281,13 @@ describe("ghost icon button focus ring", () => {
     expect(ruleFor(".bullet.closed")).toContain("border-color: var(--color-bullet-ring);");
   });
 
-  // deliberate exclusion, so a later audit doesn't "fix" it back: the date
-  // picker is mouse-only by design -- its buttons preventDefault on
-  // mousedown so they never take focus, and Tab inside a block indents instead
-  // of moving focus, so a ring there could never be seen.
-  test("the mouse-only date picker is left without a ring", () => {
-    expect(styles).not.toContain(".date-picker-day:focus-visible");
-    expect(styles).not.toContain(".date-picker-header button:focus-visible");
+  // Tab reaches these only where the picker opens in a popover.
+  test.each([
+    ".date-picker-header button:focus-visible, .date-picker-day:focus-visible",
+    "button.todo-due:focus-visible",
+  ])("%s gets the themed ring", (selector) => {
+    expect(ruleFor(selector))
+      .toContain("outline: 2px solid var(--color-link);");
   });
 });
 

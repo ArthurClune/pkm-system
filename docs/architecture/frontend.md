@@ -288,6 +288,7 @@ node, not the React node, so a portalled surface stops its own clicks.
 | Surface | Dismissal |
 |---|---|
 | `BlockRefBacklinksPopover`, `FileCardPopovers` | `Popover`'s own `useDismiss` (outside `mousedown` or Escape) |
+| `TodoMeta`'s date popover | the same, plus its own Escape handlers, since its `island` keeps the key from `document`. It takes focus on opening and gives it back to the chip |
 | `BlockMenu` | `useDismiss`; roving focus and Tab stay in the component |
 | `TopBar`'s page menu, `SearchBar` | `useDismiss` with `enabled` |
 | `ConfirmDialog` (Enter on a focused dialog button is left to that button), `DeleteBlockedDialog`, `PdfViewer`'s overlay | `useModal`, `trap: "cycle"` |

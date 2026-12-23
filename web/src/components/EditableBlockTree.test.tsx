@@ -1,6 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   block, canonicalTitleOf, makeSync, orderIdxOf, stubFetch, uidOf,
 } from "../test-helpers";
@@ -1129,4 +1129,91 @@ test("a TODO or query inside a block ref cannot act on the host block", async ()
   expect(screen.queryByRole("button", { name: "Save this view" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Edit as text" })).toBeNull();
   vi.unstubAllGlobals();
+});
+
+// --- the due chip's date popover ---
+
+describe("changing a due date from its chip", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 23, 12));
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const TODOS = [
+    block("tuid-u1", "> {{TODO | due: 2026-12-25}} task",
+      { order_idx: orderIdxOf(0) }),
+    block("tuid-u2", "plain", { order_idx: orderIdxOf(1) }),
+  ];
+  const BOTH = { anchor: uidOf("tuid-u1"), head: uidOf("tuid-u2") };
+
+  function Tree({ h, selected = false, readOnly = false }: {
+    h: OutlineHandlers; selected?: boolean; readOnly?: boolean;
+  }) {
+    return (
+      <MemoryRouter>
+        <EditableBlockTree blocks={TODOS} focus={null} handlers={h}
+                           selection={selected ? BOTH : null}
+                           readOnly={readOnly} />
+      </MemoryRouter>);
+  }
+
+  const chip = () =>
+    screen.getByRole("button", { name: "Due Fri 25 Dec, change date" });
+  const dialog = () => screen.getByRole("dialog", { name: "due date" });
+  const inDialog = (name: string) =>
+    within(dialog()).getByRole("button", { name });
+
+  /** No handler was called: nothing was edited, focused or selected. */
+  function expectUntouched(h: OutlineHandlers) {
+    const called = Object.entries(h)
+      .filter(([, fn]) => vi.mocked(fn as () => void).mock.calls.length > 0)
+      .map(([name]) => name);
+    expect(called).toEqual([]);
+  }
+
+  test("clicks on the chip and in the popover do not open the block", () => {
+    const h = handlers();
+    render(<Tree h={h} />);
+    fireEvent.click(chip());
+    expect(inDialog("Today")).toHaveFocus();
+    fireEvent.click(inDialog("next month"));
+    fireEvent.click(within(dialog()).getByText("January 2027"));
+    fireEvent.click(dialog()); // its padding
+    expectUntouched(h);
+  });
+
+  test("a pick writes the block's text once, quote prefix included", () => {
+    const h = handlers();
+    render(<Tree h={h} />);
+    fireEvent.click(chip());
+    fireEvent.click(inDialog("Tomorrow"));
+    expect(vi.mocked(h.onSetText).mock.calls)
+      .toEqual([["tuid-u1", "> {{TODO | due: 2026-12-24}} task"]]);
+    expect(h.onFocusBlock).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ["Enter", {}], ["Backspace", {}], ["Tab", {}], ["Escape", {}],
+    ["Backspace", { metaKey: true }], ["c", { metaKey: true }],
+    ["ArrowUp", { metaKey: true, shiftKey: true }],
+  ])("%s %j on the chip or in its popover spares the selected blocks",
+    (key, modifiers) => {
+      const h = handlers();
+      render(<Tree h={h} selected />);
+      chip().focus();
+      fireEvent.keyDown(chip(), { key, ...modifiers });
+      fireEvent.click(chip());
+      fireEvent.keyDown(inDialog("Tomorrow"), { key, ...modifiers });
+      expectUntouched(h);
+    });
+
+  test("editing pausing closes the popover and leaves plain text", () => {
+    const h = handlers();
+    const view = render(<Tree h={h} />);
+    fireEvent.click(chip());
+    view.rerender(<Tree h={h} readOnly />);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(view.container.querySelector(".todo-due")?.tagName).toBe("SPAN");
+  });
 });

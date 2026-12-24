@@ -51,10 +51,17 @@ The first of these that gives one:
   emphasis, trimmed. So a section line `[[Some Project]]` and
   `topic: Some Project` are one topic. Names are compared without case; the
   name shown is the first in page order.
-- Rule 2 looks through a finished parent, using the line that parent is under.
+- Finished todos are read too, so a finished parent gives its topic as an open
+  one does, its own `topic:` included. Only a parent that is not among the
+  todos read is looked through, to the line it is under. (Changed while
+  building: this said that rule 2 looks through every finished parent.)
 - A line that holds only an image, a query or other content with no text of
   its own gives no name, and the next rule applies.
-- A `topic:` with nothing after it is no topic, and is kept as typed.
+- A `topic:` with nothing after it is no topic. It stays as typed until a
+  topic is set or cleared, which replaces or removes it. (Changed while
+  building: this said only that it is kept as typed.)
+- A `topic:` is read without its tag mark, as a line is, so `topic: #Work` is
+  Work. (Added while building.)
 
 ## The marker
 

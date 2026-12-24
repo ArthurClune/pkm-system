@@ -397,7 +397,7 @@ failing step. Add a new dump to that table; `test_regen.py` enforces it.
 | `shared/fixtures/text_limits_parity.json` | `test_text_limits_parity_fixture.py` | `text_limit_violation`, `link_nesting_depth`, `describe_text_limit`, `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` |
 | `shared/fixtures/mime_parity.json` | `test_mime_parity_fixture.py`; `filesCore.test.ts` replays it | `assets_core.mime_category` over every `MIME_POLICY` type, to the web Files view's `mimeCategory` and its own `DOCUMENT_MIME` list |
 | `shared/fixtures/macro_options_parity.json` | `test_macro_options_parity_fixture.py`; `macroOptions.test.ts` replays it | `macro_options.split_macro_options`, `format_macro_options`, to the web's `splitMacroOptions`, `formatMacroOptions` |
-| `shared/fixtures/todo_parity.json` | `test_todo_parity_fixture.py`; `todo.test.ts` replays it | `todo.parse_marker`, `with_state`, `with_due`, to the web's `todoOf`, `withTodoState`, `withDue` |
+| `shared/fixtures/todo_parity.json` | `test_todo_parity_fixture.py`; `todo.test.ts` and `todoTopic.test.ts` replay it | `todo.parse_marker`, `with_state`, `with_due`, `with_topic`, `topic_value`, to the web's `todoOf`, `withTodoState`, `withDue`, `topicOf`, `withTopic`, `topicValue` |
 | `shared/fixtures/todo_topics.json` | `test_todo_topics.py`; `topics.test.ts` replays it | `todo_topics.line_topic`, `topic_key`, `topics_of`, to the web's `lineTopic`, `topicKey`, `topicsOf` |
 | `shared/fixtures/shim_parity.json` | `test_shim_parity_fixture.py` | the offline shim (`replica/localApi/`) to the read routes' JSON |
 | `shared/fixtures/text_hash_parity.json` | `textHashParity.test.ts` | `text_hash`, `subtree_hash`, `well_formed` |

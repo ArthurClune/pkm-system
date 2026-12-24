@@ -48,8 +48,8 @@ web/src/
 │                                    share; viewState.ts and cellEditor.ts (Core) are
 │                                    its machines (frontend-editor.md § Tables)
 ├── todos/                    Shell  The todo feed, the Todos page and the due strip;
-│                                    feed.ts, sections.ts, topics.ts, todoWrites.ts
-│                                    and stripHold.ts (Core) hold the rules
+│                                    feed.ts, sections.ts, topics.ts, todoTable.ts,
+│                                    todoWrites.ts and stripHold.ts (Core) hold the rules
 │                                    (§ Todos)
 ├── outline/                  —      The editor engine (frontend-editor.md)
 └── sync/, replica/           —      Delivery and the offline engine
@@ -366,11 +366,20 @@ load failed: a failing server would get a steady stream of requests. When
 exactly it loads, and what each batch does to the list, is in the
 [contract](contracts/frontend.md#the-todo-feed).
 
-A todo carries the text of the line it is under (`section`), so an edit of
-that line changes the list as an edit of the todo does.
-
 `/api/todos` gives each page's todos in page order and sends no position, so
 every sort of them has to be stable (`sections.ts`).
+
+### The Todos table
+
+`todoGroups` (`todoTable.ts`) makes the page's groups and rows from every
+entry of the feed, the finished ones it does not list included, because
+[a topic can come from any of them](cli-and-mcp.md#todo-topics). Each entry
+carries the text of the line it is under (`section`), so an edit of that line
+moves its todos to another topic with no request.
+
+**A listed todo stands in the table once, whatever the parents say.** They
+can be missing, in another topic or, in a corrupt page, in a loop
+(`todoTable.props.test.ts`).
 
 ### Changes made from a list
 
@@ -412,11 +421,13 @@ due.
 |---|---|---|
 | the feed, the overdue count, which pages have a strip (`openTodos.ts`) | in the entry chunk | the nav shows the count on every route, and every page asks whether it has a strip |
 | when the strip is held (`stripHold.ts`, `useStripHold.ts`), and its failure line | in the entry chunk | the block editor calls it, and it must know of a press that began before the strip's rows were there |
-| the Todos page (`TodosPage.tsx`) and the strip's rows (`DueStripBox.tsx`) | as lazy chunks | [the entry chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches) |
+| the Todos page (`TodosPage.tsx`), with its table and topics, and the strip's rows (`DueStripBox.tsx`) | as lazy chunks | [the entry chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches) |
 
-Code in the entry chunk imports only types from `sections.ts`. A value from
-it would pull the sections into that chunk, which nothing reports until the
-budget runs out.
+Code in the entry chunk imports only types from `sections.ts`, and nothing of
+topics: `topics.ts`, `todoTable.ts`, `todoWrites.ts` and
+`grammar/todoTopic.ts`, which is apart from `grammar/todo.ts` for this reason.
+A value from any of them would pull it into that chunk, which nothing reports
+until the budget runs out.
 
 ## iOS and phone behaviour
 

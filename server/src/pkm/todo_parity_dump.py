@@ -2,7 +2,8 @@
 """Dump the todo-marker parity fixture for the web's todo grammar:
 uv run python -m pkm.todo_parity_dump \
     > ../shared/fixtures/todo_parity.json
-web/src/grammar/todo.ts must read, and rewrite, exactly as pkm.todo does.
+web/src/grammar/todo.ts and todoTopic.ts must read, and rewrite, exactly as
+pkm.todo does.
 Guarded by tests/test_todo_parity_fixture.py."""
 from __future__ import annotations
 

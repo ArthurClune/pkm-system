@@ -227,18 +227,26 @@ the rules for both shells, and takes today as an argument.
 
 ## Todo topics
 
-A todo's topic is worked out when it is read, and only a `topic:` in its marker
-is stored. [docs/cli.md](../cli.md#todos) has the rules. `todo_topics.py` applies
-them for the CLI and MCP, and `web/src/todos/topics.ts` for the Todos page.
+[docs/cli.md](../cli.md#todos) has the rules. Only a `topic:` in the marker is
+stored. The server says what each todo is under (`section` and `parent` of
+[`/api/todos`](backend.md#http-api-reference)), and the reader works the topic out:
+
+| Reader | Works it out in |
+|---|---|
+| CLI and MCP | `todo_topics.topics_of`, through `list_todos` (`client/workflows.py`) |
+| the Todos page | `topicsOf` (`web/src/todos/topics.ts`), through `todoGroups` |
+
 `todo_topics.json` holds the two together
-([backend.md](backend.md#generated-artifacts-and-parity-fixtures)).
+([backend.md](backend.md#generated-artifacts-and-parity-fixtures)). A stored
+topic would have to be rewritten in every todo under a line when that line
+changes, and the web shows such a change before the server has it.
 
 **A topic is worked out over every page's todos, open and done, before any
-filter.** `list_todos` (`client/workflows.py`) therefore reads them all and
-filters by status, page and date itself. Asking the server for one status or
-page would leave out a parent whose `topic:` its children take, or the todo
-whose spelling of a topic is shown. The web's list holds both statuses, so a
-todo has one topic in both places.
+filter.** A filter can drop the parent whose `topic:` a todo takes, or the todo
+whose spelling of a topic is shown. So `list_todos` reads them all and filters
+by topic, status, date and page itself, never through the parameters of
+`/api/todos`. The Todos page reads both statuses too, and chooses which done
+todos to show only afterwards.
 
 `topic_value` (`todo.py`) is what every topic passes through, read or written.
 It takes out each character `str.splitlines` breaks at, because a save splits

@@ -196,10 +196,11 @@ resolve.
 ## Todo markers
 
 A todo is a block that starts with a marker, after an optional exact `> `:
-`{{WAITING | due: 2026-12-25}}`. The marker's word is the status (`TodoState`)
-and the due date is an option, so both move with the text.
-`grammar/todo.ts` and `server/src/pkm/todo.py` read and rewrite one alike, and
-`todo_parity.json` holds them together
+`{{WAITING | due: 2026-12-25 | topic: Work}}`. The marker's word is the status
+(`TodoState`). The due date and a [topic of its own](cli-and-mcp.md#todo-topics)
+are options, so all three move with the text. `grammar/todo.ts` and
+`grammar/todoTopic.ts` read and rewrite a marker as `server/src/pkm/todo.py`
+does, and `todo_parity.json` holds them together
 ([backend.md](backend.md#generated-artifacts-and-parity-fixtures)). `scan.ts`
 reads these options, not the [macro options](#macro-options) code.
 
@@ -207,8 +208,8 @@ reads these options, not the [macro options](#macro-options) code.
 |---|---|
 | DOING and WAITING are written without inner brackets; TODO and DONE keep the ones they were found with | `[[DOING]]` is a link, so storing it would create a page |
 | An option holds no brace, bracket, backtick or newline; a marker with one is plain text | ref extraction and the code pass read the whole block, marker included, and would find a link or a code span in it |
-| A `due` that names no real day reads as no date, and an unknown option as nothing; both stay as typed | reading never repairs what was written |
-| A new `due` goes before the other options | after an option that ends in ` \|`, the separator would be read one character early and the date lost |
+| A `due` that names no real day reads as no date, a `topic:` with no name as no topic, and an unknown option as nothing. All stay as typed until that option is set or cleared | reading never repairs what was written |
+| A new `due` goes before the other options. A new `topic` goes after the date or last, but before an option that ends in ` \|` | after such an option the separator would be read one character early, and the date or topic lost |
 | In the app, only an action that makes a todo dates it (`newTodo`); a marker typed by hand stays undated | having no date is a choice the app must not overrule |
 
 Ref syntax typed into an option (`#tag`, `((uid))`) is not shown, yet both

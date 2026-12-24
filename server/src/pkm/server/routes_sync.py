@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -87,17 +87,31 @@ def client_diagnostics(body: ClientDiagnosticsRequest) -> OkAck:
     return OkAck(ok=True)
 
 
+_BLOCK_ROWS = ("SELECT uid, page_id, parent_uid, order_idx, text, heading,"
+               " collapsed, created_at, updated_at, view_type FROM blocks")
+_REF_ROWS = "SELECT src_block_uid, target_page_id, kind AS ref_kind FROM refs"
+# The refs' primary key, so that a block's refs keep one order in every
+# payload.
+_REF_ORDER = "ORDER BY src_block_uid, target_page_id, kind"
+
+
 def _blocks_by_uid(db: Db,
                    uids: Sequence[BlockUid]) -> dict[BlockUid, Row]:
     out: dict[BlockUid, Row] = {}
     for chunk in chunk_ids(uids):
         marks = ",".join("?" * len(chunk))
         for row in db.select(
-                "SELECT uid, page_id, parent_uid, order_idx, text, heading,"
-                " collapsed, created_at, updated_at, view_type"
-                f" FROM blocks WHERE uid IN ({marks})", chunk):
+                f"{_BLOCK_ROWS} WHERE uid IN ({marks})", chunk):
             out[row["uid"]] = row
     return out
+
+
+def _add_refs(out: dict[BlockUid, list[SyncRef]],
+              rows: Sequence[Row]) -> None:
+    for row in rows:
+        out.setdefault(row["src_block_uid"], []).append(
+            SyncRef(target_page_id=row["target_page_id"],
+                    kind=row["ref_kind"]))
 
 
 def _refs_by_block(db: Db,
@@ -105,20 +119,21 @@ def _refs_by_block(db: Db,
     out: dict[BlockUid, list[SyncRef]] = {}
     for chunk in chunk_ids(uids):
         marks = ",".join("?" * len(chunk))
-        # refs is WITHOUT ROWID, keyed on (src_block_uid, target_page_id,
-        # kind) -- ordering by the trailing key columns keeps each uid's
-        # ref list in the same order the old single-uid query returned
-        # (that query had no ORDER BY either, but a WITHOUT ROWID table's
-        # scan is a btree walk in primary-key order already).
-        for row in db.select(
-                "SELECT src_block_uid, target_page_id, kind AS ref_kind"
-                " FROM refs"
-                f" WHERE src_block_uid IN ({marks})"
-                " ORDER BY src_block_uid, target_page_id, kind", chunk):
-            out.setdefault(row["src_block_uid"], []).append(
-                SyncRef(target_page_id=row["target_page_id"],
-                        kind=row["ref_kind"]))
+        _add_refs(out, db.select(
+            f"{_REF_ROWS} WHERE src_block_uid IN ({marks}) {_REF_ORDER}",
+            chunk))
     return out
+
+
+def _sync_block(row: Row,
+                refs_by_uid: Mapping[BlockUid, list[SyncRef]]) -> SyncBlock:
+    return SyncBlock(
+        uid=row["uid"], page_id=row["page_id"],
+        parent_uid=row["parent_uid"], order_idx=row["order_idx"],
+        text=row["text"], heading=heading_level(row["heading"]),
+        view_type=row["view_type"],
+        collapsed=row["collapsed"], created_at=row["created_at"],
+        updated_at=row["updated_at"], refs=refs_by_uid.get(row["uid"], []))
 
 
 def _with_parent_closure(db: Db,
@@ -156,7 +171,7 @@ def _block_payloads(db: Db,
     points at) and each shipped block's
     OWN page (a block moved to a brand-new page has the same hazard). Fetched
     via chunked `WHERE uid IN (...)` set queries rather than one query per
-    uid -- a legal window/snapshot can carry thousands of uids."""
+    uid -- a legal window can carry thousands of uids."""
     if not uids:
         return [], set()
     block_rows = _blocks_by_uid(db, uids)
@@ -166,19 +181,12 @@ def _block_payloads(db: Db,
     # tombstone for it when the window holds its delete row -- same as the
     # old per-uid loop skipping the refs query for a missing block.
     refs_by_uid = _refs_by_block(db, list(block_rows))
-    by_uid: dict[str, SyncBlock] = {}
+    by_uid = {uid: _sync_block(row, refs_by_uid)
+              for uid, row in block_rows.items()}
     dep_pages: set[PageId] = set()
-    for uid, row in block_rows.items():
-        refs = refs_by_uid.get(uid, [])
-        dep_pages.update(r.target_page_id for r in refs)
-        dep_pages.add(row["page_id"])
-        by_uid[uid] = SyncBlock(
-            uid=row["uid"], page_id=row["page_id"],
-            parent_uid=row["parent_uid"], order_idx=row["order_idx"],
-            text=row["text"], heading=heading_level(row["heading"]),
-            view_type=row["view_type"],
-            collapsed=row["collapsed"], created_at=row["created_at"],
-            updated_at=row["updated_at"], refs=refs)
+    for block in by_uid.values():
+        dep_pages.update(r.target_page_id for r in block.refs)
+        dep_pages.add(block.page_id)
     requested = set(uids)
     added_uids = [uid for uid in block_rows if uid not in requested]
     blocks = (hydrate_in_order(uids, by_uid)
@@ -378,12 +386,20 @@ def sync_snapshot(request: Request, pending: PendingIds = None,
     return _encoded_json(request, snapshot_payload(db, pending))
 
 
+def _all_blocks(db: Db) -> list[SyncBlock]:
+    """Every block with its refs, in uid order. Two reads, one per table, so
+    the caller holds the `read_txn`."""
+    refs_by_uid: dict[BlockUid, list[SyncRef]] = {}
+    _add_refs(refs_by_uid, db.select(f"{_REF_ROWS} {_REF_ORDER}"))
+    return [_sync_block(row, refs_by_uid)
+            for row in db.select(f"{_BLOCK_ROWS} ORDER BY uid")]
+
+
 def snapshot_payload(db: Db,
                      pending: list[str] | None = None) -> SnapshotPayload:
     with read_txn(db):
         seq = latest_seq(db)
-        uids = [r["uid"] for r in db.select("SELECT uid FROM blocks")]
-        blocks, _ = _block_payloads(db, uids)
+        blocks = _all_blocks(db)
         pages = [_sync_page(r) for r in db.select(
             "SELECT id AS page_id, title, created_at, updated_at FROM pages")]
         sidebar = [_sync_sidebar_entry(r) for r in db.select(

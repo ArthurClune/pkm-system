@@ -33,7 +33,7 @@ from perfcheck.build import cached_fixture, fixture_hash
 from perfcheck.fixture import (FROZEN_NOW, HASHED_EDIT_TEXT,
                                MISSING_BLOCK_UID, MISSING_PARENT_UID,
                                RENAME_REF_TEXT, Landmarks, generate)
-from perfcheck.sqlplan import aliases, full_scans, plannable
+from perfcheck.sqlplan import aliases, full_scans, index_scans, plannable
 from perfcheck.trace import Tracer
 
 PASSWORD = "perf-pw"
@@ -258,17 +258,20 @@ def _count_once(env: _Env, s: Scenario, tables: set[str]) -> dict:
         env.dirty = True
     con = sqlite3.connect(env.db)
     try:
-        scans = 0
+        table_scans = whole_index_scans = 0
         for sql in dict.fromkeys(q for q in tally.statements if plannable(q)):
             try:
                 rows = con.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall()
             except sqlite3.Error as e:
                 raise RuntimeError(f"{s.name}: cannot plan traced statement ({e}): {sql[:300]}") from e
-            scans += len(full_scans((row[3] for row in rows), tables, aliases(sql)))
+            details, names = [row[3] for row in rows], aliases(sql)
+            table_scans += len(full_scans(details, tables, names))
+            whole_index_scans += len(index_scans(details, tables, names))
     finally:
         con.close()
     return {"statements": len(tally.statements), "trigger_statements": tally.trigger_statements,
-            "vm_steps_k": tally.ticks, "bytes": len(r.content), "full_scans": scans}
+            "vm_steps_k": tally.ticks, "bytes": len(r.content), "full_scans": table_scans,
+            "index_scans": whole_index_scans}
 
 
 def _time(env: _Env, s: Scenario, repeats: int) -> float:

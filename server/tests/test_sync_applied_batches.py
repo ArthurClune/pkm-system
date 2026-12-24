@@ -171,7 +171,7 @@ def test_changes_read_applied_batches_in_the_window_read_transaction(
 def test_snapshot_reads_applied_batches_in_its_read_transaction(seeded_config):
     con = open_db(seeded_config.db_path)
     stop = _commit_during(con, seeded_config.db_path, batch_id_of("late_snap"),
-                          "SELECT uid FROM blocks")
+                          " FROM refs")
     try:
         snap = sync_snapshot(pending=["late_snap"], db=con)
     finally:

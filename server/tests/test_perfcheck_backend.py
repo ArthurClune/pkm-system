@@ -43,6 +43,12 @@ def test_aliased_table_scans_are_counted(result):
     assert result["scenarios"]["changed/week"]["full_scans"]["value"] >= 1
 
 
+def test_whole_index_scans_are_counted(result):
+    # the snapshot reads all the blocks in the order of their uid index
+    snapshot = result["scenarios"]["sync/snapshot"]["index_scans"]
+    assert snapshot["class"] == "exact" and snapshot["value"] >= 1
+
+
 def test_unplannable_statement_fails_loudly(monkeypatch, small_fixture):
     real = backend.Tracer.stop
 

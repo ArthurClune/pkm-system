@@ -20,8 +20,10 @@ _NOT_ALIAS = frozenset({
 # for "blocks", leaving nothing at that position for the next JOIN to match
 # against and dropping the real alias ("p" for "pages") entirely.
 _KEYWORDS = "|".join(sorted(_NOT_ALIAS))
+# A `(` opens either a join of tables, whose first table is named right after
+# it, or a subquery, which has no table there.
 _ALIASED = re.compile(
-    rf"\b(?:FROM|JOIN)\s+(\w+)(?:\s+AS\s+(\w+)|\s+(?!(?:{_KEYWORDS})\b)(\w+))?",
+    rf"\b(?:FROM|JOIN)\s+(?:\(\s*)*(?!(?:SELECT|WITH|VALUES)\b)(\w+)(?:\s+AS\s+(\w+)|\s+(?!(?:{_KEYWORDS})\b)(\w+))?",
     re.IGNORECASE)
 
 
@@ -40,18 +42,31 @@ def aliases(sql: str) -> dict[str, str]:
     return out
 
 
-def full_scans(details: Iterable[str], tables: set[str],
-               names: Mapping[str, str] | None = None) -> list[str]:
-    """Plan rows that read a real table with no index. CTEs, constant rows
-    and FTS virtual tables are not table scans in the sense that matters.
-    `names` resolves aliases (see `aliases`); a CTE alias resolves to the
-    CTE, which is not in `tables`."""
+def _scans(details: Iterable[str], tables: set[str],
+           names: Mapping[str, str] | None) -> list[str]:
+    """Plan rows that read the whole of a real table or of one of its
+    indexes. CTEs, constant rows and FTS virtual tables are not scans in the
+    sense that matters. `names` resolves aliases (see `aliases`); a CTE
+    alias resolves to the CTE, which is not in `tables`."""
     names = names or {}
     out = []
     for d in details:
-        if not d.startswith("SCAN ") or " USING " in d or "VIRTUAL TABLE" in d:
+        if not d.startswith("SCAN ") or "VIRTUAL TABLE" in d:
             continue
         name = d.split()[1]
         if names.get(name, name) in tables:
             out.append(d)
     return out
+
+
+def full_scans(details: Iterable[str], tables: set[str],
+               names: Mapping[str, str] | None = None) -> list[str]:
+    """Plan rows that read a real table with no index."""
+    return [d for d in _scans(details, tables, names) if " USING " not in d]
+
+
+def index_scans(details: Iterable[str], tables: set[str],
+                names: Mapping[str, str] | None = None) -> list[str]:
+    """Plan rows that read an index of a real table from end to end. A
+    SEARCH is never one, however much of the index it matches."""
+    return [d for d in _scans(details, tables, names) if " USING " in d]

@@ -15,7 +15,6 @@ import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { apiGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
-import { FIRST_ORDER_IDX } from "../outline/orderIdx";
 import { peekOutlineSession } from "../outline/outlineSessions";
 import { findNode } from "../outline/tree";
 import { flushOutlineDrafts, isOutlineMounted } from "../outline/undoManager";
@@ -259,7 +258,10 @@ export function useTodoWrites() {
     if (line.trim() === "") return false;
     const text = planAdd(line, due, today);
     const uid = newUid();
-    const refusal = editRefusal(null, [addOp(uid, text, FIRST_ORDER_IDX)], []);
+    const key = nextAddKey(sessionBlocks(TODO_PAGE),
+                           lastAddKey.get(sync) ?? null, Date.now());
+    const ops = [addOp(uid, text, key)];
+    const refusal = editRefusal(null, ops, []);
     if (refusal !== null) {
       show(refusal);
       return false;
@@ -268,10 +270,8 @@ export function useTodoWrites() {
       show(addFailedMessage(text, today, error));
     // Not async: the todo is queued, or known not to be, before another key
     // can be typed.
-    const key = nextAddKey(sessionBlocks(TODO_PAGE),
-                           lastAddKey.get(sync) ?? null, Date.now());
     try {
-      send(sync, [addOp(uid, text, key)], [TODO_PAGE], onFailed);
+      send(sync, ops, [TODO_PAGE], onFailed);
     } catch (e: unknown) {
       onFailed(e);
       return false;

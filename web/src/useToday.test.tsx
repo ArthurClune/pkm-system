@@ -100,6 +100,23 @@ describe("useToday at midnight", () => {
     expect(vi.getTimerCount()).toBe(before + 1);
   });
 
+  // As after a night asleep, which a timer does not count.
+  it("turns the day within the hour of a clock that jumped, unasked", () => {
+    vi.setSystemTime(new Date(2026, 11, 23, 9));
+    let renders = 0;
+    function Counted() {
+      renders += 1;
+      return <Probe />;
+    }
+    render(<Counted />);
+    advance(5 * HOUR);
+    shows("2026-12-23");
+    expect(renders).toBe(1);
+    vi.setSystemTime(new Date(2026, 11, 24, 8));
+    advance(HOUR);
+    shows("2026-12-24");
+  });
+
   it("waits again when the timer comes before the day has turned", () => {
     render(<Probe />);
     vi.setSystemTime(new Date(2026, 11, 23, 23, 59));

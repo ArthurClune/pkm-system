@@ -1590,4 +1590,6 @@ button.file-badge.status-failed:hover { color: var(--color-error); }
   /* A ~68px gutter is too much of a phone line, and the page-menu toggle is
    * a desktop affordance. */
   .block-stamp { display: none; }
+  /* The typed words beside it say the day, and the line needs the room. */
+  .todo-due-day { display: none; }
 }

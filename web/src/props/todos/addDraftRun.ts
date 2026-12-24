@@ -38,8 +38,9 @@ export type Step =
 
 const textArb = fc.constantFrom(
   "enjoy the", " sun", "sun", " sun", " fri", " by friday", " 3 jan", " 2028",
-  " tomorrow", "day", "n", "x", " ", "really ", "{{TODO}} ");
-const DATED = [" sun", " fri", " by friday", " 3 jan", "enjoy the sun"];
+  " tomorrow", " on", " on", " today", "day", "n", "x", " ", "really ", "{{TODO}} ");
+const DATED = [" sun", " fri", " by friday", " 3 jan", "enjoy the sun",
+               "log on today"];
 
 export const draftStepsArb: fc.Arbitrary<Step[]> = fc.array(fc.oneof(
   { weight: 6, arbitrary: fc.record(
@@ -64,6 +65,9 @@ export const draftStepsArb: fc.Arbitrary<Step[]> = fc.array(fc.oneof(
 interface Char { c: string; id: number }
 
 const tokens = (text: string): string[] => text.split(/\s+/).filter(Boolean);
+/** Whether a word the date needs not went with it. */
+const taken = (words: string): boolean => /^(by|on)$/i.test(tokens(words)[0]);
+const ON_NEAR = /^on\s+(today|tomorrow)$/i;
 const bare = (text: string): string => withTodoState(text.trim(), null);
 
 export interface DraftRun { problems: string[]; reached: Set<string> }
@@ -125,14 +129,22 @@ export function runDraft(steps: readonly Step[],
 
   const judge = () => {
     const line = textOf();
-    const { text, due, shown, words } = machine.readDraft(draft, TODAY);
+    const { text, due, shown, words, chipWords } =
+      machine.readDraft(draft, TODAY);
     const at = ending();
     const say = (what: string) => problems.push(
       `${what} (line ${JSON.stringify(line)}, read as ${
-        JSON.stringify({ text, due, shown, words })})`);
+        JSON.stringify({ text, due, shown, words, chipWords })})`);
     const held = [...tokens(bare(text)), ...tokens(words ?? "")];
     if (held.join(" ") !== tokens(bare(line)).join(" ")) {
       say("lost: the text and the date words are not the words typed");
+    }
+    const unseen = words !== null && taken(words) ? words : null;
+    if (chipWords !== unseen) say("unseen: the chip hides a word taken");
+    if (ON_NEAR.test(words ?? "")) say("on: taken before today or tomorrow");
+    if (unseen !== null) reached.add("by or on on the chip");
+    if (words !== null && /\bon$/i.test(text)) {
+      reached.add("on left in the text");
     }
     const added = todoOf(planAdd(text, due, TODAY))?.due ?? null;
     if (added !== shown || (due !== undefined && shown !== due)) {

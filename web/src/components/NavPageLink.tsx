@@ -14,9 +14,7 @@ import { pagePath } from "../paths";
  * bails on shiftKey), so without a handler that preventDefaults, the
  * browser's own shift-click wins and opens the whole app in a second window
  * -- which then warns about two copies of the same page being open.
- * Nav destinations that aren't pages (Daily Notes, Current Work,
- * Files, Settings) deliberately keep the native behaviour: a SidebarPanel
- * renders a page by title, and there is no page behind those routes. */
+ * Nav destinations that aren't pages use NavRouteLink. */
 export function NavPageLink({ title, className, onNavigate, children }: {
   title: RawTitle;
   /** Base class; " active" is appended while the route matches. */

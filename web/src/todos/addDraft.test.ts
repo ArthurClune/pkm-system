@@ -15,13 +15,21 @@ describe("readDraft", () => {
   it("takes the date words off the text", () => {
     expect(read(typed("call the bank by fri"))).toEqual({
       text: "call the bank", due: "2026-12-25", shown: "2026-12-25",
-      words: "by fri",
+      words: "by fri", chipWords: "by fri",
+    });
+  });
+
+  it("names no words on the chip when only a date was taken", () => {
+    expect(read(typed("turn the heating on tomorrow"))).toEqual({
+      text: "turn the heating on", due: "2026-12-24", shown: "2026-12-24",
+      words: "tomorrow", chipWords: null,
     });
   });
 
   it("leaves the date out, and shows today, with no date words", () => {
     expect(read(typed(" call the bank "))).toEqual({
       text: "call the bank", due: undefined, shown: today, words: null,
+      chipWords: null,
     });
   });
 
@@ -30,6 +38,7 @@ describe("readDraft", () => {
     (picked) => {
       expect(read({ ...typed("call the bank fri"), picked })).toEqual({
         text: "call the bank fri", due: picked, shown: picked, words: null,
+        chipWords: null,
       });
     });
 
@@ -54,6 +63,7 @@ describe("keepWords", () => {
   it("keeps the words as text, due today", () => {
     expect(read(kept(SUN))).toEqual({
       text: SUN, due: undefined, shown: today, words: null,
+      chipWords: null,
     });
   });
 

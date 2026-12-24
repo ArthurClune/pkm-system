@@ -59,6 +59,47 @@ it("shows typed date words as the chip's date, and adds with it", () => {
   expect(chip("Due Today")).toBeInTheDocument();
 });
 
+it.each([
+  ["check on monday", "check", "on monday", "Mon 28 Dec", "2026-12-28"],
+  ["call the bank by friday", "call the bank", "by friday", "Fri 25 Dec",
+   "2026-12-25"],
+])("%j: the chip shows every word taken from the text", (
+  line, text, words, day, due) => {
+  render(tree());
+  type(line);
+  const button = chip(`Due ${day} (${words})`);
+  expect(button.textContent).toBe(`${words} · ${day}`);
+  expect(keep()).toHaveAccessibleName(`Keep "${words}" as text`);
+  enter();
+  expect(onAdd.mock.calls).toEqual([[text, due]]);
+});
+
+it("names the day once when the words taken say it", () => {
+  render(tree());
+  type("send it by today");
+  expect(chip("Due Today (by today)").textContent).toBe("by today");
+});
+
+it.each([
+  ["turn the heating on tomorrow", "turn the heating on", "Tomorrow"],
+  ["log on today", "log on", "Today"],
+])("%j keeps its on", (line, text, day) => {
+  render(tree());
+  type(line);
+  expect(chip(`Due ${day}`).textContent).toBe(day);
+  enter();
+  expect(onAdd.mock.calls.map(([sent]) => sent)).toEqual([text]);
+});
+
+it("× puts by back in the text with its date", () => {
+  render(tree());
+  type("call the bank by friday");
+  fireEvent.click(keep()!);
+  expect(chip("Due Today").textContent).toBe("Today");
+  enter();
+  expect(onAdd.mock.calls).toEqual([["call the bank by friday", undefined]]);
+});
+
 it("× keeps the words as text, also after more keys", () => {
   render(tree());
   type("enjoy the sun");

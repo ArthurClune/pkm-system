@@ -181,6 +181,11 @@ describe("an added todo's place", () => {
     expect(nextAddKey(siblings, last, 1000)).toBe(key);
   });
 
+  it("is a valid key when the clock is before 1970", () => {
+    expect(nextAddKey([], null, -5000)).toBe(0);
+    expect(nextAddKey([], orderIdxOf(0), -5000)).toBe(1);
+  });
+
   it("is the top level of TODO", () => {
     expect(addOp(A, "{{TODO}} milk", orderIdxOf(4))).toEqual({
       op: "create", uid: A, page_title: "TODO", parent_uid: null,

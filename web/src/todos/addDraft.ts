@@ -29,6 +29,9 @@ export interface DraftReading {
   shown: IsoDate | null;
   /** The words `due` was read from. */
   words: string | null;
+  /** `words`, when they hold more than a date: the chip shows them, so that
+   * no word goes from the text unseen. */
+  chipWords: string | null;
 }
 
 function spanOf(line: string, { words }: TypedDue): Span {
@@ -54,6 +57,7 @@ export function readDraft(draft: Draft, today: IsoDate): DraftReading {
   const dated = due === undefined ? text : withDue(text, due);
   return {
     text: dated, due, words: typed?.words ?? null,
+    chipWords: typed?.more ? typed.words : null,
     shown: todoOf(planAdd(dated, due, today))?.due ?? null,
   };
 }

@@ -218,9 +218,10 @@ it as a ref. The app itself writes none there.
 `tokenizeBlock` puts the `todo-meta` segment last, whatever the text ends in.
 It holds the date as written, never "Today", because segments are cached by
 text. Core files such as `dueLabel.ts` take today as an argument. The chip
-gets it from `useToday`, which reads the device's day again at local midnight
-and when the window is next looked at, since a sleeping machine's timer runs
-late. So a page left open overnight does not keep calling yesterday "Today".
+gets it from `useToday`, which reads the device's day again at local
+midnight, every hour, and when the window is next looked at, since a sleeping
+machine's timer runs late. So a page left open overnight does not keep calling
+yesterday "Today".
 
 ## Query and table macros
 

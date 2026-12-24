@@ -128,8 +128,7 @@ const tree = (sync: SyncFake, children: ReactNode = null) => (
 
 /** The provider mounted and its first load landed. */
 async function mounted(status: SyncStatus = "connected",
-                       children: ReactNode = null) {
-  const server = serveTodos();
+                       children: ReactNode = null, server = serveTodos()) {
   const sync = makeSync(status);
   const view = render(tree(sync, children));
   await wait();
@@ -434,6 +433,19 @@ describe("other devices and resyncs", () => {
     connection("connected");
     await wait(HOUR);
     expect(since()).toEqual([]);
+  });
+
+  it("the first connection reloads once after a load that failed", async () => {
+    const server = serveTodos();
+    server.fail = true;
+    const { connection } = await mounted("connecting", null, server);
+    expect(error).not.toBeNull();
+    server.fail = false;
+    connection("connected");
+    await wait(HOUR);
+    expect(server.asked).toEqual(["open", "open"]);
+    expect(texts).toEqual(["{{TODO}} milk", "{{TODO}} bread"]);
+    expect(error).toBeNull();
   });
 
   it("a resync reloads at once, replacing a load in flight", async () => {

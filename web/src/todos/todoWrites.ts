@@ -170,9 +170,11 @@ export function addKeptMessage(text: string): string {
 }
 
 /** The key that puts a new todo last without reading the page, so that a slow
- * network cannot hold up a todo. The clock is past every line this device has
- * not heard of; `siblings`, the lines it holds, and `last`, the key it used
- * before, count only when a clock was ahead or two adds share a moment. */
+ * network cannot hold up a todo. A line this device has not heard of comes
+ * after it only when another device's clock was ahead. `siblings`, the lines
+ * it holds, and `last`, the key it used before, count when a clock was ahead
+ * or two adds share a moment. Never below FIRST_ORDER_IDX, the least the
+ * server takes. */
 export function nextAddKey(
   siblings: readonly { order_idx: OrderIdx }[], last: OrderIdx | null,
   nowMs: number,

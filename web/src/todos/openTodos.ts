@@ -3,10 +3,10 @@
 // when they are due, how many are overdue, and which pages have a strip. In
 // the entry chunk, unlike sections.ts.
 import type { IsoDate, RawTitle } from "../api/brands";
-import { addDays, isoDateOrNull } from "../grammar/isoDate";
+import { isoDateOrNull } from "../grammar/isoDate";
 import { todoOf } from "../grammar/todo";
 import { dateForTitle, titleForDate } from "../replica/daily";
-import type { SectionId, TodoEntry } from "./sections";
+import type { TodoEntry } from "./sections";
 
 export interface Open { entry: TodoEntry; due: IsoDate | null }
 
@@ -16,18 +16,13 @@ export const openTodos = (entries: readonly TodoEntry[]): Open[] =>
     return todo && todo.state !== "DONE" ? [{ entry, due: todo.due }] : [];
   });
 
-export function openSection(due: IsoDate | null, today: IsoDate): SectionId {
-  if (due === null) return "none";
-  if (due < today) return "overdue";
-  if (due === today) return "today";
-  return due <= addDays(today, 7) ? "next7" : "later";
-}
+export const isOverdue = (due: IsoDate | null, today: IsoDate): boolean =>
+  due !== null && due < today;
 
 export function overdueCount(
   entries: readonly TodoEntry[], today: IsoDate,
 ): number {
-  return openTodos(entries)
-    .filter((o) => openSection(o.due, today) === "overdue").length;
+  return openTodos(entries).filter((o) => isOverdue(o.due, today)).length;
 }
 
 /** Which strip the page `title` has: none unless it is the note of today or

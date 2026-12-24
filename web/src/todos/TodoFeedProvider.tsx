@@ -34,11 +34,13 @@ export function TodoFeedProvider({ children }: { children: ReactNode }) {
   const lastStatus = useRef(status);
   useEffect(() => {
     // An answer the replica gave while offline can lack a batch told just
-    // before the drop, though its load covers that batch. Not from
-    // "connecting", which would read everything twice at each start. What
+    // before the drop, though its load covers that batch. The first
+    // connection reloads only after a load that failed, or each start would
+    // read everything twice. What
     // another device writes between the first answer and the first socket is
     // missed until the next load, as it is in the other views.
-    if (lastStatus.current === "reconnecting" && status === "connected") {
+    if (status === "connected" && (
+      lastStatus.current === "reconnecting" || store.error() !== null)) {
       store.outdated();
     }
     lastStatus.current = status;

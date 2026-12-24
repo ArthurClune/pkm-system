@@ -3,8 +3,9 @@
 // sections and a daily note's strip.
 
 import type { BlockUid, CanonicalTitle, IsoDate } from "../api/brands";
+import { addDays } from "../grammar/isoDate";
 import { todoOf } from "../grammar/todo";
-import { openSection, openTodos, overdueCount, type Open } from "./openTodos";
+import { isOverdue, openTodos, overdueCount, type Open } from "./openTodos";
 
 export interface TodoEntry {
   uid: BlockUid;
@@ -39,6 +40,13 @@ function recentlyDone(
     .filter((e) => todoOf(e.text)?.state === "DONE" && e.updated_at !== null
       && nowMs - e.updated_at <= DONE_KEPT_MS)
     .sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0));
+}
+
+function openSection(due: IsoDate | null, today: IsoDate): SectionId {
+  if (due === null) return "none";
+  if (isOverdue(due, today)) return "overdue";
+  if (due === today) return "today";
+  return due <= addDays(today, 7) ? "next7" : "later";
 }
 
 export function todoSections(

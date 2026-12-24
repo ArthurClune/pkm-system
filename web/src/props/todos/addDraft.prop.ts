@@ -17,20 +17,22 @@ const PROPERTY_LIMIT_MS = 30_000;
 
 const REACH: Reach = {
   per: EXAMPLES,
-  // Floors: half the lowest share over 30 unseeded runs, 2026-12-23.
+  // Floors: half the lowest share over 30 unseeded runs, 2026-12-24.
   floors: {
     "added with a pick": 0.0062,
-    "added with words kept": 0.0025,
-    "back to the first of two kept": 0.000055,
-    "kept words at the end": 0.038,
-    "kept words changed": 0.015,
-    "kept words moved": 0.0017,
-    "marker dated": 0.0073,
-    "picked over date words": 0.031,
-    "refused with a pick": 0.0057,
-    "refused with words kept": 0.0023,
-    "same words in a new line": 0.00014,
-    "same words typed again": 0.0027,
+    "added with words kept": 0.0029,
+    "back to the first of two kept": 0.000073,
+    "by or on on the chip": 0.029,
+    "kept words at the end": 0.042,
+    "kept words changed": 0.016,
+    "kept words moved": 0.002,
+    "marker dated": 0.0061,
+    "on left in the text": 0.046,
+    "picked over date words": 0.033,
+    "refused with a pick": 0.0058,
+    "refused with words kept": 0.0027,
+    "same words in a new line": 0.00016,
+    "same words typed again": 0.0024,
   },
 };
 

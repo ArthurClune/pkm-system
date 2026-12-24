@@ -49,12 +49,12 @@ load in flight at a time.
 One list of todos sits above the routes. `todos/feed.ts` holds the last
 `/api/todos` answer (`base`) and replays over it the batches that answer may
 not hold (`pending`). `wanted` says a reload is needed; `todos/feedStore.ts`
-decides when it runs (the last table below). Three things hold throughout:
+decides when it runs (the last table below). These hold throughout:
 
-- A block whose latest edit is this tab's shows that edit until an answer
-  covers it: it is listed with the text when that is a todo, and not listed
-  when it is not. Once the edit is delivered, news of another device's edit
-  replaces it. Two edits are not held to this: one to a todo whose page is not
+- A block whose latest edit is this tab's shows that edit: it is listed with
+  the text when that is a todo, and not listed when it is not. Until the edit
+  is delivered, nothing replaces it. After that, an answer that covers it does,
+  or news of another device's edit. Two edits are not held to this: one to a todo whose page is not
   known, and a `create` of a plain block, which is not kept.
 - With `wanted` false, no load in flight and nothing pending, the list is the
   server's.
@@ -68,7 +68,7 @@ makes a todo.
 
 | A batch | Outcome | Reason |
 |---|---|---|
-| holds nothing but other ops (a collapse, a heading), or is local and besides those only creates plain blocks | the same state object | a new block is in no answer |
+| holds nothing but other ops (a collapse, a heading), or is local and besides those only creates plain blocks | the same state object | a new block is in no answer. One an undo makes again as plain text may be, but its delete wants a reload, which puts the list right |
 | local, with any `update_text` | kept, even when it changes nothing; then the array and `wanted` stay as they were | another device can make the block a todo before the server has this text, which then wins |
 | local, with any `delete` or `move` | kept, whatever it names | the block may hold todos or take them to another page, so the reload has to come after the server has it |
 | remote and quiet, with no load in flight | the same state object | the last answer and any later one agree with it |
@@ -116,7 +116,8 @@ load is **live** from its start until it lands, fails or is superseded.
 | a resync | at once, whether or not a load is live |
 | news, with no load live | `RELOAD_DELAY_MS` after the last news |
 | a write that is no batch (`subscribeOtherWrites`), or a reconnect | as for news |
-| either of the last two rows, with a load live | `RELOAD_DELAY_MS` after that load lands or fails, unless one that began since covers it |
+| the first connection, when the last load failed | as for news. After a load that landed, not at all, or each start would read everything twice |
+| any of the last three rows, with a load live | `RELOAD_DELAY_MS` after that load lands or fails, unless one that began since covers it |
 | a load lands or fails with none of that told since it began | not at all. A failing server would otherwise get a steady stream of requests |
 | a superseded load answers or fails | not at all |
 | the queue is disposed with a batch undelivered | not at all, and the batch stays: the replica still holds it |
@@ -135,12 +136,13 @@ that leaves them out.
 ## The add line
 
 The Todos page's add line (`todos/addDraft.ts`) holds what is typed, the day
-picked, and the date words put back as text with the ×. Four things hold
-throughout:
+picked, and the date words put back as text with the ×. These hold throughout:
 
-- No word typed is lost: each is in the todo's text, or in the date words
-  shown beside the ×.
-- The date on the chip is the one the todo gets if it is added now.
+- No word typed is lost: each is in the todo's text or in the date words.
+- No word but a date goes unseen: when `by` or `on` goes with the date, the
+  chip shows the words as typed.
+- The date on the chip, or the words it shows for one, is what the todo gets if
+  it is added now.
 - `due` is left out, never null, when nothing was typed or picked. Null is No
   date.
 - A line that is already a todo takes a typed or picked date in its marker,
@@ -148,7 +150,13 @@ throughout:
 
 | Case | Rule | Reason |
 |---|---|---|
-| The line ends in date words with text before them | They are the date, and leave the text | |
+| The line ends in a date with text before it | It is the date, and leaves the text | |
+| `by` before the date | It goes with the date | "call the bank by" is no todo |
+| `on` before the date | The same | |
+| `on` before `today` or `tomorrow`, in any case | It stays in the text | nobody says "on tomorrow" of a day, so it belongs to the verb: "log on today" |
+| `by` or `on` went with the date | The chip shows the words as typed, then the day they stand for | the `on` of "check on monday" may have been meant as text, and the × puts it back |
+| The same, and the words name the day as the chip would ("by today") | The chip shows the words alone | |
+| The same, at a phone's width | The chip shows the words alone | the line needs the room |
 | × on date words | They stay text while they stand whole in the line, whatever is typed before or after them | "enjoy the sun" ends in a weekday |
 | The same words typed again: at another place, after a change to the kept ones, or in a new line once this one is emptied or pasted over | They are a date again | what was kept is that place in the line, not the word |
 | × twice in one line | Both are kept | the end of the line can come back to the first |
@@ -163,7 +171,7 @@ throughout:
 A daily note's strip stands above the outline, so whatever comes or goes in it
 moves the line being typed, or the button about to be clicked. It is therefore
 **held** (`todos/stripHold.ts`) while a block or table cell is being edited in
-any outline, and while a press or a drag lasts. Four things hold throughout:
+any outline, and while a press or a drag lasts. These hold throughout:
 
 - Held, it lists the same todos in the same order. The strip itself, the line
   that says it could not load, and its notice neither come nor go.

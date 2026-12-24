@@ -1,13 +1,22 @@
 // pattern: Functional Core
 // A due date typed at the end of a new todo's line: `today`, `tomorrow`, a
-// weekday, `3 jan`, `3 jan 2028` or `2027-01-05`, optionally after `by` or
-// `on`. Words are English, in full or their first three letters, any case.
+// weekday, `3 jan`, `3 jan 2028` or `2027-01-05`. English, in any case;
+// weekdays and months in full or by their first three letters. A `by` or `on`
+// before the date goes with it, but not an `on` before `today` or `tomorrow`:
+// nobody says that of a day, so it is part of the text ("log on today").
 
 import type { IsoDate } from "../api/brands";
 import { addDays, dateOfIso, parseIsoDate } from "../grammar/isoDate";
 import { MONTHS } from "../replica/daily";
 
-export interface TypedDue { text: string; due: IsoDate; words: string }
+export interface TypedDue {
+  text: string;
+  due: IsoDate;
+  /** What was taken from the line, as typed. */
+  words: string;
+  /** Whether `words` hold more than the date itself. */
+  more: boolean;
+}
 
 /** Indexed as Date's getDay. */
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday",
@@ -56,6 +65,9 @@ function dayOf(words: readonly string[], today: IsoDate): IsoDate | null {
   return dayOfMonth(day, month, year, today);
 }
 
+/** A word and the first of the date after it, when the word goes too. */
+const LEADS = /^(by|on(?! (today|tomorrow)$)) /i;
+
 /** `line` split into its text and the date it ends with; null when it ends
  * with none, or when no text would be left. */
 export function typedDue(line: string, today: IsoDate): TypedDue | null {
@@ -67,10 +79,12 @@ export function typedDue(line: string, today: IsoDate): TypedDue | null {
     if (first < 0) continue;
     const due = dayOf(words.slice(first), today);
     if (due === null) continue;
-    if (/^(by|on)$/i.test(words[first - 1] ?? "")) first -= 1;
+    const more = LEADS.test(words.slice(first - 1, first + 1).join(" "));
+    if (more) first -= 1;
     const cut = found[first].index;
     const text = line.slice(0, cut).trim();
-    return text ? { text, due, words: line.slice(cut).trimEnd() } : null;
+    return text
+      ? { text, due, words: line.slice(cut).trimEnd(), more } : null;
   }
   return null;
 }

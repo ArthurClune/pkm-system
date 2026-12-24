@@ -39,6 +39,21 @@ const MUTANTS: Record<string, Mutant> = {
       ? REAL.readDraft(draft, today)
       : REAL.readDraft({ ...draft, picked: undefined }, today),
   },
+  "by goes with the date unseen": {
+    catches: ["unseen"],
+    readDraft: (draft, today) =>
+      ({ ...REAL.readDraft(draft, today), chipWords: null }),
+  },
+  "on goes with today and tomorrow": {
+    catches: ["on", "offered"],
+    readDraft: (draft, today) => {
+      const read = REAL.readDraft(draft, today);
+      const near = /^(.*\S)\s+(on)$/i.exec(read.text);
+      if (near === null || !/^to/i.test(read.words ?? "")) return read;
+      const words = `${near[2]} ${read.words}`;
+      return { ...read, text: near[1], words, chipWords: words };
+    },
+  },
   "a pick drops the date words": {
     catches: ["lost"],
     readDraft: (draft, today) => {

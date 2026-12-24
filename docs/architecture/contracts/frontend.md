@@ -52,19 +52,24 @@ not hold (`pending`). `wanted` says a reload is needed; `todos/feedStore.ts`
 decides when it runs (the last table below). These hold throughout:
 
 - A block whose latest edit is this tab's shows that edit: it is listed with
-  the text when that is a todo, and not listed when it is not. Until the edit
+  the text when that is a todo, and not listed when it is not. A todo whose
+  `section` it is shows the new text there, todo or not. Until the edit
   is delivered, nothing replaces it. After that, an answer that covers it does,
   or news of another device's edit. Two edits are not held to this: one to a todo whose page is not
   known, and a `create` of a plain block, which is not kept.
 - With `wanted` false, no load in flight and nothing pending, the list is the
-  server's.
+  server's. One thing can be old: an answer read without the finished todos
+  does not name every finished todo above a listed one. Plain text typed over
+  such a one is quiet, so the listed todo's `section` and `parent` stay as they
+  were until the next load. A view that needs finished todos asks for one as it
+  mounts.
 - `feedEntries` gives the same array until the list changes, because React
   reads it as a snapshot.
 
 A batch is **settled** once the server has it: a remote batch when it is told
 of, a local one when it is delivered. A settled batch is **quiet** when it
 only typed plain text, into blocks that neither `base` nor a pending edit
-makes a todo.
+makes a todo, and that are the `section` of no todo in `base`.
 
 | A batch | Outcome | Reason |
 |---|---|---|
@@ -88,10 +93,13 @@ order they settled in, so of two delivered edits the later shows.
 | A replayed op | Outcome |
 |---|---|
 | `update_text` on a listed block | the new text, `updated_at` the batch's time; text that is no todo leaves the list |
-| `update_text` to a todo on an unlisted block | listed last on its page: the op's `page_title`, else the batch's title, else the page the block was listed on when this tab made the edit. `updated_at` is the batch's time and `created_at` is null, since the op does not say. With no page known it is not listed, and the batch sets `wanted` as it arrives |
+| `update_text` to a todo on an unlisted block | listed last on its page: the op's `page_title`, else the batch's title, else the page the block was listed on when this tab made the edit. `updated_at` is the batch's time and `created_at` is null, since the op does not say. With no page known it is not listed, and the batch sets `wanted` as it arrives. |
 | `create` of a todo | listed last on its page, `created_at` and `updated_at` the batch's time |
+| either of those two, for a block not listed before | it has no `section` or `parent` until the reload |
+| `update_text` or `create` of a listed todo's `section` | every todo under it has the new text in its `section`, and keeps its place and its `updated_at`. When the new text is a todo, the todos under it keep that `section` until the reload |
 | `create` of a listed block | sets its text, as an `update_text` does: the answer already had the block, or an undone delete made it again under the same uid |
 | `delete` of a listed block | leaves the list; its children stay until the reload |
+| `delete` of a listed todo's `section` | nothing until the reload |
 | `move` | nothing until the reload |
 
 | A load | Outcome |

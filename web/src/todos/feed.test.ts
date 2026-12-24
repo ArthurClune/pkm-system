@@ -152,6 +152,75 @@ describe("a batch over the list", () => {
   });
 });
 
+describe("the line a todo is under", () => {
+  const line = (to: string) => ({ uid: uidOf("tuid-line"), text: to });
+  const under = (tag: string, to: string): TodoEntry =>
+    ({ ...entry(tag, "{{TODO}} task"), section: line(to) });
+  const C = { ...under("c", "Garden"), parent: uidOf("tuid-a") };
+  const other: TodoEntry = { ...entry("o", "{{TODO}} other"),
+                             section: { uid: uidOf("tuid-o1"), text: "Shed" } };
+  const listed = run(initialFeed, start(0),
+                     landed(0, A, under("d", "Garden"), C, other));
+  const sections = (state: FeedState) =>
+    feedEntries(state)?.map((e) => e.section?.text);
+
+  it.each([
+    ["local", local("1", [text("line", "Allotment")])],
+    ["remote", remote(text("line", "Allotment"))],
+  ])("shows a %s edit at once on every todo under it", (_, event) => {
+    const state = stepFeed(listed, event);
+    expect(feedEntries(state)).toEqual(
+      [A, under("d", "Allotment"), { ...C, section: line("Allotment") },
+       other]);
+  });
+
+  it("wants a load for a remote edit, and a local one once delivered", () => {
+    const edit = text("line", "Allotment");
+    expect(run(listed, remote(edit)).wanted).toBe(true);
+    const mine = run(listed, local("1", [edit]));
+    expect(mine.wanted).toBe(false);
+    expect(run(mine, delivered("1")).wanted).toBe(true);
+  });
+
+  it("wants another load when its answer names a line typed over", () => {
+    const state = run(ready, start(1), remote(text("line", "Allotment")),
+                      landed(1, C));
+    expect(sections(state)).toEqual(["Allotment"]);
+    expect(state.wanted).toBe(true);
+  });
+
+  it("keeps an undelivered edit over an answer, and drops a refused one", () => {
+    const mine = run(listed, local("1", [text("line", "Allotment")]),
+                     start(1), landed(1, C));
+    expect(sections(mine)).toEqual(["Allotment"]);
+    expect(sections(run(mine, dropped("1")))).toEqual(["Garden"]);
+  });
+
+  it("stays while its todo is edited", () => {
+    expect(feedEntries(run(listed, local("1", [text("c", DONE)])))?.[2])
+      .toEqual({ ...C, text: DONE, updated_at: NOW });
+  });
+
+  it("gives the same array when nothing changed", () => {
+    expect(feedEntries(run(listed, remote(text("line", "Garden")))))
+      .toBe(feedEntries(listed));
+    const same = run(listed, start(1), landed(
+      1, { ...A }, under("d", "Garden"), { ...C, section: line("Garden") },
+      { ...other }));
+    expect(feedEntries(same)).toBe(feedEntries(listed));
+  });
+
+  it.each<[string, TodoEntry]>([
+    ["text", { ...C, section: line("Allotment") }],
+    ["uid", { ...C, section: { uid: uidOf("tuid-l2"), text: "Garden" } }],
+    ["parent", { ...C, parent: uidOf("tuid-d") }],
+    ["place at the top level", entry("c", "{{TODO}} task")],
+  ])("changes with an answer that has another %s", (_, now) => {
+    const from = run(initialFeed, start(0), landed(0, C));
+    expect(feedEntries(run(from, start(1), landed(1, now)))).toEqual([now]);
+  });
+});
+
 describe("a batch that cannot change the list", () => {
   it.each([
     ["no text, delete or move", local("1", [collapse("a")])],

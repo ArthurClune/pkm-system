@@ -365,6 +365,9 @@ load failed: a failing server would get a steady stream of requests. When
 exactly it loads, and what each batch does to the list, is in the
 [contract](contracts/frontend.md#the-todo-feed).
 
+A todo carries the text of the line it is under (`section`), so an edit of
+that line changes the list as an edit of the todo does.
+
 `/api/todos` gives each page's todos in page order and sends no position, so
 every sort of them has to be stable (`sections.ts`).
 

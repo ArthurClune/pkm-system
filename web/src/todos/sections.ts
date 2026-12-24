@@ -13,6 +13,10 @@ export interface TodoEntry {
   page_title: CanonicalTitle;
   created_at: number | null;
   updated_at: number | null;
+  /** The line it is under, and the nearest todo above it, as `TodoItem` has
+   * them. */
+  section?: { uid: BlockUid; text: string };
+  parent?: BlockUid;
 }
 
 export type SectionId =

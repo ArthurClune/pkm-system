@@ -32,15 +32,17 @@ function withPending(
   return { ...next, wanted: state.wanted };
 }
 
+// A mutant that forgets a batch may be seen first at its delivery, which then
+// wants no load ("section-load").
 const MUTANTS: Record<string, Mutant> = {
   "an answer lands with nothing replayed over it": {
-    catches: ["local-text"],
+    catches: ["local-text", "section-load"],
     reduce: (state, event) =>
       event.type === "loaded" && event.load === state.load
         ? REAL({ ...state, pending: [] }, event) : REAL(state, event),
   },
   "a load covers undelivered batches": {
-    catches: ["local-text"],
+    catches: ["local-text", "section-load"],
     reduce: (state, event) => {
       const next = REAL(state, event);
       return event.type !== "load-started" ? next : {
@@ -65,7 +67,7 @@ const MUTANTS: Record<string, Mutant> = {
   },
   // Another device then makes the block a todo, and the list shows theirs.
   "a plain edit of an unlisted block is forgotten": {
-    catches: ["local-text", "settled"],
+    catches: ["local-text", "settled", "section-load"],
     reduce: (state, event) => {
       const forgotten = event.type === "local" && state.load === null
         && event.ops.every((op) => op.op === "update_text"
@@ -132,8 +134,31 @@ const MUTANTS: Record<string, Mutant> = {
       return { ...next, entries: same ? state.entries : entries };
     },
   },
+  "an edit of a section line is not replayed": {
+    catches: ["local-text", "news-text"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (next === state) return next;
+      const lines = new Map(next.base?.map((t) => [t.uid, t.section]));
+      const entries = next.entries?.map((t) =>
+        ({ ...t, section: lines.get(t.uid) })) ?? null;
+      const same = JSON.stringify(entries) === JSON.stringify(state.entries);
+      return { ...next, entries: same ? state.entries : entries };
+    },
+  },
+  "an edit of a section line is quiet": {
+    catches: ["section-load"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (next === state) return next;
+      const typing = event.type === "remote" && event.ops.every((op) =>
+        op.op === "update_text" && !isTodoText(op.text)
+        && !state.base?.some((t) => t.uid === op.uid));
+      return typing ? { ...next, wanted: state.wanted } : next;
+    },
+  },
   "a delivery wants no load": {
-    catches: ["settled"],
+    catches: ["settled", "section-load"],
     reduce: (state, event) => {
       const next = REAL(state, event);
       return event.type === "delivered"

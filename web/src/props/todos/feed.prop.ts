@@ -2,11 +2,13 @@
 // The todo feed property: a drawn sequence of edits here and elsewhere,
 // deliveries, refusals and loads that answer out of date runs through the
 // feed beside a model server (run.ts), and every step is checked. A block
-// whose latest edit is this tab's shows it until an answer covers it
-// ("local-text"); with nothing on its way and no load wanted the list is the
-// server's ("settled"), as it is after one last load ("converge"); a batch
-// that cannot matter changes nothing ("unrelated", "typing", "array"). Pure:
-// no server, no DOM.
+// whose latest edit is this tab's shows it until an answer covers it, in its
+// own row and on the todos under it ("local-text"); another device's new text
+// for a line above todos shows on them at once ("news-text"), and either edit
+// wants a load ("section-load"); with nothing on its way and no load wanted
+// the list is the server's ("settled"), as it is after one last load
+// ("converge"); a batch that cannot matter changes nothing ("unrelated",
+// "typing", "array"). Pure: no server, no DOM.
 //
 // A failure prints the seed, the path, the shrunk example, every problem at
 // the first failing step and a replay line. The tally of what the examples
@@ -46,7 +48,8 @@ test("todo feed property", async () => {
 /** Where each label must stay above its share of EXAMPLES. */
 const REACH: Reach = {
   per: EXAMPLES,
-  // Floors: half the lowest share over 30 unseeded gate runs, 2026-12-23.
+  // Floors: half the lowest share over 30 unseeded gate runs, 2026-12-23; the
+  // section lines' over 32 on 2026-12-24.
   floors: {
     "another device's todo under a plain local edit": 0.05,
     "answer already holds a pending edit": 0.045,
@@ -58,6 +61,8 @@ const REACH: Reach = {
     "load superseded": 0.291,
     "newer text reported before older": 0.002,
     "remote batch during a load": 0.21,
+    "section line of a listed todo edited elsewhere": 0.042,
+    "section line of a listed todo edited here": 0.044,
     "settled with no load wanted": 0.057,
     "stale load lands over a pending edit": 0.143,
     "superseded load answers": 0.14,

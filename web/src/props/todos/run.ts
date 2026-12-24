@@ -13,7 +13,7 @@ import { feedEntries, initialFeed, stepFeed, type FeedEvent,
 import type { TodoEntry } from "../../todos/sections";
 import type { Example, Mark, OpDraw, Step } from "./arbitraries";
 import { applied, isTodoText, loadLanded, loadStarted, made, refused, reported,
-         showing, todosOf, told, type Edit, type Queued,
+         showing, todosOf, told, under, type Edit, type Queued,
          type Server } from "./model";
 
 export type Reducer = (state: FeedState, event: FeedEvent) => FeedState;
@@ -48,11 +48,20 @@ export const START: Server = [
 
 const listOf = (entries: readonly TodoEntry[] | null): string =>
   entries === null ? "null"
-    : entries.map((t) => `${t.page_title}/${t.uid}/${t.text}`).join(" | ");
+    : entries.map((t) => `${t.page_title}/${t.uid}/${t.text}` +
+      (t.parent ? ` in ${t.parent}` : "") +
+      (t.section ? ` under ${t.section.uid}/${t.section.text}` : ""))
+      .join(" | ");
 
 const serverList = (server: Server): TodoEntry[] =>
-  todosOf(server).map((t) => ({ uid: t.uid, text: t.text, page_title: t.page,
-                                created_at: 1, updated_at: 1 }));
+  todosOf(server).map((t) => {
+    const { parent, section } = under(server, t);
+    return { uid: t.uid, text: t.text, page_title: t.page,
+             created_at: 1, updated_at: 1,
+             ...(section && { section: { uid: section.uid,
+                                         text: section.text } }),
+             ...(parent && { parent: parent.uid }) };
+  });
 
 export const textOf = (mark: Mark, id: number): string =>
   mark === null ? `plain ${id}` : `{{${mark}}} ${id}`;
@@ -79,8 +88,16 @@ export function runExample(
   const pool: BlockUid[] = [a, b, c, d, e];
   /** Where each block was made, for an op on one the server lacks. */
   const madeOn = new Map<BlockUid, CanonicalTitle>();
-  /** Every block that was a todo at some time, on any device. */
-  const everTodo = new Set(todosOf(START).map((t) => t.uid));
+  /** Every block that was a todo, or the line one is under, at some time, on
+   * any device. */
+  const everMattered = new Set<BlockUid>();
+  const noteMattering = (): void => {
+    for (const { uid, section } of serverList(server)) {
+      everMattered.add(uid);
+      if (section) everMattered.add(section.uid);
+    }
+  };
+  noteMattering();
 
   const pageOf = (uid: BlockUid): CanonicalTitle =>
     server.find((x) => x.uid === uid)?.page ?? madeOn.get(uid) ?? PAGES[0];
@@ -93,6 +110,7 @@ export function runExample(
   const receive = (ops: readonly BlockOp[]): void => {
     server = applied(server, ops, stored);
     for (const block of server) shared.add(block.uid);
+    noteMattering();
   };
 
   const opOf = (draw: OpDraw, from: readonly BlockUid[]): BlockOp => {
@@ -144,7 +162,7 @@ export function runExample(
       return op;
     });
     for (const op of ops) {
-      if (isText(op) && isTodoText(op.text)) everTodo.add(op.uid);
+      if (isText(op) && isTodoText(op.text)) everMattered.add(op.uid);
     }
     return ops;
   };
@@ -160,10 +178,11 @@ export function runExample(
     }
   };
 
-  /** A batch that only types plain text into blocks that were never todos. */
+  /** A batch that only types plain text into blocks that were never todos nor
+   * the line one is under. */
   const onlyTypes = (ops: readonly BlockOp[]): boolean =>
     ops.every((op) => op.op === "set_collapsed"
-      || (isText(op) && !everTodo.has(op.uid)));
+      || (isText(op) && !everMattered.has(op.uid)));
   const checkTyping = (
     name: string, ops: readonly BlockOp[], before: FeedState, idle: boolean,
   ): void => {
@@ -200,7 +219,10 @@ export function runExample(
     queue = queue.filter((q) => q !== batch);
     edits = reported(edits, batch.id);
     const before = state;
+    const lines = sectionLines();
     send({ type: "delivered", id: batch.id });
+    checkLoads("delivery", edits.filter((e) =>
+      e.batch === batch.id && e.typed !== null && !e.free), lines);
     checkTyping("delivery", batch.ops, before, false);
     if (live !== null && onlyTypes(batch.ops) && batch.ops.some(isText)) {
       reached.add("typing delivered during a load");
@@ -216,6 +238,8 @@ export function runExample(
     const shows = showing(edits);
     if (live !== null) reached.add("remote batch during a load");
     noteDeletes(ops);
+    noteSections(ops, "elsewhere");
+    const lines = sectionLines();
     if (ops.some((op) => isText(op) && isTodoText(op.text)
         && typed.has(op.uid) && shows.get(op.uid)?.text === null
         && shows.get(op.uid)?.delivered === false)) {
@@ -224,6 +248,41 @@ export function runExample(
     edits = told(edits, ops);
     send({ type: "remote", ops, nowMs: now });
     checkTyping("news", ops, before, landed && live === null);
+    checkLoads("news", ops.filter(isText), lines);
+    const news = new Map(ops.filter(isText).map((op) => [op.uid, op.text]));
+    for (const [uid, typed] of news) {
+      if (!edits.some((e) => e.uid === uid)) {
+        checkSection("news-text", uid, typed);
+      }
+    }
+  };
+  /** Every todo under the line `uid` must show it as `typed`. */
+  const checkSection = (
+    invariant: string, uid: BlockUid, typed: string,
+  ): void => {
+    for (const { uid: todo, section } of feedEntries(state) ?? []) {
+      if (section?.uid === uid && section.text !== typed) {
+        problems.push(`${invariant}: ${todo} is under ${section.text}, ` +
+                      `last typed as ${typed}`);
+      }
+    }
+  };
+  const sectionLines = () =>
+    new Set(feedEntries(state)?.map((t) => t.section?.uid));
+  /** The server has a new text of one of `lines`. */
+  const checkLoads = (
+    name: string, typed: readonly { uid: BlockUid }[],
+    lines: ReturnType<typeof sectionLines>,
+  ): void => {
+    if (typed.some((e) => lines.has(e.uid)) && !state.wanted) {
+      problems.push(`section-load: ${name} of a section line wanted no load`);
+    }
+  };
+  const noteSections = (ops: readonly BlockOp[], where: string): void => {
+    const lines = sectionLines();
+    if (ops.some((op) => op.op === "update_text" && lines.has(op.uid))) {
+      reached.add(`section line of a listed todo edited ${where}`);
+    }
   };
   const noteDeletes = (ops: readonly BlockOp[]): void => {
     if (ops.some((op) => op.op === "delete"
@@ -284,6 +343,7 @@ export function runExample(
         const title = step.titled && first ? pageOf(first.uid) : null;
         const before = state;
         noteDeletes(ops);
+        noteSections(ops, "here");
         const listed = new Set(feedEntries(state)?.map((t) => t.uid));
         if (ops.some((op) => op.op === "create" && listed.has(op.uid))) {
           reached.add("listed block made again");
@@ -343,7 +403,8 @@ export function runExample(
     if (entries === null) return;
     for (const [uid, edit] of showing(edits)) {
       if (edit.free) continue;
-      const { text, placed, delivered } = edit;
+      const { text, typed, placed, delivered } = edit;
+      if (typed !== null) checkSection("local-text", uid, typed);
       const shown = entries.find((t) => t.uid === uid)?.text ?? null;
       if (shown !== text && (placed || shown !== null)) {
         problems.push(`local-text: ${uid} shows ${shown ?? "nothing"}, the ` +

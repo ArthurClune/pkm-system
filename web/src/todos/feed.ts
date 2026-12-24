@@ -4,7 +4,7 @@
 // state asks for and tells it of every batch. The rules are in
 // docs/architecture/contracts/frontend.md § The todo feed.
 
-import type { BlockUid, CanonicalTitle, RawTitle } from "../api/brands";
+import type { BlockUid, CanonicalTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { todoOf } from "../grammar/todo";
 import { titleReaderFor } from "../replica/titles";
@@ -23,10 +23,14 @@ export type FeedEvent =
   | { type: "loaded"; load: number; entries: readonly TodoEntry[] }
   | { type: "load-failed"; load: number; message: string };
 
-type Edit =
-  | { kind: "delete"; uid: BlockUid }
-  | { kind: "create" | "update"; uid: BlockUid; text: string;
-      isTodo: boolean; title: CanonicalTitle | null };
+interface TextEdit {
+  kind: "create" | "update_text";
+  uid: BlockUid;
+  text: string;
+  isTodo: boolean;
+  title: CanonicalTitle | null;
+}
+type Edit = { kind: "delete"; uid: BlockUid } | TextEdit;
 
 interface Batch {
   /** Null for a remote batch, which nothing reports on again. */
@@ -72,11 +76,9 @@ const readTitle = titleReaderFor(false);
 function editOf(op: BlockOp, title: CanonicalTitle | null): Edit[] {
   if (op.op === "delete") return [{ kind: "delete", uid: op.uid }];
   if (op.op !== "create" && op.op !== "update_text") return [];
-  const named: RawTitle | null = op.page_title ?? null;
   return [{
-    kind: op.op === "create" ? "create" : "update",
-    uid: op.uid, text: op.text, isTodo: todoOf(op.text) !== null,
-    title: named === null ? title : readTitle(named),
+    kind: op.op, uid: op.uid, text: op.text, isTodo: todoOf(op.text) !== null,
+    title: op.page_title == null ? title : readTitle(op.page_title),
   }];
 }
 
@@ -99,15 +101,22 @@ function insert(entries: TodoEntry[], entry: TodoEntry): void {
   entries.splice(next < 0 ? entries.length : next, 0, entry);
 }
 
+const makesTodo = (edit: Edit): edit is TextEdit =>
+  edit.kind !== "delete" && edit.isTodo;
+
 function applyEdit(entries: TodoEntry[], edit: Edit, nowMs: number): void {
+  if (edit.kind !== "delete") {
+    entries.forEach((e, i) => {
+      if (e.section?.uid !== edit.uid) return;
+      entries[i] = { ...e, section: { uid: edit.uid, text: edit.text } };
+    });
+  }
   const at = entries.findIndex((e) => e.uid === edit.uid);
-  if (edit.kind === "delete") {
+  if (!makesTodo(edit)) {
     if (at >= 0) entries.splice(at, 1);
   } else if (at >= 0) {
-    if (edit.isTodo) {
-      entries[at] = { ...entries[at], text: edit.text, updated_at: nowMs };
-    } else entries.splice(at, 1);
-  } else if (edit.isTodo && edit.title !== null) {
+    entries[at] = { ...entries[at], text: edit.text, updated_at: nowMs };
+  } else if (edit.title !== null) {
     insert(entries, {
       uid: edit.uid, text: edit.text, page_title: edit.title,
       created_at: edit.kind === "create" ? nowMs : null, updated_at: nowMs,
@@ -117,7 +126,9 @@ function applyEdit(entries: TodoEntry[], edit: Edit, nowMs: number): void {
 
 const sameEntry = (a: TodoEntry, b: TodoEntry): boolean =>
   a.uid === b.uid && a.text === b.text && a.page_title === b.page_title
-  && a.created_at === b.created_at && a.updated_at === b.updated_at;
+  && a.created_at === b.created_at && a.updated_at === b.updated_at
+  && a.parent === b.parent && a.section?.uid === b.section?.uid
+  && a.section?.text === b.section?.text;
 
 /** `batches` over `from`, as `shown` itself when that is what they give. */
 function replay(
@@ -129,7 +140,7 @@ function replay(
   for (const batch of batches) {
     for (const edit of batch.edits) applyEdit(next, edit, batch.nowMs);
   }
-  const unchanged = shown !== null && shown.length === next.length
+  const unchanged = shown?.length === next.length
     && next.every((e, i) => sameEntry(e, shown[i]));
   return unchanged ? shown : next;
 }
@@ -140,16 +151,20 @@ const withPending = (
   ...state, pending, entries: replay(state.base, pending, state.entries),
 });
 
-const makesTodo = (edit: Edit): boolean =>
-  edit.kind !== "delete" && edit.isTodo;
+const wanting = (state: FeedState): FeedState =>
+  state.wanted ? state : { ...state, wanted: true };
+
+const editedUids = (batch: Batch): ReadonlySet<BlockUid> =>
+  new Set(batch.edits.map((e) => e.uid));
 
 /** Whether `batch` only typed plain text into blocks that neither the last
- * answer nor any pending edit makes a todo. Once the server has such a batch
- * it can go without a reload. */
+ * answer nor any pending edit makes a todo, and that no todo in that answer
+ * is under. Once the server has such a batch it can go without a reload. */
 function isQuiet(state: FeedState, batch: Batch): boolean {
   if (batch.reshapes || batch.edits.some(makesTodo)) return false;
-  const typed = new Set(batch.edits.map((e) => e.uid));
-  return !(state.base ?? []).some((e) => typed.has(e.uid))
+  const typed = editedUids(batch);
+  return !(state.base ?? []).some((e) =>
+    typed.has(e.uid) || (e.section && typed.has(e.section.uid)))
     && !state.pending.some((other) => other.edits.some((e) =>
       makesTodo(e) && typed.has(e.uid)));
 }
@@ -184,7 +199,7 @@ function onListedPages(
  * order, but a delivery can be reported late, so what the earlier ones did to
  * the blocks of `batch` is out of date. */
 function supersede(pending: readonly Batch[], batch: Batch): Batch[] {
-  const newer = new Set(batch.edits.map((e) => e.uid));
+  const newer = editedUids(batch);
   const at = pending.indexOf(batch);
   return pending.filter((b) => b !== batch).map((b, i) =>
     b.settled || i >= at ? b
@@ -199,11 +214,11 @@ function acceptLocal(
   // A plain edit is kept even when it changes nothing: another device can
   // make its block a todo before the server has this one.
   const kept = batch.reshapes
-    || batch.edits.some((e) => e.kind === "update" || makesTodo(e));
+    || batch.edits.some((e) => e.kind === "update_text" || makesTodo(e));
   if (!kept) return state;
   const entries = replay(state.entries, [batch], state.entries);
   const unplaced = batch.edits.some((e) =>
-    e.kind === "update" && e.isTodo && e.title === null
+    e.kind === "update_text" && e.isTodo && e.title === null
     && !entries?.some((listed) => listed.uid === e.uid));
   return { ...state, pending: [...state.pending, batch], entries,
            wanted: state.wanted || unplaced };
@@ -230,7 +245,7 @@ export function stepFeed(state: FeedState, event: FeedEvent): FeedState {
         ? settle(state, batch) : state;
     }
     case "want":
-      return state.wanted ? state : { ...state, wanted: true };
+      return wanting(state);
     case "load-started":
       return {
         ...state, load: event.load, wanted: false,
@@ -247,8 +262,7 @@ export function stepFeed(state: FeedState, event: FeedEvent): FeedState {
   const batch = state.pending.find((b) => !b.settled && b.id === event.id);
   if (batch === undefined) return state;
   if (event.type === "stored") {
-    return batch.reshapes && !state.wanted
-      ? { ...state, wanted: true } : state;
+    return batch.reshapes ? wanting(state) : state;
   }
   if (event.type === "delivered") {
     return settle({ ...state, pending: supersede(state.pending, batch) }, batch);

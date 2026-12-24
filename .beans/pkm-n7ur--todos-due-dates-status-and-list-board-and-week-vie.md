@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-23T10:00:05Z
-updated_at: 2026-12-24T00:40:12Z
+updated_at: 2026-12-24T01:44:38Z
 parent: pkm-1aqj
 ---
 
@@ -38,6 +38,9 @@ Notes for the later steps:
 - The board and the week are part of the address, and the nav link returns to the last one used on that device. The Todos route has one view now, so neither is built.
 - The week view is today and the next six days, as `pkm todos --due week` is. The list's "Next 7 days" ends a day later.
 - Cards must not change places under the pointer while one is dragged. The strip has the same need and holds its rows (`todos/stripHold.ts`).
-- The feed reads finished todos whole while the Todos page is open, and the browser cuts them to the last week. If that grows slow, `/api/todos` needs a limit by time.
+- The feed reads finished todos whole while the Todos page is open, and the browser cuts them to the last week. If that grows slow, `/api/todos` needs a limit by time. The same limit would save working out the page order of every finished todo, which the list does not use: it sorts them by when they changed.
 - `/api/todos` reads every block, and the app now asks for it on every load. Decide from the perf table whether it needs an index.
 - The checkbox of a doing or waiting todo is still named "TODO" to a screen reader.
+
+- The entry chunk is close to its budget (`initialEntryBytes` in `web/tooling/budgets.json`), so the next change to anything in it can fail `pnpm verify` for a reason that is not its own. Decide before the board is built: move something out of the entry, or raise the budget on purpose.
+- Follow-ups from the review of step 3: pkm-rpxk, pkm-drfy, pkm-fujh, pkm-7sv6, pkm-40nw, pkm-nm5f. pkm-fujh is best done before the board.

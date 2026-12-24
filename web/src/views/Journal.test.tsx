@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { JournalDay } from "../api/payloads";
@@ -7,6 +7,7 @@ import {
   isOutlineSessionActive,
   repairActiveOutlineSessions,
 } from "../outline/outlineSessions";
+import { SidebarContext } from "../contexts";
 import { SyncContext } from "../sync/SyncProvider";
 import {
   READ_INIT,
@@ -731,4 +732,22 @@ it("a failed resync reload keeps the window, so Load older days continues " +
     "/api/journal?days=5&before=2026-06-20", READ_INIT);
   expect(screen.getByRole("link", { name: "July 22nd, 2026" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "June 20th, 2026" })).toBeInTheDocument();
+});
+
+it("shift-click on a day heading opens the day in the sidebar", async () => {
+  stubFetch([["/api/journal?days=5", { days: [
+    day("2026-07-08", "July 8th, 2026"),
+  ] }]]);
+  const openInSidebar = vi.fn();
+  render(
+    <MemoryRouter>
+      <SidebarContext.Provider value={{ openInSidebar }}>
+        <Journal />
+      </SidebarContext.Provider>
+    </MemoryRouter>,
+  );
+  const link = await screen.findByRole("link", { name: "July 8th, 2026" });
+  expect(fireEvent.click(link, { shiftKey: true })).toBe(false);
+  expect(openInSidebar.mock.calls[0]?.[0]).toBe("July 8th, 2026");
+  expect(link).not.toHaveAttribute("class");
 });

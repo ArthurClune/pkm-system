@@ -245,6 +245,9 @@ ignores modified clicks, so a nav link is never a bare `NavLink`:
 | `NavPageLink` | destinations that are pages (pinned entries) | opens the page in the sidebar |
 | `NavRouteLink` | routes with no page behind them | swallowed, leaving `onNavigate` unfired so a phone drawer stays open |
 
+Outside the nav, a link to a page is `PageLink` for the same reason. Its `plain`
+form keeps the look of the heading or list around it.
+
 The global chords ([keyboard.md](../keyboard.md#anywhere-in-the-app)) are
 `window` keydown listeners: `App.tsx`'s effect, `UndoRedoKeys`, `SearchBar`
 and `FindBar`. `FindBar` listens in the capture phase, so it acts before the

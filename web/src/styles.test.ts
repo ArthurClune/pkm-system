@@ -1102,3 +1102,12 @@ describe("row hover beside tables and panels", () => {
       .toContain("background: var(--color-bg-surface);");
   });
 });
+
+test("a ref to a quote reads as a quote and keeps the reference marker", () => {
+  const rule = ruleFor(".block-ref.quote-ref");
+  expect(rule).toContain("display: inline-block");
+  expect(rule).toContain("border-left: 3px solid var(--color-border-strong)");
+  expect(rule).toContain("color: var(--color-text-muted)");
+  expect(rule).toContain("padding-left: 12px");
+  expect(styles).not.toContain(".block-ref.quote-ref::before");
+});

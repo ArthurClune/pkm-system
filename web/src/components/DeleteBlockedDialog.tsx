@@ -4,12 +4,11 @@
 // for the blocks it would break. Same overlay and classes as ConfirmDialog.
 import { useRef } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router";
-import { pagePath } from "../paths";
 import { useModal } from "../useModal";
 import {
   BLOCKED_LEAD, blockerExcerpt, blockerReasonLabel, type DeleteBlocker,
 } from "./deletePageCopy";
+import { PageLink } from "./PageLink";
 
 /** `label` says why each block stops the delete; a page delete's reasons
  * by default. */
@@ -38,9 +37,8 @@ export function DeleteBlockedDialog({
         <ul className="confirm-dialog-message">
           {blockers.map((b) => (
             <li key={b.uid}>
-              <Link to={pagePath(b.page_title)} onClick={onClose}>
-                {b.page_title}
-              </Link>
+              <PageLink title={b.page_title} tag={false} plain
+                        onFollow={onClose} />
               {": "}{blockerExcerpt(b)}{" ("}{label(b.reason)}{")"}
             </li>
           ))}

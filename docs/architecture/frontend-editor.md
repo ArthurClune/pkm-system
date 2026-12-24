@@ -91,7 +91,8 @@ would keep the page loading for as long as another device writes to it.
 
 Only a batch that concerns the page counts (`concerns`), because every device
 hears the batches for all pages. The test needs the answer's blocks, since an
-op may name a block and no page.
+op may name a block and no page. The repair epoch follows the same rule, and
+delivery waits for it, so batches send a page round once at most.
 
 A batch does not say whether a read has it, and one applied twice can put
 older text back. So one that comes before an outline has mounted on the read
@@ -99,14 +100,14 @@ is not applied: the page is read again. Once an outline is mounted every batch
 is applied, and one that its read already had shows older text until the next
 read.
 
-The repair epoch follows the same rule, and
-delivery waits for it, so batches send a page round once at most.
-
 A write that is in memory only, or a replica that cannot answer, leaves no
-source for the page. A replica cannot answer while a batch the server refused
-may be on its rows, which is until the poison repair ends. It then shows as loading until the writes settle, which
-offline means until reconnect. A journal day left `behind` shows its old
-blocks read-only meanwhile.
+source for the page. While connected, a replica gives no answer as long as a
+batch the server refused may be on its rows, which is until the poison repair
+succeeds; one that fails is tried again only on a reconnect, Retry or a
+reload. Offline it answers all the same, refused batch included, because
+there is nothing else to read. A page with no source shows as loading until
+the writes settle, which offline means until reconnect. A journal day left
+`behind` shows its old blocks read-only meanwhile.
 
 Nothing may edit a tree that is not the page's, so the editor lease is granted
 only while it is `current`. `peekOutlineSession` answers null for an `unread`

@@ -50,7 +50,7 @@ Where a page is read from (`readSource`), judged when the read is sent:
 | not current or may lack, and a waiting write is not stored yet | none; the read is sent once it is stored | |
 | not current or may lack, and a waiting write is in memory | none; the read is sent once it settles | the replica lacks it |
 | the replica was asked and cannot answer (`handled: false`, or the call failed) | none; the read is sent once every write settles | |
-| the replica was asked, and the queue holds `poison` | none, as for one that cannot answer | the refused batch may still be on its rows, and a pull can succeed without taking it off |
+| the replica was asked while connected, and the queue holds `poison` | none, as for one that cannot answer | the refused batch may still be on its rows, and a pull can succeed without taking it off |
 | a repair epoch | the server | a rejection pauses the queue, so the server holds none of the later writes, and each is replayed |
 
 Whether the replica's answer is behind, while connected (`catchUpReplica`):

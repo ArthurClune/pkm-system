@@ -1103,11 +1103,11 @@ describe("row hover beside tables and panels", () => {
   });
 });
 
-test("a ref to a quote reads as a quote, its bar in place of the marker", () => {
+test("a ref to a quote reads as a quote and keeps the reference marker", () => {
   const rule = ruleFor(".block-ref.quote-ref");
   expect(rule).toContain("display: inline-block");
   expect(rule).toContain("border-left: 3px solid var(--color-border-strong)");
   expect(rule).toContain("color: var(--color-text-muted)");
   expect(rule).toContain("padding-left: 12px");
-  expect(ruleFor(".block-ref.quote-ref::before")).toContain("content: none");
+  expect(styles).not.toContain(".block-ref.quote-ref::before");
 });

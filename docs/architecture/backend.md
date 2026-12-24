@@ -88,7 +88,7 @@ one JSON array (`json_each`) instead.
 
 `schema.py` holds two DDL blocks. `BASE_DDL` is the data model, replicated
 verbatim to browser clients through `baseSchema.gen.ts`. `SERVER_DDL` holds
-the sync machinery and never leaves the server.
+the sync machinery and the todo index, and never leaves the server.
 
 ```mermaid
 erDiagram
@@ -203,7 +203,12 @@ before the cap reads whole.
 | One block's parent chain, for a move's cycle check and the assistant card's ancestors | `ops_apply.parent_chain` | `localOps.ts::parentChain` | path string |
 | One block's subtree, deepest first, for delete, re-paging and journalling | `ops_apply._subtree_deepest_first` | `localOps.ts::subtreeUids` | path string |
 | Every block below a `[[conflict]]` header, which `/api/todos` leaves out | `routes_search._CONFLICT_COPIES` | `localApi/todos.ts::CONFLICT_COPIES` | `UNION` |
-| Positions of the listed todos and their ancestors, for page order | `ancestors_db.fetch_positions` | `localApi/todos.ts::fetchPositions` | `UNION` |
+| Positions of the listed todos and their ancestors, for page order (the server leaves out a page's only todo) | `ancestors_db.fetch_positions` | `localApi/todos.ts::fetchPositions` | `UNION` |
+
+The server finds the todos by a partial index over `todo.marker_sql`
+(`schema.TODO_INDEX_DDL`). SQLite uses it only for a query that repeats that
+predicate exactly, and otherwise reads every block's text again without a
+word, so `init_db` replaces an index made for an earlier one. The replica has no such index and does read them all.
 
 A saved conflict copy can repeat a live todo, so the todo read leaves the
 copies out. It finds them from the headers down, because walking up from each

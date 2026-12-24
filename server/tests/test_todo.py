@@ -5,9 +5,11 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from hostile import count, event, with_floors
+from rawread import read
+from pkm.database import connect
 from pkm.todo import (
     NO_DATE, StatusFilter, TodoMarker, TodoState, TodoWordError, change_todo,
-    parse_due, parse_marker, parse_when, status_matches, with_due,
+    marker_sql, parse_due, parse_marker, parse_when, status_matches, with_due,
     with_state)
 
 XMAS = date(2026, 12, 25)
@@ -393,3 +395,26 @@ def test_change_todo_can_be_changed_back(drawn, first_due, changes, today):
         if stripped != text:
             event("came back with its brackets")
         assert back == text
+
+
+def _may_hold_a_marker(text: str) -> bool:
+    con = connect(":memory:")
+    try:
+        [(held,)] = read(con, f"SELECT {marker_sql('t')} FROM (SELECT ? AS t)",
+                         [text])
+        return bool(held)
+    finally:
+        con.close()
+
+
+@given(_texts([*_NOT_DUE, *_DUE]))
+def test_marker_sql_takes_every_marker(drawn):
+    text, _ = drawn
+    assert parse_marker(text) is not None
+    assert _may_hold_a_marker(text)
+
+
+@pytest.mark.parametrize("text", [
+    "plain", "", "{{query: [[A]]}}", "a longer line with a TODO in it"])
+def test_marker_sql_leaves_most_other_text_out(text):
+    assert not _may_hold_a_marker(text)

@@ -77,6 +77,12 @@ def read(db: Db | sqlite3.Connection, sql: str,
     return cursor
 
 
+def query_plan(db: Db, sql: str) -> list[str]:
+    """What SQLite says it will do for `sql`, a line per step. Its `id` and
+    `parent` columns number the steps, so `read` would refuse them."""
+    return [str(row[3]) for row in db.raw.execute(f"EXPLAIN QUERY PLAN {sql}")]
+
+
 def trace(db: Db, callback: Callable[[str], None] | None) -> None:
     """Install SQLite's statement trace callback on `db`, or remove it with
     None: tests that count or intercept statements need the raw connection,

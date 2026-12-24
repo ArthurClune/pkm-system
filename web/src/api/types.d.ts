@@ -443,10 +443,9 @@ export interface paths {
          *     saves below a `[[conflict]]` header are left out. There is no filter by
          *     due date: what is overdue depends on the reader's day, not the
          *     server's.
-         *     SQL narrows to blocks holding `{{`, which every marker does; the shared
-         *     pkm.todo matcher (the grammar's block-start rule, both bracket variants,
-         *     '> ' quote prefix) decides. A single substring test, because it runs on
-         *     every block.
+         *     SQL narrows to the blocks `marker_sql` takes, which have an index; the
+         *     shared pkm.todo matcher (the grammar's block-start rule, both bracket
+         *     variants, '> ' quote prefix) decides.
          *     Marker-based rather than refs-based: the editor emits the bracket-less
          *     {{TODO}}, which creates no ref row to query.
          */

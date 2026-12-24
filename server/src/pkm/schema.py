@@ -13,9 +13,10 @@ migration in server/db.py because SQLite has no ADD COLUMN IF NOT EXISTS;
 client replicas use the generated schema hash to rebootstrap on change.
 
 BASE_DDL contains the client-facing schema (replicated to all clients).
-SERVER_DDL contains server-only tables and triggers (change journal, batch
-idempotency, rename/merge rewrite records) that must not be installed on
-clients."""
+SERVER_DDL contains what must not be installed on clients: server-only
+tables and triggers (change journal, batch idempotency, rename/merge rewrite
+records) and the todo index."""
+from pkm.todo import marker_sql
 
 BASE_DDL = """
 CREATE TABLE IF NOT EXISTS pages(
@@ -151,7 +152,15 @@ CREATE TRIGGER IF NOT EXISTS blocks_chg_ad AFTER DELETE ON blocks BEGIN
 END;
 """
 
-SERVER_DDL = """
+# The few blocks that may hold a todo marker, for /api/todos, which would
+# otherwise look at every block's text. Server-only, since a change to
+# BASE_DDL has every device download its replica again.
+TODO_INDEX_DDL = f"""
+CREATE INDEX IF NOT EXISTS idx_blocks_todo ON blocks(uid)
+  WHERE {marker_sql("text")};
+"""
+
+SERVER_DDL = TODO_INDEX_DDL + """
 CREATE TABLE IF NOT EXISTS changes(
   seq        INTEGER PRIMARY KEY AUTOINCREMENT,
   kind       TEXT NOT NULL CHECK(kind IN ('block','page','sidebar')),

@@ -1,8 +1,8 @@
 # pattern: Functional Core
 """Group block rows into the per-page shape every grouped read payload
 shares: `{page_id, page_title, items: [...]}`, groups in first-appearance
-order (callers order their rows by page title, then uid; `group_todos` puts
-each group's items in page order itself).
+order (callers order their rows by page title, and by uid within a page;
+`group_todos` puts each group's items in page order itself).
 
 Backlinks and query results keep loops of their own rather than using
 `_by_page`: each of their items carries a breadcrumb trail, as positions in
@@ -10,6 +10,7 @@ its group's list of ancestor texts.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import TypedDict
 
@@ -91,21 +92,27 @@ def group_by_page(rows: Sequence[Row]) -> list[BlockGroup]:
              GroupItem(uid=r["uid"], text=r["text"])) for r in rows)]
 
 
+def uids_to_order(rows: Sequence[Row]) -> list[BlockUid]:
+    """The todos `group_todos` needs the positions of: a page's only one has
+    no order to find."""
+    on_page = Counter(r["page_id"] for r in rows)
+    return [r["uid"] for r in rows if on_page[r["page_id"]] > 1]
+
+
 def group_todos(rows: Sequence[Row],
                 tree: Mapping[BlockUid, BlockPosition]) -> list[TodoGroup]:
     """Rows of `uid, text, page_id, page_title, created_at, updated_at` ->
     page groups for /api/todos, groups in row order and each group's items
-    in `page_order`."""
+    in `page_order`. `tree` holds the positions of `uids_to_order(rows)`."""
     ranks = page_order(tree)
     return [
-        TodoGroup(page_id=pid, page_title=title, items=[
-            item for _, item in sorted(items, key=lambda ranked: ranked[0])])
+        TodoGroup(page_id=pid, page_title=title, items=items if len(items) == 1
+                  else sorted(items, key=lambda item: ranks[item.uid]))
         for pid, title, items in _by_page(
             (r["page_id"], r["page_title"],
-             (ranks[r["uid"]],
-              TodoItem(uid=r["uid"], text=r["text"],
-                       created_at=r["created_at"],
-                       updated_at=r["updated_at"]))) for r in rows)]
+             TodoItem(uid=r["uid"], text=r["text"],
+                      created_at=r["created_at"],
+                      updated_at=r["updated_at"])) for r in rows)]
 
 
 def group_changed(rows: Sequence[ChangedRow]) -> list[ChangedGroup]:

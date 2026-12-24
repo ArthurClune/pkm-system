@@ -38,9 +38,9 @@ def test_every_scenario_measured(result):
 
 
 def test_aliased_table_scans_are_counted(result):
-    # todos/all reads `FROM blocks b ... WHERE instr(b.text, '{{') > 0`,
+    # changed/week reads `FROM blocks b ... WHERE b.updated_at >= ?`,
     # which plans as `SCAN b`: the alias, not the table name
-    assert result["scenarios"]["todos/all"]["full_scans"]["value"] >= 1
+    assert result["scenarios"]["changed/week"]["full_scans"]["value"] >= 1
 
 
 def test_unplannable_statement_fails_loudly(monkeypatch, small_fixture):

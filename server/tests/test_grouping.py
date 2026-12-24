@@ -6,8 +6,10 @@ from pkm.contracts.responses import (BacklinkGroup, BlockGroup, ChangedGroup,
 from pkm.rows import Row
 from pkm.server.tree import Ancestors
 from pkm.server.grouping import (ChangedRow, group_backlinks, group_by_page,
-                                 group_changed, group_query_results)
-from pkm.test_data.ids import canonical_title_of, page_id_of, uid_of
+                                 group_changed, group_query_results,
+                                 group_todos, uids_to_order)
+from pkm.test_data.ids import (canonical_title_of, order_idx_of, page_id_of,
+                               uid_of)
 from pkm.contracts.ops import BlockUid, PageId
 
 
@@ -55,6 +57,25 @@ def test_group_by_page_merges_interleaved_rows_into_one_group():
 
     assert [g.page_id for g in groups] == [1, 2]
     assert [i.uid for i in groups[0].items] == ["tuid-a1", "tuid-a2"]
+
+
+def _todo(uid: BlockUid, page_id: PageId) -> Row:
+    return {"uid": uid, "text": "{{TODO}}", "page_id": page_id,
+            "page_title": canonical_title_of(f"P{page_id}"),
+            "created_at": None, "updated_at": None}
+
+
+def test_only_a_page_with_several_todos_needs_their_positions():
+    alone, first, second = (uid_of(f"tuid-{n}") for n in "abc")
+    rows = [_todo(alone, page_id_of(1)), _todo(second, page_id_of(2)),
+            _todo(first, page_id_of(2))]
+
+    assert uids_to_order(rows) == [second, first]
+    groups = group_todos(rows, {first: (None, order_idx_of(0)),
+                                second: (None, order_idx_of(1))})
+
+    assert [[i.uid for i in g.items] for g in groups] == [
+        [alone], [first, second]]
 
 
 def test_group_by_page_of_no_rows():

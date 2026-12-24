@@ -1,10 +1,11 @@
 ---
 # pkm-lcp5
 title: Reading the todos scans every block
-status: todo
+status: completed
 type: task
+priority: normal
 created_at: 2026-12-24T10:03:31Z
-updated_at: 2026-12-24T10:03:31Z
+updated_at: 2026-12-24T10:50:36Z
 parent: pkm-1aqj
 ---
 
@@ -30,7 +31,13 @@ Median through the endpoint, both answers byte for byte the same:
 
 Put the index in `SERVER_DDL`, not `BASE_DDL`: the replica's schema version is a hash of the base, so a change there makes every device download its copy again.
 
-- [ ] Index and query share one predicate, with a test that the plan uses the index
-- [ ] A test that the predicate covers every marker the parser takes
-- [ ] No walk for pages with one listed todo
-- [ ] Perf backend baseline
+- [x] Index and query share one predicate, with a test that the plan uses the index
+- [x] A test that the predicate covers every marker the parser takes
+- [x] No walk for pages with one listed todo
+- [x] Perf backend baseline
+
+## Summary of Changes
+
+Options 1 and 2. `todo.marker_sql` is the one predicate, used by the index (`schema.TODO_INDEX_DDL`) and the query (`routes_search.TODO_ROWS`); `init_db` replaces an index made for an earlier predicate. `grouping.uids_to_order` leaves out a page's only listed todo.
+
+The index is not free for writes, as this bean first said: SQLite tests the predicate on the old and new text of each changed block. With the braces tested first, renaming a heavily linked page takes about 0.5 ms longer on 67 ms. Accepted.

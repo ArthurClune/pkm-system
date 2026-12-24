@@ -851,6 +851,10 @@ a.tag:hover { color: var(--color-tag); text-decoration: none;
 .block-ref::before { content: ""; display: inline-block; width: 2px; height: 10px;
   border-radius: 2px; background: var(--color-link); margin-right: 6px; vertical-align: middle; }
 .block-ref.unresolved { color: var(--color-text-muted); }
+/* a quoted target: the quote's bar stands in for the marker */
+.block-ref.quote-ref { display: inline-block; color: var(--color-text-muted);
+  border-left: 3px solid var(--color-border-strong); padding-left: 12px; }
+.block-ref.quote-ref::before { content: none; }
 /* resolved refs navigate on click */
 .block-ref:not(.unresolved) { cursor: pointer; }
 .block-ref:not(.unresolved):hover { background: var(--color-bg-subtle); border-radius: var(--radius-control); }

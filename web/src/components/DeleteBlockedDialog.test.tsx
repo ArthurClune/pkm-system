@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import { SidebarContext } from "../contexts";
 import { canonicalTitleOf, uidOf } from "../test-helpers";
 import { useConfirm } from "./ConfirmDialog";
 import { DeleteBlockedDialog } from "./DeleteBlockedDialog";
@@ -124,4 +125,22 @@ it("a confirm over it answers Escape alone; scrolling stays locked until both cl
   expect(onBlockedClose).toHaveBeenCalledTimes(1);
   view.unmount();
   expect(document.body.style.overflow).toBe("auto");
+});
+
+it("shift-click on a blocker link opens it in the sidebar and closes", () => {
+  const onClose = vi.fn();
+  const openInSidebar = vi.fn();
+  render(
+    <MemoryRouter>
+      <SidebarContext.Provider value={{ openInSidebar }}>
+        <DeleteBlockedDialog heading="Can't delete" blockers={BLOCKERS}
+                             onClose={onClose} />
+      </SidebarContext.Provider>
+    </MemoryRouter>,
+  );
+  const link = screen.getByRole("link", { name: "Notes" });
+  expect(fireEvent.click(link, { shiftKey: true })).toBe(false);
+  expect(openInSidebar.mock.calls[0]?.[0]).toBe("Notes");
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(link).not.toHaveAttribute("class");
 });

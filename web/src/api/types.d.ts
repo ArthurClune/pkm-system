@@ -294,6 +294,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/current-work/clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Clusters
+         * @description The pages edited in the last `days` days, grouped by the links
+         *     between them, with the lines of daily notes that link to each group.
+         */
+        get: operations["get_work_clusters_api_current_work_clusters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/journal": {
         parameters: {
             query?: never;
@@ -2401,6 +2422,48 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /**
+         * WorkCluster
+         * @description Pages edited lately that link to each other. `title` is the page
+         *     joined to the most of the others.
+         */
+        WorkCluster: {
+            /** Title */
+            title: Brands.CanonicalTitle;
+            /** Pages */
+            pages: components["schemas"]["CurrentWorkPage"][];
+            /** Lines */
+            lines: components["schemas"]["WorkLine"][];
+        };
+        /**
+         * WorkClustersPayload
+         * @description GET /api/current-work/clusters. `rest` is the edited pages in no
+         *     cluster. `bulk_pages` counts the pages in neither, which only bulk edits
+         *     changed. In a page here, `updated_at` is its latest edit that counted.
+         */
+        WorkClustersPayload: {
+            days: components["schemas"]["WorkDays"];
+            /** Clusters */
+            clusters: components["schemas"]["WorkCluster"][];
+            /** Rest */
+            rest: components["schemas"]["CurrentWorkPage"][];
+            /** Bulk Pages */
+            bulk_pages: number;
+        };
+        /** @enum {integer} */
+        WorkDays: 7 | 14 | 28;
+        /**
+         * WorkLine
+         * @description A top-level block of a daily note, `page_title`.
+         */
+        WorkLine: {
+            /** Uid */
+            uid: Brands.BlockUid;
+            /** Page Title */
+            page_title: Brands.CanonicalTitle;
+            /** Text */
+            text: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -2822,6 +2885,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CurrentWorkPayload"];
+                };
+            };
+        };
+    };
+    get_work_clusters_api_current_work_clusters_get: {
+        parameters: {
+            query?: {
+                days?: "7" | "14" | "28";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkClustersPayload"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

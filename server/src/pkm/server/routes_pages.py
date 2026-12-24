@@ -18,7 +18,8 @@ from pkm.contracts.ops import BlockUid, PageId
 from pkm.contracts.responses import (
     Backlinks, BlockBacklinksPayload, BlockPayload, BlockRefsPayload, BlockRefText, CurrentWorkPayload,
     CurrentWorkPage, CurrentWorkSection, DeleteBlockerModel, DeletePreview,
-    GroupsPayload, JournalCleanupResponse, JournalDay, JournalPayload, OkAck, PageMeta, PagePayload, RenamePageResponse)
+    GroupsPayload, JournalCleanupResponse, JournalDay, JournalPayload, OkAck, PageMeta, PagePayload, RenamePageResponse,
+    WorkClustersPayload, WorkDays)
 from pkm.contracts.titles import RawTitle
 from pkm.contracts.int64 import INT64_MIN, Int64
 from pkm.database import Db
@@ -46,6 +47,7 @@ from pkm.server.sync_core import chunk_ids
 from pkm.server.sync_meta import read_title, title_reader
 from pkm.server.tree import (BLOCK_COLS, Ancestors, build_tree,
                              collect_block_ref_uids, find_node)
+from pkm.server.work_clusters import EditedBlock, TopBlock, build_clusters
 from pkm.server import wholepath  # noqa: F401 -- registers {title:wholepath}
 from pkm.unlink import DeleteBlocker
 
@@ -479,6 +481,73 @@ def get_current_work(now: int = Depends(now_ms),
                    for r in rows if r["updated_at"] is not None],
         ))
     return CurrentWorkPayload(sections=sections)
+
+
+_WORK_DAYS: dict[str, WorkDays] = {"7": 7, "14": 14, "28": 28}
+
+
+@router.get("/api/current-work/clusters", response_model=WorkClustersPayload)
+def get_work_clusters(days: Literal["7", "14", "28"] = "14",
+                      now: int = Depends(now_ms),
+                      db: Db = Depends(get_db)) -> WorkClustersPayload:
+    """The pages edited in the last `days` days, grouped by the links
+    between them, with the lines of daily notes that link to each group."""
+    window = (max(INT64_MIN, now - _WORK_DAYS[days] * 24 * _HOUR_MS), now)
+    edited = "b.updated_at > ? AND b.updated_at <= ?"
+    blocks: list[EditedBlock] = []
+    in_daily: dict[BlockUid, str] = {}
+    for r in db.select(
+            f"""SELECT b.uid, b.page_id, p.title AS page_title, b.text,
+                       b.updated_at
+                  FROM blocks b JOIN pages p ON p.id = b.page_id
+                 WHERE {edited}""", window):
+        # the window makes it non-null; the test narrows the Row's type
+        if r["updated_at"] is None:
+            continue
+        blocks.append(EditedBlock(r["uid"], r["page_id"], r["page_title"],
+                                  r["updated_at"]))
+        if date_for_title(r["page_title"]) is not None:
+            in_daily[r["uid"]] = r["text"]
+    links: dict[BlockUid, set[PageId]] = {}
+    for r in db.select(
+            f"""SELECT r.src_block_uid, r.target_page_id
+                  FROM blocks b JOIN refs r ON r.src_block_uid = b.uid
+                 WHERE {edited} AND r.kind <> 'attribute'""", window):
+        links.setdefault(r["src_block_uid"], set()).add(r["target_page_id"])
+    return build_clusters(
+        _WORK_DAYS[days], blocks, links,
+        _linked_from(db, sorted({b.page_id for b in blocks})),
+        _top_blocks(db, in_daily))
+
+
+def _linked_from(db: Db, targets: list[PageId]) -> dict[PageId, int]:
+    """How many other pages link to each page, daily notes aside."""
+    counts: dict[PageId, int] = {}
+    for chunk in chunk_ids(targets):
+        marks = ",".join("?" * len(chunk))
+        for r in db.select(
+                f"""SELECT DISTINCT r.target_page_id, p.title AS page_title
+                      FROM refs r JOIN blocks b ON b.uid = r.src_block_uid
+                      JOIN pages p ON p.id = b.page_id
+                     WHERE r.target_page_id IN ({marks})
+                       AND r.kind <> 'attribute'
+                       AND b.page_id <> r.target_page_id""", chunk):
+            if date_for_title(r["page_title"]) is None:
+                target = r["target_page_id"]
+                counts[target] = counts.get(target, 0) + 1
+    return counts
+
+
+def _top_blocks(db: Db,
+                texts: dict[BlockUid, str]) -> dict[BlockUid, TopBlock]:
+    """The top-level block that each block of `texts` is in, or is."""
+    above = fetch_ancestors(db, list(texts))
+    tops: dict[BlockUid, TopBlock] = {}
+    for uid, text in texts.items():
+        trail = above.trails.get(uid)
+        tops[uid] = (TopBlock(trail[0], above.texts[trail[0]]) if trail
+                     else TopBlock(uid, text))
+    return tops
 
 
 # Non-empty = any block with non-whitespace text; the trim char set matches

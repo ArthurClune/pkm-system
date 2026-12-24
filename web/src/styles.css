@@ -1051,10 +1051,23 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   align-items: center; gap: 8px; font-size: 12px;
   color: var(--color-text-muted); margin-bottom: 4px; }
 .query-actions { display: inline-flex; gap: 8px; align-items: center; }
-/* the view switch; the shown view takes the selected look */
-.query-views { display: inline-flex; gap: 4px; }
-.query-views [aria-pressed="true"] { background: var(--color-selected-bg);
+/* a view switch; the shown view takes the selected look */
+.query-views, .work-switch { display: inline-flex; gap: 4px; }
+.query-views [aria-pressed="true"], .work-switch [aria-pressed="true"] { background: var(--color-selected-bg);
   border-color: var(--color-border-strong); color: var(--color-text); }
+/* == Current Work == */
+.work-controls { display: flex; flex-wrap: wrap; gap: 8px 24px;
+  margin-bottom: 16px; }
+.work-cluster-head { display: flex; align-items: baseline; gap: 12px;
+  justify-content: space-between; }
+.work-count { flex: none; font-size: 13px; color: var(--color-text-muted); }
+.work-pages { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0;
+  padding: 0; list-style: none; }
+.work-pages li { max-width: 100%; overflow-wrap: anywhere; }
+.work-lines { margin: 8px 0 0; padding: 0; list-style: none; }
+.work-lines li { overflow-wrap: anywhere; }
+.work-line-day { margin-right: 8px; font-size: 13px; }
+
 /* a record's page under a line record's text */
 /* a line record's text: a click outside its own links opens the line */
 .query-line { cursor: pointer; }

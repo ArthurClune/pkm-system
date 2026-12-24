@@ -54,6 +54,174 @@
         "Loft Jobs",
         1000,
         4000
+      ],
+      [
+        20,
+        "Kiln",
+        1000,
+        4000
+      ],
+      [
+        21,
+        "Glue",
+        1000,
+        4000
+      ],
+      [
+        22,
+        "Clog",
+        1000,
+        4000
+      ],
+      [
+        23,
+        "Fern",
+        1000,
+        4000
+      ],
+      [
+        24,
+        "Moss",
+        1000,
+        4000
+      ],
+      [
+        25,
+        "Tent",
+        1000,
+        4000
+      ],
+      [
+        26,
+        "July 8th, 2025",
+        1000,
+        4000
+      ],
+      [
+        30,
+        "Bolt 0",
+        1000,
+        4000
+      ],
+      [
+        31,
+        "Bolt 1",
+        1000,
+        4000
+      ],
+      [
+        32,
+        "Bolt 2",
+        1000,
+        4000
+      ],
+      [
+        33,
+        "Bolt 3",
+        1000,
+        4000
+      ],
+      [
+        34,
+        "Bolt 4",
+        1000,
+        4000
+      ],
+      [
+        35,
+        "Bolt 5",
+        1000,
+        4000
+      ],
+      [
+        36,
+        "Bolt 6",
+        1000,
+        4000
+      ],
+      [
+        37,
+        "Bolt 7",
+        1000,
+        4000
+      ],
+      [
+        38,
+        "Bolt 8",
+        1000,
+        4000
+      ],
+      [
+        39,
+        "Bolt 9",
+        1000,
+        4000
+      ],
+      [
+        40,
+        "Bolt 10",
+        1000,
+        4000
+      ],
+      [
+        41,
+        "Bolt 11",
+        1000,
+        4000
+      ],
+      [
+        42,
+        "Bolt 12",
+        1000,
+        4000
+      ],
+      [
+        43,
+        "Bolt 13",
+        1000,
+        4000
+      ],
+      [
+        44,
+        "Bolt 14",
+        1000,
+        4000
+      ],
+      [
+        45,
+        "Bolt 15",
+        1000,
+        4000
+      ],
+      [
+        46,
+        "Bolt 16",
+        1000,
+        4000
+      ],
+      [
+        47,
+        "Bolt 17",
+        1000,
+        4000
+      ],
+      [
+        48,
+        "Bolt 18",
+        1000,
+        4000
+      ],
+      [
+        49,
+        "Bolt 19",
+        1000,
+        4000
+      ],
+      [
+        50,
+        "Bolt 20",
+        1000,
+        4000
       ]
     ],
     "blocks": [
@@ -507,6 +675,347 @@
         0,
         1000,
         2000
+      ],
+      [
+        "uid_w1",
+        20,
+        null,
+        0,
+        "fires the [[Glue]]",
+        null,
+        0,
+        1000,
+        1752184800000
+      ],
+      [
+        "uid_w2",
+        21,
+        null,
+        0,
+        "goes on the #Clog",
+        null,
+        0,
+        1000,
+        1752040800000
+      ],
+      [
+        "uid_w3",
+        22,
+        null,
+        0,
+        "of wood",
+        null,
+        0,
+        1000,
+        1752112800000
+      ],
+      [
+        "uid_w4",
+        23,
+        null,
+        0,
+        "beside the [[Moss]]",
+        null,
+        0,
+        1000,
+        1752364800000
+      ],
+      [
+        "uid_w5",
+        24,
+        null,
+        0,
+        "in the shade",
+        null,
+        0,
+        1000,
+        1751644800000
+      ],
+      [
+        "uid_w6",
+        25,
+        null,
+        0,
+        "pegs",
+        null,
+        0,
+        1000,
+        1752361200000
+      ],
+      [
+        "uid_w7",
+        26,
+        null,
+        0,
+        "Morning in the workshop",
+        null,
+        0,
+        1000,
+        2000
+      ],
+      [
+        "uid_w8",
+        26,
+        "uid_w7",
+        0,
+        "lit the [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752148800000
+      ],
+      [
+        "uid_w9",
+        26,
+        "uid_w8",
+        0,
+        "and cut the [[Fern]]",
+        null,
+        0,
+        1000,
+        1752145200000
+      ],
+      [
+        "uid_w10",
+        26,
+        null,
+        1,
+        "More [[Clog]] making",
+        null,
+        0,
+        1000,
+        1752152400000
+      ],
+      [
+        "uid_bolt0",
+        30,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt1",
+        31,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt2",
+        32,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt3",
+        33,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt4",
+        34,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt5",
+        35,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt6",
+        36,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt7",
+        37,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt8",
+        38,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt9",
+        39,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt10",
+        40,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt11",
+        41,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt12",
+        42,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt13",
+        43,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt14",
+        44,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt15",
+        45,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt16",
+        46,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt17",
+        47,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt18",
+        48,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt19",
+        49,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
+      ],
+      [
+        "uid_bolt20",
+        50,
+        null,
+        0,
+        "imported [[Kiln]]",
+        null,
+        0,
+        1000,
+        1752256800000
       ]
     ],
     "refs": [
@@ -563,6 +1072,141 @@
       [
         "uid_c6",
         8,
+        "link"
+      ],
+      [
+        "uid_w1",
+        21,
+        "link"
+      ],
+      [
+        "uid_w2",
+        22,
+        "tag"
+      ],
+      [
+        "uid_w4",
+        24,
+        "link"
+      ],
+      [
+        "uid_w8",
+        20,
+        "link"
+      ],
+      [
+        "uid_w9",
+        23,
+        "link"
+      ],
+      [
+        "uid_w10",
+        22,
+        "link"
+      ],
+      [
+        "uid_bolt0",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt1",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt2",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt3",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt4",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt5",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt6",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt7",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt8",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt9",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt10",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt11",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt12",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt13",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt14",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt15",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt16",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt17",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt18",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt19",
+        20,
+        "link"
+      ],
+      [
+        "uid_bolt20",
+        20,
         "link"
       ]
     ],
@@ -941,6 +1585,65 @@
               "offset": 0,
               "limit": 5
             }
+          },
+          {
+            "date": "2025-07-08",
+            "title": "July 8th, 2025",
+            "exists": true,
+            "blocks": [
+              {
+                "uid": "uid_w7",
+                "text": "Morning in the workshop",
+                "heading": null,
+                "view_type": null,
+                "collapsed": false,
+                "order_idx": 0,
+                "created_at": 1000,
+                "updated_at": 2000,
+                "children": [
+                  {
+                    "uid": "uid_w8",
+                    "text": "lit the [[Kiln]]",
+                    "heading": null,
+                    "view_type": null,
+                    "collapsed": false,
+                    "order_idx": 0,
+                    "created_at": 1000,
+                    "updated_at": 1752148800000,
+                    "children": [
+                      {
+                        "uid": "uid_w9",
+                        "text": "and cut the [[Fern]]",
+                        "heading": null,
+                        "view_type": null,
+                        "collapsed": false,
+                        "order_idx": 0,
+                        "created_at": 1000,
+                        "updated_at": 1752145200000,
+                        "children": []
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "uid": "uid_w10",
+                "text": "More [[Clog]] making",
+                "heading": null,
+                "view_type": null,
+                "collapsed": false,
+                "order_idx": 1,
+                "created_at": 1000,
+                "updated_at": 1752152400000,
+                "children": []
+              }
+            ],
+            "backlinks": {
+              "groups": [],
+              "total_pages": 0,
+              "offset": 0,
+              "limit": 5
+            }
           }
         ],
         "block_ref_texts": {
@@ -978,6 +1681,65 @@
                 }
               ],
               "total_pages": 1,
+              "offset": 0,
+              "limit": 5
+            }
+          },
+          {
+            "date": "2025-07-08",
+            "title": "July 8th, 2025",
+            "exists": true,
+            "blocks": [
+              {
+                "uid": "uid_w7",
+                "text": "Morning in the workshop",
+                "heading": null,
+                "view_type": null,
+                "collapsed": false,
+                "order_idx": 0,
+                "created_at": 1000,
+                "updated_at": 2000,
+                "children": [
+                  {
+                    "uid": "uid_w8",
+                    "text": "lit the [[Kiln]]",
+                    "heading": null,
+                    "view_type": null,
+                    "collapsed": false,
+                    "order_idx": 0,
+                    "created_at": 1000,
+                    "updated_at": 1752148800000,
+                    "children": [
+                      {
+                        "uid": "uid_w9",
+                        "text": "and cut the [[Fern]]",
+                        "heading": null,
+                        "view_type": null,
+                        "collapsed": false,
+                        "order_idx": 0,
+                        "created_at": 1000,
+                        "updated_at": 1752145200000,
+                        "children": []
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "uid": "uid_w10",
+                "text": "More [[Clog]] making",
+                "heading": null,
+                "view_type": null,
+                "collapsed": false,
+                "order_idx": 1,
+                "created_at": 1000,
+                "updated_at": 1752152400000,
+                "children": []
+              }
+            ],
+            "backlinks": {
+              "groups": [],
+              "total_pages": 0,
               "offset": 0,
               "limit": 5
             }
@@ -1481,6 +2243,154 @@
       "response": {
         "groups": [],
         "total": 0
+      }
+    },
+    {
+      "name": "current_work",
+      "path": "/api/current-work",
+      "response": {
+        "sections": [
+          {
+            "id": "last-24-hours",
+            "heading": "Last 24 hours",
+            "pages": []
+          },
+          {
+            "id": "24-to-48-hours",
+            "heading": "24–48 hours",
+            "pages": []
+          },
+          {
+            "id": "48-hours-to-7-days",
+            "heading": "48 hours–7 days",
+            "pages": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "work_clusters",
+      "path": "/api/current-work/clusters",
+      "response": {
+        "days": 14,
+        "clusters": [
+          {
+            "title": "Fern",
+            "pages": [
+              {
+                "id": 23,
+                "title": "Fern",
+                "updated_at": 1752364800000
+              },
+              {
+                "id": 24,
+                "title": "Moss",
+                "updated_at": 1751644800000
+              }
+            ],
+            "lines": [
+              {
+                "uid": "uid_w7",
+                "page_title": "July 8th, 2025",
+                "text": "Morning in the workshop"
+              }
+            ]
+          },
+          {
+            "title": "Glue",
+            "pages": [
+              {
+                "id": 20,
+                "title": "Kiln",
+                "updated_at": 1752184800000
+              },
+              {
+                "id": 22,
+                "title": "Clog",
+                "updated_at": 1752112800000
+              },
+              {
+                "id": 21,
+                "title": "Glue",
+                "updated_at": 1752040800000
+              }
+            ],
+            "lines": [
+              {
+                "uid": "uid_w10",
+                "page_title": "July 8th, 2025",
+                "text": "More [[Clog]] making"
+              },
+              {
+                "uid": "uid_w7",
+                "page_title": "July 8th, 2025",
+                "text": "Morning in the workshop"
+              }
+            ]
+          }
+        ],
+        "rest": [
+          {
+            "id": 25,
+            "title": "Tent",
+            "updated_at": 1752361200000
+          }
+        ],
+        "bulk_pages": 21
+      }
+    },
+    {
+      "name": "work_clusters_week",
+      "path": "/api/current-work/clusters?days=7",
+      "response": {
+        "days": 7,
+        "clusters": [
+          {
+            "title": "Glue",
+            "pages": [
+              {
+                "id": 20,
+                "title": "Kiln",
+                "updated_at": 1752184800000
+              },
+              {
+                "id": 22,
+                "title": "Clog",
+                "updated_at": 1752112800000
+              },
+              {
+                "id": 21,
+                "title": "Glue",
+                "updated_at": 1752040800000
+              }
+            ],
+            "lines": [
+              {
+                "uid": "uid_w10",
+                "page_title": "July 8th, 2025",
+                "text": "More [[Clog]] making"
+              },
+              {
+                "uid": "uid_w7",
+                "page_title": "July 8th, 2025",
+                "text": "Morning in the workshop"
+              }
+            ]
+          }
+        ],
+        "rest": [
+          {
+            "id": 23,
+            "title": "Fern",
+            "updated_at": 1752364800000
+          },
+          {
+            "id": 25,
+            "title": "Tent",
+            "updated_at": 1752361200000
+          }
+        ],
+        "bulk_pages": 21
       }
     }
   ]

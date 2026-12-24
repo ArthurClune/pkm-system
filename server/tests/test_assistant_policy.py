@@ -26,7 +26,8 @@ def test_tool_names_namespaced():
     assert set(read_tool_names()) == {
         "mcp__pkm__get_page", "mcp__pkm__get_block", "mcp__pkm__search",
         "mcp__pkm__query", "mcp__pkm__backlinks", "mcp__pkm__todos",
-        "mcp__pkm__changed_blocks", "mcp__pkm__search_assets",
+        "mcp__pkm__changed_blocks", "mcp__pkm__current_work",
+        "mcp__pkm__search_assets",
     }
 
 
@@ -150,6 +151,10 @@ def test_every_mcp_tool_is_classified():
     read, write, only = set(READ_TOOLS), set(WRITE_TOOLS), set(MCP_ONLY_TOOLS)
     assert registered == read | write | only
     assert not (read & write or read & only or write & only)
+
+
+def test_current_work_summary():
+    assert tool_summary("current_work", {"days": 7}) == "listing recent work"
 
 
 def test_changed_blocks_summary():

@@ -554,6 +554,52 @@
         }
       }
     },
+    "/api/current-work/clusters": {
+      "get": {
+        "summary": "Get Work Clusters",
+        "description": "The pages edited in the last `days` days, grouped by the links\nbetween them, with the lines of daily notes that link to each group.",
+        "operationId": "get_work_clusters_api_current_work_clusters_get",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "7",
+                "14",
+                "28"
+              ],
+              "type": "string",
+              "default": "14",
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkClustersPayload"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/journal": {
       "get": {
         "summary": "Get Journal",
@@ -5713,6 +5759,105 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "WorkCluster": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title",
+            "x-brand": "CanonicalTitle"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/CurrentWorkPage"
+            },
+            "type": "array",
+            "title": "Pages"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/WorkLine"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "title",
+          "pages",
+          "lines"
+        ],
+        "title": "WorkCluster",
+        "description": "Pages edited lately that link to each other. `title` is the page\njoined to the most of the others."
+      },
+      "WorkClustersPayload": {
+        "properties": {
+          "days": {
+            "$ref": "#/components/schemas/WorkDays"
+          },
+          "clusters": {
+            "items": {
+              "$ref": "#/components/schemas/WorkCluster"
+            },
+            "type": "array",
+            "title": "Clusters"
+          },
+          "rest": {
+            "items": {
+              "$ref": "#/components/schemas/CurrentWorkPage"
+            },
+            "type": "array",
+            "title": "Rest"
+          },
+          "bulk_pages": {
+            "type": "integer",
+            "title": "Bulk Pages"
+          }
+        },
+        "type": "object",
+        "required": [
+          "days",
+          "clusters",
+          "rest",
+          "bulk_pages"
+        ],
+        "title": "WorkClustersPayload",
+        "description": "GET /api/current-work/clusters. `rest` is the edited pages in no\ncluster. `bulk_pages` counts the pages in neither, which only bulk edits\nchanged. In a page here, `updated_at` is its latest edit that counted."
+      },
+      "WorkDays": {
+        "type": "integer",
+        "enum": [
+          7,
+          14,
+          28
+        ]
+      },
+      "WorkLine": {
+        "properties": {
+          "uid": {
+            "type": "string",
+            "title": "Uid",
+            "x-brand": "BlockUid"
+          },
+          "page_title": {
+            "type": "string",
+            "title": "Page Title",
+            "x-brand": "CanonicalTitle"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uid",
+          "page_title",
+          "text"
+        ],
+        "title": "WorkLine",
+        "description": "A top-level block of a daily note, `page_title`."
       }
     }
   }

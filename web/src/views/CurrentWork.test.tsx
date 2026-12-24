@@ -1,105 +1,114 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import type { CurrentWorkPayload } from "../api/payloads";
-import { SidebarContext } from "../contexts";
-import { SyncContext } from "../sync/SyncProvider";
-import { canonicalTitleOf, defer, jsonResponse, makeSync, pageIdOf, stubFetch }
+import type { WorkClustersPayload, WorkDays } from "../api/payloads";
+import { canonicalTitleOf, defer, jsonResponse, pageIdOf, uidOf }
   from "../test-helpers";
 import { CurrentWork } from "./CurrentWork";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("renders changed pages grouped into exclusive current-work sections", async () => {
-  stubFetch([["/api/current-work", { sections: [
-    { id: "last-24-hours", heading: "Last 24 hours", pages: [
-      { id: 1, title: "Recent A", updated_at: 1800000000000 },
-    ] },
-    { id: "24-to-48-hours", heading: "24–48 hours", pages: [
-      { id: 2, title: "Yesterday", updated_at: 1799910000000 },
-    ] },
-    { id: "48-hours-to-7-days", heading: "48 hours–7 days", pages: [] },
-  ] }]]);
+const page = (id: number, name: string) =>
+  ({ id: pageIdOf(id), title: canonicalTitleOf(name), updated_at: 100 - id });
 
-  render(
-    <MemoryRouter>
-      <CurrentWork />
-    </MemoryRouter>,
-  );
+const answer = (days: WorkDays,
+                more: Partial<WorkClustersPayload> = {}): WorkClustersPayload =>
+  ({ days, clusters: [], rest: [page(9, `Edited in ${days}`)], bulk_pages: 0,
+     ...more });
 
-  expect(await screen.findByRole("heading", { name: "Current Work" })).toBeInTheDocument();
-  const recent = screen.getByRole("region", { name: "Last 24 hours" });
-  expect(within(recent).getByRole("link", { name: "Recent A" }))
-    .toHaveAttribute("href", "/page/Recent%20A");
-  const yesterday = screen.getByRole("region", { name: "24–48 hours" });
-  expect(within(yesterday).getByRole("link", { name: "Yesterday" }))
-    .toHaveAttribute("href", "/page/Yesterday");
-  const older = screen.getByRole("region", { name: "48 hours–7 days" });
-  expect(within(older).getByText("No pages changed in this window.")).toBeInTheDocument();
-});
+const FULL: Partial<WorkClustersPayload> = {
+  clusters: [{
+    title: canonicalTitleOf("Kiln"), pages: [page(1, "Glue"), page(2, "Kiln")],
+    lines: [{ uid: uidOf("tuid-line"), text: "**Lit** the [[Kiln]]",
+              page_title: canonicalTitleOf("July 8th, 2025") }],
+  }],
+};
 
-it("shows an error when current work cannot be loaded", async () => {
-  stubFetch([]);
-
-  render(
-    <MemoryRouter>
-      <CurrentWork />
-    </MemoryRouter>,
-  );
-
-  expect(await screen.findByText(/could not load current work/i)).toBeInTheDocument();
-});
-
-it("a slow first load answered after a resync's load does not overwrite it",
-   async () => {
-  const titled = (text: string): CurrentWorkPayload => ({ sections: [
-    { id: "last-24-hours", heading: "Last 24 hours",
-      pages: [{ id: pageIdOf(1), title: canonicalTitleOf(text),
-                updated_at: 1800000000000 }] },
-  ] });
-  const first = defer<Response>();
-  let calls = 0;
-  vi.stubGlobal("fetch", vi.fn(() => {
-    calls += 1;
-    return calls === 1
-      ? first.promise
-      : Promise.resolve(jsonResponse(titled("After resync")));
+/** Answers every request, and keeps what was asked for. */
+function serve(respond: (path: string) => Promise<Response> | Response) {
+  const asked: string[] = [];
+  vi.stubGlobal("fetch", vi.fn((path: string) => {
+    asked.push(path);
+    return Promise.resolve(respond(path));
   }));
-  const sync = makeSync();
-  const inSync = (s: typeof sync) => (
-    <SyncContext.Provider value={s}>
-      <MemoryRouter><CurrentWork /></MemoryRouter>
-    </SyncContext.Provider>
-  );
-  const { rerender } = render(inSync(sync));
-  rerender(inSync({ ...sync, resyncGeneration: 1 }));
-  expect(await screen.findByRole("link", { name: "After resync" }))
-    .toBeInTheDocument();
+  return asked;
+}
 
-  await act(async () => { first.resolve(jsonResponse(titled("Stale"))); });
-  expect(screen.queryByRole("link", { name: "Stale" })).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "After resync" })).toBeInTheDocument();
+const daysOf = (path: string): WorkDays =>
+  path.includes("days=28") ? 28 : path.includes("days=7") ? 7 : 14;
+
+function Address() {
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
+  return <button onClick={() => void navigate(-1)}>{pathname + search}</button>;
+}
+
+const open = (at = "/current-work") => render(
+  <MemoryRouter initialEntries={[at]}><CurrentWork /><Address /></MemoryRouter>);
+
+it("opens on the clusters of the last 14 days", async () => {
+  const asked = serve((path) => jsonResponse(answer(daysOf(path), FULL)));
+  open();
+  const kiln = await screen.findByRole("region", { name: "Kiln" });
+  expect(within(kiln).getByText("2 pages")).toBeInTheDocument();
+  const [pages, lines] = within(kiln).getAllByRole("list");
+  expect(within(pages).getAllByRole("link").map((a) => a.textContent))
+    .toEqual(["Glue", "Kiln"]);
+  expect(within(lines).getByRole("link", { name: "July 8th, 2025" }))
+    .toHaveAttribute("href", "/page/July%208th%2C%202025#tuid-line");
+  expect(within(lines).getByText("Lit").tagName).toBe("STRONG");
+  const rest = screen.getByRole("region", { name: "Not in a cluster" });
+  expect(within(rest).getByText("1 page")).toBeInTheDocument();
+  expect(asked).toEqual(["/api/current-work/clusters?days=14"]);
+  expect(screen.getByRole("button", { name: "14 days" }))
+    .toHaveAttribute("aria-pressed", "true");
 });
 
-it("shift-click opens the page in the sidebar; the link stays unstyled",
-   async () => {
-  stubFetch([["/api/current-work", { sections: [
-    { id: "last-24-hours", heading: "Last 24 hours", pages: [
-      { id: 1, title: "AWS/Recent", updated_at: 1800000000000 },
-    ] },
-  ] }]]);
-  const openInSidebar = vi.fn();
-  render(
-    <MemoryRouter>
-      <SidebarContext.Provider value={{ openInSidebar }}>
-        <CurrentWork />
-      </SidebarContext.Provider>
-    </MemoryRouter>,
-  );
-  const link = await screen.findByRole("link", { name: "AWS/Recent" });
-  // false: the browser's own shift-click (a second window) is called off
-  expect(fireEvent.click(link, { shiftKey: true })).toBe(false);
-  expect(openInSidebar.mock.calls[0]?.[0]).toBe("AWS/Recent");
-  expect(link).not.toHaveAttribute("class");
-  expect(link).not.toHaveAttribute("data-ns");
+it("the window and the view are in the address, and Back returns", async () => {
+  serve((path) => jsonResponse(path.includes("clusters")
+    ? answer(daysOf(path)) : { sections: [
+      { id: "last-24-hours", heading: "Last 24 hours", pages: [] }] }));
+  open();
+  await screen.findByRole("link", { name: "Edited in 14" });
+  fireEvent.click(screen.getByRole("button", { name: "28 days" }));
+  await screen.findByRole("link", { name: "Edited in 28" });
+  fireEvent.click(screen.getByRole("button", { name: "28 days" }));
+  fireEvent.click(screen.getByRole("button", { name: "By time" }));
+  await screen.findByRole("region", { name: "Last 24 hours" });
+  expect(screen.queryByRole("button", { name: "28 days" })).toBeNull();
+  fireEvent.click(screen.getByRole("button",
+    { name: "/current-work?view=time&days=28" }));
+  await screen.findByRole("link", { name: "Edited in 28" });
+  fireEvent.click(screen.getByRole("button", { name: "/current-work?days=28" }));
+  await screen.findByRole("link", { name: "Edited in 14" });
+});
+
+it("says when nothing links, and what a bulk edit left out", async () => {
+  serve(() => jsonResponse(answer(7, { bulk_pages: 21 })));
+  open("/current-work?days=7");
+  expect(await screen.findByText(
+    "No pages edited in the last 7 days link to each other."))
+    .toBeInTheDocument();
+  expect(screen.getByText(
+    "21 pages changed only in a bulk edit are left out here."))
+    .toBeInTheDocument();
+});
+
+it("says when the clusters cannot be loaded", async () => {
+  serve(() => jsonResponse({ detail: "no" }, 500));
+  open();
+  expect(await screen.findByText(/could not load the clusters/i))
+    .toBeInTheDocument();
+});
+
+it("a late answer for another window is dropped", async () => {
+  const slow = defer<Response>();
+  serve((path) => daysOf(path) === 14 ? slow.promise
+    : jsonResponse(answer(28)));
+  open();
+  fireEvent.click(screen.getByRole("button", { name: "28 days" }));
+  await screen.findByRole("link", { name: "Edited in 28" });
+  await act(async () => { slow.resolve(jsonResponse(answer(14))); });
+  expect(screen.queryByRole("link", { name: "Edited in 14" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Edited in 28" })).toBeInTheDocument();
 });

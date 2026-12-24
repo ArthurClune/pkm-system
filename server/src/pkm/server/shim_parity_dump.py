@@ -17,10 +17,16 @@ from fastapi.testclient import TestClient
 
 from pkm.server.app import create_app
 from pkm.server.auth_core import hash_password
+from pkm.server.clock import now_ms
 from pkm.server.config import Config
 from pkm.server.db import init_db, open_db
 
 _PASSWORD = "fixture-pw"
+
+# The clock both engines answer by: parity.test.ts has the same one.
+NOW_MS = 1752364800000  # 2025-07-13 UTC
+_HOUR_MS = 60 * 60 * 1000
+_BULK_MS = NOW_MS - 30 * _HOUR_MS
 
 # Deterministic seed: nested blocks, block refs, backlinks with breadcrumbs,
 # an unlinked mention, a past daily page, sidebar entries. updated_at values
@@ -41,6 +47,16 @@ SEED = {
         [8, "conflict", 1000, 4000],
         # title order (before Shed Jobs) is not id order
         [9, "Loft Jobs", 1000, 4000],
+        # Current Work's clusters: three pages in a chain, a pair, a page on
+        # its own, a daily note, and an import that changed 21 pages at once
+        [20, "Kiln", 1000, 4000],
+        [21, "Glue", 1000, 4000],
+        [22, "Clog", 1000, 4000],
+        [23, "Fern", 1000, 4000],
+        [24, "Moss", 1000, 4000],
+        [25, "Tent", 1000, 4000],
+        [26, "July 8th, 2025", 1000, 4000],
+        *([30 + n, f"Bolt {n}", 1000, 4000] for n in range(21)),
     ],
     "blocks": [
         # [uid, page_id, parent_uid, order_idx, text, heading, collapsed,
@@ -135,6 +151,28 @@ SEED = {
          1000, 2000],
         ["uid_l13", 9, "uid_l3", 0, "{{TODO}} buy filler", None, 0,
          1000, 2000],
+        ["uid_w1", 20, None, 0, "fires the [[Glue]]", None, 0,
+         1000, NOW_MS - 50 * _HOUR_MS],
+        ["uid_w2", 21, None, 0, "goes on the #Clog", None, 0,
+         1000, NOW_MS - 90 * _HOUR_MS],
+        ["uid_w3", 22, None, 0, "of wood", None, 0,
+         1000, NOW_MS - 70 * _HOUR_MS],
+        # one of the pair is older than a week
+        ["uid_w4", 23, None, 0, "beside the [[Moss]]", None, 0, 1000, NOW_MS],
+        ["uid_w5", 24, None, 0, "in the shade", None, 0,
+         1000, NOW_MS - 200 * _HOUR_MS],
+        ["uid_w6", 25, None, 0, "pegs", None, 0, 1000, NOW_MS - _HOUR_MS],
+        # a line of a daily note, by the blocks below it: two clusters
+        ["uid_w7", 26, None, 0, "Morning in the workshop", None, 0,
+         1000, 2000],
+        ["uid_w8", 26, "uid_w7", 0, "lit the [[Kiln]]", None, 0,
+         1000, NOW_MS - 60 * _HOUR_MS],
+        ["uid_w9", 26, "uid_w8", 0, "and cut the [[Fern]]", None, 0,
+         1000, NOW_MS - 61 * _HOUR_MS],
+        ["uid_w10", 26, None, 1, "More [[Clog]] making", None, 0,
+         1000, NOW_MS - 59 * _HOUR_MS],
+        *([f"uid_bolt{n}", 30 + n, None, 0, "imported [[Kiln]]", None, 0,
+           1000, _BULK_MS] for n in range(21)),
     ],
     "refs": [
         ["uid_b1", 2, "attribute"],
@@ -148,6 +186,13 @@ SEED = {
         ["uid_c2", 8, "link"],
         ["uid_c2", 7, "link"],
         ["uid_c6", 8, "link"],
+        ["uid_w1", 21, "link"],
+        ["uid_w2", 22, "tag"],
+        ["uid_w4", 24, "link"],
+        ["uid_w8", 20, "link"],
+        ["uid_w9", 23, "link"],
+        ["uid_w10", 22, "link"],
+        *([f"uid_bolt{n}", 20, "link"] for n in range(21)),
     ],
     # Derived from the block texts above (uid_b6 cites uid_b3, uid_b8 cites
     # uid_b6): the write path maintains these on both engines, so the seed
@@ -190,6 +235,9 @@ CASES = [
     ("todos_page", "/api/todos?page=Shed%20Jobs"),
     ("todos_done", "/api/todos?status=done"),
     ("todos_unknown_page", "/api/todos?page=Nowhere"),
+    ("current_work", "/api/current-work"),
+    ("work_clusters", "/api/current-work/clusters"),
+    ("work_clusters_week", "/api/current-work/clusters?days=7"),
 ]
 
 
@@ -220,7 +268,9 @@ def fixture() -> dict[str, object]:
             session_secret="cd" * 32,
             cookie_secure=False,
         )
-        client = TestClient(create_app(config))
+        app = create_app(config)
+        app.dependency_overrides[now_ms] = lambda: NOW_MS
+        client = TestClient(app)
         r = client.post("/api/login", json={"password": _PASSWORD})
         assert r.status_code == 200
         cases = []

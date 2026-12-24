@@ -1,52 +1,48 @@
 // pattern: Imperative Shell
-import { useCallback, useEffect, useState } from "react";
-import { apiGet } from "../api/typedClient";
-import type { CurrentWorkPayload } from "../api/payloads";
-import { PageLink } from "../components/PageLink";
-import { useResync } from "../sync/SyncProvider";
-import { useStaleGuard } from "../useStaleGuard";
+// The Current Work route: the pages worked on lately, by cluster or by time.
+import { useLocation, useNavigate } from "react-router";
+import { WORK_DAYS, type WorkView, workSearchOf, workViewOf }
+  from "./currentWorkView";
+import { WorkByTime } from "./WorkByTime";
+import { WorkClusters } from "./WorkClusters";
+
+const VIEWS = [["clusters", "Clusters"], ["time", "By time"]] as const;
 
 export function CurrentWork() {
-  const [payload, setPayload] = useState<CurrentWorkPayload | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const guard = useStaleGuard();
-
-  const load = useCallback(() => {
-    const token = guard.begin();
-    setError(null);
-    apiGet("/api/current-work")
-      .then((p) => { if (!guard.isStale(token)) setPayload(p); })
-      .catch((e: unknown) => {
-        if (!guard.isStale(token)) setError(String(e));
-      });
-  }, [guard]);
-
-  useEffect(() => { load(); }, [load]);
-  useResync(load);
-
-  if (error) return <p className="error">Could not load Current Work: {error}</p>;
-  if (!payload) return <p className="loading">Loading…</p>;
+  const { pathname, search } = useLocation();
+  const navigate = useNavigate();
+  const shown = workViewOf(search);
+  const show = (view: WorkView) => {
+    const to = workSearchOf(view);
+    // a press of the shown view would add an entry that Back does nothing for
+    if (to !== workSearchOf(shown)) void navigate(pathname + to);
+  };
 
   return (
     <article className="current-work">
       <h1 className="page-title">Current Work</h1>
-      {payload.sections.map((section) => (
-        <section key={section.id} className="current-work-section"
-                 aria-label={section.heading}>
-          <h2>{section.heading}</h2>
-          {section.pages.length === 0 ? (
-            <p className="empty">No pages changed in this window.</p>
-          ) : (
-            <ul>
-              {section.pages.map((page) => (
-                <li key={page.id}>
-                  <PageLink title={page.title} tag={false} plain />
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      ))}
+      <div className="work-controls">
+        <span className="work-switch" role="group" aria-label="View">
+          {VIEWS.map(([view, label]) => (
+            <button key={view} type="button" aria-pressed={shown.view === view}
+                    className="btn-secondary btn-compact"
+                    onClick={() => show({ ...shown, view })}>{label}</button>
+          ))}
+        </span>
+        {shown.view === "clusters" && (
+          <span className="work-switch" role="group" aria-label="Edited in the last">
+            {WORK_DAYS.map((days) => (
+              <button key={days} type="button" aria-pressed={shown.days === days}
+                      className="btn-secondary btn-compact"
+                      onClick={() => show({ ...shown, days })}>
+                {days} days
+              </button>
+            ))}
+          </span>
+        )}
+      </div>
+      {shown.view === "time" ? <WorkByTime />
+        : <WorkClusters days={shown.days} />}
     </article>
   );
 }

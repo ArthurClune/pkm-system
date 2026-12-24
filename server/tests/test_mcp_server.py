@@ -15,7 +15,7 @@ from pkm.mcp import tools as mcp_tools
 from pkm.mcp.names import READ_TOOL_NAMES
 from pkm.contracts.ops import BatchId, BlockUid, text_hash
 from pkm.contracts.titles import RawTitle
-from pkm.render import RenderError
+from pkm.render import RenderError, render_clusters
 from pkm.todo import TodoWordError
 from pkm.todo_topics import topics_of
 from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
@@ -31,8 +31,8 @@ def tools(pkm_client, monkeypatch):
 def test_tools_are_registered(tools):
     names = {t.name for t in mcp_server.build_server()._tool_manager.list_tools()}
     assert names == {"get_page", "get_block", "search", "query", "backlinks",
-                     "todos", "changed_blocks", "save_note", "update_block",
-                     "batch", "upload_asset", "search_assets", "rename_page"}
+                     "todos", "changed_blocks", "current_work", "save_note",
+                     "update_block", "batch", "upload_asset", "search_assets", "rename_page"}
 
 
 def _listed(server) -> set[str]:
@@ -345,6 +345,22 @@ def test_changed_blocks_lists_a_freshly_created_block(tools, pkm_client):
     assert "mcpchanged1" in out
     assert "new" in out
     assert "(1 total)" in out
+
+
+def test_current_work_lists_clusters_and_cuts_at_the_budget(
+        tools, pkm_client, monkeypatch):
+    for n in range(12):
+        tools.save_note(f"see [[mcpwork {n + 1}]]", page=f"mcpwork {n}")
+    # fewer pages than count as one bulk edit, so long lines fill the budget
+    tools.save_note("[[mcpwork 3]] " + "x" * 600, page="July 8th, 2025")
+    full = tools.current_work(days=7)
+    assert "- [[mcpwork 3]]\n" in full
+    assert full == render_clusters(pkm_client.work_clusters(7))
+    monkeypatch.setattr(tools, "_max_chars", 500)
+    cut = tools.current_work()
+    assert len(cut) <= 500
+    assert cut.startswith("(Partial list: showing ")
+    assert "smaller days=" in cut
 
 
 def test_changed_blocks_bad_window_raises(tools):

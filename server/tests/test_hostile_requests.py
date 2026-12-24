@@ -418,6 +418,7 @@ _READ_ONLY_GETS = [
     "/api/changed?since=2000-01-01",
     "/api/todos",
     "/api/current-work",
+    "/api/current-work/clusters",
     "/api/page/AI",
     "/api/page/Nope",
     "/api/page/July%207th,%202026",

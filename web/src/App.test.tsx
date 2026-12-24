@@ -19,6 +19,8 @@ class NoopObserver {
 beforeEach(() => vi.stubGlobal("IntersectionObserver", NoopObserver));
 afterEach(() => vi.unstubAllGlobals());
 
+const NO_CLUSTERS = { days: 14, clusters: [], rest: [], bulk_pages: 0 };
+
 it("shift-click stacks sidebar panels newest-first; close removes one", async () => {
   stubFetch([
     ["/api/page/Paper", pagePayload(canonicalTitleOf("Paper"), [block("uid_s1", "paper body")])],
@@ -45,9 +47,7 @@ it("shift-click stacks sidebar panels newest-first; close removes one", async ()
 });
 
 it("traps shift-click as a no-op on nav destinations that aren't pages", async () => {
-  stubFetch([["/api/current-work", { sections: [
-    { id: "last-24-hours", heading: "Last 24 hours", pages: [] },
-  ] }], ["/api/sidebar", { entries: [] }]]);
+  stubFetch([["/api/current-work/clusters", NO_CLUSTERS], ["/api/sidebar", { entries: [] }]]);
   render(<MemoryRouter initialEntries={["/current-work"]}><App /></MemoryRouter>);
   await screen.findByRole("heading", { name: "Current Work" });
 
@@ -109,11 +109,7 @@ it("ctrl-u focuses the top bar's search bar", async () => {
 });
 
 it("links to Current Work under Daily Notes and renders the route", async () => {
-  stubFetch([["/api/current-work", { sections: [
-    { id: "last-24-hours", heading: "Last 24 hours", pages: [] },
-    { id: "24-to-48-hours", heading: "24–48 hours", pages: [] },
-    { id: "48-hours-to-7-days", heading: "48 hours–7 days", pages: [] },
-  ] }]]);
+  stubFetch([["/api/current-work/clusters", NO_CLUSTERS]]);
   render(<MemoryRouter initialEntries={["/current-work"]}><App /></MemoryRouter>);
 
   const links = screen.getAllByRole("link").map((link) => link.textContent);
@@ -124,11 +120,7 @@ it("links to Current Work under Daily Notes and renders the route", async () => 
 });
 
 it("Daily Notes and Current Work are both primary links, whatever the route", async () => {
-  stubFetch([["/api/current-work", { sections: [
-    { id: "last-24-hours", heading: "Last 24 hours", pages: [] },
-    { id: "24-to-48-hours", heading: "24–48 hours", pages: [] },
-    { id: "48-hours-to-7-days", heading: "48 hours–7 days", pages: [] },
-  ] }]]);
+  stubFetch([["/api/current-work/clusters", NO_CLUSTERS]]);
   render(<MemoryRouter initialEntries={["/current-work"]}><App /></MemoryRouter>);
 
   // both carry the always-highlighted variant even though only /current-work

@@ -41,7 +41,8 @@ from pkm.contracts.responses import (AssetDeleteAck, AssetSearchPayload,
                                      ScanPayload, SearchPayload,
                                      TitleMigrationApplyRequest,
                                      TitleMigrationApplyResponse,
-                                     TitleMigrationAuditPayload, TodosPayload)
+                                     TitleMigrationAuditPayload, TodosPayload,
+                                     WorkClustersPayload, WorkDays)
 from pkm.contracts.titles import NormalizedTitle, RawTitle
 from pkm.refs import normalize_title, parse_block_uid
 from pkm.todo import StatusFilter
@@ -341,6 +342,10 @@ class PkmClient:
             params["page"] = normalize_title(page)
         return self._request("GET", "/api/changed", ChangedPayload,
                              params=params)
+
+    def work_clusters(self, days: WorkDays = 14) -> WorkClustersPayload:
+        return self._request("GET", "/api/current-work/clusters",
+                             WorkClustersPayload, params={"days": days})
 
     def rename_page(self, title: RawTitle, new_title: RawTitle,
                    allow_merge: bool = False) -> RenamePageResponse:

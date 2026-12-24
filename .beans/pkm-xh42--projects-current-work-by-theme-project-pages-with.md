@@ -21,9 +21,9 @@ The grouping check has its result: clusters of recently edited pages that link t
 
 Design: docs/superpowers/specs/2026-12-24-work-clusters-design.md, approved 2026-12-24. Plan: docs/superpowers/plans/2026-12-24-work-clusters.md.
 
-- [ ] The rule and the route
-- [ ] The offline twin
-- [ ] The page
-- [ ] CLI and MCP
+- [x] The rule and the route
+- [x] The offline twin
+- [x] The page
+- [x] CLI and MCP
 
 "Keep as project" comes after the clusters have been used for a while.

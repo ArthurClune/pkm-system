@@ -26,7 +26,8 @@ from pkm.contracts.responses import (AssetSearchPayload, Backlinks, BlockNode,
                                      TitleMigrationAuditPayload,
                                      TitleMigrationBlocker,
                                      TitleMigrationPage, TodoItem,
-                                     TodosPayload, walk_blocks)
+                                     TodosPayload, WorkClustersPayload,
+                                     walk_blocks)
 from pkm.refs import BLOCK_REF_TOKEN, parse_block_uid
 from pkm.todo import due_date
 
@@ -297,6 +298,79 @@ def render_groups_bounded(payload: GroupsPayload | QueryPayload, max_chars: int,
               for g in payload.groups]
     return _bounded_list([], groups, payload.total, len(groups), len(full),
                          max_chars, hint)
+
+
+def _cluster_groups(payload: WorkClustersPayload,
+                    clip: bool = False) -> list[tuple[str, list[str]]]:
+    """Each heading with its rows: a cluster's pages, then its lines."""
+    def text_of(text: str) -> str:
+        return _clip_first_line(text)[0] if clip else text
+
+    groups: list[tuple[str, list[str]]] = [
+        (c.title,
+         [f"- [[{p.title}]]" for p in c.pages]
+         + [f"- [[{line.page_title}]]: {text_of(line.text)}  ^{line.uid}"
+            for line in c.lines])
+        for c in payload.clusters]
+    if payload.rest:
+        groups.append(("Not in a cluster",
+                       [f"- [[{p.title}]]" for p in payload.rest]))
+    return groups
+
+
+def _cluster_counts(payload: WorkClustersPayload) -> str:
+    def count(n: int, noun: str) -> str:
+        return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+    pages = sum(len(c.pages) for c in payload.clusters)
+    counts = (f"last {payload.days} days: "
+              f"{count(len(payload.clusters), 'cluster')}, {pages} pages;"
+              f" {count(len(payload.rest), 'page')} in no cluster")
+    if payload.bulk_pages:
+        counts += (f"; left out: {count(payload.bulk_pages, 'page')} changed"
+                   " only in a bulk edit")
+    return counts
+
+
+def render_clusters(payload: WorkClustersPayload) -> str:
+    lines: list[str] = []
+    for title, rows in _cluster_groups(payload):
+        lines += [f"## {title}", *rows, ""]
+    lines.append(f"({_cluster_counts(payload)})")
+    return "\n".join(lines) + "\n"
+
+
+def render_clusters_bounded(payload: WorkClustersPayload, max_chars: int,
+                            hint: str) -> str:
+    """`render_clusters` when it fits `max_chars`, else its leading rows,
+    each daily line clipped to its first line, under a partial-list note
+    ending in `hint`. Raises RenderError when not even one row fits."""
+    full = render_clusters(payload)
+    if len(full) <= max_chars:
+        return full
+    groups = _cluster_groups(payload, clip=True)
+    total = sum(len(rows) for _, rows in groups)
+
+    def note(shown: int) -> str:
+        return (f"(Partial list: showing {shown} of {total} rows; the full"
+                f" result is {len(full):,} characters, over this tool's"
+                f" {max_chars:,}-character limit. {hint}"
+                " A \u2026[clipped] line's full text is get_block(uid)."
+                f" In the {_cluster_counts(payload)}.)\n")
+
+    body, shown = "", 0
+    for title, rows in groups:
+        for i, row in enumerate(rows):
+            longer = body + (f"\n## {title}\n" if i == 0 else "") + row + "\n"
+            if len(note(shown + 1)) + len(longer) > max_chars:
+                if not shown:
+                    raise RenderError(
+                        f"the result is {len(full):,} characters and not even"
+                        f" its first row fits the {max_chars:,}-character"
+                        f" limit. {hint}")
+                return note(shown) + body
+            body, shown = longer, shown + 1
+    return note(shown) + body
 
 
 def _local(ms: int, tz: tzinfo) -> datetime:

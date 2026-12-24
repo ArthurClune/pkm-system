@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T13:12:37Z
-updated_at: 2026-12-24T13:29:32Z
+updated_at: 2026-12-24T13:39:54Z
 ---
 
 full_scans in server/tooling/perfcheck/sqlplan.py skips every plan row containing ' USING ', so a scan of a whole index is not counted. Nor is a search on 'parent_uid IS NULL' that visits every top-level block. That is why the slow query/records plans were never flagged.
@@ -28,4 +28,4 @@ What the gate sees of the two old query/records faults, each put back alone (fix
 
 - The second plans as a SEARCH on idx_blocks_parent, so no scan count can see it. vm_steps_k rises for either, so bringing one back now fails the check once the lower count is in the baseline.
 - Neither metric would have failed the check on the day the scenario was added: a new scenario's counts are recorded as they come. index_scans 1 would have been in the printed table for someone to notice.
-- The frontend half's port (`web/tooling/perf/sqlcount.ts`) has no index_scans.
+- The frontend half's port (`web/tooling/perf/sqlcount.ts`) has no index_scans, but its `aliases` has the same parenthesised-join fix.

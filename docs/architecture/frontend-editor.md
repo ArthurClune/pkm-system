@@ -449,9 +449,9 @@ focus.
 hosts. In the editor, a press that took focus would blur the block, which
 unmounts `BlockInput` and the picker with it.
 
-| | `DatePickerPopup`, in `BlockInput` | `PopoverButton`, in `TodoMeta.tsx` and `SetDateButton.tsx` |
+| | `DatePickerPopup`, in `BlockInput` | `DateButton` (`TodoMeta.tsx`), in a `PopoverButton` |
 |---|---|---|
-| Opened by | `/date`, `/todo` | a todo's due chip, or "Set date" on the Todos page |
+| Opened by | `/date`, `/todo` | a todo's due chip, or "Set date" on the Todos page (`RowDate.tsx`) |
 | Focus | stays in the textarea: a press acts on `mousedown` and cancels it (`press="keep-focus"`) | moves into the popover, so Tab and Enter work (`press="focusable"`) |
 | Escape | `decideEditorKey` closes it | the popover's own handler ([frontend.md](frontend.md#popovers-and-menus) says why) |
 | A pick writes to | the draft | the block's text at that moment (`BlockEditApi.text`), so another device's edit made while it was open survives |

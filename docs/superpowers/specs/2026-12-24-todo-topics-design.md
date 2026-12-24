@@ -50,7 +50,7 @@ The first of these that gives one:
 - A topic's name is the line's text without link brackets, tag marks and
   emphasis, trimmed. So a section line `[[Some Project]]` and
   `topic: Some Project` are one topic. Names are compared without case; the
-  name shown is the first in page order.
+  name shown is the first by page title, then in page order.
 - Finished todos are read too, so a finished parent gives its topic as an open
   one does, its own `topic:` included. Only a parent that is not among the
   todos read is looked through, to the line it is under. (Changed while
@@ -66,7 +66,8 @@ The first of these that gives one:
 ## The marker
 
 - `topic` is an option like `due`. Its value may not hold what no option can:
-  braces, square brackets, a backtick, a newline or ` | `.
+  braces, square brackets, a backtick, a line break or a `|`. (Changed while
+  building: this said ` | `, but every `|` is dropped.)
 - Setting one changes nothing else in the block. It goes after the date.
   Clearing it leaves the todo with the topic its place gives.
 - It is not a link: it makes no page and no reference.

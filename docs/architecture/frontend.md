@@ -380,11 +380,19 @@ every sort of them has to be stable (`sections.ts`).
 entry of the feed, the finished ones it does not list included, because
 [a topic can come from any of them](cli-and-mcp.md#todo-topics). Each entry
 carries the text of the line it is under (`section`), so an edit of that line
-moves its todos to another topic with no request.
+changes the topic of its todos with no request.
 
 **A listed todo stands in the table once, whatever the parents say.** They
 can be missing, in another topic or, in a corrupt page, in a loop
 (`todoTable.props.test.ts`).
+
+**While a row's topic picker or date popover is open, no row changes its
+place.** The groups and rows stay as they were when it opened (`heldGroups`),
+and only the rows' texts, topics and dates go on updating. A todo added or
+deleted meanwhile comes or goes when the popover closes and the table regroups.
+A row that moves to another group is mounted anew. That would close the picker,
+lose what was typed in it and send the next key to another control. A popover
+says that it is open through `PopoverOpenContext`.
 
 ### Changes made from a list
 
@@ -401,6 +409,7 @@ the op queue and shows them at once in an open outline of the page.
 | Undo of a block changed again since puts back only the status, date or topic, and only while it is still what this change made it ([cases](contracts/frontend-editor.md#the-undo-history)) | what came since is not this change's to remove |
 | The surface holds the notice, never the row | most changes take the row away |
 | `useRowFocus` gives the keyboard its place back | a row that moves to another section is mounted anew there, which drops the focus |
+| Focus lost from inside a row's popover goes to the heading, never to a control | what is typed there would go on to act on that control |
 
 ### The due strip's rows
 

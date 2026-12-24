@@ -157,8 +157,8 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   so reading `styles.css` alone will not find every focusable control.
 - **Headings focused from code.** The Todos page's `h1`, a daily note's title
   and the due strip's `h2` carry `tabIndex={-1}`. They take the focus when the
-  row or notice that had it goes and leaves no other control for it
-  (`useRowFocus`). They show the standard ring, or the keyboard's place would
+  row or notice that had it goes and leaves no other control for it, or when
+  a row's popover that had it goes (`useRowFocus`). They show the standard ring, or the keyboard's place would
   be lost from sight.
 - **Content anchors.** `a.page-link`, external links and the
   `.page-title > a` heading link keep the UA ring; at the block line-height an

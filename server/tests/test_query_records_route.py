@@ -3,12 +3,17 @@ database in a number of statements that does not grow with the results."""
 from __future__ import annotations
 
 import pytest
-from rawread import trace
+from rawread import query_plan, trace
 
 from pkm.server import query_records_db
 from pkm.server.db import open_db
-from pkm.server.query_records_db import line_insert_points, page_insert_points
+from pkm.server.query import plan_sql
+from pkm.server.query_exec import iter_plan_rows, parse_canonical_query
+from pkm.server.query_records_db import (line_insert_points,
+                                         page_insert_points,
+                                         records_in_snapshot)
 from pkm.server.routes_search import query_records
+from pkm.server.sync_core import CHUNK_SIZE
 from pkm.server.sync_meta import read_title
 from pkm.test_data.ids import order_idx_of, page_id_of, uid_of
 
@@ -292,13 +297,60 @@ def _counted(db, expr: str):
     return payload, len(statements)
 
 
+def _seed_many_targets(db) -> None:
+    """The pages `_seed_many`'s refs point at."""
+    db.executemany("INSERT INTO pages VALUES (?,?,?,?)",
+                   [(9_001, "Tags", None, None),
+                    (9_002, "Book", None, None),
+                    (9_003, "Author", None, None)])
+
+
+def _records_plans(config, books: int) -> dict[str, list[str]]:
+    """The query plan of each statement the records of `books` books read
+    with. SQLite weighs the number of ids in a statement, so the plans
+    differ by result size."""
+    db = open_db(config.db_path)
+    try:
+        _seed_many_targets(db)
+        _seed_many(db, 0, books)
+        sql, params = plan_sql(parse_canonical_query(db, "{and: [[Book]]}"))
+        rows = list(iter_plan_rows(db, sql, params))
+        statements: list[str] = []
+        trace(db, statements.append)
+        try:
+            records_in_snapshot(db, rows)
+        finally:
+            trace(db, None)
+        return {s: query_plan(db, s) for s in statements}
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("books", [1, 3, CHUNK_SIZE])
+def test_records_reads_never_scan(seeded_config, books):
+    """A scan of the refs costs the whole database for one result."""
+    plans = _records_plans(seeded_config, books)
+    assert [row for plan in plans.values() for row in plan
+            if row.startswith("SCAN ")] == []
+
+
+@pytest.mark.parametrize("books", [1, 3, CHUNK_SIZE])
+def test_records_page_reads_find_blocks_by_page(seeded_config, books):
+    """Found by `parent_uid IS NULL` instead, they are every top-level
+    block in the database."""
+    plans = _records_plans(seeded_config, books)
+    block_rows = [row for s, plan in plans.items() if ".page_id IN (" in s
+                  for row in plan if row.startswith(("SEARCH c ", "SEARCH s "))]
+    by_page = "USING INDEX idx_blocks_page (page_id=?)"
+    # `page_insert_points` reads the blocks twice, `_page_attrs` once.
+    assert block_rows == [f"SEARCH c {by_page}", f"SEARCH s {by_page}",
+                          f"SEARCH c {by_page}"]
+
+
 def test_records_many(seeded_config):
     db = open_db(seeded_config.db_path)
     try:
-        db.executemany("INSERT INTO pages VALUES (?,?,?,?)",
-                       [(9_001, "Tags", None, None),
-                        (9_002, "Book", None, None),
-                        (9_003, "Author", None, None)])
+        _seed_many_targets(db)
         _seed_many(db, 0, 3)
         few, few_statements = _counted(db, "{and: [[Book]]}")
         _seed_many(db, 3, 597)

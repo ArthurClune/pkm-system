@@ -35,15 +35,23 @@ def _marks(chunk: Sequence[object]) -> str:
     return ",".join("?" * len(chunk))
 
 
+def _top_level_of(block: str, page_marks: str) -> str:
+    # The unary `+` keeps `parent_uid` out of SQLite's choice of index.
+    # Without it, several pages make `idx_blocks_parent` look cheaper than
+    # `idx_blocks_page`, and its NULLs are every top-level block there is.
+    return (f"{block}.page_id IN ({page_marks})"
+            f" AND +{block}.parent_uid IS NULL")
+
+
 def _result_blocks(db: Db, rows: Sequence[Row]) -> list[ResultBlock]:
     found: dict[BlockUid, Row] = {}
     for chunk in chunk_ids([r["uid"] for r in rows]):
         for r in db.select(
                 f"""SELECT c.uid, c.parent_uid, a.title AS attribute_title
                       FROM blocks c
-                      LEFT JOIN (refs r JOIN pages a
-                                   ON a.id = r.target_page_id)
+                      LEFT JOIN refs r
                         ON r.src_block_uid = c.uid AND r.kind = 'attribute'
+                      LEFT JOIN pages a ON a.id = r.target_page_id
                      WHERE c.uid IN ({_marks(chunk)})""", chunk):
             found[r["uid"]] = r
     return [ResultBlock(uid=r["uid"], page_id=r["page_id"],
@@ -72,8 +80,7 @@ def _page_attrs(db: Db, page_ids: list[PageId]) -> list[AttrBlock]:
     for chunk in chunk_ids(page_ids):
         out += [_attr_block(page_record_key(r["page_id"]), r) for r in db.select(
             f"""SELECT {_ATTR_COLUMNS} FROM blocks c {_ATTRIBUTE_JOIN}
-                 WHERE c.page_id IN ({_marks(chunk)})
-                   AND c.parent_uid IS NULL""", chunk)]
+                 WHERE {_top_level_of('c', _marks(chunk))}""", chunk)]
     return out
 
 
@@ -103,11 +110,10 @@ def page_insert_points(db: Db,
                       LEFT JOIN (SELECT c.page_id AS holder,
                                         max(c.order_idx) AS last
                                    FROM blocks c {_ATTRIBUTE_JOIN}
-                                  WHERE c.page_id IN ({marks})
-                                    AND c.parent_uid IS NULL
+                                  WHERE {_top_level_of('c', marks)}
                                   GROUP BY c.page_id) l
                         ON l.holder = s.page_id
-                     WHERE s.page_id IN ({marks}) AND s.parent_uid IS NULL
+                     WHERE {_top_level_of('s', marks)}
                        AND (l.last IS NULL OR s.order_idx > l.last)
                      GROUP BY s.page_id""", [*chunk, *chunk]):
             out[r["page_id"]] = r["next_order_idx"]

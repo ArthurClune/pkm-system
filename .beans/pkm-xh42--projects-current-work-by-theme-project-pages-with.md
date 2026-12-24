@@ -1,10 +1,11 @@
 ---
 # pkm-xh42
 title: 'Projects: Current Work by theme, project pages with panes'
-status: draft
+status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-23T10:00:05Z
-updated_at: 2026-12-23T10:00:05Z
+updated_at: 2026-12-24T20:07:02Z
 parent: pkm-1aqj
 blocked_by:
     - pkm-g6r2
@@ -16,4 +17,13 @@ blocked_by:
 
 The grouping check has its result: clusters of recently edited pages that link to each other (pkm-g6r2 has the rule). They are shown, and nothing is put in a project unless Arthur does it.
 
-Draft until the design is approved.
+## First part: clusters on Current Work
+
+Design: docs/superpowers/specs/2026-12-24-work-clusters-design.md, approved 2026-12-24. Plan: docs/superpowers/plans/2026-12-24-work-clusters.md.
+
+- [ ] The rule and the route
+- [ ] The offline twin
+- [ ] The page
+- [ ] CLI and MCP
+
+"Keep as project" comes after the clusters have been used for a while.

@@ -12,7 +12,7 @@ from datetime import date
 from typing import Self
 
 import pytest
-from claude_agent_sdk import PermissionResultAllow
+from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 from fake_sdk_client import FakeSDKClient, make_engine, make_result
 from tool_runner import run_tool, sdk_tool_input
 
@@ -416,6 +416,15 @@ def test_a_weekday_allowed_after_midnight_is_the_cards(overnight,
                    "todo": True, "topic": "[[Work]]"},
      ["{{TODO | due: 2026-12-23 | topic: Work}} milk",
       "{{TODO | topic: Work}} eggs"]),
+    *(("save_note", {"text": "milk\n{{TODO}} eggs", "page": "AI",
+                     "todo": True, "topic": f"Home{ch}Garden"},
+       ["{{TODO | due: 2026-12-23 | topic: Home Garden}} milk",
+        "{{TODO | topic: Home Garden}} eggs"])
+      for ch in "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"),
+    *(("save_note", {"text": "milk", "page": "AI", "todo": True,
+                     "topic": topic},
+       [f"{{{{TODO | due: 2026-12-23 | topic: {topic}}}}} milk"])
+      for topic in ("2027", "true", '"Work"')),
 ])
 def test_a_new_todo_allowed_after_midnight_has_the_cards_date(
         overnight, pkm_client, short, tool_input, stored):
@@ -423,6 +432,51 @@ def test_a_new_todo_allowed_after_midnight_has_the_cards_date(
     overnight(short, tool_input)
     after = _page_texts(pkm_client, raw_title_of("AI"))
     assert after == [*before, *stored]
+
+
+@pytest.mark.parametrize("topic", ["2027", "true", '"Work"', "a\x85b"])
+def test_a_topic_mark_writes_what_the_card_showed(overnight, pkm_client,
+                                                  topic):
+    shown = overnight("update_block", {"uid": _B4, "mark": "DONE",
+                                       "topic": topic})
+    kept = topic.replace("\x85", " ")
+    assert shown == [f"{{{{DONE | topic: {kept}}}}} {_B4_TEXT}"]
+    assert [pkm_client.get_block(_B4).block.text] == shown
+
+
+@pytest.mark.parametrize(("short", "tool_input"), [
+    ("save_note", {"text": "milk", "page": "AI", "todo": True,
+                   "topic": "[null"}),
+    ("update_block", {"uid": _B4, "mark": "DONE", "topic": "[null"}),
+])
+def test_a_topic_the_tool_would_drop_is_denied_with_no_card(
+        tmp_path, seeded_config, short, tool_input):
+    engine = make_engine(tmp_path,
+                         read_blocks=db_block_reader(seeded_config.db_path))
+
+    async def scenario():
+        conv = await engine.create_conversation(SYSTEM_PROMPT, "sonnet")
+
+        async def model_turn():
+            decision = await conv.can_use_tool(
+                f"mcp__pkm__{short}", tool_input, None)
+            FakeSDKClient.instances[0].feed(make_result())
+            return decision
+
+        task = asyncio.create_task(model_turn())
+        events = []
+        async for ev in conv.send("go"):
+            events.append(ev)
+            if isinstance(ev, ConfirmRequest):
+                conv.resolve_confirm(ev.confirm_id, False)
+        decision = await asyncio.wait_for(task, timeout=5)
+        await conv.close()
+        return events, decision
+
+    events, decision = asyncio.run(scenario())
+    assert not any(isinstance(ev, ConfirmRequest) for ev in events)
+    assert isinstance(decision, PermissionResultDeny)
+    assert "would not reach the tool" in decision.message
 
 
 @pytest.mark.parametrize("page", [{}, {"page": None}])

@@ -1464,6 +1464,91 @@ def test_items_that_are_todos_already_show_the_topic_they_get():
                        "topic": "Work"}
 
 
+def _topic_writes(topic: str, item: str = "milk"
+                  ) -> list[tuple[str, str, dict[str, object]]]:
+    """Each write that takes a topic, with where its refusal says it is."""
+    return [
+        ("save_note", "save_note",
+         {"text": item, "todo": True, "topic": topic}),
+        ("update_block", "update_block", {"uid": _A, "topic": topic}),
+        ("batch", "batch item 0", {"commands": [
+            _cmd("todo", page="P", text=item, topic=topic)]}),
+        ("batch", "batch item 0", {"commands": [
+            _cmd("mark", uid=_A, topic=topic)]})]
+
+
+_HELD = {_A: StoredBlock(_INBOX, _PLAIN)}
+
+
+@pytest.mark.parametrize("word", ["[null", "`null`", "null|", "#null"])
+@pytest.mark.parametrize("blocks", [{}, _HELD], ids=["missing", "held"])
+def test_a_topic_the_tool_would_read_as_none_given_is_refused(word, blocks):
+    # MCPServer reads the argument "null" as JSON, but no param of a batch
+    for short, _, raw in _topic_writes(word):
+        if short == "batch":
+            card, _ = _pinned(short, raw, _HELD)
+            assert dict(card.ops[0].targets)["topic"] == "null"
+            continue
+        checked = _checked(short, raw)
+        assert build_write_preview(checked, blocks) == Refusal(
+            f'{short}: topic "null" would not reach the tool as the card '
+            "shows it; use another value")
+        with pytest.raises(ValueError, match="would not reach the tool"):
+            approved_input(checked, blocks)
+
+
+@pytest.mark.parametrize("topic", [
+    "2027", "12", "1e5", "-0", "true", "False", "NaN", '"Work"', '"null"',
+    "nullable"])
+def test_a_topic_that_looks_like_json_reaches_the_tool_as_shown(topic):
+    for short, _, raw in _topic_writes(topic):
+        card, allowed = _pinned(short, raw, _HELD)
+        assert dict(card.ops[0].targets)["topic"] == topic
+        meta = wp_module._ARG_MODELS[short]
+        received = meta.validate_arguments(allowed)
+        if short == "batch":
+            received = received["commands"][0]["params"]
+        assert received["topic"] == topic
+
+
+def test_a_lone_surrogate_in_a_topic_shows_as_it_is_stored():
+    for short, _, raw in _topic_writes("a\ud800", item="{{TODO}} milk"):
+        card, _ = _pinned(short, raw, _HELD)
+        (op,) = card.ops
+        assert dict(op.targets)["topic"] == "a\ufffd"
+        ((_, text, _),) = op.content
+        assert "topic: a\ufffd}}" in text
+
+
+def test_a_topic_too_long_for_the_card_is_refused_before_any_text_is_built(
+        monkeypatch):
+    def never(*_args, **_kwargs):
+        raise AssertionError("built a text")
+
+    monkeypatch.setattr(wp_module, "created_text", never)
+    monkeypatch.setattr(wp_module, "plan_mark", never)
+    monkeypatch.setattr(wp_module, "mark_changes", never)
+    topic = "a" * (TARGET_LIMIT_CHARS + 1)
+    for short, where, raw in _topic_writes(topic, item="{{TODO}} milk"):
+        assert build_write_preview(_checked(short, raw), _HELD) == Refusal(
+            f"{where}: topic is 1001 characters; a target is at most 1000")
+
+
+def test_a_note_whose_settled_text_would_split_differently_is_refused(
+        monkeypatch):
+    real = wp_module.created_text
+
+    def split(text, todo=None):
+        body, level = real(text, todo)
+        return f"{body}\u2028more", level
+
+    monkeypatch.setattr(wp_module, "created_text", split)
+    checked = _checked("save_note", {"text": "{{TODO}} milk", "todo": True})
+    assert build_write_preview(checked, {}) == Refusal(
+        "save_note: the text would be split into other blocks than the card "
+        "shows")
+
+
 @pytest.mark.parametrize("word", ["", " ", "[|]"])
 @pytest.mark.parametrize(("short", "where", "make"), [
     ("save_note", "save_note: topic: ",
@@ -1644,6 +1729,15 @@ def test_a_batch_todo_that_is_a_todo_already_shows_as_it_is_stored():
     assert dict(card.ops[0].targets)["due"] is None
     assert card.ops[0].content == [("text", stored, len(stored))]
     assert allowed == {"commands": [_cmd("todo", page="P", text=stored)]}
+
+
+def test_a_batch_todo_of_several_lines_is_one_block():
+    sent = "{{DONE}} milk\n  the blue one\u2028or red"
+    _, allowed = _pinned("batch", {"commands": [
+        _cmd("todo", page="P", text=sent, topic="Work")]})
+    stored = "{{TODO | topic: Work}} milk\n  the blue one\u2028or red"
+    assert allowed == {"commands": [
+        _cmd("todo", page="P", text=stored, topic="Work")]}
 
 
 def test_string_encoded_marks_run_with_their_dates():

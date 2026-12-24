@@ -5,18 +5,25 @@
 // on what it last pulled, which is all there is unless the pull hangs. After
 // each step the page on screen is judged.
 //
+// As in the queue, a refusal stops delivery: of a write in memory until the
+// outline repair has read the page again, of a stored one until its rows are
+// off the replica, which until then answers with them. A pull meanwhile ends
+// well and brings nothing.
+//
 // Another device's batch arrives at any point after it is made, whether or
 // not a view is there. The one order left out is a batch that arrives after
 // a read that has it is on screen, where it would be applied twice.
 import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
+import { vi } from "vitest";
 import { setOfflineGateway } from "../../api/client";
 import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import { loadOutlineBlocks } from "../../outline/loadOutlineBlocks";
 import { substituteMissingDaily } from "../../outline/missingPage";
 import { acquireOutlineSession, captureActiveOutlineReads,
-         isOutlineSessionActive, peekOutlineSession, trackActiveOutlineWrite,
+         isOutlineSessionActive, peekOutlineSession,
+         repairActiveOutlineSessions, trackActiveOutlineWrite,
          type OutlineLoader,
          type OutlineSessionHandle } from "../../outline/outlineSessions";
 import { resetHistory } from "../../outline/undoManager";
@@ -24,12 +31,14 @@ import { useOutline, type Outline } from "../../outline/useOutline";
 import { useOutlinePageLoad } from "../../outline/useOutlinePageLoad";
 import type { DeliveryOutcome, WriteOutcome,
               WriteTicket } from "../../sync/opQueue";
+import { catchUpReplica } from "../../sync/replicaCatchUp";
 import { SyncContext } from "../../sync/SyncProvider";
 import { clientIdOf, confirmYes, defer, makeSync, pagePayload,
          ticketIdOf } from "../../test-helpers";
 import { PAGE_TITLE, type Command } from "./arbitraries";
-import { alsoTouched, applyAll, editOf, pageOf, touchedBy, untouchedOf,
-         type PageReadExample, type Step } from "./pageRead";
+import { alsoTouched, applyAll, asideOps, editOf, hasOrphan, pageOf,
+         touchedBy, untouchedOf, type Link, type PageReadExample,
+         type Step } from "./pageRead";
 
 export interface PageReadRun { problems: string[]; labels: string[] }
 
@@ -37,12 +46,16 @@ export interface PageReadRun { problems: string[]; labels: string[] }
 export interface PageReadSeam {
   /** The replica answers with these of the writes it holds. */
   replicaHolds(writes: readonly BlockOp[][]): readonly BlockOp[][];
+  catchUp: typeof catchUpReplica;
 }
-export const REAL_SEAM: PageReadSeam = { replicaHolds: (writes) => writes };
+export const REAL_SEAM: PageReadSeam = {
+  replicaHolds: (writes) => writes, catchUp: catchUpReplica,
+};
 
 interface Write {
   ops: BlockOp[];
   state: "storing" | "stored" | "memory";
+  refused: boolean;
   settled: ReturnType<typeof defer<WriteOutcome>>;
   delivered: ReturnType<typeof defer<DeliveryOutcome>>;
 }
@@ -62,8 +75,21 @@ interface Ask {
   has: Batch[];
   /** The replica had not caught up. */
   behind: boolean;
+  /** The repair that ran when it was asked. */
+  repair: Repair | null;
   answer(): void;
 }
+
+/** The outline repair, since this tab last did something. Only other
+ * devices' batches can have sent back an answer it counts. */
+interface Repair { answers: number }
+
+const LEAVES_REPAIR = new Set<Step["kind"]>([
+  "answer", "aside", "elsewhere", "hear", "link", "replica"]);
+/** One the view had put off until the write settled, one of the repair's own
+ * that a batch overtook, and the next. */
+const REPAIR_READS = 3;
+const never = () => new Promise<void>(() => undefined);
 
 const loader: OutlineLoader = (source, onBehind) =>
   loadOutlineBlocks(PAGE_TITLE, substituteMissingDaily, source, onBehind);
@@ -77,11 +103,15 @@ function OutlineView({ initial, outlineRef }: {
   return null;
 }
 
-function PageViewStub({ outlineRef }: {
+function PageViewStub({ outlineRef, refetchRef }: {
   outlineRef: { current: Outline | null };
+  refetchRef: { current: () => void };
 }) {
-  const { payload } = useOutlinePageLoad(PAGE_TITLE, substituteMissingDaily);
-  outlineRef.current = null;
+  const { payload, reload } =
+    useOutlinePageLoad(PAGE_TITLE, substituteMissingDaily);
+  // React may render this again without its child.
+  if (payload === null) outlineRef.current = null;
+  refetchRef.current = () => { reload("resync"); };
   return payload &&
     <OutlineView initial={payload.blocks} outlineRef={outlineRef} />;
 }
@@ -106,9 +136,16 @@ class PageReads {
   private ready = true;
   private batches = 0;
   private late: Batch[] = [];
-  private slow = false;
-  /** The replica's page without the writes that wait. */
+  private link: Link = "works";
+  /** The replica's page without the writes on its rows. */
   private pulled: BlockNode[];
+  /** Refused writes still on the replica's rows. */
+  private refused: BlockOp[][] = [];
+  private repair: Repair | null = null;
+  /** One tick a step. A block is stamped with the time, so a write that
+   * changes nothing else moves the revision only if time has passed. */
+  private clock = 1;
+  reads = 0;
   private lacks: Batch[] = [];
   private pulls: (() => void)[] = [];
   /** The page is on screen, and up to date as far as the view knows. */
@@ -116,9 +153,12 @@ class PageReads {
   private view: { day: OutlineSessionHandle | null; close(): void } | null
     = null;
   private readonly outlineRef: { current: Outline | null } = { current: null };
+  private readonly refetchRef = { current: () => {} };
 
+  /** `deaf`: batches for other pages never arrive. */
   constructor(private readonly example: PageReadExample,
-              private readonly seam: PageReadSeam) {
+              private readonly seam: PageReadSeam,
+              private readonly deaf: boolean) {
     this.server = this.pulled = example.start;
     setOfflineGateway({
       // Every request comes here; only replicaFetch passes `opts`.
@@ -139,29 +179,44 @@ class PageReads {
       return { handled: true as const, status: 200,
                body: pagePayload(PAGE_TITLE, blocks) };
     }
-    const behind = this.slow;
-    if (!behind) this.pull();
-    const caughtUp = defer();
-    if (behind) this.pulls.push(() => caughtUp.resolve());
-    const blocks = applyAll(this.pulled, this.seam.replicaHolds(
-      this.waiting.filter(({ state }) => state === "stored")
-        .map(({ ops }) => ops)));
-    await this.sent(source, behind);
+    const { link } = this;
+    const pulled = () =>
+      new Promise<void>((resolve) => { this.pulls.push(resolve); });
+    const caughtUp = await this.seam.catchUp({
+      start: async () => {
+        if (link === "hangs") await pulled();
+        else if (link === "works" && this.refused.length === 0) this.pull();
+        return link !== "fails";
+      },
+      pulled,
+    }, () => this.refused.length > 0,
+    link === "hangs" ? async () => undefined : never);
+    if (caughtUp === null) {
+      this.labels.add("the replica cannot answer");
+      this.labels.add("a refused write on the replica's rows");
+      return { handled: false as const };
+    }
+    const blocks = applyAll(this.pulled, [
+      ...this.refused, ...this.seam.replicaHolds(
+        this.waiting.filter(({ state }) => state === "stored")
+          .map(({ ops }) => ops))]);
+    await this.sent(source, caughtUp.behindUntil !== undefined);
     return { handled: true as const, status: 200,
-             body: pagePayload(PAGE_TITLE, blocks),
-             ...behind ? { behindUntil: caughtUp.promise } : {} };
+             body: pagePayload(PAGE_TITLE, blocks), ...caughtUp };
   }
 
   private pull(): void {
     this.pulled = this.server;
     this.lacks = [];
+    this.refused = [];
     for (const done of this.pulls.splice(0)) done();
   }
 
   private sent(source: Ask["source"], behind = false): Promise<void> {
     const answered = defer();
+    this.reads++;
     this.asks.push({
-      source, behind, server: source === "replica" ? this.pulled : this.server,
+      source, behind, repair: this.repair, server: source === "replica" ? this.pulled : this.server,
       waiting: [...this.waiting], written: this.written,
       has: source === "replica"
         ? this.late.filter((batch) => !this.lacks.includes(batch))
@@ -191,7 +246,7 @@ class PageReads {
                                `tuid-${this.prefix}w${this.written}-`);
     for (const ops of batches) {
       const write: Write = {
-        ops, state: "storing", settled: defer(), delivered: defer(),
+        ops, state: "storing", refused: false, settled: defer(), delivered: defer(),
       };
       this.waiting.push(write);
       this.touched.push(...touchedBy(ops, page));
@@ -217,8 +272,11 @@ class PageReads {
   }
 
   private land(refused: boolean): void {
-    if (this.waiting.length === 0 || this.waiting[0].state === "storing") return;
+    if (this.waiting.length === 0 || this.waiting[0].state === "storing" ||
+        this.repair || this.refused.length > 0) return;
     const [write] = this.waiting.splice(0, 1);
+    write.refused = refused;
+    if (refused && write.state === "stored") this.refused.push(write.ops);
     if (!refused) {
       this.server = applyAll(this.server, [write.ops]);
       // The replica keeps what it had stored of it.
@@ -229,6 +287,34 @@ class PageReads {
     write.delivered.resolve(refused
       ? { status: "failed", error: new Error("refused") }
       : { status: "delivered" });
+    if (refused && write.state === "memory") {
+      this.repair = { answers: 0 };
+      if (this.view) this.labels.add("a repair");
+      repairActiveOutlineSessions(() => { this.repair = null; })
+        .catch((error: unknown) => {
+          this.repair = null;
+          this.problem("repair", String(error));
+        });
+    }
+  }
+
+  /** An answer to the repair came, or not. */
+  private judgeRepair(ask: Ask | null): void {
+    if (!this.repair || !ask?.repair || ask.repair !== this.repair) return;
+    this.labels.add("a repair's answer sent back");
+    if (++this.repair.answers >= REPAIR_READS) {
+      this.problem("repair", "batches keep it from ending");
+    }
+  }
+
+  private aside(): void {
+    const batch = ++this.batches;
+    if (this.deaf) return;
+    if (this.asks.length > 0) {
+      this.labels.add("another page changes while this one is read");
+    }
+    this.sync.emit({ client_id: clientIdOf("elsewhere"), ts: batch,
+                     ops: asideOps(`${this.prefix}n${batch}`) });
   }
 
   private elsewhere(command: Command, at: number): void {
@@ -257,12 +343,17 @@ class PageReads {
   private mount(node: React.ReactNode): () => void {
     const { unmount } = render(
       <SyncContext.Provider value={this.sync}>{node}</SyncContext.Provider>);
-    return () => { unmount(); this.outlineRef.current = null; };
+    return () => {
+      unmount();
+      this.outlineRef.current = null;
+      this.refetchRef.current = () => {};
+    };
   }
 
   private openPage(): void {
     this.view = { day: null, close: this.mount(
-      <PageViewStub outlineRef={this.outlineRef} />) };
+      <PageViewStub outlineRef={this.outlineRef}
+                    refetchRef={this.refetchRef} />) };
   }
 
   /** As Journal.tsx opens a day. */
@@ -320,7 +411,14 @@ class PageReads {
         this.view = null;
         break;
       case "hear": this.hear(); break;
-      case "link": this.slow = step.slow; break;
+      case "aside": this.aside(); break;
+      case "refetch":
+        if (this.view && !this.live) {
+          this.labels.add("a refetch before the page is shown");
+        }
+        this.refetchRef.current();
+        break;
+      case "link": this.link = step.pull; break;
       case "pull": this.pull(); break;
       case "replica": this.ready = step.ready; break;
       case "answer": {
@@ -365,8 +463,11 @@ class PageReads {
     const since = this.written - ask.written;
     const writes = [
       ...ask.waiting, ...since > 0 ? this.waiting.slice(-since) : [],
-    ].map(({ ops }) => ops);
+    ].filter(({ refused }) => !refused).map(({ ops }) => ops);
     const page = applyAll(ask.server, writes);
+    if (hasOrphan(ask.server, writes)) {
+      this.labels.add("a waiting line whose parent is gone");
+    }
     if (ask.waiting.length > 0) {
       this.labels.add("a read shown with a write waiting");
       if (ask.server !== this.example.start) {
@@ -415,8 +516,13 @@ class PageReads {
         await new Promise<void>((resolve) => { setImmediate(resolve); });
       });
     };
+    if (this.repair && !LEAVES_REPAIR.has(step.kind)) {
+      this.repair = { answers: 0 };
+    }
+    this.clock++;
     act(() => { ask = this.apply(step, at); });
     await settle();
+    this.judgeRepair(ask);
     const outline = this.outlineRef.current;
     const now = this.tree();
     const wasLive = this.live;
@@ -456,6 +562,7 @@ class PageReads {
 
   async run(): Promise<PageReadRun> {
     let at = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => this.clock);
     try {
       for (const step of this.example.steps) {
         await this.step(step, at++);
@@ -470,18 +577,16 @@ class PageReads {
       if (inMemory) this.labels.add("a write in memory only");
       const answers = this.ready && !inMemory &&
         !this.labels.has("the replica cannot answer");
-      if (answers && !this.canEdit() && this.pageHeld().length > 0) {
+      if (answers && this.refused.length === 0 && !this.canEdit() &&
+          this.pageHeld().length > 0) {
         this.problem("read", "every write is stored, and the page cannot "
           + `be edited (${this.tree()})`);
       }
-      this.slow = false;
+      this.link = "works";
       for (const kind of ["hear", "pull"] as const) await this.step({ kind }, at);
       await this.answerAll(at);
       if (answers) this.judgeComplete();
-      while (this.waiting.length > 0) {
-        await this.step({ kind: "land", refused: false }, at);
-      }
-      await this.answerAll(at);
+      await this.landAll(at);
       const outline = this.canEdit();
       if (!outline) {
         this.problem("settled", `no write waits, and the page is ${
@@ -490,17 +595,29 @@ class PageReads {
       return this.result();
     } finally {
       await this.close(at);
+      clock.mockRestore();
     }
+  }
+
+  private async landAll(at: number): Promise<void> {
+    while (this.waiting.length > 0) {
+      const before = this.waiting.length;
+      await this.step({ kind: "store", memory: false }, at);
+      await this.step({ kind: "land", refused: false }, at);
+      if (this.waiting.length === before) {
+        this.problem("repair", "it holds up delivery for good");
+        return;
+      }
+    }
+    await this.answerAll(at);
   }
 
   private async close(at: number): Promise<void> {
     const judged = this.problems.length;
     await this.step({ kind: "leave" }, at);
-    while (this.waiting.length > 0) {
-      await this.step({ kind: "store", memory: false }, at);
-      await this.step({ kind: "land", refused: false }, at);
-    }
+    await this.step({ kind: "pull" }, at);
     await this.answerAll(at);
+    await this.landAll(at);
     cleanup();
     setOfflineGateway(null);
     resetHistory();
@@ -516,8 +633,21 @@ class PageReads {
   }
 }
 
-export function runPageRead(example: PageReadExample,
-                            seam: PageReadSeam = REAL_SEAM,
+/** Run twice if other pages change: that must bring no read of this one. */
+export async function runPageRead(example: PageReadExample,
+                                  seam: PageReadSeam = REAL_SEAM,
 ): Promise<PageReadRun> {
-  return new PageReads(example, seam).run();
+  const run = async (deaf: boolean) => {
+    const page = new PageReads(example, seam, deaf);
+    return { ...await page.run(), reads: page.reads };
+  };
+  const { reads, ...found } = await run(false);
+  if (found.problems.length > 0 ||
+      !example.steps.some(({ kind }) => kind === "aside")) return found;
+  const without = await run(true);
+  if (without.reads !== reads) {
+    found.problems.push(`aside: ${reads} reads, and ${without.reads} if no `
+      + "other page changes");
+  }
+  return found;
 }

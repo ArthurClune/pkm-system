@@ -87,11 +87,16 @@ That later answer never replaces an edit made since it was asked for.
 Every view passes other devices' batches to its sessions from when it opens
 them, before any outline is mounted. A read that was out when a batch came may
 lack it. The page shows that read and asks for another at once. Refusing it
-would keep the page loading while other devices write, to any page, since a
-batch names no page.
+would keep the page loading for as long as another device writes to it.
+
+Only a batch that concerns the page counts (`concerns`), because every device
+hears the batches for all pages. The test needs the answer's blocks, since an
+op may name a block and no page. The repair epoch follows the same rule, and
+delivery waits for it, so batches send a page round once at most.
 
 A write that is in memory only, or a replica that cannot answer, leaves no
-source for the page. It then shows as loading until the writes settle, which
+source for the page. A replica cannot answer while a batch the server refused
+may be on its rows, which is until the poison repair ends. It then shows as loading until the writes settle, which
 offline means until reconnect. A journal day left `behind` shows its old
 blocks read-only meanwhile.
 
@@ -107,7 +112,9 @@ that lacks them would come back as a conflict.
 surfaces, `PageView` and `EditableSidebarPanel`. Both wrap their content in
 `BlockRefProvider`, which fetches refs typed after load, not the bare
 `BlockRefContext.Provider`. `PageView` answers a `resyncGeneration` bump with
-`reload("resync")`; the sidebar does not.
+`reload("resync")`; the sidebar does not. A view that shows nothing yet must
+hear of every read of its page, not only its own, or it can say "Loading…"
+for good.
 
 The hook keys its session by the page's canonical title, which the main
 thread cannot compute. A first read that reports a different

@@ -608,6 +608,32 @@ it("keeps repair pending when a remote revision advances during its GET", async 
   }
 });
 
+it("does not read a repaired page again for a batch heard while the repair "
+   + "reads another", async () => {
+  const first = acquireOutlineSession(
+    rawTitleOf("Repaired first"), [block("tuid-u1", "old")]);
+  const second = acquireOutlineSession(
+    rawTitleOf("Repaired second"), [block("tuid-u2", "old")]);
+  const slow = deferred<ReturnType<typeof block>[]>();
+  const loadFirst = vi.fn(async () => [block("tuid-u1", "repaired")]);
+  const removeLoaders = [
+    first.setAuthoritativeLoader("editable", loadFirst),
+    second.setAuthoritativeLoader("editable", () => slow.promise),
+  ];
+  const repairing = repairActiveOutlineSessions();
+  await vi.waitFor(() =>
+    expect(first.getSnapshot().blocks[0].text).toBe("repaired"));
+  first.applyRemote({
+    client_id: clientIdOf("remote"), ts: 1, ops: [update("theirs")] });
+  slow.resolve([block("tuid-u2", "repaired")]);
+  await repairing;
+  expect(loadFirst).toHaveBeenCalledTimes(1);
+  expect(first.getSnapshot().blocks[0].text).toBe("theirs");
+  removeLoaders.forEach((remove) => { remove(); });
+  first.release();
+  second.release();
+});
+
 it("enrolls sessions acquired during a repair and ignores released newcomers", async () => {
   const firstResponse = deferred<ReturnType<typeof block>[]>();
   const secondResponse = deferred<ReturnType<typeof block>[]>();

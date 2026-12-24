@@ -187,9 +187,10 @@ function TodoList() {
 
 const wait = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 
+/** Returns what a skipped op does: every view refetches. */
 async function mountList(sync: SyncFake, beside: React.ReactNode = null) {
-  render(
-    <SyncContext.Provider value={sync}>
+  const tree = () => (
+    <SyncContext.Provider value={{ ...sync }}>
       <MemoryRouter>
         <TodoFeedProvider>
           <Routes>
@@ -203,7 +204,13 @@ async function mountList(sync: SyncFake, beside: React.ReactNode = null) {
         </TodoFeedProvider>
       </MemoryRouter>
     </SyncContext.Provider>);
+  const { rerender } = render(tree());
   await wait();
+  return async () => {
+    sync.resyncGeneration++;
+    rerender(tree());
+    await wait();
+  };
 }
 
 const milkOn = (page_title: CanonicalTitle) => ({
@@ -790,6 +797,109 @@ it("a journal day that cannot be read says so, and tries again when asked",
      expect(rows()).toHaveLength(3);
      expect(screen.queryByText(/Could not load/)).toBeNull();
    });
+
+it("a page still loading when every view refetches shows once its write lands",
+   async () => {
+     const server = serve({ [NOTES]: notes() });
+     const { sync, deliver } = holdingSync();
+     const refetch = await mountList(sync);
+     tick();
+     const answered = defer();
+     server.hold = server.holdReplica = () => answered.promise;
+     await open("open the page");
+     await refetch();
+     server.pages[NOTES] = applyOps(notes(), sync.sent[0], NOTES);
+     await deliver();
+     server.hold = server.holdReplica = null;
+     await act(async () => { answered.resolve(); await wait(); });
+     expect(rows()).toEqual(["intro", "milk", "last line"]);
+   });
+
+describe("while another device keeps writing", () => {
+  const SLOW = 300;
+  const slowly = () =>
+    new Promise<void>((resolve) => { setTimeout(resolve, SLOW); });
+
+  /** A batch every 200 ms, faster than a read. */
+  async function writing(sync: SyncFake, title: CanonicalTitle,
+                         times: number) {
+    for (let i = 0; i < times; i++) {
+      act(() => sync.emit({ client_id: clientIdOf("other"), ts: i, ops: [{
+        op: "create", uid: uidOf(`tuid-other${i}`), page_title: title,
+        parent_uid: null, order_idx: orderIdxOf(3 + i), text: `other ${i}`,
+      }] }));
+      await wait(200);
+    }
+  }
+
+  /** The page open, with a write of its own just refused. */
+  async function repairing() {
+    const server = serve({ [NOTES]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    await open("open the page");
+    const delivered = defer<DeliveryOutcome>();
+    const ops: BlockOp[] = [
+      { op: "update_text", uid: uidOf("tuid-intro"), text: "refused" }];
+    const ticket = {
+      id: ticketIdOf("refused"), scope: ["page", NOTES],
+      settled: Promise.resolve(IN_MEMORY), delivered: delivered.promise,
+    };
+    act(() => {
+      trackActiveOutlineWrite(ticket, ops);
+      const session = peekOutlineSession(NOTES);
+      session?.applyLocal(ticket, ops);
+      session?.release();
+    });
+    expect(rows()[0]).toBe("refused");
+    server.hold = slowly;
+    const stable = vi.fn();
+    await act(async () => {
+      delivered.resolve({ status: "failed", error: new Error("no") });
+      void repairActiveOutlineSessions(stable);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    return { server, sync, stable, before: server.reads };
+  }
+
+  it("to other pages, a journal day is read once and can be edited",
+     async () => {
+       const server = serve({ [TODAY]: notes() });
+       const { sync } = holdingSync();
+       await mountList(sync);
+       await open("open the journal");
+       tick(TODAY);
+       await open("back to the list");
+       server.holdReplica = slowly;
+       await open("open the journal");
+       await writing(sync, canonicalTitleOf("Elsewhere"), 10);
+       expect(server.replicaReads).toBe(1);
+       fireEvent.click(screen.getByText("last line"));
+       expect(screen.getByRole("textbox")).toBeInTheDocument();
+     });
+
+  it("to other pages, a repair takes one read", async () => {
+    const { server, sync, stable, before } = await repairing();
+    await writing(sync, canonicalTitleOf("Elsewhere"), 10);
+    expect(stable).toHaveBeenCalledTimes(1);
+    expect(server.reads - before).toBeLessThanOrEqual(1);
+    expect(rows()).toEqual(["intro", "milk", "last line"]);
+  });
+
+  it("to this page, a repair still finishes, and the page has it all",
+     async () => {
+       const { server, sync, stable } = await repairing();
+       await writing(sync, NOTES, 3);
+       expect(stable).toHaveBeenCalledTimes(1);
+       expect(rows()[0]).toBe("intro");
+       server.pages[NOTES] = [
+         ...notes(), at("tuid-other0", "other 0", 3),
+         at("tuid-other1", "other 1", 4), at("tuid-other2", "other 2", 5)];
+       await wait(2 * SLOW);
+       expect(rows()).toEqual([
+         "intro", "milk", "last line", "other 0", "other 1", "other 2"]);
+     });
+});
 
 describe("a page read while the pull before it does not finish", () => {
   const edited = () =>

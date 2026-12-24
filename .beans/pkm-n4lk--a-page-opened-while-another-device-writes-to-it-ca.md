@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T00:48:07Z
-updated_at: 2026-12-24T02:10:10Z
+updated_at: 2026-12-24T05:10:03Z
 ---
 
 ## Symptom
@@ -32,3 +32,5 @@ Only a mounted outline listened for other devices' batches. The page has no outl
 - The pull before a replica read is waited for no longer than `REFRESH_WAIT_MS`. After that, or if it fails, the replica's answer is marked as behind (`GatewayResult.behindUntil`), and the page is read again when a pull succeeds or the writes settle. An empty page or a 404 from a replica that is behind keeps the page loading.
 - `OutlineState.mayLack` holds both cases. A later answer never replaces an edit made since it was asked for.
 - `props/outline/pageRead.prop.ts` has a slow link, a pull that ends late and batches at any point, with a mutant for each rule; `views/firstRead.test.tsx`; `e2e/first-read.spec.ts`.
+
+- Only a batch that names the page or a block of it counts. Batches for other pages bring no read, and the outline repair, which delivery waits for, ends though batches for this page keep coming.

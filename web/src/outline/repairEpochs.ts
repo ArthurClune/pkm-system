@@ -6,10 +6,11 @@
 // their own and join `activeRepairCompletion()` instead.
 //
 // The epoch is a fixed-point loop, not a single pass: a session whose state
-// moved while its own read was in flight (a remote batch, a later write) is
-// repaired again, and a session acquired mid-epoch is enrolled on the next
-// scan. It settles only when every live target's state matches the state its
-// last accepted repair read produced.
+// moved while its own read was in flight (a later write) is repaired again,
+// and a session acquired mid-epoch is enrolled on the next scan. It settles
+// only when every live target's state matches the state its last accepted
+// repair read produced. Another device may write without a pause, so its
+// batches send a target round once at most (`overtaken`, keepRepaired).
 //
 // It knows nothing about sessions: `RepairTarget` is the whole vocabulary,
 // which is what makes the loop testable without a session registry.
@@ -27,8 +28,10 @@ export interface RepairTarget {
    * tokens — must happen before this returns, so a stale in-flight response
    * can never publish under the epoch. Resolves with the state adopted, or
    * `null` when the response was rejected or the session went away; rejects
-   * when the session cannot be repaired at all. */
-  repairRead(): Promise<unknown>;
+   * when the session cannot be repaired at all. `overtaken`: this epoch has
+   * read the target before, so another device's batches alone must not
+   * reject the response again. */
+  repairRead(overtaken: boolean): Promise<unknown>;
   /** Post-read bookkeeping (session collection). */
   settle(): void;
 }
@@ -46,6 +49,7 @@ interface RepairEpoch {
   cohort: RepairCohort;
   repairedState: Map<RepairTarget, unknown>;
   inFlight: Map<RepairTarget, Promise<void>>;
+  read: Set<RepairTarget>;
   onStable: Set<() => void>;
   completion: Promise<void>;
 }
@@ -63,13 +67,22 @@ export function activeRepairCompletion(): Promise<void> | null {
   return activeEpoch?.completion ?? null;
 }
 
+/** Another device's batch took `target` from one state to the next. A
+ * repaired one stays repaired: the batch is on its tree, or is read later. */
+export function keepRepaired(target: RepairTarget, from: unknown,
+                             to: unknown): void {
+  const repaired = activeEpoch?.repairedState;
+  if (repaired && repaired.get(target) === from) repaired.set(target, to);
+}
+
 function repairTargetOnce(
   epoch: RepairEpoch,
   target: RepairTarget,
 ): Promise<void> {
   const current = epoch.inFlight.get(target);
   if (current) return current;
-  const read = target.repairRead();
+  const read = target.repairRead(epoch.read.has(target));
+  epoch.read.add(target);
   const run = read
     .then((state) => {
       if (state !== null) epoch.repairedState.set(target, state);
@@ -129,6 +142,7 @@ export function runRepair(
     cohort,
     repairedState: new Map(),
     inFlight: new Map(),
+    read: new Set(),
     onStable: new Set(onStable ? [onStable] : []),
     completion: Promise.resolve(),
   };

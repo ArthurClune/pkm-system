@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { block, canonicalTitleOf, pagePayload, requestIdOf, revisionOf, rawTitleOf } from "../test-helpers";
-import type { ReadToken } from "./outlineState";
+import { block, canonicalTitleOf, pagePayload, requestIdOf, rawTitleOf } from "../test-helpers";
+import { createOutlineState, type ReadToken } from "./outlineState";
 import {
   createParentReadElection,
   type ParentReadElection,
@@ -32,8 +32,8 @@ function createHost() {
 }
 
 const token = (readNo: number): ReadToken =>
-  ({ requestId: requestIdOf(readNo), revisionAtDispatch: revisionOf(0),
-     holdsWrites: true, changesAtDispatch: 0, missedAtDispatch: 0 });
+  ({ requestId: requestIdOf(readNo), holdsWrites: true,
+     sent: createOutlineState(rawTitleOf("Page"), null) });
 
 /** Let the scheduled election microtask run. */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));

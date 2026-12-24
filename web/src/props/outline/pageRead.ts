@@ -6,6 +6,7 @@ import type { BlockOp } from "../../api/ops";
 import type { BlockUid } from "../../api/brands";
 import type { BlockNode } from "../../api/payloads";
 import { applyOps, findNode } from "../../outline/tree";
+import { canonicalTitleOf, orderIdxOf, uidOf } from "../../test-helpers";
 import { commandArb, PAGE_TITLE, treeArb, type Command } from "./arbitraries";
 import { runSequence } from "./run";
 
@@ -21,10 +22,15 @@ export type Step =
   | { kind: "elsewhere"; command: Command }
   /** The batches other devices sent reach this one. */
   | { kind: "hear" }
-  /** Whether a pull hangs, so that the replica answers with what it has. */
-  | { kind: "link"; slow: boolean }
-  /** A pull finishes, late or not. */
+  /** Another device changes other pages, and its batch arrives. */
+  | { kind: "aside" }
+  /** What a pull does from now on. */
+  | { kind: "link"; pull: Link }
+  /** A pull finishes, late or not, and takes refused writes off the
+   * replica. */
   | { kind: "pull" }
+  /** Every view refetches. */
+  | { kind: "refetch" }
   /** As a page, or as a day of the journal. */
   | { kind: "open"; day: boolean }
   /** The oldest read still out answers. */
@@ -32,12 +38,16 @@ export type Step =
   | { kind: "leave" }
   | { kind: "replica"; ready: boolean };
 
+export type Link = "works" | "hangs" | "fails";
+
 export interface PageReadExample {
   start: BlockNode[];
   steps: Step[];
   /** One more edit, planned on the page as each read shows it. */
   edit: Command;
 }
+
+const ELSEWHERE = canonicalTitleOf("Elsewhere");
 
 const constant = <K extends string>(kind: K) => fc.constant({ kind });
 const stepArb: fc.Arbitrary<Step> = fc.oneof(
@@ -53,8 +63,11 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
     kind: fc.constant("elsewhere" as const), command: commandArb }) },
   { weight: 3, arbitrary: constant("hear") },
   { weight: 2, arbitrary: fc.record({
-    kind: fc.constant("link" as const), slow: fc.boolean() }) },
+    kind: fc.constant("link" as const),
+    pull: fc.constantFrom<Link>("works", "works", "hangs", "fails") }) },
   { weight: 1, arbitrary: constant("pull") },
+  { weight: 2, arbitrary: constant("aside") },
+  { weight: 1, arbitrary: constant("refetch") },
   { weight: 4, arbitrary: fc.record({
     kind: fc.constant("open" as const), day: fc.boolean() }) },
   { weight: 5, arbitrary: constant("answer") },
@@ -75,10 +88,63 @@ const visitArb: fc.Arbitrary<Step[]> = fc.tuple(fc.boolean(), commandArb).map(
 const lateArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
   ([first, second]) => [
     { kind: "write", command: first }, { kind: "store", memory: false },
-    { kind: "link", slow: true }, { kind: "open", day: false },
-    { kind: "answer" }, { kind: "link", slow: false }, { kind: "pull" },
+    { kind: "link", pull: "hangs" }, { kind: "open", day: false },
+    { kind: "answer" }, { kind: "link", pull: "works" }, { kind: "pull" },
     { kind: "write", command: second }, { kind: "answer" },
   ]);
+
+/** A new line, typed in and put under the one above it, waits; another
+ * device deletes the one above; the page is opened again. */
+const orphanArb: fc.Arbitrary<Step[]> = fc.record({
+  row: fc.nat({ max: 8 }), caret: fc.nat(), day: fc.boolean(),
+}).map(({ row, caret, day }) => [
+  { kind: "open", day: false }, { kind: "answer" },
+  { kind: "write", command: { kind: "split", row, caret } },
+  { kind: "write", command: { kind: "type", row: row + 1, text: "new" } },
+  { kind: "write", command: { kind: "indent", row: row + 1 } },
+  { kind: "store", memory: false }, { kind: "store", memory: false },
+  { kind: "store", memory: false }, { kind: "leave" },
+  { kind: "elsewhere", command: { kind: "deleteSel", row, span: 0 } },
+  { kind: "open", day }, { kind: "answer" },
+]);
+
+/** The server refuses a write that is in memory only, and other devices'
+ * batches arrive faster than the repair reads. */
+const stormArb: fc.Arbitrary<Step[]> = fc.tuple(
+  commandArb, fc.array(fc.oneof(
+    commandArb.map((command): Step[] => [
+      { kind: "elsewhere", command }, { kind: "hear" }]),
+    fc.constant<Step[]>([{ kind: "aside" }]),
+  ), { minLength: 2, maxLength: 4 }),
+).map(([command, batches]) => [
+  { kind: "open", day: false }, { kind: "answer" },
+  { kind: "write", command }, { kind: "store", memory: true },
+  { kind: "land", refused: true },
+  ...batches.flatMap((steps): Step[] => [...steps, { kind: "answer" }]),
+]);
+
+/** The server refuses a stored write while a later one waits, and the page
+ * is opened before a pull has taken the refused one off the replica. */
+const refusedArb: fc.Arbitrary<Step[]> = fc.tuple(
+  commandArb, commandArb, fc.constantFrom<Link>("works", "hangs", "fails"),
+).map(([first, second, pull]) => [
+  { kind: "write", command: first }, { kind: "store", memory: false },
+  { kind: "write", command: second }, { kind: "store", memory: false },
+  { kind: "link", pull }, { kind: "land", refused: true },
+  { kind: "open", day: false }, { kind: "answer" },
+]);
+
+/** The server refuses a delete, and another device changes the block while
+ * the page is read again. */
+const undeletedArb: fc.Arbitrary<Step[]> = fc.record({
+  row: fc.nat({ max: 8 }), memory: fc.boolean(), text: fc.string(),
+}).map(({ row, memory, text }) => [
+  { kind: "open", day: false }, { kind: "answer" },
+  { kind: "write", command: { kind: "deleteSel", row, span: 0 } },
+  { kind: "store", memory }, { kind: "land", refused: true },
+  { kind: "elsewhere", command: { kind: "type", row, text } },
+  { kind: "hear" }, { kind: "answer" },
+]);
 
 export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
   start: treeArb,
@@ -86,6 +152,10 @@ export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
     { weight: 12, arbitrary: stepArb.map((step) => [step]) },
     { weight: 1, arbitrary: visitArb },
     { weight: 1, arbitrary: lateArb },
+    { weight: 1, arbitrary: orphanArb },
+    { weight: 1, arbitrary: stormArb },
+    { weight: 1, arbitrary: refusedArb },
+    { weight: 1, arbitrary: undeletedArb },
   ), { minLength: 1, maxLength: 16, size: "max" }).map((parts) => parts.flat()),
   edit: commandArb,
 });
@@ -93,6 +163,26 @@ export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
 export const applyAll = (tree: BlockNode[],
                          batches: readonly (readonly BlockOp[])[]) =>
   batches.reduce((page, ops) => applyOps(page, [...ops], PAGE_TITLE), tree);
+
+/** Whether a waiting write puts a block under one that neither `page` nor a
+ * waiting write has. */
+export function hasOrphan(page: BlockNode[],
+                          waiting: readonly (readonly BlockOp[])[]): boolean {
+  const ops = waiting.flat();
+  const made = new Set(ops.flatMap((op) => op.op === "create" ? [op.uid] : []));
+  return ops.some((op) => "parent_uid" in op && op.parent_uid != null &&
+    made.has(op.uid) && !made.has(op.parent_uid) &&
+    findNode(page, op.parent_uid) === null);
+}
+
+/** What another device does to other pages: it names a block none of this
+ * page's reads has. */
+export const asideOps = (prefix: string): BlockOp[] => [
+  { op: "create", uid: uidOf(`tuid-${prefix}a`), page_title: ELSEWHERE,
+    parent_uid: null, order_idx: orderIdxOf(0), text: "elsewhere" },
+  { op: "update_text", uid: uidOf(`tuid-${prefix}b`), text: "elsewhere" },
+  { op: "delete", uid: uidOf(`tuid-${prefix}c`) },
+];
 
 /** The batches one command sends from `tree`, and what the editor shows
  * after them. */

@@ -41,6 +41,7 @@ import {
 import {
   activeRepairCompletion,
   isRepairActive,
+  keepRepaired,
   runRepair,
   type RepairCohort,
   type RepairTarget,
@@ -353,12 +354,13 @@ function receiveAuthoritativeRepair(
   session: Session,
   token: ReadToken,
   blocks: BlockNode[],
+  overtaken: boolean,
 ): boolean {
-  if (token.requestId !== session.state.latestRequestId ||
-      token.revisionAtDispatch !== session.state.revision) return false;
-  applyTransition(session, transitionOutline(session.state, {
-    type: "authoritative-repair", token, blocks,
-  }), true);
+  const result = transitionOutline(session.state, {
+    type: "authoritative-repair", token, blocks, overtaken,
+  });
+  if (result.state === session.state) return false;
+  applyTransition(session, result, true);
   return true;
 }
 
@@ -459,7 +461,7 @@ function repairTargetFor(sessionOf: () => Session): RepairTarget {
     currentState: () => sessionOf().state,
     isActive: () => sessionOf().handles > 0,
     settle: () => { maybeDeleteSession(sessionOf()); },
-    repairRead: () => {
+    repairRead: (overtaken) => {
       const session = sessionOf();
       const previous = session.authoritativeRead;
       session.authoritativeAgain = false;
@@ -477,7 +479,8 @@ function repairTargetFor(sessionOf: () => Session): RepairTarget {
         let adopted = false;
         const request = loader("server", () => undefined).then((blocks) => {
           if (blocks === null) return;
-          adopted = receiveAuthoritativeRepair(session, token, blocks);
+          adopted =
+            receiveAuthoritativeRepair(session, token, blocks, overtaken);
         });
         session.authoritativeRead = request;
         try {
@@ -499,6 +502,10 @@ const repairCohort: RepairCohort = {
   epochEnded: () => {
     for (const session of sessions.values()) {
       session.election.schedule();
+      // What asked for a read during the epoch was put off until now.
+      if (session.state.mayLack) {
+        void requestAuthoritative(session).catch(() => undefined);
+      }
       maybeDeleteSession(session);
     }
   },
@@ -585,7 +592,6 @@ function canBootstrapExistingSession(session: Session): boolean {
   return session.state.tree === "unread" &&
     session.state.revision === 0 &&
     session.state.relevantWrites.size === 0 &&
-    session.state.deferredAuthoritative === null &&
     session.manualReads.size === 0 &&
     session.reservations === 0 &&
     session.trackedWrites.size === 0 &&
@@ -858,9 +864,11 @@ export function isOutlineEditorActive(title: RawTitle): boolean {
 function hearRemote(session: Session, batch: WsBatch): void {
   if (session.seenRemote.has(batch)) return;
   session.seenRemote.add(batch);
-  applyTransition(session, transitionOutline(session.state, {
+  const prior = session.state;
+  applyTransition(session, transitionOutline(prior, {
     type: "remote-ops", ops: batch.ops, nowMs: Date.now(),
   }));
+  keepRepaired(session.repairTarget, prior, session.state);
 }
 
 /** Counts settled writes. A page with no session keeps no other record that

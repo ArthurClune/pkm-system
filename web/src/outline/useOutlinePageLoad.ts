@@ -254,11 +254,15 @@ export function useOutlinePageLoad(
   useEffect(() => sync.subscribe(
     (batch) => sessionRef.current?.applyRemote(batch)), [sync]);
 
-  const reload = useCallback(
-    (source: PageReadSource) => load(source), [load],
-  );
+  const payload = payloadState?.title === title ? payloadState.payload : null;
+  const loadedRef = useRef(false);
+  loadedRef.current = payload !== null;
+  // With nothing to show yet, whichever read of the page wins must reach
+  // this view, and only a "parent" read hears of the others.
+  const reload = useCallback((source: PageReadSource) =>
+    load(loadedRef.current ? source : "parent"), [load]);
   return {
-    payload: payloadState?.title === title ? payloadState.payload : null,
+    payload,
     error: errorState?.title === title ? errorState.message : null,
     reload,
   };

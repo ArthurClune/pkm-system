@@ -10,11 +10,10 @@ import { applyOps, applyOpsWithChange, blocksEqual, findNode,
          insertSubtree, needsAuthoritativeReload } from "./tree";
 import { bumpedUids } from "./blockStamps";
 
-// Distinct web-only brands for ReadToken's two same-typed counters. Both are
-// plain numbers minted off OutlineState.nextRequestId/revision, so without
-// the brands a call site that swapped requestId for revisionAtDispatch (or
-// compared one against the other) would still typecheck as an ordinary
-// number mix-up.
+// Distinct web-only brands for two same-typed counters. Both are plain
+// numbers minted off OutlineState.nextRequestId/revision, so without the
+// brands a call site that compared one against the other would still
+// typecheck as an ordinary number mix-up.
 export type RequestId = number & { readonly __brand: "RequestId" };
 export type Revision = number & { readonly __brand: "Revision" };
 
@@ -24,16 +23,10 @@ export type ReadSource = "server" | "replica";
 
 export interface ReadToken {
   requestId: RequestId;
-  revisionAtDispatch: Revision;
-  /** The answer will hold every write that waited when it was asked for. */
+  /** The outline when the read was asked for. */
+  sent: OutlineState;
+  /** The answer will hold every write that waited then. */
   holdsWrites: boolean;
-  changesAtDispatch: number;
-  missedAtDispatch: number;
-}
-
-export interface DeferredAuthoritative {
-  token: ReadToken;
-  blocks: BlockNode[];
 }
 
 export type OutlineReplayAction =
@@ -66,16 +59,18 @@ export interface OutlineState {
   /** Counts the writes made and refused: a read sent before one may have it
    * wrong. */
   changes: number;
-  /** Counts the batches heard that this tree cannot show in full. A read sent
-   * before one may lack it. */
-  missed: number;
+  /** The batches heard while the tree was not sure to show them in full. A
+   * read that was out may lack them. It only grows: a token tells by its
+   * length which ones came after it. */
+  heard: readonly (readonly BlockOp[])[];
+  /** How many of the revision's moves another device's batch made. */
+  remoteMoves: number;
   /** The tree may lack something another device did: it came from a replica
-   * that had not caught up, or a batch was missed. */
+   * that had not caught up, or lacks a batch heard since it was asked for. */
   mayLack: boolean;
   /** The tree shows a write the server refused. A batch that changes nothing
    * here, on a block that write deleted, may still change the page. */
   showsRefused: boolean;
-  deferredAuthoritative: DeferredAuthoritative | null;
 }
 
 export type OutlineEvent =
@@ -93,7 +88,9 @@ export type OutlineEvent =
   /** `behind`: the answer is a replica's that has not caught up. */
   | { type: "authoritative"; token: ReadToken; blocks: BlockNode[];
       behind: boolean }
-  | { type: "authoritative-repair"; token: ReadToken; blocks: BlockNode[] }
+  /** `overtaken`: this repair has already been refused an answer. */
+  | { type: "authoritative-repair"; token: ReadToken; blocks: BlockNode[];
+      overtaken: boolean }
   /** The replica holds the write. */
   | { type: "write-stored"; ticketId: TicketId }
   | { type: "write-settled"; ticketId: TicketId; refused: boolean }
@@ -115,6 +112,9 @@ export interface OutlineTransition {
   effects: readonly OutlineEffect[];
 }
 
+const only = (state: OutlineState): OutlineTransition =>
+  ({ state, effects: [] });
+
 /** `blocks` is the page's tree, or null while nothing has read it. */
 export function createOutlineState(
   title: RawTitle,
@@ -131,10 +131,10 @@ export function createOutlineState(
     relevantWriteReplays: new Map(),
     storedWrites: new Set(),
     changes: 0,
-    missed: 0,
+    heard: [],
+    remoteMoves: 0,
     mayLack: false,
     showsRefused: false,
-    deferredAuthoritative: null,
   };
 }
 
@@ -142,19 +142,21 @@ export function createOutlineState(
 const keepsItself = (state: OutlineState): boolean =>
   state.tree === "current" && !state.mayLack;
 
+const allStored = (state: OutlineState): boolean =>
+  [...state.relevantWrites].every((id) => state.storedWrites.has(id));
+
 /** Where to read the page from now, or null while no source can be told to
  * hold the writes that wait. For a tree that does not keep itself, the server
  * has an unknown few of them, so only the replica will do, once it holds them
  * all. */
 export function readSource(state: OutlineState): ReadSource | null {
   if (keepsItself(state) || state.relevantWrites.size === 0) return "server";
-  return [...state.relevantWrites].every((id) => state.storedWrites.has(id))
-    ? "replica" : null;
+  return allStored(state) ? "replica" : null;
 }
 
 /** Whether a read holds every write there is. */
 function isFit(state: OutlineState, token: ReadToken): boolean {
-  return token.holdsWrites && token.changesAtDispatch === state.changes;
+  return token.holdsWrites && token.sent.changes === state.changes;
 }
 
 /** A replica that is behind may not have heard of the page's blocks yet, so
@@ -196,12 +198,9 @@ export function reserveAuthoritativeRead(
 } {
   const token = {
     requestId: state.nextRequestId,
-    revisionAtDispatch: state.revision,
+    sent: state,
     holdsWrites: state.relevantWrites.size === 0 ||
-      (source === "replica" &&
-       [...state.relevantWrites].every((id) => state.storedWrites.has(id))),
-    changesAtDispatch: state.changes,
-    missedAtDispatch: state.missed,
+      (source === "replica" && allStored(state)),
   };
   return {
     token,
@@ -233,7 +232,7 @@ const nextRevision = (state: OutlineState): Revision =>
 
 /** A tree that changed advances the revision; one that didn't leaves the
  * state object identical, so React skips the render and the causality checks
- * against `revisionAtDispatch` still see an unmoved outline. Callers own the
+ * against the token still see an unmoved outline. Callers own the
  * `changed` verdict because they know where the tree came from. */
 function withBlocks(state: OutlineState, blocks: BlockNode[],
                     changed: boolean): OutlineState {
@@ -255,9 +254,24 @@ function adopt(state: OutlineState, blocks: BlockNode[]): OutlineState {
     tree: "current",
     mayLack: false,
     showsRefused: false,
-    deferredAuthoritative: null,
   };
 }
+
+/** Whether a batch can concern the page: it names the title, or a block of
+ * the page as `blocks` has it. Asked of an answer that may lack the batch, so
+ * a block that only a refused write took off the tree counts too. */
+function concerns(ops: readonly BlockOp[], title: RawTitle,
+                  blocks: BlockNode[]): boolean {
+  return ops.some((op) =>
+    ("page_title" in op && op.page_title === title) ||
+    ("uid" in op && findNode(blocks, op.uid) !== null));
+}
+
+/** Whether the answer to `token` may lack a batch heard since it was sent. */
+const lacksBatch = (state: OutlineState, token: ReadToken,
+                    blocks: BlockNode[]): boolean =>
+  state.heard.slice(token.sent.heard.length)
+    .some((ops) => concerns(ops, state.title, blocks));
 
 /** Shows a read, and asks for the next one if that would bring what this one
  * lacks. While a write waits and the replica is behind, it would not. */
@@ -265,8 +279,8 @@ function adoptRead(
   state: OutlineState,
   { token, blocks, behind }: Extract<OutlineEvent, { type: "authoritative" }>,
 ): OutlineTransition {
-  if (saysNothing(blocks, behind)) return { state, effects: [] };
-  const missed = token.missedAtDispatch !== state.missed;
+  if (saysNothing(blocks, behind)) return only(state);
+  const missed = lacksBatch(state, token, blocks);
   return {
     state: { ...adopt(state, blocks), mayLack: missed || behind },
     effects: missed || (behind && state.relevantWrites.size === 0)
@@ -373,20 +387,21 @@ export function transitionOutline(
       };
     case "remote-ops": {
       const applied = applyBatch(state, event.ops, event.nowMs);
-      const heard = withBlocks(state, applied.blocks, applied.changed);
+      const next = applied.changed
+        ? { ...withBlocks(state, applied.blocks, true),
+            remoteMoves: state.remoteMoves + 1 }
+        : state;
       // A block moved here from another page comes without its content.
       const unknown = state.tree === "current" &&
         needsAuthoritativeReload(state.blocks, event.ops, state.title);
       if (keepsItself(state) && !unknown && !state.showsRefused) {
-        return { state: heard, effects: [] };
+        return only(next);
       }
       return {
         state: {
-          ...heard,
-          missed: state.missed + 1,
+          ...next,
+          heard: [...state.heard, event.ops],
           mayLack: state.mayLack || unknown,
-          revision: state.showsRefused
-            ? nextRevision(state) : heard.revision,
         },
         effects: unknown ? readAgain("may-lack") : [],
       };
@@ -398,7 +413,7 @@ export function transitionOutline(
       // holds. Re-recording would lose the newer of the two.
       if (!scopeContainsTitle(event.scope, state.title) ||
           state.relevantWrites.has(event.ticketId)) {
-        return { state, effects: [] };
+        return only(state);
       }
       const relevantWrites = new Set(state.relevantWrites);
       relevantWrites.add(event.ticketId);
@@ -412,7 +427,7 @@ export function transitionOutline(
     }
     case "write-stored": {
       if (!state.relevantWrites.has(event.ticketId)) {
-        return { state, effects: [] };
+        return only(state);
       }
       return {
         state: {
@@ -424,7 +439,7 @@ export function transitionOutline(
     }
     case "write-replay": {
       if (!state.relevantWrites.has(event.ticketId)) {
-        return { state, effects: [] };
+        return only(state);
       }
       const relevantWriteReplays = new Map(state.relevantWriteReplays);
       relevantWriteReplays.set(event.ticketId, [...event.replay]);
@@ -433,12 +448,17 @@ export function transitionOutline(
     case "authoritative":
     case "authoritative-repair": {
       if (event.token.requestId !== state.latestRequestId) {
-        return { state, effects: [] };
+        return only(state);
       }
       if (event.type === "authoritative-repair") {
-        if (state.revision !== event.token.revisionAtDispatch) {
-          return { state, effects: [] };
-        }
+        const remote = state.remoteMoves - event.token.sent.remoteMoves;
+        const mayLack =
+          remote > 0 || lacksBatch(state, event.token, event.blocks);
+        // Another device may write to this page faster than it is read, and
+        // delivery waits for the repair. So its batches send the repair round
+        // once, and what the next answer lacks is read when it is over.
+        if (state.revision - event.token.sent.revision !== remote ||
+            (mayLack && !event.overtaken)) return only(state);
         let rebased = event.blocks;
         for (const ticketId of state.relevantWrites) {
           const replay = state.relevantWriteReplays.get(ticketId);
@@ -446,34 +466,23 @@ export function transitionOutline(
             rebased = replayActions(rebased, replay, state.title);
           }
         }
-        return { state: adopt(state, rebased), effects: [] };
+        return only({ ...adopt(state, rebased), mayLack });
       }
       const unmoved = state.tree !== "current" ||
-        state.revision === event.token.revisionAtDispatch;
-      if (keepsItself(state)
-        ? unmoved && state.relevantWrites.size === 0
-        : unmoved && isFit(state, event.token)) {
-        return adoptRead(state, event);
-      }
+        state.revision === event.token.sent.revision;
       if (!keepsItself(state)) {
-        return { state, effects: readAgain("unfit-read") };
+        return unmoved && isFit(state, event.token)
+          ? adoptRead(state, event)
+          : { state, effects: readAgain("unfit-read") };
       }
-      const deferred = {
-        state: {
-          ...state,
-          deferredAuthoritative: { token: event.token, blocks: event.blocks },
-        },
-        effects: [] as readonly OutlineEffect[],
-      };
-      if (state.relevantWrites.size > 0) return deferred;
-      return {
-        ...deferred,
-        effects: readAgain("revision-advanced"),
-      };
+      // The last write to settle asks for the next read.
+      if (state.relevantWrites.size > 0) return only(state);
+      return unmoved ? adoptRead(state, event)
+        : { state, effects: readAgain("revision-advanced") };
     }
     case "write-settled": {
       if (!state.relevantWrites.has(event.ticketId)) {
-        return { state, effects: [] };
+        return only(state);
       }
       const relevantWrites = new Set(state.relevantWrites);
       relevantWrites.delete(event.ticketId);
@@ -486,10 +495,9 @@ export function transitionOutline(
         ...event.refused
           ? { changes: state.changes + 1, showsRefused: true } : {},
       };
-      if (relevantWrites.size > 0) return { state: settled, effects: [] };
       return {
-        state: { ...settled, deferredAuthoritative: null },
-        effects: readAgain("write-settled"),
+        state: settled,
+        effects: relevantWrites.size > 0 ? [] : readAgain("write-settled"),
       };
     }
     // Even if the page was read meanwhile: this replica also answers a

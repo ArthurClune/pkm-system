@@ -6,6 +6,9 @@
 // becomes of a batch or a pull that comes late.
 import { vi } from "vitest";
 import type * as OutlineStates from "../../outline/outlineState";
+import type { RawTitle } from "../../api/brands";
+import type { BlockOp } from "../../api/ops";
+import { orderIdxOf, uidOf } from "../../test-helpers";
 import { expectMutantsCaught, type MutantCase } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
 import { pageReadArb } from "./pageRead";
@@ -46,6 +49,12 @@ captureFaultWarnings("outline page read teeth");
 const NUM_RUNS = 12_000;
 const TIME_LIMIT_MS = 30_000;
 
+const never = () => new Promise<void>(() => undefined);
+
+const namesPage = (title: RawTitle): BlockOp[] => [{
+  op: "create", uid: uidOf("tuid-any"), page_title: title, parent_uid: null,
+  order_idx: orderIdxOf(0), text: "" }];
+
 interface Mutant extends MutantCase { seam?: PageReadSeam }
 
 const swap = (catches: readonly string[],
@@ -80,8 +89,8 @@ const MUTANTS: Record<string, Mutant> = {
   "a read sent before a change is shown": swap(["shown"], (real) => ({
     transitionOutline: (state, event) => real.transitionOutline(
       state, event.type === "authoritative"
-        ? { ...event, token: { ...event.token,
-                               changesAtDispatch: state.changes } }
+        ? { ...event, token: { ...event.token, sent: {
+            ...event.token.sent, changes: state.changes } } }
         : event),
   })),
   "a page nobody has read is taken for an empty one":
@@ -113,9 +122,9 @@ const MUTANTS: Record<string, Mutant> = {
   "a late answer goes over an edit made since": swap(["shown"], (real) => ({
     transitionOutline: (state, event) => real.transitionOutline(
       state, event.type === "authoritative" && state.mayLack
-        ? { ...event, token: { ...event.token,
-                               changesAtDispatch: state.changes,
-                               revisionAtDispatch: state.revision } }
+        ? { ...event, token: { ...event.token, sent: {
+            ...event.token.sent, changes: state.changes,
+            revision: state.revision } } }
         : event),
   })),
   "an empty page from a replica that is behind is shown":
@@ -128,8 +137,45 @@ const MUTANTS: Record<string, Mutant> = {
     })),
   "the replica lacks the newest write it says it holds": {
     catches: ["shown"],
-    seam: { replicaHolds: (writes) => writes.slice(0, -1) },
+    seam: { ...REAL_SEAM, replicaHolds: (writes) => writes.slice(0, -1) },
   },
+  "a pull that hangs is waited for": {
+    catches: ["read"],
+    seam: { ...REAL_SEAM, catchUp: (sync, holdsRefused) =>
+      REAL_SEAM.catchUp(sync, holdsRefused, never) },
+  },
+  "the replica answers with a refused write on its rows": {
+    catches: ["shown"],
+    seam: { ...REAL_SEAM, catchUp: (sync, _, wait) =>
+      REAL_SEAM.catchUp(sync, () => false, wait) },
+  },
+  "every batch counts as a change to the page": swap(["aside"], (real) => ({
+    transitionOutline: (state, event) => real.transitionOutline(
+      event.type === "authoritative"
+        ? { ...state, heard: state.heard.map(() => namesPage(state.title)) }
+        : state, event),
+  })),
+  "a repair waits until no batch comes": swap(["repair"], (real) => ({
+    transitionOutline: (state, event) => real.transitionOutline(
+      state, event.type === "authoritative-repair"
+        ? { ...event, overtaken: false } : event),
+  })),
+  "what a refused write left on the page is forgotten":
+    swap(["settled", "complete"], (real) => ({
+      transitionOutline: (state, event) => {
+        const { state: next, effects } = real.transitionOutline(state, event);
+        return { state: next.showsRefused
+          ? { ...next, showsRefused: false } : next, effects };
+      },
+    })),
+  "a read sent before a write was refused is shown":
+    swap(["shown"], (real) => ({
+      transitionOutline: (state, event) => {
+        const { state: next, effects } = real.transitionOutline(state, event);
+        return { state: event.type === "write-settled" && next !== state
+          ? { ...next, changes: state.changes } : next, effects };
+      },
+    })),
 };
 
 expectMutantsCaught({

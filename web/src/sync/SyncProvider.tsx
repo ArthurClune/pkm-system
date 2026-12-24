@@ -8,12 +8,13 @@
 // gateway and the unload guard.
 import { createContext, useContext, useEffect, useMemo, useRef, useState,
          type ReactNode } from "react";
-import { apiFetch, REFRESH_WAIT_MS, setOfflineGateway } from "../api/client";
+import { apiFetch, setOfflineGateway } from "../api/client";
 import { attachActiveOutlineWriteReplay, repairActiveOutlineSessions,
          trackActiveOutlineWrite } from "../outline/outlineSessions";
 import { createReplica, type Replica } from "../replica/client";
 import { toPortLike } from "../replica/rpc";
 import { clientId } from "./opQueue";
+import { catchUpReplica } from "./replicaCatchUp";
 import type { ReplicaState } from "./replicaSync";
 import { createSyncSession, type SyncActions } from "./session";
 import { computeEditability, type SyncStatus,
@@ -223,21 +224,13 @@ export function SyncProvider({ children, replica }: {
       offline: () => session.status() === "reconnecting",
       handle: async (path, init, opts) => {
         if (modeRef.current !== "ready") return { handled: false };
-        let behindUntil: Promise<void> | undefined;
         const sync = session.replicaSync;
-        if (opts?.caughtUp && sync !== null) {
-          // start() joins no pull that is already out, which may have been
-          // answered too early, so this can take two requests' timeouts.
-          const pull = sync.start().catch(() => false);
-          const inTime = await Promise.race([pull, new Promise<boolean>(
-            (resolve) => { setTimeout(resolve, REFRESH_WAIT_MS, false); })]);
-          if (!inTime) {
-            behindUntil = pull.then((ok) => ok ? undefined : sync.pulled());
-          }
-          // The mode may have changed meanwhile.
-          if (session.replicaState().mode !== "ready") {
-            return { handled: false };
-          }
+        const caughtUp = opts?.caughtUp && sync !== null
+          ? await catchUpReplica(sync, () => session.queue.holds("poison"))
+          : {};
+        // The mode may have changed meanwhile.
+        if (caughtUp === null || session.replicaState().mode !== "ready") {
+          return { handled: false };
         }
         const method = init?.method ?? "GET";
         const result = await r.localApi({
@@ -252,7 +245,7 @@ export function SyncProvider({ children, replica }: {
           // to re-read it, because it is the only publisher of that count.
           void session.queue.refreshPending();
         }
-        return behindUntil === undefined ? result : { ...result, behindUntil };
+        return { ...result, ...caughtUp };
       },
     });
     return () => setOfflineGateway(null);

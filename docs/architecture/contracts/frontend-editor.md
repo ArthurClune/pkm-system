@@ -36,7 +36,9 @@ reason that belongs to one row sits in that row.
 its `settled` says `persisted`, and "in memory" once it says `failed`. A tree
 is "not current" when `OutlineState.tree` is `unread` or `behind`, and "may
 lack" something while `OutlineState.mayLack` is set. A replica's answer is
-"behind" when `replicaFetch` calls `onBehind` for it.
+"behind" when `replicaFetch` calls `onBehind` for it. A batch "concerns" a
+page when an op's `page_title` is the page's title, or its `uid` is a block of
+the answer.
 
 Where a page is read from (`readSource`), judged when the read is sent:
 
@@ -48,9 +50,10 @@ Where a page is read from (`readSource`), judged when the read is sent:
 | not current or may lack, and a waiting write is not stored yet | none; the read is sent once it is stored | |
 | not current or may lack, and a waiting write is in memory | none; the read is sent once it settles | the replica lacks it |
 | the replica was asked and cannot answer (`handled: false`, or the call failed) | none; the read is sent once every write settles | |
+| the replica was asked, and the queue holds `poison` | none, as for one that cannot answer | the refused batch may still be on its rows, and a pull can succeed without taking it off |
 | a repair epoch | the server | a rejection pauses the queue, so the server holds none of the later writes, and each is replayed |
 
-Whether the replica's answer is behind, while connected:
+Whether the replica's answer is behind, while connected (`catchUpReplica`):
 
 | Case | Behind? | It has caught up when |
 |---|---|---|
@@ -66,7 +69,8 @@ What the session does with the newest read's answer:
 | that, and a waiting write was delivered since | adopts it as it came | the answer holds the write |
 | not current; a write was made since | reads again | the answer may lack it |
 | not current; a waiting write was refused since | reads again | the answer may hold it |
-| that, and another device's batch was heard since | adopts it, may lack; reads again at once | the answer may lack the batch |
+| that, and another device's batch that concerns the page was heard since | adopts it, may lack; reads again at once | the answer may lack the batch |
+| that, and the batches heard since do not concern the page | adopts it, and reads no more | |
 | that, but the answer is behind; it has blocks, and a write waits | adopts it, may lack | another read now would find the same |
 | that, but the answer is behind; it has blocks, and no write waits any more | adopts it, may lack; reads again at once | the server can now answer |
 | that, but the answer is behind and has no blocks, or is an error (a 404) | not shown; reads again once the replica has caught up or every write settles | the replica may not have heard of the page's blocks |
@@ -76,9 +80,27 @@ What the session does with the newest read's answer:
 | `current`, lacks nothing, no write waiting, the revision moved | reads again | a batch the answer may lack moved it |
 | `current`, may lack; the answer holds every waiting write, none was made or refused since, and the revision is unchanged | adopts it, by the rows for not current | |
 | `current`, may lack; a write was made or refused since, or the revision moved | keeps its tree, and reads again | the answer would undo what was typed or heard |
-| the tree shows a refused write, and a batch is heard that changes nothing on it | the revision moves | the batch may be for a block that write deleted |
+| the tree shows a refused write, and a batch is heard that changes nothing on it | the batch counts as heard by the reads that are out, and the revision stays | the batch may be for a block that write deleted, which the answer has |
 | a 404 the missing-page policy turns into a page | as the empty page it gives | |
 | a read that a newer one superseded | ignored; `tree` stays as it was | |
+
+What a repair epoch does with the answer to a page's read:
+
+| Case | The epoch | Reason |
+|---|---|---|
+| nothing changed here since it was sent, and no batch that moved the tree or concerns the page was heard | adopts it, with the waiting writes replayed | |
+| this tab changed the page since | reads again | the answer lacks the change |
+| only such a batch was heard since, and it is the page's first read in this epoch | reads again | |
+| only such a batch was heard since, and the page was read before in this epoch | adopts it, may lack | batches can come faster than reads, and delivery waits for the epoch |
+| a batch changes a page the epoch has repaired | keeps it as repaired | |
+| the epoch ends, and a page may lack something | reads that page | |
+
+What a view does on `reload`:
+
+| Case | The view | Reason |
+|---|---|---|
+| it shows the page | takes only the answer to its own read | the session shows any other |
+| it shows no page yet | takes the answer to whichever read of the page is newest | a read the session starts replaces the view's own |
 
 What else asks for a read:
 

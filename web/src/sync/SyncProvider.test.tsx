@@ -2200,6 +2200,49 @@ describe("offline and cold start", () => {
     unmount();
   });
 
+  test("a replica that may still show a refused batch answers no read", async () => {
+    let repairable = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/ops") return jsonResponse({ detail: "refused" }, 400);
+      if (url.startsWith("/api/sync/changes")) return jsonResponse(EMPTY_FEED);
+      return jsonResponse(SNAPSHOT, repairable ? 200 : 500);
+    }));
+    const replica = fakeReplicaForProvider();
+    replica.localApi = async () => ({ handled: true, status: 200, body: {} });
+    const batchId = bid("refused");
+    let queued = false;
+    replica.enqueue = async (ops) => {
+      queued = true;
+      replica.nextBatch = async () => queued
+        ? { id: pendingRowIdOf(1), batch_id: batchId, ops, poisoned: false }
+        : null;
+      return { pending: 1, batchId };
+    };
+    replica.markPoisoned = async () => {
+      queued = false;
+      return { pending: 0, matched: true };
+    };
+    let sync!: Sync;
+    function Grab() { sync = useSyncWhole(); return null; }
+    const { unmount } = render(<SyncProvider replica={replica}><Grab /></SyncProvider>);
+    await act(async () => { lastWs().open(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const onBehind = () => undefined;
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({});
+
+    // its repair cannot reach the server, though a pull still ends well
+    repairable = false;
+    await act(async () => {
+      await sync.enqueue([{ op: "delete", uid: uidOf("tuid-u1") }]).settled;
+    });
+    await vi.waitFor(() => { expect(sync.problem).toMatchObject({
+      kind: "rejected-batch", repair: "failed",
+    }); });
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toBeNull();
+    unmount();
+  });
+
   test("offline with a ready replica keeps editing enabled and counts pending", async () => {
     stubFetch([
       ["/api/sync/snapshot", SNAPSHOT],

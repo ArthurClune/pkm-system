@@ -1,5 +1,5 @@
 {
-  "commit": "721622ea",
+  "commit": "4c3531bb",
   "env": {
     "python": "3.12.10",
     "sqlite": "3.47.1"
@@ -17,7 +17,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.21
+        "value": 2.13
       },
       "statements": {
         "class": "exact",
@@ -43,7 +43,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.89
+        "value": 2.69
       },
       "statements": {
         "class": "exact",
@@ -69,7 +69,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.48
+        "value": 2.36
       },
       "statements": {
         "class": "exact",
@@ -95,7 +95,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 19.05
+        "value": 16.67
       },
       "statements": {
         "class": "exact",
@@ -121,7 +121,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 16.32
+        "value": 15.18
       },
       "statements": {
         "class": "exact",
@@ -147,7 +147,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 17.87
+        "value": 16.41
       },
       "statements": {
         "class": "exact",
@@ -173,7 +173,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 15.91
+        "value": 14.78
       },
       "statements": {
         "class": "exact",
@@ -199,7 +199,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 15.24
+        "value": 14.93
       },
       "statements": {
         "class": "exact",
@@ -225,7 +225,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 3.96
+        "value": 4.12
       },
       "statements": {
         "class": "exact",
@@ -251,7 +251,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 3.14
+        "value": 3.07
       },
       "statements": {
         "class": "exact",
@@ -277,7 +277,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 3.34
+        "value": 3.23
       },
       "statements": {
         "class": "exact",
@@ -303,7 +303,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 4.48
+        "value": 4.2
       },
       "statements": {
         "class": "exact",
@@ -329,7 +329,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.78
+        "value": 2.69
       },
       "statements": {
         "class": "exact",
@@ -355,7 +355,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 4.08
+        "value": 3.9
       },
       "statements": {
         "class": "exact",
@@ -381,7 +381,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 3.56
+        "value": 3.43
       },
       "statements": {
         "class": "exact",
@@ -407,7 +407,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 4.12
+        "value": 4.05
       },
       "statements": {
         "class": "exact",
@@ -433,7 +433,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 3.16
+        "value": 3.08
       },
       "statements": {
         "class": "exact",
@@ -459,7 +459,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 17.5
+        "value": 16.62
       },
       "statements": {
         "class": "exact",
@@ -471,7 +471,7 @@
       },
       "vm_steps_k": {
         "class": "exact",
-        "value": 324
+        "value": 325
       }
     },
     "page/big": {
@@ -485,7 +485,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 17.1
+        "value": 16.36
       },
       "statements": {
         "class": "exact",
@@ -511,7 +511,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 4.51
+        "value": 4.13
       },
       "statements": {
         "class": "exact",
@@ -537,7 +537,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 6.87
+        "value": 6.46
       },
       "statements": {
         "class": "exact",
@@ -563,7 +563,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 6.08
+        "value": 5.69
       },
       "statements": {
         "class": "exact",
@@ -589,7 +589,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.2
+        "value": 2.11
       },
       "statements": {
         "class": "exact",
@@ -615,7 +615,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 9.07
+        "value": 8.49
       },
       "statements": {
         "class": "exact",
@@ -641,7 +641,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 26.22
+        "value": 24.57
       },
       "statements": {
         "class": "exact",
@@ -667,7 +667,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 67.78
+        "value": 65.32
       },
       "statements": {
         "class": "exact",
@@ -679,7 +679,7 @@
       },
       "vm_steps_k": {
         "class": "exact",
-        "value": 228
+        "value": 240
       }
     },
     "search/common": {
@@ -693,7 +693,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 61.01
+        "value": 61.05
       },
       "statements": {
         "class": "exact",
@@ -719,7 +719,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 64.29
+        "value": 61.72
       },
       "statements": {
         "class": "exact",
@@ -745,7 +745,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.15
+        "value": 2.13
       },
       "statements": {
         "class": "exact",
@@ -771,7 +771,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 25.62
+        "value": 25.15
       },
       "statements": {
         "class": "exact",
@@ -797,7 +797,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.09
+        "value": 2.01
       },
       "statements": {
         "class": "exact",
@@ -823,7 +823,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 11.91
+        "value": 11.06
       },
       "statements": {
         "class": "exact",
@@ -849,7 +849,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 1.96
+        "value": 1.81
       },
       "statements": {
         "class": "exact",
@@ -875,7 +875,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 7.37
+        "value": 7.11
       },
       "statements": {
         "class": "exact",
@@ -901,7 +901,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 524.23
+        "value": 510.51
       },
       "statements": {
         "class": "exact",
@@ -927,7 +927,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.34
+        "value": 2.21
       },
       "statements": {
         "class": "exact",
@@ -953,7 +953,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 2.84
+        "value": 2.78
       },
       "statements": {
         "class": "exact",
@@ -975,15 +975,15 @@
       },
       "full_scans": {
         "class": "exact",
-        "value": 1
+        "value": 0
       },
       "median_ms": {
         "class": "timing",
-        "value": 50.54
+        "value": 22.8
       },
       "statements": {
         "class": "exact",
-        "value": 7
+        "value": 6
       },
       "trigger_statements": {
         "class": "exact",
@@ -991,7 +991,7 @@
       },
       "vm_steps_k": {
         "class": "exact",
-        "value": 436
+        "value": 134
       }
     },
     "unlinked/hub": {
@@ -1005,7 +1005,7 @@
       },
       "median_ms": {
         "class": "timing",
-        "value": 4.13
+        "value": 3.8
       },
       "statements": {
         "class": "exact",

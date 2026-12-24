@@ -39,8 +39,9 @@ Notes for the later steps:
 - The week view is today and the next six days, as `pkm todos --due week` is. The list's "Next 7 days" ends a day later.
 - Cards must not change places under the pointer while one is dragged. The strip has the same need and holds its rows (`todos/stripHold.ts`).
 - The feed reads finished todos whole while the Todos page is open, and the browser cuts them to the last week. If that grows slow, `/api/todos` needs a limit by time. The same limit would save working out the page order of every finished todo, which the list does not use: it sorts them by when they changed.
-- `/api/todos` reads every block, and the app now asks for it on every load. Decide from the perf table whether it needs an index.
+- The server finds todos by a partial index (pkm-lcp5). A new query over todos must use `marker_sql`, or it reads every block. The offline copy has no index and reads them all.
 - The checkbox of a doing or waiting todo is still named "TODO" to a screen reader.
 
-- The entry chunk is close to its budget (`initialEntryBytes` in `web/tooling/budgets.json`), so the next change to anything in it can fail `pnpm verify` for a reason that is not its own. Decide before the board is built: move something out of the entry, or raise the budget on purpose.
-- Follow-ups from the review of step 3: pkm-rpxk, pkm-drfy, pkm-fujh, pkm-7sv6, pkm-40nw, pkm-nm5f. pkm-fujh is best done before the board.
+- The entry chunk is close to its budget (`initialEntryBytes` in `web/tooling/budgets.json`), so the next change to anything in it can fail `pnpm verify` for a reason that is not its own. It was raised once, to 602,000 bytes for pkm-fujh, and 210 were left. Decide before the board is built: move something out of the entry, or raise the budget on purpose.
+- Cmd-Z undoes a change made from a list (pkm-fujh, done). A change the board makes through `useTodoWrites` should join the same history.
+- Follow-ups still open: pkm-rpxk, pkm-drfy, pkm-7sv6, pkm-40nw, pkm-nm5f, pkm-nmlq, and from the Cmd-Z work pkm-1etf and pkm-fe8s.

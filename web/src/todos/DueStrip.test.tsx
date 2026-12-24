@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen,
          within } from "@testing-library/react";
+import { Profiler } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it,
          vi } from "vitest";
@@ -14,7 +15,7 @@ import type { DeliveryOutcome } from "../sync/opQueue";
 import { SyncContext } from "../sync/SyncProvider";
 import { block, canonicalTitleOf, clientIdOf, defer, isoDateOf, jsonResponse,
          makeSync, pageIdOf, uidOf, type SyncFake } from "../test-helpers";
-import { DueStrip } from "./DueStrip";
+import { DueStrip, PageDueStrip } from "./DueStrip";
 import { TodoFeedProvider } from "./TodoFeedProvider";
 
 const NOON = new Date(2026, 11, 23, 12).getTime();
@@ -442,6 +443,26 @@ describe("while a block is typed in", () => {
     expect(texts()).toEqual(["late", "now"]);
     page.release();
   });
+});
+
+it("a page that is no daily note renders nothing for a press", async () => {
+  const rendered = vi.fn();
+  const sync = makeSync("connected");
+  serve(sync, TODOS);
+  render(
+    <SyncContext.Provider value={sync}>
+      <Profiler id="strip" onRender={rendered}>
+        <PageDueStrip title={canonicalTitleOf("Alpha")}
+                      titleRef={{ current: null }} />
+      </Profiler>
+    </SyncContext.Provider>);
+  await wait();
+  rendered.mockClear();
+  fireEvent.mouseDown(document.body);
+  await wait();
+  fireEvent.mouseUp(document.body);
+  await wait();
+  expect(rendered).not.toHaveBeenCalled();
 });
 
 describe("during a press", () => {

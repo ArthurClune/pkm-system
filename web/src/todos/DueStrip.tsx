@@ -5,6 +5,7 @@
 import type { RefObject } from "react";
 import type { CanonicalTitle, IsoDate } from "../api/brands";
 import { lazyLoader, useLazy } from "../components/lazyComponent";
+import { dateForTitle } from "../replica/daily";
 import { useToday } from "../useToday";
 import { stripNote } from "./openTodos";
 import { useTodoEntries, useTodoFeedError,
@@ -50,8 +51,16 @@ export function DueStrip({ note, titleRef }: {
   return <Box note={note} titleRef={titleRef} />;
 }
 
-/** The strip of the page `title`, if it has one. */
-export function PageDueStrip({ title, titleRef }: {
+/** The strip of the page `title`, if it has one. Mount it anew for another
+ * title. */
+export function PageDueStrip(props: {
+  title: CanonicalTitle; titleRef: TitleRef;
+}) {
+  // Any other page never has one, so need not render for each press.
+  return dateForTitle(props.title) !== null && <NoteDueStrip {...props} />;
+}
+
+function NoteDueStrip({ title, titleRef }: {
   title: CanonicalTitle; titleRef: TitleRef;
 }) {
   // Midnight makes today's note a past day's, which has none.

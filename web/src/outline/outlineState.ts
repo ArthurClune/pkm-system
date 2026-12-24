@@ -77,7 +77,10 @@ export type OutlineEvent =
   | { type: "local-ops"; ticketId: TicketId; ops: readonly BlockOp[];
       nowMs: number }
   | { type: "local-tree"; blocks: BlockNode[] }
-  | { type: "remote-ops"; ops: readonly BlockOp[]; nowMs: number }
+  /** `unmounted`: no outline shows the tree yet, so it is as the read gave
+   * it. */
+  | { type: "remote-ops"; ops: readonly BlockOp[]; nowMs: number;
+      unmounted?: boolean }
   // The replay is what a repair rebases this write onto a fresh server tree
   // with, so every announcement must state it — `[]` only when the write
   // genuinely has nothing to reapply here.
@@ -353,6 +356,14 @@ function stampBumped(blocks: BlockNode[], ops: readonly BlockOp[],
   return walk(blocks);
 }
 
+/** The relevant writes, with `replay` as what `ticketId` reapplies. */
+const withReplay = (state: OutlineState, ticketId: TicketId,
+                    replay: readonly OutlineReplayAction[]) => ({
+  relevantWrites: new Set(state.relevantWrites).add(ticketId),
+  relevantWriteReplays:
+    new Map(state.relevantWriteReplays).set(ticketId, [...replay]),
+});
+
 /** Every event is handled by its own `case` so that adding a variant is a
  * compile error here, not a silent fall-through into write settlement. */
 export function transitionOutline(
@@ -361,23 +372,15 @@ export function transitionOutline(
 ): OutlineTransition {
   switch (event.type) {
     case "local-ops": {
-      const relevantWrites = new Set(state.relevantWrites);
-      relevantWrites.add(event.ticketId);
-      const relevantWriteReplays = new Map(state.relevantWriteReplays);
-      relevantWriteReplays.set(event.ticketId, [{
-        type: "ops", ops: [...event.ops],
-      }]);
       const applied = applyBatch(state, event.ops, event.nowMs);
-      return {
-        state: {
-          ...withBlocks(state, applied.blocks, applied.changed),
-          relevantWrites,
-          relevantWriteReplays,
-          changes: state.relevantWrites.has(event.ticketId)
-            ? state.changes : state.changes + 1,
-        },
-        effects: [],
-      };
+      return only({
+        ...withBlocks(state, applied.blocks, applied.changed),
+        ...withReplay(state, event.ticketId, [{
+          type: "ops", ops: [...event.ops],
+        }]),
+        changes: state.relevantWrites.has(event.ticketId)
+          ? state.changes : state.changes + 1,
+      });
     }
     case "local-tree":
       return {
@@ -386,6 +389,16 @@ export function transitionOutline(
         effects: [],
       };
     case "remote-ops": {
+      // It may have been sent before the read just adopted, which then has it
+      // and what came after it: applied again, it would undo that.
+      if (event.unmounted && state.tree === "current" &&
+          concerns(event.ops, state.title, state.blocks)) {
+        return {
+          state: { ...state, heard: [...state.heard, event.ops],
+                   mayLack: true },
+          effects: readAgain("may-lack"),
+        };
+      }
       const applied = applyBatch(state, event.ops, event.nowMs);
       const next = applied.changed
         ? { ...withBlocks(state, applied.blocks, true),
@@ -415,15 +428,11 @@ export function transitionOutline(
           state.relevantWrites.has(event.ticketId)) {
         return only(state);
       }
-      const relevantWrites = new Set(state.relevantWrites);
-      relevantWrites.add(event.ticketId);
-      const relevantWriteReplays = new Map(state.relevantWriteReplays);
-      relevantWriteReplays.set(event.ticketId, [...event.replay]);
-      return {
-        state: { ...state, relevantWrites, relevantWriteReplays,
-                 changes: state.changes + 1 },
-        effects: [],
-      };
+      return only({
+        ...state,
+        ...withReplay(state, event.ticketId, event.replay),
+        changes: state.changes + 1,
+      });
     }
     case "write-stored": {
       if (!state.relevantWrites.has(event.ticketId)) {
@@ -441,9 +450,9 @@ export function transitionOutline(
       if (!state.relevantWrites.has(event.ticketId)) {
         return only(state);
       }
-      const relevantWriteReplays = new Map(state.relevantWriteReplays);
-      relevantWriteReplays.set(event.ticketId, [...event.replay]);
-      return { state: { ...state, relevantWriteReplays }, effects: [] };
+      return only({
+        ...state, ...withReplay(state, event.ticketId, event.replay),
+      });
     }
     case "authoritative":
     case "authoritative-repair": {

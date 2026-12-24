@@ -12,7 +12,7 @@
 //
 // Another device's batch arrives at any point after it is made, whether or
 // not a view is there. The one order left out is a batch that arrives after
-// a read that has it is on screen, where it would be applied twice.
+// an outline shows a read that has it, where it is applied twice.
 import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { vi } from "vitest";
@@ -340,6 +340,18 @@ class PageReads {
     }
   }
 
+  /** act() renders at its end, so once the read is in no outline has it. */
+  private async hearBeforeMount(): Promise<void> {
+    for (let i = 0; i < 100 && this.tree() !== "current"; i++) {
+      await Promise.resolve();
+    }
+    if (this.tree() !== "current" || this.outlineRef.current) return;
+    if (this.late.length > 0) {
+      this.labels.add("a batch between a read and its outline");
+    }
+    this.hear();
+  }
+
   private mount(node: React.ReactNode): () => void {
     const { unmount } = render(
       <SyncContext.Provider value={this.sync}>{node}</SyncContext.Provider>);
@@ -521,6 +533,9 @@ class PageReads {
     }
     this.clock++;
     act(() => { ask = this.apply(step, at); });
+    if (step.kind === "answer" && step.heard && ask !== null && !this.live) {
+      await act(() => this.hearBeforeMount());
+    }
     await settle();
     this.judgeRepair(ask);
     const outline = this.outlineRef.current;

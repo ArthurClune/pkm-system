@@ -33,8 +33,9 @@ export type Step =
   | { kind: "refetch" }
   /** As a page, or as a day of the journal. */
   | { kind: "open"; day: boolean }
-  /** The oldest read still out answers. */
-  | { kind: "answer" }
+  /** The oldest read still out answers. `heard`: the batches other devices
+   * sent arrive once it is in, before the outline that shows it mounts. */
+  | { kind: "answer"; heard?: boolean }
   | { kind: "leave" }
   | { kind: "replica"; ready: boolean };
 
@@ -70,7 +71,8 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: constant("refetch") },
   { weight: 4, arbitrary: fc.record({
     kind: fc.constant("open" as const), day: fc.boolean() }) },
-  { weight: 5, arbitrary: constant("answer") },
+  { weight: 5, arbitrary: fc.record({
+    kind: fc.constant("answer" as const), heard: fc.boolean() }) },
   { weight: 2, arbitrary: constant("leave") },
   { weight: 1, arbitrary: fc.record({
     kind: fc.constant("replica" as const), ready: fc.boolean() }) },
@@ -146,6 +148,16 @@ const undeletedArb: fc.Arbitrary<Step[]> = fc.record({
   { kind: "hear" }, { kind: "answer" },
 ]);
 
+/** Another device changes the page twice, and its batches come just after the
+ * page has been read with both. */
+const lateBatchArb: fc.Arbitrary<Step[]> = fc.tuple(
+  commandArb, commandArb, fc.boolean(),
+).map(([first, second, day]) => [
+  { kind: "leave" }, { kind: "elsewhere", command: first },
+  { kind: "elsewhere", command: second }, { kind: "open", day },
+  { kind: "answer", heard: true },
+]);
+
 export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
   start: treeArb,
   steps: fc.array(fc.oneof(
@@ -156,6 +168,7 @@ export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
     { weight: 1, arbitrary: stormArb },
     { weight: 1, arbitrary: refusedArb },
     { weight: 1, arbitrary: undeletedArb },
+    { weight: 1, arbitrary: lateBatchArb },
   ), { minLength: 1, maxLength: 16, size: "max" }).map((parts) => parts.flat()),
   edit: commandArb,
 });

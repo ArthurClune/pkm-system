@@ -149,6 +149,12 @@ const MUTANTS: Record<string, Mutant> = {
     seam: { ...REAL_SEAM, catchUp: (sync, _, wait) =>
       REAL_SEAM.catchUp(sync, () => false, wait) },
   },
+  "a batch that comes before the outline mounts is put on the read":
+    swap(["shown"], (real) => ({
+      transitionOutline: (state, event) => real.transitionOutline(
+        state, event.type === "remote-ops"
+          ? { ...event, unmounted: false } : event),
+    })),
   "every batch counts as a change to the page": swap(["aside"], (real) => ({
     transitionOutline: (state, event) => real.transitionOutline(
       event.type === "authoritative"

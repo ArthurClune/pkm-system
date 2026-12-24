@@ -107,6 +107,7 @@ What else asks for a read:
 | Case | The session | Reason |
 |---|---|---|
 | a batch moves in a block the `current` tree does not hold | may lack; reads at once | the batch does not carry the block's content |
+| a batch that concerns the page is heard while the tree is `current` and no outline has mounted on it yet | does not apply it; may lack; reads at once | the read just adopted may have it, with what came after it |
 | a replica that answered while behind has caught up | reads, whatever was read meanwhile | the same replica answers a server read that fails while connected, and does not say it is behind |
 
 What moves `tree`:

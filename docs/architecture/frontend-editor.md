@@ -91,7 +91,15 @@ would keep the page loading for as long as another device writes to it.
 
 Only a batch that concerns the page counts (`concerns`), because every device
 hears the batches for all pages. The test needs the answer's blocks, since an
-op may name a block and no page. The repair epoch follows the same rule, and
+op may name a block and no page.
+
+A batch does not say whether a read has it, and one applied twice can put
+older text back. So one that comes before an outline has mounted on the read
+is not applied: the page is read again. Once an outline is mounted every batch
+is applied, and one that its read already had shows older text until the next
+read.
+
+The repair epoch follows the same rule, and
 delivery waits for it, so batches send a page round once at most.
 
 A write that is in memory only, or a replica that cannot answer, leaves no

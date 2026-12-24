@@ -815,6 +815,43 @@ it("a page still loading when every view refetches shows once its write lands",
      expect(rows()).toEqual(["intro", "milk", "last line"]);
    });
 
+describe("a batch that arrives late, after a read that has it and a newer one",
+         () => {
+  const older = (sync: SyncFake) => sync.emit({
+    client_id: clientIdOf("other"), ts: 1, ops: [{
+      op: "update_text", uid: uidOf("tuid-intro"), text: "older" }] });
+
+  for (const [name, title, view] of [
+    ["page", NOTES, "open the page"], ["journal day", TODAY, "open the journal"],
+  ] as const) {
+    it(`leaves a ${name} as it was read until its outline mounts`, async () => {
+      const newest = notes();
+      newest[0].text = "newest";
+      const server = serve({ [title]: newest });
+      const { sync } = holdingSync();
+      await mountList(sync);
+      const answered = defer();
+      server.hold = server.holdJournal = () => answered.promise;
+      await open(view);
+      server.hold = server.holdJournal = null;
+      await act(async () => {
+        answered.resolve();
+        // act() renders at its end, so the read is in and no outline is
+        await vi.waitFor(() => {
+          const session = peekOutlineSession(title);
+          session?.release();
+          expect(session?.getSnapshot().blocks[0]?.text).toBe("newest");
+        });
+        older(sync);
+        expect(rows()).toEqual([]);
+      });
+      expect(rows()[0]).toBe("newest");
+      await wait();
+      expect(rows()).toEqual(["newest", "milk", "last line"]);
+    });
+  }
+});
+
 describe("while another device keeps writing", () => {
   const SLOW = 300;
   const slowly = () =>
@@ -1053,6 +1090,7 @@ describe("another device's batch that comes before the outline is there", () => 
       journal.resolve();
       while (!isOutlineSessionActive(TODAY)) await Promise.resolve();
       expect(rows()).toEqual([]);
+      server.pages[TODAY] = applyOps(notes(), [added(TODAY)], TODAY);
       sync.emit({ client_id: clientIdOf("other"), ts: 1, ops: [added(TODAY)] });
     });
     await wait();

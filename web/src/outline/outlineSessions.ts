@@ -867,6 +867,7 @@ function hearRemote(session: Session, batch: WsBatch): void {
   const prior = session.state;
   applyTransition(session, transitionOutline(prior, {
     type: "remote-ops", ops: batch.ops, nowMs: Date.now(),
+    unmounted: !hasOutline(session),
   }));
   keepRepaired(session.repairTarget, prior, session.state);
 }

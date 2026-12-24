@@ -194,7 +194,7 @@ it("reads a path from the replica as apiGet builds it", async () => {
     offline: () => false,
     handle: async (path) => ({ handled: true, status: 200, body: { path } }),
   });
-  await expect(replicaGet("/api/page/{title}",
+  await expect(replicaGet(() => undefined, "/api/page/{title}",
                           { path: { title: rawTitleOf("A/B c") } }))
     .resolves.toEqual({ path: "/api/page/A/B%20c" });
 });

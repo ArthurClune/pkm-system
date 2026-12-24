@@ -64,7 +64,8 @@ let navigator: ((path: string) => void) | null = null;
 type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[] | null>;
 const defaultPageLoader: PageLoader =
   (title) =>
-    loadOutlineBlocks(title, substituteMissingDaily, "server");
+    loadOutlineBlocks(title, substituteMissingDaily, "server",
+                      () => undefined);
 let loadPage: PageLoader = defaultPageLoader;
 // Dispatches that had to wait for a page read, in keypress order.
 let chain: Promise<void> = Promise.resolve();

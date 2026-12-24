@@ -33,7 +33,7 @@ function createHost() {
 
 const token = (readNo: number): ReadToken =>
   ({ requestId: requestIdOf(readNo), revisionAtDispatch: revisionOf(0),
-     holdsWrites: true, changesAtDispatch: 0 });
+     holdsWrites: true, changesAtDispatch: 0, missedAtDispatch: 0 });
 
 /** Let the scheduled election microtask run. */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));

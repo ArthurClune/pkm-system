@@ -174,8 +174,8 @@ export function useOutline(
     // this outline still go through the shared missing-daily policy either
     // way (see outlineSessions' LOADER_PRECEDENCE).
     const removeLoader = handle.setAuthoritativeLoader(
-      "editable", (source) =>
-        loadOutlineBlocks(pageTitle, substituteMissingDaily, source),
+      "editable", (source, onBehind) => loadOutlineBlocks(
+        pageTitle, substituteMissingDaily, source, onBehind),
     );
     const lease = editorOwner ? handle.claimEditor(editorOwner) : null;
     const updateLease = () => setOwnsEditor(lease?.granted ?? false);
@@ -399,8 +399,8 @@ export function useOutline(
     const handle = sessionRef.current;
     if (!handle) return;
     void handle
-      .requestAuthoritative((source) =>
-        loadOutlineBlocks(pageTitle, substituteMissingDaily, source))
+      .requestAuthoritative((source, onBehind) => loadOutlineBlocks(
+        pageTitle, substituteMissingDaily, source, onBehind))
       .catch(() => undefined); // next resync will repair
   }, [pageTitle]);
 
@@ -411,14 +411,8 @@ export function useOutline(
   // the hash of the draft's base, not of the remote text now in the tree. The
   // server therefore keeps the other text as a conflict copy, whichever edit
   // arrives first.
-  useEffect(() => sync.subscribe((batch) => {
-    const remote = sessionRef.current?.applyRemote(batch);
-    if (remote?.needsAuthoritative) {
-      // we are the target of a cross-page move: the op carries no block
-      // content, so adopt the authoritative tree.
-      refetch();
-    }
-  }), [sync, refetch]);
+  useEffect(() => sync.subscribe(
+    (batch) => sessionRef.current?.applyRemote(batch)), [sync]);
 
   // A draft on another block is flushed before this block's focus or draft
   // takes over. Its textarea may have unmounted with no blur (a remote batch

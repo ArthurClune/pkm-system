@@ -1,3 +1,4 @@
+import type { BlockNode } from "../api/payloads";
 import { expect, it, vi } from "vitest";
 import type { DeliveryOutcome, TicketId, WriteOutcome, WriteTicket } from "../sync/opQueue";
 import type { RawTitle } from "../api/brands";
@@ -542,11 +543,15 @@ it("asks for authority when a remote batch moves a block off the page and back",
       op: "move" as const, uid: uidOf("tuid-x1"), parent_uid: null,
       order_idx: orderIdxOf(0), page_title: pageTitle,
     });
-    const result = session.applyRemote({
-      client_id: clientIdOf("remote"), ts: 1,
-      ops: [move(rawTitleOf("Elsewhere")), move(title)],
+    const load = vi.fn(async () => [block("tuid-x1", "X")]);
+    session.setAuthoritativeLoader("editable", load);
+    const batch = (...titles: RawTitle[]) => ({
+      client_id: clientIdOf("remote"), ts: 1, ops: titles.map(move),
     });
-    expect(result).toEqual({ applied: true, needsAuthoritative: true });
+    session.applyRemote(batch(title));
+    expect(load).not.toHaveBeenCalled();
+    session.applyRemote(batch(rawTitleOf("Elsewhere"), title));
+    expect(load).toHaveBeenCalledTimes(1);
   } finally {
     session.release();
   }
@@ -1019,16 +1024,84 @@ it("keeps a tree up to date while another outline of it is open", () => {
 it("runs a read put off until the writes settle, even if they have", async () => {
   const handle = acquireOutlineSession(rawTitleOf("Settled already"), null);
   const read = vi.fn();
-  handle.whenSettled(read);
+  handle.whenAnswerable(read, null);
   await Promise.resolve();
   expect(read).toHaveBeenCalledTimes(1);
   const cancelled = vi.fn();
-  handle.whenSettled(cancelled)();
-  handle.whenSettled(cancelled);
+  handle.whenAnswerable(cancelled, null)();
+  handle.whenAnswerable(cancelled, null);
   handle.release();
   await Promise.resolve();
   expect(cancelled).not.toHaveBeenCalled();
 });
+
+it("reads a page again when a batch came during a request that read it, "
+  + "though no view was left to hear it", async () => {
+  const title = rawTitleOf("Left while reading");
+  const left = acquireOutlineSession(title, null);
+  const own = deferred<BlockNode[]>();
+  left.setAuthoritativeLoader("page", () => own.promise);
+  void left.requestAuthoritative();
+  left.release();
+
+  const reads = captureActiveOutlineReads();
+  reads.hear({ client_id: clientIdOf("other"), ts: 1, ops: [{
+    op: "update_text", uid: uidOf("tuid-u1"), text: "new",
+  }] });
+  const day = acquireOutlineSession(title, null);
+  const load = vi.fn(async () => [block("tuid-u1", "new")]);
+  day.setAuthoritativeLoader("day", load);
+  reads.receive(title, [block("tuid-u1", "old")], () => day, load);
+  own.resolve([block("tuid-u1", "old")]);
+  await vi.waitFor(() => {
+    expect(day.getSnapshot().blocks[0]?.text).toBe("new");
+  });
+  reads.release();
+  day.release();
+});
+
+it("keeps a page current for the outline about to mount when a read of its "
+  + "own answers first", async () => {
+  const view = acquireOutlineSession(rawTitleOf("Read again at once"), null);
+  view.setAuthoritativeLoader("page", async () => [block("tuid-u1", "new")]);
+  const token = view.beginAuthoritativeRead();
+  view.applyRemote({ client_id: clientIdOf("other"), ts: 1, ops: [{
+    op: "update_text", uid: uidOf("tuid-u1"), text: "new",
+  }] });
+  view.receiveAuthoritative(token, [block("tuid-u1", "old")]);
+  expect(view.getSnapshot()).toMatchObject(
+    { tree: "current", blocks: [{ text: "old" }] });
+  await vi.waitFor(() => expect(view.getSnapshot()).toMatchObject(
+    { tree: "current", blocks: [{ text: "new" }] }));
+  view.release();
+});
+
+it("runs a read put off until the replica catches up once, if still wanted",
+   async () => {
+     const title = rawTitleOf("Caught up");
+     const delivered = deferred<DeliveryOutcome>();
+     const handle = acquireOutlineSession(title, null);
+     trackActiveOutlineWrite({
+       id: ticketIdOf("caught-up"), scope: ["page", title],
+       settled: Promise.resolve({ status: "persisted", pending: 1 }),
+       delivered: delivered.promise,
+     }, []);
+     const caughtUp = deferred<void>();
+     const [read, cancelled] = [vi.fn(), vi.fn()];
+     handle.whenAnswerable(read, caughtUp.promise);
+     handle.whenAnswerable(cancelled, caughtUp.promise)();
+     await Promise.resolve();
+     expect(read).not.toHaveBeenCalled();
+     caughtUp.resolve(undefined);
+     await caughtUp.promise;
+     expect(read).toHaveBeenCalledTimes(1);
+     delivered.resolve({ status: "delivered" });
+     await vi.waitFor(() =>
+       expect(handle.readSource()).toBe("server"));
+     expect(read).toHaveBeenCalledTimes(1);
+     expect(cancelled).not.toHaveBeenCalled();
+     handle.release();
+   });
 
 it("says why its own read failed until one is asked for again", async () => {
   const handle = acquireOutlineSession(rawTitleOf("Failed own read"), null);
@@ -1059,7 +1132,7 @@ it("says why its own read failed until one is asked for again", async () => {
       tree: "current", readError: null, blocks: [{ text: "read" }],
     });
   });
-  expect(load).toHaveBeenLastCalledWith("replica");
+  expect(load).toHaveBeenLastCalledWith("replica", expect.any(Function));
   handle.release();
   delivered.resolve({ status: "delivered" });
   await delivered.promise;
@@ -1122,7 +1195,7 @@ it("reads a page again when a write to it settled during a request that read "
   await vi.waitFor(() => {
     expect(handle.getSnapshot().blocks[0]?.text).toBe("ticked");
   });
-  expect(load).toHaveBeenCalledExactlyOnceWith("server");
+  expect(load).toHaveBeenCalledExactlyOnceWith("server", expect.any(Function));
   handle.release();
 });
 

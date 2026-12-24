@@ -85,7 +85,8 @@ flowchart LR
 - `replicaFetch` asks the replica even while connected, for a read that must
   hold the writes still waiting
   ([frontend-editor.md](frontend-editor.md#reading-a-page-while-a-write-to-it-waits)).
-  It pulls first, because the replica is only as fresh as its last pull.
+  It pulls first, because the replica is only as fresh as its last pull, and
+  tells its caller of an answer given before the pull finished.
 - Views refetch when `resyncGeneration` bumps
   ([sync-and-offline.md](sync-and-offline.md#when-views-refetch)).
 - `OfflineIndicator`'s wording states what is true of unsent work, so it
@@ -372,7 +373,7 @@ the op queue and shows them at once in an open outline of the page.
 | Rule | Reason |
 |---|---|
 | A change transforms the block's live text, and only its marker. That is a mounted outline's text, once `flushOutlineDrafts` has saved what is being typed there, else the feed's | the text of the last render can be older than what was typed since |
-| The tree of a session with no mounted outline is not live text (`isOutlineMounted`) | nothing puts other devices' edits on it, so the change would put their old words back |
+| The tree of a session with no mounted outline is not live text (`isOutlineMounted`) | it may lack other devices' edits, so the change would put their old words back |
 | An add waits on nothing, and is queued before the next key can be typed | the todo would be lost if the app closed meanwhile. Its order key is [the clock](frontend-editor.md#applying-ops) for that reason |
 | Undo belongs to the notice (`WriteNotice`), as after a query cell's edit. Cmd-Z undoes the last outline edit instead | a list's change is not in the outline's history |
 | Undo of a block changed again since puts back only the status or date, and only while it is still what this change made it | what came since is not this change's to remove |

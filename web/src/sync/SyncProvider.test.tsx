@@ -18,11 +18,12 @@ import {
   batchIdOf,
   seqOf,
   pendingRowIdOf,
+  defer,
   sentBatchId,
   sentOps,
   stringContaining,
 } from "../test-helpers";
-import { apiFetch, replicaFetch } from "../api/client";
+import { apiFetch, REFRESH_WAIT_MS, replicaFetch } from "../api/client";
 import type { WsBatch } from "./socket";
 import { clientId, createOpQueue } from "./opQueue";
 import { RETRY_BASE_MS } from "./replicaSync";
@@ -2122,18 +2123,59 @@ describe("offline and cold start", () => {
     await act(async () => { lastWs().open(); });
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     const before = pulls();
-    await expect(replicaFetch("/api/page/X")).resolves.toEqual({ local: true });
+    const onBehind = vi.fn();
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({ local: true });
     expect(pullsAtAsk).toEqual([before + 1]);
+    expect(onBehind).not.toHaveBeenCalled();
 
-    // a pull that fails leaves an answer as old as an offline one
+    // a pull that fails leaves an answer that may lack something
     fetchMock.mockImplementationOnce(async () => new Response("{}", { status: 500 }));
-    await expect(replicaFetch("/api/page/X")).resolves.toEqual({ local: true });
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({ local: true });
 
-    // offline there is nothing to pull from
+    expect(onBehind).toHaveBeenCalledTimes(1);
+
+    // offline there is nothing to pull from, and the reconnect resyncs
     await act(async () => { lastWs().drop(); });
     const dropped = pulls();
-    await expect(replicaFetch("/api/page/X")).resolves.toEqual({ local: true });
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({ local: true });
     expect(pullsAtAsk[2]).toBe(dropped);
+    expect(onBehind).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  test("a replica read waits only so long for a pull that hangs", async () => {
+    const fetchMock = stubFetch([
+      ["/api/sync/snapshot", SNAPSHOT],
+      ["/api/sync/changes", EMPTY_FEED],
+      ["/api/ops", { ok: true }],
+    ]);
+    const replica = fakeReplicaForProvider();
+    replica.localApi = async () =>
+      ({ handled: true, status: 200, body: { local: true } });
+    const { unmount } = render(<SyncProvider replica={replica}><div /></SyncProvider>);
+    await act(async () => { lastWs().open(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    vi.useFakeTimers();
+    const pull = defer<Response>();
+    fetchMock.mockImplementationOnce(() => pull.promise);
+    const answered = vi.fn();
+    const caughtUp = vi.fn();
+    void replicaFetch("/api/page/X", (until) => { void until.then(caughtUp); })
+      .then(answered);
+    await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS - 1);
+    expect(answered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answered).toHaveBeenCalledExactlyOnceWith({ local: true });
+    expect(caughtUp).not.toHaveBeenCalled();
+
+    // that pull fails, and the one the backoff sends finishes
+    pull.resolve(new Response("{}", { status: 500 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(caughtUp).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    expect(caughtUp).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
     unmount();
   });
 
@@ -2150,8 +2192,9 @@ describe("offline and cold start", () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
     fetchMock.mockImplementation(async () => new Response("{}", { status: 500 }));
     const answers: unknown[] = [];
+    const onBehind = () => undefined;
     for (let i = 0; i < 3; i++) {
-      await act(async () => { answers.push(await replicaFetch("/api/page/X")); });
+      await act(async () => { answers.push(await replicaFetch("/api/page/X", onBehind)); });
     }
     expect(answers).toEqual([{}, {}, null]);
     unmount();

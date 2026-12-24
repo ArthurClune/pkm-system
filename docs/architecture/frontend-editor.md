@@ -75,6 +75,21 @@ while connected (`readSource`,
 The read that follows settlement goes to the server as usual
 ([contract](contracts/frontend-editor.md#per-title-outline-sessions)).
 
+The replica pulls before it answers, but the page waits only
+`REFRESH_WAIT_MS` for that, because a pull can hang for as long as its
+requests may. After that, or when the pull fails, the replica answers as it is
+and the answer is marked as behind. Its blocks are shown and can be edited.
+An empty page is not: the replica may not have heard of the blocks yet, and a
+template would be written above them. `OutlineState.mayLack` marks such a tree,
+and the page is read again when a pull succeeds or the last write settles.
+That later answer never replaces an edit made since it was asked for.
+
+Every view passes other devices' batches to its sessions from when it opens
+them, before any outline is mounted. A read that was out when a batch came may
+lack it. The page shows that read and asks for another at once. Refusing it
+would keep the page loading while other devices write, to any page, since a
+batch names no page.
+
 A write that is in memory only, or a replica that cannot answer, leaves no
 source for the page. It then shows as loading until the writes settle, which
 offline means until reconnect. A journal day left `behind` shows its old

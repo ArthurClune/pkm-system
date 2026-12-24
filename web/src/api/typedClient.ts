@@ -154,11 +154,13 @@ export function apiGet<P extends PathFor<"get">>(
 }
 
 /** apiGet from this device's replica; null when it cannot answer
- * (client.ts's replicaFetch). */
+ * (client.ts's replicaFetch, which also has `onBehind`). */
 export function replicaGet<P extends PathFor<"get">>(
+  onBehind: (until: Promise<void>) => void,
   path: P, ...args: Args<Op<"get", P>>
 ): Promise<ResponseOf<Op<"get", P>> | null> {
-  return replicaFetch(buildUrl(path, args[0] as RawOptions | undefined));
+  return replicaFetch(
+    buildUrl(path, args[0] as RawOptions | undefined), onBehind);
 }
 
 export function apiPost<P extends PathFor<"post">>(

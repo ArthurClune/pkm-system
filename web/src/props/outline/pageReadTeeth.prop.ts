@@ -2,7 +2,8 @@
 // pattern: Imperative Shell
 // The page-read property's teeth, one mutant for each part of the rule: where
 // a page is read from while a write waits, when an answer is too old to show,
-// what a page nobody has read is, and what an outline's leaving means.
+// what a page nobody has read is, what an outline's leaving means, and what
+// becomes of a batch or a pull that comes late.
 import { vi } from "vitest";
 import type * as OutlineStates from "../../outline/outlineState";
 import { expectMutantsCaught, type MutantCase } from "../gate";
@@ -13,7 +14,7 @@ import { REAL_SEAM, runPageRead, type PageReadSeam } from "./pageReadHarness";
 type States = typeof OutlineStates;
 type Swapped = Partial<Pick<States,
   "createOutlineState" | "readSource" | "reserveAuthoritativeRead" |
-  "beginAuthoritativeRead" | "transitionOutline">>;
+  "beginAuthoritativeRead" | "transitionOutline" | "judgeAnswer">>;
 const mock = vi.hoisted((): { real: States | null; swapped: Swapped } =>
   ({ real: null, swapped: {} }));
 
@@ -33,6 +34,8 @@ vi.mock("../../outline/outlineState", async (importOriginal) => {
       (...args: Parameters<States["beginAuthoritativeRead"]>) =>
         (mock.swapped.beginAuthoritativeRead ??
           real.beginAuthoritativeRead)(...args),
+    judgeAnswer: (...args: Parameters<States["judgeAnswer"]>) =>
+      (mock.swapped.judgeAnswer ?? real.judgeAnswer)(...args),
     transitionOutline: (...args: Parameters<States["transitionOutline"]>) =>
       (mock.swapped.transitionOutline ?? real.transitionOutline)(...args),
   };
@@ -40,7 +43,7 @@ vi.mock("../../outline/outlineState", async (importOriginal) => {
 
 captureFaultWarnings("outline page read teeth");
 
-const NUM_RUNS = 4_000;
+const NUM_RUNS = 12_000;
 const TIME_LIMIT_MS = 30_000;
 
 interface Mutant extends MutantCase { seam?: PageReadSeam }
@@ -74,7 +77,7 @@ const MUTANTS: Record<string, Mutant> = {
       readSource: (state) =>
         state.relevantWrites.size > 0 ? "replica" : "server",
     })),
-  "a read sent before a change is shown": swap(["shown", "heard"], (real) => ({
+  "a read sent before a change is shown": swap(["shown"], (real) => ({
     transitionOutline: (state, event) => real.transitionOutline(
       state, event.type === "authoritative"
         ? { ...event, token: { ...event.token,
@@ -82,7 +85,7 @@ const MUTANTS: Record<string, Mutant> = {
         : event),
   })),
   "a page nobody has read is taken for an empty one":
-    swap(["shown"], (real) => ({
+    swap(["shown", "empty"], (real) => ({
       createOutlineState: (title, blocks) =>
         real.createOutlineState(title, blocks ?? []),
     })),
@@ -90,6 +93,38 @@ const MUTANTS: Record<string, Mutant> = {
     swap(["shown"], (real) => ({
       transitionOutline: (state, event) => event.type === "outline-left"
         ? { state, effects: [] } : real.transitionOutline(state, event),
+    })),
+  "a batch heard before the page is read is forgotten":
+    swap(["settled", "complete"], (real) => ({
+      transitionOutline: (state, event) =>
+        event.type === "remote-ops" && state.tree !== "current"
+          ? { state, effects: [] } : real.transitionOutline(state, event),
+    })),
+  "nothing is read when a late pull finishes": swap(["complete"], (real) => ({
+    transitionOutline: (state, event) => event.type === "caught-up"
+      ? { state, effects: [] } : real.transitionOutline(state, event),
+  })),
+  "a page from a replica that is behind is taken to be up to date":
+    swap(["complete"], (real) => ({
+      transitionOutline: (state, event) => real.transitionOutline(
+        state, event.type === "authoritative" && event.blocks.length > 0
+          ? { ...event, behind: false } : event),
+    })),
+  "a late answer goes over an edit made since": swap(["shown"], (real) => ({
+    transitionOutline: (state, event) => real.transitionOutline(
+      state, event.type === "authoritative" && state.mayLack
+        ? { ...event, token: { ...event.token,
+                               changesAtDispatch: state.changes,
+                               revisionAtDispatch: state.revision } }
+        : event),
+  })),
+  "an empty page from a replica that is behind is shown":
+    swap(["empty"], (real) => ({
+      judgeAnswer: (state, token, blocks) =>
+        real.judgeAnswer(state, token, blocks, false),
+      transitionOutline: (state, event) => real.transitionOutline(
+        state, event.type === "authoritative" && event.blocks.length === 0
+          ? { ...event, behind: false } : event),
     })),
   "the replica lacks the newest write it says it holds": {
     catches: ["shown"],

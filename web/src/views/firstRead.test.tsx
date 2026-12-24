@@ -17,7 +17,7 @@ import { sha256Hex } from "../replica/sha256";
 import { openTestDb, type TestDb } from "../replica/testDb";
 import type { DeliveryOutcome, WriteOutcome } from "../sync/opQueue";
 import { SyncContext } from "../sync/SyncProvider";
-import { batchIdOf, block, canonicalTitleOf, defer, isoDateOf,
+import { batchIdOf, block, canonicalTitleOf, clientIdOf, defer, isoDateOf,
          journalBacklinks, jsonResponse, makeSync, orderIdxOf, pageIdOf,
          pagePayload, ticketIdOf, uidOf, type SyncFake } from "../test-helpers";
 import { TodoFeedProvider } from "../todos/TodoFeedProvider";
@@ -90,6 +90,9 @@ interface Server {
   replica: boolean;
   /** Runs before the replica's answer is sent, already read. */
   holdReplica: (() => Promise<void>) | null;
+  /** The pull did not finish in time: the replica's own older pages, and
+   * when a pull has caught it up. */
+  behind: { pages: Server["pages"]; until: Promise<void> } | null;
   reads: number;
   replicaReads: number;
 }
@@ -103,14 +106,18 @@ async function askReplica(server: Server, path: string) {
   server.replicaReads++;
   if (server.down) return { handled: true as const, status: 500, body: {} };
   const title = titleIn(path);
-  const made = title in server.pages || stored.flat().some(
+  const pages = server.behind?.pages ?? server.pages;
+  const behindUntil = server.behind?.until;
+  const made = title in pages || stored.flat().some(
     (op) => op.op === "create" && op.page_title === title);
   const blocks = stored.reduce((tree, ops) => applyOps(tree, ops, title),
-                               server.pages[title] ?? []);
+                               pages[title] ?? []);
   if (server.holdReplica) await server.holdReplica();
   return made
-    ? { handled: true as const, status: 200, body: pagePayload(title, blocks) }
-    : { handled: true as const, status: 404, body: { detail: "not found" } };
+    ? { handled: true as const, status: 200, body: pagePayload(title, blocks),
+        behindUntil }
+    : { handled: true as const, status: 404, body: { detail: "not found" },
+        behindUntil };
 }
 
 const TODAY = canonicalTitleOf("December 23rd, 2026");
@@ -118,7 +125,7 @@ const TODAY = canonicalTitleOf("December 23rd, 2026");
 function serve(pages: Server["pages"]): Server {
   const server: Server = {
     pages, hold: null, holdJournal: null, down: false, replica: true,
-    holdReplica: null, reads: 0, replicaReads: 0,
+    holdReplica: null, behind: null, reads: 0, replicaReads: 0,
   };
   setOfflineGateway({
     offline: () => false, handle: (path) => askReplica(server, path),
@@ -155,6 +162,21 @@ function serve(pages: Server["pages"]): Server {
       : jsonResponse({ detail: "not found" }, 404);
   }));
   return server;
+}
+
+/** The server, whose first page read answers late with `blocks`. */
+function heldPage(server: Server, blocks: BlockNode[], until: Promise<void>) {
+  const plain = globalThis.fetch;
+  let first = true;
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!first || !String(input).startsWith("/api/page/")) {
+      return plain(input, init);
+    }
+    first = false;
+    server.reads++;
+    await until;
+    return jsonResponse(pagePayload(NOTES, blocks));
+  });
 }
 
 let writes: ReturnType<typeof useTodoWrites>;
@@ -768,3 +790,176 @@ it("a journal day that cannot be read says so, and tries again when asked",
      expect(rows()).toHaveLength(3);
      expect(screen.queryByText(/Could not load/)).toBeNull();
    });
+
+describe("a page read while the pull before it does not finish", () => {
+  const edited = () =>
+    [...notes(), at("tuid-other", "from elsewhere", 3)];
+
+  /** The server has a line the replica has not pulled. */
+  async function openBehind(older = notes()) {
+    const server = serve({ [NOTES]: edited() });
+    const pulled = defer();
+    server.behind = { pages: { [NOTES]: older }, until: pulled.promise };
+    const queue = holdingSync();
+    await mountList(queue.sync);
+    tick();
+    await open("open the page");
+    const finishPull = () => act(async () => {
+      server.behind = null;
+      pulled.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    return { server, finishPull, ...queue };
+  }
+
+  it("shows the replica's page, and the rest once a pull finishes", async () => {
+    const { finishPull, server } = await openBehind();
+    expect(rows()).toEqual(["intro", "milk", "last line"]);
+    expect(screen.getByRole("checkbox")).toBeChecked();
+    expect(server.replicaReads).toBe(1);
+    await wait(60_000);
+    expect(server.replicaReads).toBe(1);
+
+    await finishPull();
+    expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+    expect(screen.getByRole("checkbox")).toBeChecked();
+  });
+
+  it("shows the rest once the writes settle, if that is sooner", async () => {
+    const { deliver, server, sync } = await openBehind();
+    server.pages[NOTES] = applyOps(edited(), sync.sent[0], NOTES);
+    await deliver();
+    expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+  });
+
+  it("is read again at once when no write waits by then", async () => {
+    const server = serve({ [NOTES]: notes() });
+    const queue = holdingSync();
+    await mountList(queue.sync);
+    tick();
+    const answer = defer();
+    server.behind = { pages: { [NOTES]: notes() }, until: defer().promise };
+    server.holdReplica = () => answer.promise;
+    await open("open the page");
+    server.pages[NOTES] = applyOps(edited(), queue.sync.sent[0], NOTES);
+    await queue.deliver();
+    await act(async () => { answer.resolve(); await wait(); });
+    expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+  });
+
+  it("keeps what was typed while the later read was out", async () => {
+    const { finishPull, server } = await openBehind();
+    const answer = defer();
+    server.holdReplica = () => answer.promise;
+    await finishPull();
+    fireEvent.click(screen.getByText("intro"));
+    const box = document.querySelector("textarea")!;
+    fireEvent.change(box, { target: { value: "intro, typed" } });
+    await wait(600);
+    server.holdReplica = null;
+    await act(async () => { answer.resolve(); await wait(); });
+    fireEvent.blur(box);
+    await wait();
+    expect(rows()).toEqual(
+      ["intro, typed", "milk", "last line", "from elsewhere"]);
+  });
+
+  it.each([["has no blocks for it", { [NOTES]: [] }], ["has no such page", {}]])(
+    "is not taken for empty when the replica %s", async (_name, pages) => {
+      const server = serve({ [NOTES]: edited() });
+      const pulled = defer();
+      server.behind = { pages, until: pulled.promise };
+      const { sync } = holdingSync();
+      await mountList(sync);
+      tick();
+      await open("open the page");
+      expect(screen.queryByText(START)).toBeNull();
+      expect(screen.getByText("Loading…")).toBeInTheDocument();
+      await wait(60_000);
+      expect(server.replicaReads).toBe(1);
+
+      await act(async () => {
+        server.behind = null;
+        pulled.resolve();
+        await wait();
+      });
+      expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+      expect(sync.sent).toHaveLength(1);
+    });
+});
+
+it("a journal day the replica has not heard of loads until it has",
+   async () => {
+     const server = serve({ [TODAY]: notes() });
+     const pulled = defer();
+     server.behind = { pages: {}, until: pulled.promise };
+     const { sync } = holdingSync();
+     await mountList(sync);
+     tick(TODAY);
+     await open("open the journal");
+     expect(screen.queryByText(START)).toBeNull();
+     expect(rows()).toEqual([]);
+     await act(async () => {
+       server.behind = null;
+       pulled.resolve();
+       await wait();
+     });
+     expect(rows()).toEqual(["intro", "milk", "last line"]);
+     expect(screen.getByRole("checkbox")).toBeChecked();
+   });
+
+describe("another device's batch that comes before the outline is there", () => {
+  const added = (page_title: CanonicalTitle): BlockOp => ({
+    op: "create", uid: uidOf("tuid-other"), page_title, parent_uid: null,
+    order_idx: orderIdxOf(3), text: "from elsewhere",
+  });
+
+  it.each([["no write waits", false], ["a write waits", true]])(
+    "is on the page when %s", async (_name, waiting) => {
+      const server = serve({ [NOTES]: notes() });
+      const { sync } = holdingSync();
+      await mountList(sync);
+      if (waiting) tick();
+      const answer = defer();
+      const blocks = notes();
+      vi.stubGlobal("fetch", heldPage(server, blocks, answer.promise));
+      server.holdReplica = () => answer.promise;
+      await open("open the page");
+      server.pages[NOTES] = applyOps(notes(), [added(NOTES)], NOTES);
+      act(() => sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                            ops: [added(NOTES)] }));
+      await act(async () => { answer.resolve(); await wait(); });
+      expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+    });
+
+  it("is on a journal day that is read but not yet drawn", async () => {
+    const server = serve({ [TODAY]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    const journal = defer();
+    server.holdJournal = () => journal.promise;
+    await open("open the journal");
+    await act(async () => {
+      journal.resolve();
+      while (!isOutlineSessionActive(TODAY)) await Promise.resolve();
+      expect(rows()).toEqual([]);
+      sync.emit({ client_id: clientIdOf("other"), ts: 1, ops: [added(TODAY)] });
+    });
+    await wait();
+    expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+  });
+
+  it("is on a journal day", async () => {
+    const server = serve({ [TODAY]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    const journal = defer();
+    server.holdJournal = () => journal.promise;
+    await open("open the journal");
+    server.pages[TODAY] = applyOps(notes(), [added(TODAY)], TODAY);
+    act(() => sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                          ops: [added(TODAY)] }));
+    await act(async () => { journal.resolve(); await wait(); });
+    expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+  });
+});

@@ -19,7 +19,7 @@ import type { DeliveryOutcome } from "../sync/opQueue";
 import { SyncContext } from "../sync/SyncProvider";
 import { InlineSegments } from "./InlineSegments";
 import { QueryBlock } from "./QueryBlock";
-import { REFRESH_WAIT_MS } from "./QueryResults";
+import { REFRESH_WAIT_MS } from "../api/client";
 
 afterEach(() => {
   vi.unstubAllGlobals();

@@ -1,9 +1,9 @@
 // A page opened while a change made to it from elsewhere is undelivered shows
 // its blocks with that change on them, not "Click to start writing…"; one
-// left meanwhile and opened again shows other devices' changes too. The
-// change is a query-table cell, written while no outline of its page is open.
-// The page is a book, so taking it for empty would also write the Book
-// template into it.
+// left meanwhile and opened again shows other devices' changes too, as does
+// one another device writes to while its first read is out. The change is a
+// query-table cell, written while no outline of its page is open. The page is
+// a book, so taking it for empty would also write the Book template into it.
 import type { Page, WebSocketRoute } from "@playwright/test";
 import type { RawTitle } from "../src/api/brands";
 import { rawTitleOf } from "../src/test-mint";
@@ -51,8 +51,6 @@ async function openQuery(page: Page, open: () => Promise<RawTitle>) {
   expect(made.ok()).toBeTruthy();
   seeded.push(book, tag);
   const home = await open();
-  // A batch that lands while the page's first read is out does not show.
-  await expect(page.getByText(START)).toBeVisible();
   const queryUid = `e2efr${stamp}q`;
   queryBlocks.push(queryUid);
   const hydrated = page.waitForResponse("**/api/sync/changes*");
@@ -149,6 +147,40 @@ test("a page left before a change to it is delivered shows another device's "
   await waitForServerText(page, book, "Reading Status:: Read");
   await expectChangedPage(page);
   await expect(page.locator("main .block-text").nth(1)).toContainText("Yolanda");
+});
+
+test("a page another device writes to while its first read is out shows that",
+     async ({ page, scratch }) => {
+  const book = await openQuery(page, () => scratch.open());
+  let read = () => {};
+  const wasRead = new Promise<void>((resolve) => { read = resolve; });
+  let release = () => {};
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  // The first answer is the server's from before the write.
+  const isBook = (url: URL) =>
+    decodeURIComponent(url.pathname) === `/api/page/${book}`;
+  await page.route(isBook, async (route) => {
+    const response = await route.fetch();
+    read();
+    await released;
+    await route.fulfill({ response });
+  });
+  await page.locator(".query-block table.data-table")
+    .getByRole("link", { name: book }).click();
+  await wasRead;
+  const heard = page.waitForResponse("**/api/sync/changes*");
+  const stamp = Date.now();
+  const ops = await page.request.post("/api/ops", { data: {
+    client_id: "e2e-first-read", batch_id: `e2e-first-read-out-${stamp}`,
+    ops: [{ op: "create", uid: `e2efr${stamp}o`, page_title: book,
+            parent_uid: null, order_idx: 3, text: "from elsewhere" }],
+  } });
+  expect(ops.ok()).toBeTruthy();
+  await heard;
+  release();
+  const blocks = page.locator("main .block-text");
+  await expect(blocks).toHaveCount(4);
+  await expect(blocks.nth(3)).toHaveText("from elsewhere");
 });
 
 test("offline, a page opened after a change to it shows both",

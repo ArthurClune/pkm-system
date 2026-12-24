@@ -14,7 +14,7 @@ import { acquireOutlineSession,
          type OutlineLoader,
          type OutlineSessionHandle } from "../outline/outlineSessions";
 import { pagePath } from "../paths";
-import { useResync } from "../sync/SyncProvider";
+import { useResync, useSyncActions } from "../sync/SyncProvider";
 import { DueStrip } from "../todos/DueStrip";
 import { useTodoFeedRefresh } from "../todos/TodoFeedProvider";
 import { EditablePage } from "./EditablePage";
@@ -29,7 +29,8 @@ import { initialJournalPaging, journalPager, journalPaging, loadInFlight,
 // today-only auto-create declining a non-today title. Either
 // way that's an empty day, not a failed load (substituteMissingDay).
 const dayLoader = (title: CanonicalTitle): OutlineLoader =>
-  (source) => loadOutlineBlocks(title, substituteMissingDay, source);
+  (source, onBehind) =>
+    loadOutlineBlocks(title, substituteMissingDay, source, onBehind);
 
 export function Journal() {
   // The IntersectionObserver callback and the fetches read current(), never
@@ -56,6 +57,14 @@ export function Journal() {
     }
     return session;
   }, []);
+
+  const sync = useSyncActions();
+  useEffect(() => sync.subscribe((batch) => {
+    for (const session of sessionsRef.current.values()) {
+      session.applyRemote(batch);
+    }
+    for (const reads of activeReadsRef.current) reads.hear(batch);
+  }), [sync]);
 
   const releaseReads = useCallback((reads: CapturedOutlineReads) => {
     if (activeReadsRef.current.delete(reads)) reads.release();

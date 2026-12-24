@@ -8,6 +8,7 @@ import {
 import {
   beginAuthoritativeRead,
   createOutlineState,
+  judgeAnswer,
   NO_TREE,
   readSource,
   transitionOutline,
@@ -53,7 +54,7 @@ describe("outline causality", () => {
     );
 
     const result = transitionOutline(started.state, {
-      type: "authoritative",
+      type: "authoritative", behind: false,
       token: started.token,
       blocks: [block("tuid-u1", "server")],
     });
@@ -72,7 +73,7 @@ describe("outline causality", () => {
     }).state;
 
     const result = transitionOutline(edited, {
-      type: "authoritative",
+      type: "authoritative", behind: false,
       token: started.token,
       blocks: [block("tuid-u1", "stale")],
     });
@@ -90,7 +91,7 @@ describe("outline causality", () => {
     }).state;
 
     const result = transitionOutline(remote, {
-      type: "authoritative", token: started.token,
+      type: "authoritative", behind: false, token: started.token,
       blocks: [block("tuid-u1", "stale")],
     });
 
@@ -110,11 +111,11 @@ describe("outline causality", () => {
       replay: [],
     }).state;
     const afterFirst = transitionOutline(pending, {
-      type: "authoritative", token: first.token,
+      type: "authoritative", behind: false, token: first.token,
       blocks: [block("tuid-u1", "first")],
     }).state;
     const afterSecond = transitionOutline(afterFirst, {
-      type: "authoritative", token: second.token,
+      type: "authoritative", behind: false, token: second.token,
       blocks: [block("tuid-u1", "second")],
     }).state;
 
@@ -131,7 +132,7 @@ describe("outline causality", () => {
       replay: [],
     }).state;
     const deferred = transitionOutline(pending, {
-      type: "authoritative", token: started.token,
+      type: "authoritative", behind: false, token: started.token,
       blocks: [block("tuid-u1", "server")],
     }).state;
 
@@ -154,7 +155,7 @@ describe("outline causality", () => {
     ).state;
     const started = beginAuthoritativeRead(edited);
     const deferred = transitionOutline(started.state, {
-      type: "authoritative", token: started.token,
+      type: "authoritative", behind: false, token: started.token,
       blocks: [block("tuid-u1", "pre-delivery")],
     }).state;
 
@@ -179,7 +180,7 @@ describe("outline causality", () => {
     }).state;
 
     const result = transitionOutline(unrelated, {
-      type: "authoritative", token: started.token,
+      type: "authoritative", behind: false, token: started.token,
       blocks: [block("tuid-u1", "server")],
     });
 
@@ -194,7 +195,7 @@ describe("outline causality", () => {
     const second = beginAuthoritativeRead(first.state);
 
     const result = transitionOutline(second.state, {
-      type: "authoritative", token: first.token,
+      type: "authoritative", behind: false, token: first.token,
       blocks: [block("tuid-u1", "stale")],
     });
 
@@ -210,7 +211,7 @@ describe("outline causality", () => {
       type: "local-ops", ticketId: ticketIdOf("write-1"), nowMs: 0, ops: [update("local")],
     }).state;
     const deferred = transitionOutline(edited, {
-      type: "authoritative", token: started.token,
+      type: "authoritative", behind: false, token: started.token,
       blocks: [block("tuid-u1", "stale")],
     }).state;
 
@@ -430,7 +431,7 @@ it("reads again when another device changes a block whose delete was refused "
   const { state, token } = beginAuthoritativeRead(refused);
   const heard = transitionOutline(state, theirs).state;
   const result = transitionOutline(heard, {
-    type: "authoritative", token, blocks: [block("tuid-u1", "old")],
+    type: "authoritative", behind: false, token, blocks: [block("tuid-u1", "old")],
   });
   expect(result.state.blocks).toEqual([]);
   expect(result.effects).toEqual([{
@@ -463,11 +464,13 @@ describe("a tree that no outline keeps up to date", () => {
                             { type: "outline-left" });
   const ANSWER = [block("tuid-u1", "read")];
   const UNFIT = [{ type: "request-authoritative", reason: "unfit-read" }];
+  const LACKS = [{ type: "request-authoritative", reason: "may-lack" }];
   const answer = (before: OutlineState, source: ReadSource,
                   ...meanwhile: OutlineEvent[]) => {
     const { state, token } = beginAuthoritativeRead(before, source);
-    return transitionOutline(send(state, ...meanwhile),
-                             { type: "authoritative", token, blocks: ANSWER });
+    return transitionOutline(send(state, ...meanwhile), {
+      type: "authoritative", behind: false, token, blocks: ANSWER,
+    });
   };
 
   it("is read from the replica once that holds every waiting write", () => {
@@ -499,7 +502,7 @@ describe("a tree that no outline keeps up to date", () => {
     }
   });
 
-  it("refuses a read that may lack a write or a batch, and asks for another",
+  it("refuses a read that may lack a write, and asks for another",
      () => {
        for (const start of [unread(), behind()]) {
          const waiting = send(start, started(FIRST));
@@ -512,7 +515,6 @@ describe("a tree that no outline keeps up to date", () => {
             { type: "write-settled", ticketId: FIRST, refused: true }],
            [start, "server", started(FIRST)],
            [start, "server", started(FIRST), stored(FIRST)],
-           [start, "server", remote],
          ];
          for (const [before, source, ...meanwhile] of cases) {
            const { state, effects } = answer(before, source, ...meanwhile);
@@ -521,6 +523,78 @@ describe("a tree that no outline keeps up to date", () => {
          }
        }
      });
+
+  /** Shown from a replica that is behind, with FIRST waiting. */
+  const shownBehind = () => {
+    const token = beginAuthoritativeRead(
+      send(unread(), started(FIRST), stored(FIRST)), "replica");
+    return transitionOutline(token.state, {
+      type: "authoritative", behind: true, token: token.token, blocks: ANSWER,
+    });
+  };
+
+  it("shows a read that lacks a batch, and asks for the next at once", () => {
+    for (const start of [unread(), behind()]) {
+      const { state, effects } = answer(start, "server", remote);
+      expect(state).toMatchObject(
+        { tree: "current", blocks: ANSWER, mayLack: true });
+      expect(effects).toEqual(LACKS);
+      const next = answer(state, "server");
+      expect(next.state.mayLack).toBe(false);
+      expect(next.effects).toEqual([]);
+    }
+  });
+
+  it("shows a replica's page that is behind, and reads again when it is not",
+     () => {
+       const { state, effects } = shownBehind();
+       expect(state).toMatchObject({ tree: "current", mayLack: true });
+       expect(effects).toEqual([]);
+       expect(transitionOutline(state, { type: "caught-up" }).effects)
+         .toEqual(LACKS);
+       expect(readSource(state)).toBe("replica");
+       const next = answer(state, "replica");
+       expect(next.state).toMatchObject({ mayLack: false, blocks: ANSWER });
+       expect(transitionOutline(state, settled(FIRST)).effects).toHaveLength(1);
+     });
+
+  it("reads again at once when no write is left to wait for", () => {
+    const begun = beginAuthoritativeRead(
+      send(unread(), started(FIRST), stored(FIRST)), "replica");
+    const late = transitionOutline(send(begun.state, settled(FIRST)), {
+      type: "authoritative", behind: true, token: begun.token, blocks: ANSWER,
+    });
+    expect(late.state.tree).toBe("current");
+    expect(late.effects).toEqual(LACKS);
+  });
+
+  it("never puts a later answer over an edit made since it was asked for",
+     () => {
+       const { state } = shownBehind();
+       const typed: OutlineEvent = {
+         type: "local-ops", ticketId: SECOND, nowMs: 0,
+         ops: [{ op: "update_text", uid: ANSWER[0].uid, text: "typed" }],
+       };
+       const moved: OutlineEvent = { type: "local-tree", blocks: [] };
+       for (const since of [typed, moved]) {
+         const { state: kept, effects } = answer(state, "replica", since);
+         expect(kept.blocks).toEqual(send(state, since).blocks);
+         expect(effects).toEqual(UNFIT);
+       }
+     });
+
+  it("does not take an empty page from a replica that is behind", () => {
+    const begun = beginAuthoritativeRead(
+      send(unread(), started(FIRST), stored(FIRST)), "replica");
+    expect(judgeAnswer(begun.state, begun.token, [], true)).toBe("wait");
+    expect(judgeAnswer(begun.state, begun.token, [], false)).toBe("show");
+    expect(judgeAnswer(begun.state, begun.token, ANSWER, true)).toBe("show");
+    expect(judgeAnswer(send(begun.state, started(SECOND)), begun.token, [],
+                       true)).toBe("again");
+    expect(transitionOutline(begun.state, {
+      type: "authoritative", behind: true, token: begun.token, blocks: [],
+    })).toEqual({ state: begun.state, effects: [] });
+  });
 
   it("stays unread through writes and batches, and has no blocks", () => {
     const state = send(unread(), {
@@ -538,7 +612,7 @@ describe("a tree that no outline keeps up to date", () => {
                          "replica").state;
     const again = beginAuthoritativeRead(shown);
     const { state } = transitionOutline(again.state, {
-      type: "authoritative", token: again.token,
+      type: "authoritative", behind: false, token: again.token,
       blocks: [block("tuid-u1", "older")],
     });
     expect(state.blocks).toBe(ANSWER);
@@ -695,7 +769,7 @@ describe("outline change detection", () => {
     const started = beginAuthoritativeRead(createOutlineState(rawTitleOf("Page"), nested()));
 
     const result = transitionOutline(started.state, {
-      type: "authoritative", token: started.token, blocks: nested(),
+      type: "authoritative", behind: false, token: started.token, blocks: nested(),
     });
 
     expect(result.state.blocks).toBe(started.state.blocks);

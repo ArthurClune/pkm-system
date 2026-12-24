@@ -45,6 +45,8 @@ export interface ReplicaSync {
   /** WS nudge: pull if the journal moved past our cursor, or unconditionally
    * for a committed metadata/generation frame whose real seq may be equal. */
   onSeq(seq: SyncSeq, force?: boolean): void;
+  /** Resolves when the next pull to finish without failing does. */
+  pulled(): Promise<void>;
   /** Resolves when no pull is in flight or owed (tests, reconnect
    * ordering). */
   idle(): Promise<void>;
@@ -893,6 +895,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   // drops what it owed to noteFailure's backoff retry, while pull() tells
   // those callers that no pass served them. A pass owed when stop() runs
   // never starts.
+  const awaitingPull = new Set<() => void>();
   const pullRun = coalesce(async () => {
     if (stopped || !usable) return;
     try {
@@ -902,6 +905,8 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       throw error;
     }
     noteSuccess();
+    for (const resolve of awaitingPull) resolve();
+    awaitingPull.clear();
   }, { merge: () => undefined });
 
   /** True when a pass that could have served this call succeeded. */
@@ -976,6 +981,9 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       }
       if (!started || (!force && seq <= cursor)) return;
       void pull();
+    },
+    pulled() {
+      return new Promise((resolve) => { awaitingPull.add(resolve); });
     },
     idle() {
       return pullRun.idle();

@@ -7,7 +7,7 @@ import type { BlockNode } from "../api/payloads";
 import type { BlockOp } from "../api/ops";
 import type { TicketId } from "../sync/opQueue";
 import { applyOps, applyOpsWithChange, blocksEqual, findNode,
-         insertSubtree } from "./tree";
+         insertSubtree, needsAuthoritativeReload } from "./tree";
 import { bumpedUids } from "./blockStamps";
 
 // Distinct web-only brands for ReadToken's two same-typed counters. Both are
@@ -28,6 +28,7 @@ export interface ReadToken {
   /** The answer will hold every write that waited when it was asked for. */
   holdsWrites: boolean;
   changesAtDispatch: number;
+  missedAtDispatch: number;
 }
 
 export interface DeferredAuthoritative {
@@ -62,9 +63,15 @@ export interface OutlineState {
   relevantWriteReplays: ReadonlyMap<TicketId, readonly OutlineReplayAction[]>;
   /** The relevant writes the replica holds. */
   storedWrites: ReadonlySet<TicketId>;
-  /** Counts what a read sent earlier may have wrong: each new or refused
-   * write, and each batch heard. */
+  /** Counts the writes made and refused: a read sent before one may have it
+   * wrong. */
   changes: number;
+  /** Counts the batches heard that this tree cannot show in full. A read sent
+   * before one may lack it. */
+  missed: number;
+  /** The tree may lack something another device did: it came from a replica
+   * that had not caught up, or a batch was missed. */
+  mayLack: boolean;
   /** The tree shows a write the server refused. A batch that changes nothing
    * here, on a block that write deleted, may still change the page. */
   showsRefused: boolean;
@@ -83,18 +90,25 @@ export type OutlineEvent =
       replay: readonly OutlineReplayAction[] }
   | { type: "write-replay"; ticketId: TicketId;
       replay: readonly OutlineReplayAction[] }
-  | { type: "authoritative"; token: ReadToken; blocks: BlockNode[] }
+  /** `behind`: the answer is a replica's that has not caught up. */
+  | { type: "authoritative"; token: ReadToken; blocks: BlockNode[];
+      behind: boolean }
   | { type: "authoritative-repair"; token: ReadToken; blocks: BlockNode[] }
   /** The replica holds the write. */
   | { type: "write-stored"; ticketId: TicketId }
   | { type: "write-settled"; ticketId: TicketId; refused: boolean }
+  /** The replica that gave an answer while behind has caught up. */
+  | { type: "caught-up" }
   /** The page's last mounted outline went. */
   | { type: "outline-left" };
 
 export type OutlineEffect = {
   type: "request-authoritative";
-  reason: "write-settled" | "revision-advanced" | "unfit-read";
+  reason: "write-settled" | "revision-advanced" | "unfit-read" | "may-lack";
 };
+
+const readAgain = (reason: OutlineEffect["reason"]): OutlineEffect[] =>
+  [{ type: "request-authoritative", reason }];
 
 export interface OutlineTransition {
   state: OutlineState;
@@ -117,32 +131,46 @@ export function createOutlineState(
     relevantWriteReplays: new Map(),
     storedWrites: new Set(),
     changes: 0,
+    missed: 0,
+    mayLack: false,
     showsRefused: false,
     deferredAuthoritative: null,
   };
 }
 
+/** The tree keeps itself until the writes settle: no read is newer. */
+const keepsItself = (state: OutlineState): boolean =>
+  state.tree === "current" && !state.mayLack;
+
 /** Where to read the page from now, or null while no source can be told to
- * hold the writes that wait. A current tree is newer than a read, and keeps
- * itself until they settle. For any other, the server has an unknown few of
- * them, so only the replica will do, once it holds them all. */
+ * hold the writes that wait. For a tree that does not keep itself, the server
+ * has an unknown few of them, so only the replica will do, once it holds them
+ * all. */
 export function readSource(state: OutlineState): ReadSource | null {
-  if (state.tree === "current" || state.relevantWrites.size === 0) {
-    return "server";
-  }
+  if (keepsItself(state) || state.relevantWrites.size === 0) return "server";
   return [...state.relevantWrites].every((id) => state.storedWrites.has(id))
     ? "replica" : null;
 }
 
-/** Whether a read may become the page of a tree that is not current: it holds
- * every write there was, and nothing has changed the page since. */
+/** Whether a read holds every write there is. */
 function isFit(state: OutlineState, token: ReadToken): boolean {
   return token.holdsWrites && token.changesAtDispatch === state.changes;
 }
 
-/** Whether the answer to `token` can still be shown. */
-export function readIsUsable(state: OutlineState, token: ReadToken): boolean {
-  return state.tree === "current" || isFit(state, token);
+/** A replica that is behind may not have heard of the page's blocks yet, so
+ * an empty page from it says nothing. */
+const saysNothing = (blocks: BlockNode[], behind: boolean): boolean =>
+  behind && blocks.length === 0;
+
+/** What to do with the newest read's answer for a view that has no page yet:
+ * show it, read again at once, or read again once the replica has caught up
+ * or the writes have settled. */
+export function judgeAnswer(
+  state: OutlineState, token: ReadToken, blocks: BlockNode[], behind: boolean,
+): "show" | "again" | "wait" {
+  if (state.tree === "current") return "show";
+  if (!isFit(state, token)) return "again";
+  return saysNothing(blocks, behind) ? "wait" : "show";
 }
 
 export function beginAuthoritativeRead(
@@ -173,6 +201,7 @@ export function reserveAuthoritativeRead(
       (source === "replica" &&
        [...state.relevantWrites].every((id) => state.storedWrites.has(id))),
     changesAtDispatch: state.changes,
+    missedAtDispatch: state.missed,
   };
   return {
     token,
@@ -224,8 +253,24 @@ function adopt(state: OutlineState, blocks: BlockNode[]): OutlineState {
   return {
     ...withComparedBlocks(state, blocks),
     tree: "current",
+    mayLack: false,
     showsRefused: false,
     deferredAuthoritative: null,
+  };
+}
+
+/** Shows a read, and asks for the next one if that would bring what this one
+ * lacks. While a write waits and the replica is behind, it would not. */
+function adoptRead(
+  state: OutlineState,
+  { token, blocks, behind }: Extract<OutlineEvent, { type: "authoritative" }>,
+): OutlineTransition {
+  if (saysNothing(blocks, behind)) return { state, effects: [] };
+  const missed = token.missedAtDispatch !== state.missed;
+  return {
+    state: { ...adopt(state, blocks), mayLack: missed || behind },
+    effects: missed || (behind && state.relevantWrites.size === 0)
+      ? readAgain("may-lack") : [],
   };
 }
 
@@ -329,17 +374,21 @@ export function transitionOutline(
     case "remote-ops": {
       const applied = applyBatch(state, event.ops, event.nowMs);
       const heard = withBlocks(state, applied.blocks, applied.changed);
-      if (heard === state && state.tree === "current" && !state.showsRefused) {
-        return { state, effects: [] };
+      // A block moved here from another page comes without its content.
+      const unknown = state.tree === "current" &&
+        needsAuthoritativeReload(state.blocks, event.ops, state.title);
+      if (keepsItself(state) && !unknown && !state.showsRefused) {
+        return { state: heard, effects: [] };
       }
       return {
         state: {
           ...heard,
-          changes: state.changes + 1,
+          missed: state.missed + 1,
+          mayLack: state.mayLack || unknown,
           revision: state.showsRefused
             ? nextRevision(state) : heard.revision,
         },
-        effects: [],
+        effects: unknown ? readAgain("may-lack") : [],
       };
     }
     case "write-started": {
@@ -399,16 +448,15 @@ export function transitionOutline(
         }
         return { state: adopt(state, rebased), effects: [] };
       }
-      if (state.tree !== "current") {
-        return isFit(state, event.token)
-          ? { state: adopt(state, event.blocks), effects: [] }
-          : { state, effects: [{
-              type: "request-authoritative", reason: "unfit-read",
-            }] };
+      const unmoved = state.tree !== "current" ||
+        state.revision === event.token.revisionAtDispatch;
+      if (keepsItself(state)
+        ? unmoved && state.relevantWrites.size === 0
+        : unmoved && isFit(state, event.token)) {
+        return adoptRead(state, event);
       }
-      if (state.revision === event.token.revisionAtDispatch &&
-          state.relevantWrites.size === 0) {
-        return { state: adopt(state, event.blocks), effects: [] };
+      if (!keepsItself(state)) {
+        return { state, effects: readAgain("unfit-read") };
       }
       const deferred = {
         state: {
@@ -420,9 +468,7 @@ export function transitionOutline(
       if (state.relevantWrites.size > 0) return deferred;
       return {
         ...deferred,
-        effects: [{
-          type: "request-authoritative", reason: "revision-advanced",
-        }],
+        effects: readAgain("revision-advanced"),
       };
     }
     case "write-settled": {
@@ -443,9 +489,13 @@ export function transitionOutline(
       if (relevantWrites.size > 0) return { state: settled, effects: [] };
       return {
         state: { ...settled, deferredAuthoritative: null },
-        effects: [{ type: "request-authoritative", reason: "write-settled" }],
+        effects: readAgain("write-settled"),
       };
     }
+    // Even if the page was read meanwhile: this replica also answers a
+    // server read that fails while connected (apiFetch), and nothing says so.
+    case "caught-up":
+      return { state, effects: readAgain("may-lack") };
     case "outline-left":
       return {
         state: state.tree === "current" ? { ...state, tree: "behind" } : state,

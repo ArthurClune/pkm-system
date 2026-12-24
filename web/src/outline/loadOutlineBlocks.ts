@@ -17,19 +17,22 @@ export const statusOf = (error: unknown): number | null =>
   error instanceof ApiError ? error.status : null;
 
 /** The whole page from one source, or null when the replica was asked and
- * cannot answer. */
-export const readPage = (title: RawTitle,
-                         source: ReadSource): Promise<PagePayload | null> =>
-  (source === "replica" ? replicaGet : apiGet)(
-    "/api/page/{title}", { path: { title } });
+ * cannot answer. `onBehind` as for client.ts's replicaFetch. */
+export const readPage = (
+  title: RawTitle, source: ReadSource,
+  onBehind: (until: Promise<void>) => void,
+): Promise<PagePayload | null> => source === "replica"
+  ? replicaGet(onBehind, "/api/page/{title}", { path: { title } })
+  : apiGet("/api/page/{title}", { path: { title } });
 
 export async function loadOutlineBlocks<Title extends RawTitle>(
   title: Title,
   missingPage: MissingPagePolicy<Title>,
   source: ReadSource,
+  onBehind: (until: Promise<void>) => void,
 ): Promise<BlockNode[] | null> {
   try {
-    return (await readPage(title, source))?.blocks ?? null;
+    return (await readPage(title, source, onBehind))?.blocks ?? null;
   } catch (e: unknown) {
     const substitute = missingPage(title, statusOf(e));
     if (substitute) return substitute.blocks;

@@ -21,7 +21,7 @@
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect,
          useReducer, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { OfflineError } from "../api/client";
+import { OfflineError, REFRESH_WAIT_MS } from "../api/client";
 import { apiGet } from "../api/typedClient";
 import type { QueryGroup, QueryRecordModel } from "../api/payloads";
 import { useStaleGuard } from "../useStaleGuard";
@@ -55,10 +55,6 @@ const VIEWS: { view: MacroView; label: string }[] = [
   { view: "table", label: "Table" },
   { view: "cards", label: "Cards" },
 ];
-
-// A delivery can stay out while connected (POSTs on backoff, a replica gone
-// for good), and a possibly stale answer beats a Refresh that does nothing.
-export const REFRESH_WAIT_MS = 2000;
 
 const loadKey = (expr: string, generation: number): string =>
   `${expr}\u0000${generation}`;

@@ -34,43 +34,65 @@ reason that belongs to one row sits in that row.
 
 "Waiting" writes are the page's tickets not yet settled. One is "stored" once
 its `settled` says `persisted`, and "in memory" once it says `failed`. A tree
-is "not current" when `OutlineState.tree` is `unread` or `behind`.
+is "not current" when `OutlineState.tree` is `unread` or `behind`, and "may
+lack" something while `OutlineState.mayLack` is set. A replica's answer is
+"behind" when `replicaFetch` calls `onBehind` for it.
 
 Where a page is read from (`readSource`), judged when the read is sent:
 
 | Case | Source | Reason |
 |---|---|---|
 | no write waits | the server | |
-| the tree is `current` | the server | the answer is put off until the writes settle |
-| not current, and every waiting write is stored | the replica | |
-| not current, and a waiting write is not stored yet | none; the read is sent once it is stored | |
-| not current, and a waiting write is in memory | none; the read is sent once it settles | the replica lacks it |
+| `current`, and lacks nothing | the server | the answer is put off until the writes settle |
+| not current or may lack, and every waiting write is stored | the replica | |
+| not current or may lack, and a waiting write is not stored yet | none; the read is sent once it is stored | |
+| not current or may lack, and a waiting write is in memory | none; the read is sent once it settles | the replica lacks it |
 | the replica was asked and cannot answer (`handled: false`, or the call failed) | none; the read is sent once every write settles | |
 | a repair epoch | the server | a rejection pauses the queue, so the server holds none of the later writes, and each is replayed |
+
+Whether the replica's answer is behind, while connected:
+
+| Case | Behind? | It has caught up when |
+|---|---|---|
+| the pull before it succeeds within `REFRESH_WAIT_MS` | no | |
+| that pull is still out then | yes | it succeeds, or if it fails, a later pull does |
+| that pull fails within the time | yes | a later pull succeeds |
 
 What the session does with the newest read's answer:
 
 | Case | The session | Reason |
 |---|---|---|
-| not current; when it was sent every waiting write was stored and the replica was asked, or none waited; nothing has changed since | adopts it as it came | |
+| not current; when it was sent every waiting write was stored and the replica was asked, or none waited; no write was made or refused since | adopts it as it came | |
 | that, and a waiting write was delivered since | adopts it as it came | the answer holds the write |
 | not current; a write was made since | reads again | the answer may lack it |
 | not current; a waiting write was refused since | reads again | the answer may hold it |
-| not current; an outline heard another device's batch since | reads again | the answer may lack it |
+| that, and another device's batch was heard since | adopts it, may lack; reads again at once | the answer may lack the batch |
+| that, but the answer is behind; it has blocks, and a write waits | adopts it, may lack | another read now would find the same |
+| that, but the answer is behind; it has blocks, and no write waits any more | adopts it, may lack; reads again at once | the server can now answer |
+| that, but the answer is behind and has no blocks, or is an error (a 404) | not shown; reads again once the replica has caught up or every write settles | the replica may not have heard of the page's blocks |
 | not current; a server read was sent while a write waited (a journal day) | reads again | the answer may lack the write, or hold it |
-| `current`, writes waiting | keeps its tree | |
-| `current`, no write waiting, the revision unchanged | adopts it | |
-| `current`, no write waiting, the revision moved | reads again | a batch the answer may lack moved it |
+| `current`, lacks nothing, writes waiting | keeps its tree | |
+| `current`, lacks nothing, no write waiting, the revision unchanged | adopts it | |
+| `current`, lacks nothing, no write waiting, the revision moved | reads again | a batch the answer may lack moved it |
+| `current`, may lack; the answer holds every waiting write, none was made or refused since, and the revision is unchanged | adopts it, by the rows for not current | |
+| `current`, may lack; a write was made or refused since, or the revision moved | keeps its tree, and reads again | the answer would undo what was typed or heard |
 | the tree shows a refused write, and a batch is heard that changes nothing on it | the revision moves | the batch may be for a block that write deleted |
 | a 404 the missing-page policy turns into a page | as the empty page it gives | |
 | a read that a newer one superseded | ignored; `tree` stays as it was | |
+
+What else asks for a read:
+
+| Case | The session | Reason |
+|---|---|---|
+| a batch moves in a block the `current` tree does not hold | may lack; reads at once | the batch does not carry the block's content |
+| a replica that answered while behind has caught up | reads, whatever was read meanwhile | the same replica answers a server read that fails while connected, and does not say it is behind |
 
 What moves `tree`:
 
 | Case | `tree` |
 |---|---|
 | a view's read is adopted | `current` |
-| a read the session started is adopted | `current` if an outline is mounted, else `behind` |
+| a read the session started is adopted | `current` if it was already, or an outline is mounted; else `behind` |
 | the last outline, or the last view, goes | `current` becomes `behind`; `unread` stays |
 | the last waiting write settles | unchanged; one read is asked for |
 

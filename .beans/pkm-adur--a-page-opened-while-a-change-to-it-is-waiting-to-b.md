@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-23T22:15:40Z
-updated_at: 2026-12-24T00:14:07Z
+updated_at: 2026-12-24T02:10:10Z
 parent: pkm-1aqj
 ---
 
@@ -37,6 +37,6 @@ A server read cannot be shown with the waiting writes put on it, because nothing
 ## Summary of Changes
 
 - `OutlineState.tree` says whether the page was read. Until it is `current`, nobody holds the editor lease; until it was read at all, `peekOutlineSession` answers null and the page shows "Loading…".
-- `readSource` says where to read such a page: the replica once it has stored every waiting write, else nowhere yet. `replicaFetch` (`api/client.ts`) asks the replica while connected, after a pull.
+- `readSource` says where to read such a page: the replica once it has stored every waiting write, else nowhere yet. `replicaFetch` (`api/client.ts`) asks the replica while connected, after a pull that it waits for only so long (pkm-n4lk).
 - `transitionOutline` refuses an answer that may lack a write, and asks for another read.
-- `props/outline/pageRead.prop.ts` with six mutants; `e2e/first-read.spec.ts`; `views/firstRead.test.tsx`.
+- `props/outline/pageRead.prop.ts` with its mutants; `e2e/first-read.spec.ts`; `views/firstRead.test.tsx`.

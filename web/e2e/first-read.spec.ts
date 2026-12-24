@@ -51,6 +51,8 @@ async function openQuery(page: Page, open: () => Promise<RawTitle>) {
   expect(made.ok()).toBeTruthy();
   seeded.push(book, tag);
   const home = await open();
+  // A batch that lands while the page's first read is out does not show.
+  await expect(page.getByText(START)).toBeVisible();
   const queryUid = `e2efr${stamp}q`;
   queryBlocks.push(queryUid);
   const hydrated = page.waitForResponse("**/api/sync/changes*");

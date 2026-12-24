@@ -46,8 +46,11 @@ export function useWriteNotice() {
     };
   }, []);
 
-  /** Replaces the notice. Its Undo takes it down, then runs `undo`. */
-  const show = useCallback((message: string, undo?: () => void) => {
+  /** Replaces the notice, and gives what takes it down. Its Undo takes it
+   * down, then runs `undo`. */
+  const show = useCallback((
+    message: string, undo?: () => void,
+  ): (() => void) => {
     const id = ++ids.current;
     const dismiss = () => setNotice((cur) => (cur?.id === id ? null : cur));
     const made: ViewNotice = { id, message, dismiss };
@@ -62,6 +65,7 @@ export function useWriteNotice() {
     }
     if (press.current.on) press.current.held = made;
     else setNotice(made);
+    return dismiss;
   }, []);
 
   const dismiss = useCallback(() => setNotice(null), []);

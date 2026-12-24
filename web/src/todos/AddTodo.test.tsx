@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IsoDate } from "../api/brands";
 import { SyncContext } from "../sync/SyncProvider";
 import { isoDateOf as iso, makeSync } from "../test-helpers";
+import { recordHistory, resetHistory } from "../outline/undoManager";
 import { AddTodo } from "./AddTodo";
 
 const onAdd =
@@ -219,4 +220,46 @@ it("is hidden where editing is off, and keeps what was typed", () => {
   expect(screen.queryByRole("textbox")).toBeNull();
   rerender(tree());
   expect(input()).toHaveValue("call the bank");
+});
+
+describe("Cmd-Z", () => {
+  afterEach(() => resetHistory());
+  const chord = (init: object = {}) =>
+    fireEvent.keyDown(input(), { key: "z", metaKey: true, ...init });
+
+  it("on the empty line undoes and redoes the last change", async () => {
+    const replay = vi.fn(() => Promise.resolve("sent" as const));
+    recordHistory({ freshAssets: [], replay });
+    render(tree());
+    // false: the browser's own undo is stopped
+    expect(chord()).toBe(false);
+    await act(() => Promise.resolve());
+    expect(chord({ shiftKey: true })).toBe(false);
+    expect(replay.mock.calls).toEqual([["undo"], ["redo"]]);
+  });
+
+  it("is the browser's in a line that was typed and cleared", () => {
+    const replay = vi.fn(() => Promise.resolve("sent" as const));
+    recordHistory({ freshAssets: [], replay });
+    render(tree());
+    type("call the bank");
+    type("");
+    expect(chord()).toBe(true);
+    enter();
+    expect(chord()).toBe(true);
+    expect(replay).not.toHaveBeenCalled();
+    type("call the bank");
+    enter();
+    expect(chord()).toBe(false);
+    expect(replay).toHaveBeenCalledTimes(1);
+  });
+
+  it("is the browser's while the line holds text", () => {
+    const replay = vi.fn(() => Promise.resolve("sent" as const));
+    recordHistory({ freshAssets: [], replay });
+    render(tree());
+    type("call the bank");
+    expect(chord()).toBe(true);
+    expect(replay).not.toHaveBeenCalled();
+  });
 });

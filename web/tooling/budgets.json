@@ -1,6 +1,6 @@
 {
   "limits": {
-    "initialEntryBytes": 600000,
+    "initialEntryBytes": 602000,
     "largestAssetBytes": 1610125,
     "totalOutputBytes": 10590000,
     "precacheBytes": 9660000,

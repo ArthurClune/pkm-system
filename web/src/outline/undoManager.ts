@@ -25,6 +25,9 @@
 // was being read keeps its place. Its delivery resolves "failed", so a
 // refused upload undo keeps the files. A page this tab cannot read is judged
 // without its tree: its depth is left to the server.
+//
+// A change made from a list of todos is in the same history, so that Cmd-Z
+// undoes what was done last. It says itself how it is replayed (ListEntry).
 import type { Sha256Hex, CanonicalTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
@@ -33,12 +36,13 @@ import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { pagePath } from "../paths";
 import { planReplay } from "./command";
 import type { FocusTarget } from "./edits";
-import { emptyHistory, recordEntry, restoreEntry, takeRedo,
-         takeUndo, type BatchAnchors, type HistoryEntry,
-         type HistoryState } from "./history";
+import { dropEntry, emptyHistory, recordEntry, restoreEntry, takeRedo,
+         takeUndo, takeUndoOf, type BatchAnchors, type HistoryEntry,
+         type HistoryState, type Undoable } from "./history";
 import { loadOutlineBlocks } from "./loadOutlineBlocks";
 import { substituteMissingDaily } from "./missingPage";
 import { peekOutlineSession } from "./outlineSessions";
+import { readOwnWrites } from "./readOwnWrites";
 
 export interface HistoryDispatch {
   enqueue(ops: BlockOp[], scope?: readonly string[]): WriteTicket;
@@ -54,7 +58,30 @@ export interface OutlineHistoryHooks {
   showNotice(text: string): void;
 }
 
-let state: HistoryState = emptyHistory();
+type Kind = "undo" | "redo";
+
+/** "kept": nothing was sent and it can be tried again. "gone": there is
+ * nothing left of it to undo or redo. */
+export type ListReplay = "sent" | "kept" | "gone";
+
+/** A change made from a list, outside any outline. */
+export interface ListEntry extends Undoable {
+  /** Says itself what came of it, and where. */
+  replay(kind: Kind): Promise<ListReplay>;
+}
+
+type Entry = HistoryEntry | ListEntry;
+
+let state: HistoryState<Entry> = emptyHistory();
+// When each entry got onto the stack it is on, which both are in order of.
+const placed = new WeakMap<Entry, number>();
+let clock = 0;
+let recordedAt = 0;
+// Whether each change is made now, going by what was sent.
+const made = new WeakMap<Entry, boolean>();
+// The changes HISTORY_CAP took off the undo stack. Their notice may still be
+// up, and its Undo needs no stack.
+const fallen = new WeakSet<Entry>();
 const hooks = new Map<CanonicalTitle, Set<OutlineHistoryHooks>>();
 // A refusal's notice for a page no outline showed when it was refused,
 // handed to the next outline that registers for that page.
@@ -64,8 +91,8 @@ let navigator: ((path: string) => void) | null = null;
 type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[] | null>;
 const defaultPageLoader: PageLoader =
   (title) =>
-    loadOutlineBlocks(title, substituteMissingDaily, "server",
-                      () => undefined);
+    readOwnWrites([title], (source) => loadOutlineBlocks(
+      title, substituteMissingDaily, source, () => undefined));
 let loadPage: PageLoader = defaultPageLoader;
 // Dispatches that had to wait for a page read, in keypress order.
 let chain: Promise<void> = Promise.resolve();
@@ -134,8 +161,87 @@ export async function historyIdle(): Promise<void> {
   while (queued > 0) await chain;
 }
 
-export function recordHistory(entry: HistoryEntry): void {
+export function recordHistory(entry: Entry): void {
+  recordedAt = ++clock;
+  placed.set(entry, recordedAt);
+  made.set(entry, true);
+  const had = state.undo;
   state = recordEntry(state, entry);
+  noteFallen(had);
+}
+
+/** `had` should all be on the undo stack still. */
+function noteFallen(had: readonly Entry[]): void {
+  for (const e of had) if (!state.undo.includes(e)) fallen.add(e);
+}
+
+/** Moves `entry` to the other stack, as `taken` has it, and gives what puts
+ * it back as though it had not been taken, unless it has been again. */
+function take(entry: Entry, kind: Kind, taken: typeof state): () => void {
+  const was = placed.get(entry) ?? 0;
+  const now = ++clock;
+  placed.set(entry, now);
+  state = taken;
+  return () => {
+    if (placed.get(entry) !== now) return;
+    placed.set(entry, was);
+    const had = kind === "undo" ? [...state.undo, entry]
+      : state.undo.filter((e) => e !== entry);
+    // A record since has cleared what could be redone.
+    state = kind === "redo" && recordedAt > now ? dropEntry(state, entry)
+      : restoreEntry(state, entry, kind, (e) => (placed.get(e) ?? 0) > was);
+    noteFallen(had);
+  };
+}
+
+/** Whether there is nothing to replay: the replay before this one, which it
+ * was to reverse, sent nothing. */
+const standsAs = (entry: Entry, kind: Kind): boolean =>
+  made.get(entry) === (kind === "redo");
+
+/** For a change that the server refused. */
+export function dropHistory(entry: ListEntry): void {
+  fallen.delete(entry);
+  state = dropEntry(state, entry);
+}
+
+/** Undoes this change, however many were made since. Nothing happens when
+ * that has been done. */
+export function undoChange(entry: ListEntry): void {
+  // First, since a draft saved later is a new edit, which clears redo. One
+  // that may not be saved is the replay's to tell of.
+  flushAll();
+  const taken = takeUndoOf(state, entry) ?? (fallen.delete(entry)
+    ? { ...state, redo: [...state.redo, entry] } : null);
+  if (taken) replayList(entry, "undo", take(entry, "undo", taken));
+}
+
+function replayList(entry: ListEntry, kind: Kind, putBack: () => void): void {
+  const mine = epoch;
+  const run = async () => {
+    if (mine !== epoch) return;
+    try {
+      if (standsAs(entry, kind)) return;
+      const result = await entry.replay(kind);
+      if (mine !== epoch) return;
+      if (result === "sent") made.set(entry, kind === "redo");
+      if (result === "kept") putBack();
+      if (result === "gone") state = dropEntry(state, entry);
+    } catch (e: unknown) {
+      console.error("undo/redo of a list's change failed", e);
+    } finally {
+      if (mine === epoch) queued--;
+    }
+  };
+  // In keypress order with the outlines' replays, as dispatch() does it.
+  const first = queued === 0;
+  queued++;
+  chain = first ? run() : chain.then(run);
+}
+
+/** Brings the user to where a replay shows. */
+export function showHistoryAt(path: string): void {
+  navigator?.(path);
 }
 
 /** Told to the outline that asked, when another outline's draft stops an
@@ -152,12 +258,13 @@ export function performUndo(sync: HistoryDispatch,
     return false;
   }
   const { state: next, entry } = takeUndo(state);
-  state = next;
   if (!entry) return false;
-  const delivered = dispatch(sync, entry.inverse, entry.anchors.inverse,
-                             entry.pageTitle, entry.focusBefore, () => {
-    state = restoreEntry(state, entry, "undo", next);
-  });
+  const putBack = take(entry, "undo", next);
+  if ("replay" in entry) {
+    replayList(entry, "undo", putBack);
+    return true;
+  }
+  const delivered = dispatch(sync, entry, "undo", putBack);
   if (entry.freshAssets.length > 0) {
     void releaser.release(entry.freshAssets, [delivered]);
   }
@@ -172,12 +279,13 @@ export function performRedo(sync: HistoryDispatch,
     return false;
   }
   const { state: next, entry } = takeRedo(state);
-  state = next;
   if (!entry) return false;
-  void dispatch(sync, entry.ops, entry.anchors.ops, entry.pageTitle,
-                entry.focusAfter, () => {
-    state = restoreEntry(state, entry, "redo", next);
-  });
+  const putBack = take(entry, "redo", next);
+  if ("replay" in entry) {
+    replayList(entry, "redo", putBack);
+    return true;
+  }
+  void dispatch(sync, entry, "redo", putBack);
   return true;
 }
 
@@ -227,25 +335,36 @@ const failed = (error: unknown): Promise<DeliveryOutcome> =>
 // The delivery of what a dispatch sent, or of nothing when it sent nothing.
 type Dispatched = Pick<WriteTicket, "delivered">;
 
-// A dispatch a reset overtook: nothing refused, sent, noticed or navigated.
-const dropped = (): Dispatched =>
-  ({ delivered: failed(new Error("history reset")) });
+// Nothing refused, sent, noticed or navigated.
+const dropped = (why: string): Dispatched =>
+  ({ delivered: failed(new Error(why)) });
 
 // Resolves with the dispatched write's delivery, never rejects: a dispatch
 // that throws, is dropped by a reset or is refused resolves "failed".
-// onRefused runs when the depth cap or a text limit refuses the batch.
-function dispatch(sync: HistoryDispatch, batch: BlockOp[],
-                  anchors: BatchAnchors, title: CanonicalTitle,
-                  focus: FocusTarget | null,
-                  onRefused: () => void): Promise<DeliveryOutcome> {
+// putBack runs when the depth cap or a text limit refuses the batch.
+function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
+                  putBack: () => void): Promise<DeliveryOutcome> {
+  const title = entry.pageTitle;
+  const [batch, anchors, focus] = kind === "undo"
+    ? [entry.inverse, entry.anchors.inverse, entry.focusBefore]
+    : [entry.ops, entry.anchors.ops, entry.focusAfter];
+  let refused = false;
+  const onRefused = () => {
+    refused = true;
+    putBack();
+  };
+  const sent = ({ delivered }: Dispatched): Dispatched => {
+    if (!refused) made.set(entry, kind === "redo");
+    return { delivered };
+  };
   // Dispatches apply in keypress order. With nothing queued and a session for
   // the page, apply synchronously; otherwise join the chain, so a mounted
   // page's undo never overtakes an earlier undo still waiting on a page read.
   if (queued === 0) {
     const handle = peekOutlineSession(title);
     if (handle) {
-      return dispatchWithSession(sync, handle, batch, anchors, title, focus,
-                                 onRefused).delivered;
+      return sent(dispatchWithSession(sync, handle, batch, anchors, title,
+                                      focus, onRefused)).delivered;
     }
   }
   const mine = epoch;
@@ -258,16 +377,18 @@ function dispatch(sync: HistoryDispatch, batch: BlockOp[],
     delivered: Promise<DeliveryOutcome>;
   }> => {
     try {
-      if (stale()) return dropped();
+      if (stale()) return dropped("history reset");
+      if (standsAs(entry, kind)) return dropped("nothing to replay");
       const handle = peekOutlineSession(title);
       const write = handle
         ? dispatchWithSession(sync, handle, batch, anchors, title, focus,
                               onRefused)
         : await dispatchUnmounted(sync, batch, anchors, title, focus,
                                   onRefused, stale);
-      return { delivered: write.delivered };
+      return stale() ? write : sent(write);
     } catch (e: unknown) {
       console.error("undo/redo dispatch failed", e);
+      if (!stale()) putBack();
       return { delivered: failed(e) };
     } finally {
       if (mine === epoch) queued--;
@@ -329,7 +450,7 @@ async function dispatchUnmounted(
     live = null;
     readError = e;
   }
-  if (stale()) return dropped();
+  if (stale()) return dropped("history reset");
   const handle = peekOutlineSession(title);
   if (handle) {
     return dispatchWithSession(sync, handle, batch, anchors, title, focus,

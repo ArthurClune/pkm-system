@@ -1,0 +1,80 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { REFRESH_WAIT_MS } from "../api/client";
+import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
+import { canonicalTitleOf, defer, ticketIdOf } from "../test-helpers";
+import { trackActiveOutlineWrite } from "./outlineSessions";
+import type { ReadSource } from "./outlineState";
+import { readOwnWrites } from "./readOwnWrites";
+
+const PAGE = canonicalTitleOf("Page");
+const OTHER = canonicalTitleOf("Other");
+
+let out: ReturnType<typeof defer<DeliveryOutcome>>;
+let asked: ReadSource[];
+let n = 0;
+
+/** A write to PAGE that is on its way. */
+function write(stored = true) {
+  const ticket: WriteTicket = {
+    id: ticketIdOf(`own-${n++}`), scope: ["page", PAGE],
+    delivered: out.promise,
+    settled: Promise.resolve(stored ? { status: "persisted", pending: 1 }
+      : { status: "failed", error: "no room", pending: 1 }),
+  };
+  trackActiveOutlineWrite(ticket, []);
+}
+const read = (replica: string | null, title = PAGE) =>
+  readOwnWrites([title], async (source) => {
+    asked.push(source);
+    return source === "replica" ? replica : "server's";
+  });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  out = defer();
+  asked = [];
+});
+afterEach(async () => {
+  out.resolve({ status: "delivered" });
+  await vi.advanceTimersByTimeAsync(0);
+  vi.useRealTimers();
+});
+
+it("asks the server when nothing is on its way to the page", async () => {
+  write();
+  expect(await read("own", OTHER)).toBe("server's");
+  expect(asked).toEqual(["server"]);
+});
+
+it("asks this device's copy while a write to the page is on its way",
+  async () => {
+    write();
+    expect(await read("own")).toBe("own");
+  });
+
+it.each([["has no answer", true], ["did not take the write", false]])(
+  "waits for the write when the copy %s", async (_, stored) => {
+    write(stored);
+    const answer = read(null);
+    await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS - 1);
+    expect(asked).not.toContain("server");
+    out.resolve({ status: "delivered" });
+    expect(await answer).toBe("server's");
+  });
+
+it("reads again when the page is written to meanwhile", async () => {
+  const answers = ["before", "after"];
+  expect(await readOwnWrites([PAGE], async (source) => {
+    asked.push(source);
+    if (answers.length === 2) write();
+    return answers.shift() ?? null;
+  })).toBe("after");
+  expect(asked).toEqual(["server", "replica"]);
+});
+
+it("does not wait for ever", async () => {
+  write(false);
+  const answer = read("own");
+  await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS);
+  expect(await answer).toBe("server's");
+});

@@ -13,7 +13,7 @@ bindings.
 | Cmd+U (or Ctrl+U) | Focus search; press again in search to cancel and clear it |
 | Ctrl+Shift+D | Go to Daily Notes |
 | Cmd+/ (or Ctrl+/) | Show / hide the right sidebar |
-| Cmd+Z / Shift+Cmd+Z (or Ctrl variants) | Undo / redo the last outline edit, whether or not a block is being edited. Undoing an edit on a page that isn't open takes you there |
+| Cmd+Z / Shift+Cmd+Z (or Ctrl variants) | Undo / redo your last change, in a note or in a list of todos, whether or not a block is being edited. Undoing an edit on a page that isn't open takes you there; undoing a change to a todo with no list open takes you to Todos |
 | Cmd+J (or Ctrl+J) | Show / hide the Assistant panel |
 | Ctrl+Shift+T | Show / hide timestamps |
 | Cmd+F (installed app only) | Find on this page |

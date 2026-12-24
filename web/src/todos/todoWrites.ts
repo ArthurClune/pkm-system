@@ -69,6 +69,10 @@ function markerPutBack(edit: TodoEdit, live: string): string {
   return text;
 }
 
+/** What undoing `edit` does, whose own undoing is `edit` again. */
+export const reversed = (edit: TodoEdit): TodoEdit =>
+  ({ ...edit, before: edit.after, after: edit.before });
+
 /** The edit that undoes `edit` in a block that now reads `live`; null when
  * nothing of it is left to undo, or the block is unknown. */
 export function planUndo(
@@ -123,11 +127,15 @@ export function failureMessage(
   return `The change to ${named(edits)} failed: ${String(error)}`;
 }
 
-export function undoFailureMessage(
-  edits: readonly TodoEdit[], error: unknown,
+export function replayFailureMessage(
+  kind: "Undo" | "Redo", edits: readonly TodoEdit[], error: unknown,
 ): string {
-  return `The Undo for ${named(edits)} failed: ${String(error)}`;
+  return `The ${kind} for ${named(edits)} failed: ${String(error)}`;
 }
+
+/** For a list that may not show the todos. */
+export const undoneMessage = (edits: readonly TodoEdit[]): string =>
+  `Undone: ${named(edits)}`;
 
 /** A list's change waits while an outline holds a draft the server would
  * refuse: saved later, that draft would put the old marker back. */
@@ -154,6 +162,9 @@ function whenDue(text: string, today: IsoDate): string {
 export function addMessage(text: string, today: IsoDate): string {
   return `Added to ${TODO_PAGE}${whenDue(text, today)}: ${quoted(text)}`;
 }
+
+export const addUndoneMessage = (text: string): string =>
+  `Undone: ${quoted(text)} is no longer on ${TODO_PAGE}`;
 
 /** Has the whole text: once the server refuses a todo, this may be the only
  * place that still holds the words. */

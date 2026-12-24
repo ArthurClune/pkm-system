@@ -80,7 +80,8 @@ const MUTANTS: Record<string, Mutant> = {
           ? { ...next, wanted: false } : next;
       },
     }),
-  "a superseded load's answer lands": inCore(["stale", "error"], {
+  // Also "wait": the store takes the live load for over, and reloads.
+  "a superseded load's answer lands": inCore(["stale", "error", "wait"], {
     step: (real, state, event) =>
       (event.type === "loaded" || event.type === "load-failed")
         && state.load !== null

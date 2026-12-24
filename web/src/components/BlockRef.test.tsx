@@ -1,5 +1,5 @@
 // Click-to-navigate on resolved ((block refs)).
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { expect, it, vi } from "vitest";
 import type { BlockRefText } from "../api/payloads";
@@ -67,4 +67,26 @@ it("an unresolved ref is not a link", () => {
   mount({});
   expect(screen.getByText("((ref_aa1))")).toBeInTheDocument();
   expect(screen.queryByRole("link")).toBeNull();
+});
+
+function refTo(text: string) {
+  mount({ "ref_aa1": { text, page_title: canonicalTitleOf("Paper") } });
+  // by title: a todo target holds a checkbox, so the name varies
+  return screen.getByTitle("from Paper");
+}
+
+it("a ref to a quote drops the prefix and is marked as a quote", () => {
+  const ref = refTo("> quoted words");
+  expect(ref.textContent).toBe("quoted words");
+  expect(ref).toHaveClass("block-ref", "quote-ref");
+});
+
+it("a ref to ordinary text is not marked as a quote", () => {
+  expect(refTo(">not a quote")).not.toHaveClass("quote-ref");
+});
+
+it("a ref to a quoted todo keeps its checkbox", () => {
+  const ref = refTo("> {{TODO}} x");
+  expect(within(ref).getByRole("checkbox")).toBeInTheDocument();
+  expect(ref.textContent).not.toContain(">");
 });

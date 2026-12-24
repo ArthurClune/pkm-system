@@ -3,8 +3,9 @@
 title: An open popover stays put while the page scrolls under it
 status: todo
 type: bug
+priority: normal
 created_at: 2026-12-24T15:05:36Z
-updated_at: 2026-12-24T15:05:36Z
+updated_at: 2026-12-24T15:34:32Z
 ---
 
 Open any anchored popover (a todo's topic or date on the Todos page, a block's references, a file card's popover) and scroll the page. The popover stays where it was in the window while its button or badge scrolls away, so it ends up beside something else.
@@ -13,7 +14,7 @@ Measured on the Todos page: with the topic picker open, scrolling 200px moved th
 
 ## Cause
 
-`Popover.tsx` is `position: fixed`. It is placed from the anchor's coordinates at the moment of opening, and again only when a declared value changes or the visual viewport resizes. `useDismiss` listens for an outside `mousedown` and Escape, not for a scroll. So this holds for every user of `Popover`.
+`Popover.tsx` is `position: fixed`. It is placed from the anchor's coordinates at the moment of opening, and again only when a declared value changes, the visual viewport resizes, or a pan of it hides the text field being typed in. `useDismiss` listens for an outside `mousedown` and Escape, not for a scroll. So this holds for every user of `Popover`.
 
 ## To decide
 

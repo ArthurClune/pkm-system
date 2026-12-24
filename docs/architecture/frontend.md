@@ -304,9 +304,9 @@ scrollbar. While a keyboard or a pinch zoom hides part of the window
 (`windowIsCut`), it is placed in `visibleArea` instead, limited to that height
 with its focused field scrolled into sight. A resize of the visual viewport
 places it again. A pan does only when it hides the text field being typed in,
-or the popover would drift under the pointer. A popover that must not cover its anchor passes `above`: it is then
-placed by `placeUnderAnchor`, which flips it above the anchor where only that
-fits. The `remeasure` prop names values whose change resizes the content.
+or the popover would drift under the pointer. A popover that must not cover its
+anchor passes `above`: it is then placed by `placeUnderAnchor`, which flips it
+above the anchor where only that fits. The `remeasure` prop names values whose change resizes the content.
 `Popover` and `BlockMenu` portal into `document.body`
 ([styling.md](styling.md#layout-invariants) says why). A portal moves the DOM
 node, not the React node, so a portalled surface stops its own clicks.

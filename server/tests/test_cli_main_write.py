@@ -129,7 +129,9 @@ def test_a_todo_with_no_page_goes_to_the_end_of_the_todo_page(
     # dated on the command's own first reading of the clock, the 24th
     assert _page_texts(pkm_client, "TODO") == [
         "already here", "{{TODO | due: 2026-12-24}} x"]
-    assert pkm_client.get_page_blocks("December 24th, 2026") == ([], True)
+    # The page itself exists on the real 24th: the server makes today's.
+    blocks, _ = pkm_client.get_page_blocks("December 24th, 2026")
+    assert blocks == []
 
 
 def test_a_todo_with_no_page_creates_the_todo_page_and_its_heading(

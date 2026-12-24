@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Popover } from "./Popover";
 
@@ -228,6 +228,78 @@ describe("where less than the window can be seen", () => {
     grow(300, 100);
     rerender(popover({ x: 40, y: 500 }, "other"));
     expect(placed()).toEqual(before);
+  });
+
+  /** Laid out where it was last placed, 200 tall, its field 30 tall and
+   * half way down. Returns a setter for the height. */
+  function layOut() {
+    let height = 200;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const dialog = this.closest<HTMLElement>("[role=dialog]");
+        const left = parseFloat(dialog?.style.left ?? "0");
+        const top = parseFloat(dialog?.style.top ?? "0");
+        return this === dialog ? new DOMRect(left, top, 300, height)
+          : new DOMRect(left + 10, top + height / 2, 100, 30);
+      });
+    return (to: number) => { height = to; };
+  }
+  const form = <><input aria-label="name" /><button>Add</button></>;
+
+  it("follows a pan that hides the focused field, in part or sideways", () => {
+    layOut();
+    const view = stubVisualViewport();
+    render(popover({ x: 40, y: 500 }, form));
+    view.resize({ height: 400 });
+    expect(placed()).toEqual({ left: "40px", top: "188px" });
+    screen.getByRole("textbox").focus();
+    // 300-700 shows: the field's 288-318 is cut.
+    view.pan({ offsetTop: 300 });
+    expect(placed()).toEqual({ left: "40px", top: "488px" });
+    view.pan({ offsetTop: 0 });
+    expect(placed()).toEqual({ left: "40px", top: "188px" });
+    view.pan({ offsetLeft: 500 });
+    expect(placed()).toEqual({ left: "512px", top: "188px" });
+  });
+
+  it.each([
+    ["that leaves the field in sight", "textbox", { offsetTop: 150 }],
+    ["with focus on a button", "button", { offsetTop: 300 }],
+    ["with focus outside the popover", null, { offsetTop: 300 }],
+  ] as const)("ignores a pan %s", (_, role, to) => {
+    layOut();
+    const view = stubVisualViewport();
+    render(<>
+      <input aria-label="elsewhere" data-testid="outside" />
+      {popover({ x: 40, y: 500 }, form)}
+    </>);
+    view.resize({ height: 400 });
+    (role === null ? screen.getByTestId("outside")
+      : within(screen.getByRole("dialog")).getByRole(role)).focus();
+    view.pan(to);
+    expect(placed()).toEqual({ left: "40px", top: "188px" });
+  });
+
+  it("ignores a scroll with the window whole", () => {
+    const grow = layOut();
+    const view = stubVisualViewport();
+    render(popover({ x: 40, y: 500 }, form));
+    screen.getByRole("textbox").focus();
+    // The field is now 800 down, under the window's foot.
+    grow(600);
+    view.pan({});
+    expect(placed().top).toBe("500px");
+  });
+
+  it("stops listening as it closes", () => {
+    stubVisualViewport();
+    const listens = vi.spyOn(window.visualViewport!, "addEventListener");
+    const stops = vi.spyOn(window.visualViewport!, "removeEventListener");
+    mockPopoverRect(300, 200);
+    render(popover({ x: 40, y: 500 })).unmount();
+    expect(listens.mock.calls.map(([type]) => type).sort())
+      .toEqual(["resize", "scroll"]);
+    expect(stops.mock.calls).toEqual(listens.mock.calls);
   });
 
   it("shrinks to what is left, with the focused field in sight", () => {

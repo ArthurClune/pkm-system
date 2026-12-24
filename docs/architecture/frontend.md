@@ -303,8 +303,8 @@ anchor. It measures after layout and clamps into the viewport
 scrollbar. While a keyboard or a pinch zoom hides part of the window
 (`windowIsCut`), it is placed in `visibleArea` instead, limited to that height
 with its focused field scrolled into sight. A resize of the visual viewport
-places it again. A scroll never does, or it would drift under the pointer.
-A popover that must not cover its anchor passes `above`: it is then
+places it again. A pan does only when it hides the text field being typed in,
+or the popover would drift under the pointer. A popover that must not cover its anchor passes `above`: it is then
 placed by `placeUnderAnchor`, which flips it above the anchor where only that
 fits. The `remeasure` prop names values whose change resizes the content.
 `Popover` and `BlockMenu` portal into `document.body`

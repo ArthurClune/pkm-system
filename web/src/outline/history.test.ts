@@ -452,6 +452,9 @@ it("edits before an undone upload stay undoable, then redoable", () => {
   expect(takeRedo(r.state).entry).toBeNull();
 });
 
+/** No entry was placed later than the one put back. */
+const NONE = () => false;
+
 it("restoreEntry after takeUndo gives back the pre-take state", () => {
   const e1 = entry(1);
   const e2 = entry(2);
@@ -459,7 +462,7 @@ it("restoreEntry after takeUndo gives back the pre-take state", () => {
   expect(before).toEqual({ undo: [e1], redo: [e2] });
   const taken = takeUndo(before);
   expect(taken.entry).toBe(e1);
-  expect(restoreEntry(taken.state, e1, "undo", taken.state)).toEqual(before);
+  expect(restoreEntry(taken.state, e1, "undo", NONE)).toEqual(before);
 });
 
 it("restoreEntry after takeRedo gives back the pre-take state", () => {
@@ -470,51 +473,31 @@ it("restoreEntry after takeRedo gives back the pre-take state", () => {
   expect(before).toEqual({ undo: [], redo: [e2, e1] });
   const taken = takeRedo(before);
   expect(taken.entry).toBe(e1);
-  expect(restoreEntry(taken.state, e1, "redo", taken.state)).toEqual(before);
+  expect(restoreEntry(taken.state, e1, "redo", NONE)).toEqual(before);
 });
 
 it("restoreEntry removes the entry by identity, not by value", () => {
   const e1 = entry(1);
   const twin = entry(1);
   const s: HistoryState = { undo: [], redo: [twin, e1] };
-  expect(restoreEntry(s, e1, "undo", s)).toEqual({ undo: [e1], redo: [twin] });
-  expect(restoreEntry(s, e1, "undo", s).redo[0]).toBe(twin);
+  expect(restoreEntry(s, e1, "undo", NONE)).toEqual({ undo: [e1], redo: [twin] });
+  expect(restoreEntry(s, e1, "undo", NONE).redo[0]).toBe(twin);
 });
 
-it("a refused undo goes back below an entry recorded since its take", () => {
+it("a refused undo goes back below what is above it", () => {
   const e1 = entry(1);
   const e2 = entry(2);
   const taken = takeUndo(rec(emptyHistory(), e1));
   const cleared = rec(taken.state, e2);
   expect(cleared.redo).toEqual([]);
-  expect(restoreEntry(cleared, e1, "undo", taken.state))
+  expect(restoreEntry(cleared, e1, "undo", (e) => e === e2))
     .toEqual({ undo: [e1, e2], redo: [] });
-});
-
-it("a refused redo is dropped when an entry was recorded since its take", () => {
-  const e1 = entry(1);
-  const e2 = entry(2);
-  const taken = takeRedo(takeUndo(rec(emptyHistory(), e1)).state);
-  expect(taken.entry).toBe(e1);
-  const state = rec(taken.state, e2);
-  expect(restoreEntry(state, e1, "redo", taken.state))
-    .toEqual({ undo: [e2], redo: [] });
-});
-
-it("a later take of an old entry is not a record", () => {
-  const e1 = entry(1);
-  const e2 = entry(2);
-  const taken = takeUndo(rec(rec(emptyHistory(), e1), e2));
-  expect(taken.entry).toBe(e2);
-  const state = takeUndo(taken.state).state;
-  expect(restoreEntry(state, e2, "undo", taken.state))
-    .toEqual({ undo: [e2], redo: [e1] });
 });
 
 it("restoreEntry puts back an upload undo whose take cleared redo", () => {
   const drop = { ...entry(2), freshAssets: FRESH };
   const taken = takeUndo(rec(rec(emptyHistory(), entry(1)), drop));
-  const back = restoreEntry(taken.state, drop, "undo", taken.state);
+  const back = restoreEntry(taken.state, drop, "undo", NONE);
   expect(back.undo[back.undo.length - 1]).toBe(drop);
   expect(takeUndo(back).entry).toBe(drop);
 });
@@ -523,7 +506,7 @@ it("restoreEntry keeps the undo stack within its cap", () => {
   let s = emptyHistory();
   for (let i = 0; i < HISTORY_CAP; i++) s = rec(s, entry(i));
   const extra = entry(-1);
-  const back = restoreEntry(s, extra, "undo", s);
+  const back = restoreEntry(s, extra, "undo", NONE);
   expect(back.undo).toHaveLength(HISTORY_CAP);
   expect(back.undo[HISTORY_CAP - 1]).toBe(extra);
 });

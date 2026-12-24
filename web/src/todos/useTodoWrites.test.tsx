@@ -1,13 +1,14 @@
 import { act, cleanup, fireEvent, render, screen,
          within } from "@testing-library/react";
 import { useState } from "react";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanonicalTitle, IsoDate } from "../api/brands";
 import { setOfflineGateway } from "../api/client";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode, TodosPayload } from "../api/payloads";
 import { EditableBlockTree } from "../components/EditableBlockTree";
+import { UndoRedoKeys } from "../components/UndoRedoKeys";
 import { TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
 import { todoOf } from "../grammar/todo";
 import { applyOps, findNode } from "../outline/tree";
@@ -143,6 +144,16 @@ function Page({ title, blocks }: {
 
 /** Changes which pages' outlines are on screen. */
 let show: (titles: CanonicalTitle[]) => void;
+/** Takes the list off the screen, or puts it back. */
+let showList: (on: boolean) => void;
+let path: string;
+
+function List() {
+  const [on, setOn] = useState(true);
+  showList = (next) => act(() => setOn(next));
+  path = useLocation().pathname;
+  return on && <Surface />;
+}
 
 function Outlines({ first, pages }: {
   first: CanonicalTitle[]; pages: Record<string, BlockNode[]>;
@@ -167,8 +178,9 @@ async function mount(
     <SyncContext.Provider value={sync}>
       <MemoryRouter>
         <TodoFeedProvider>
+          <UndoRedoKeys />
           <Outlines first={open} pages={pages} />
-          <Surface />
+          <List />
         </TodoFeedProvider>
       </MemoryRouter>
     </SyncContext.Provider>);
@@ -645,6 +657,186 @@ describe("Undo", () => {
       await wait();
       expect(notice()).toBe('Added to TODO: "bread"');
     });
+});
+
+describe("Cmd-Z", () => {
+  const PAGES = {
+    Alpha: [at("tuid-a", "{{TODO}} milk", 0), at("tuid-b", "{{TODO}} tea", 1)],
+  };
+  const press = async (shiftKey = false, on: Element | Window = window) => {
+    fireEvent.keyDown(on, { key: "z", metaKey: true, shiftKey });
+    await wait();
+  };
+  const tick = async (n: number) => {
+    act(() => writes.change([entries[n]], TOGGLE));
+    await wait();
+  };
+  const both = () => [textOf(A), textOf(B)];
+
+  it("undoes the list's changes, newest first, and Shift-Cmd-Z makes them again",
+    async () => {
+      const { sync } = await mount(PAGES);
+      await tick(0);
+      await tick(1);
+      expect(both()).toEqual(["{{DONE}} milk", "{{DONE}} tea"]);
+      await press();
+      expect(both()).toEqual(["{{DONE}} milk", "{{TODO}} tea"]);
+      expect(notice()).toBeUndefined();
+      await press();
+      expect(both()).toEqual(["{{TODO}} milk", "{{TODO}} tea"]);
+      expect(sync.sent.at(-1)).toEqual(
+        [update("{{TODO}} milk", "{{DONE}} milk")]);
+
+      await press(true);
+      expect(both()).toEqual(["{{DONE}} milk", "{{TODO}} tea"]);
+      expect(notice()).toBe('Done: "milk"');
+      undo();
+      await wait();
+      expect(both()).toEqual(["{{TODO}} milk", "{{TODO}} tea"]);
+      expect(path).toBe("/");
+    });
+
+  it("goes by when each was made, in the list or in an outline", async () => {
+    const { sync } = await mount(PAGES, [ALPHA]);
+    type("milk", "{{TODO}} oat milk");
+    act(() => writes.change([entries[0]], TOGGLE));
+    type("tea", "{{TODO}} green tea");
+    fireEvent.blur(textarea());
+    await wait();
+    await press();
+    expect(both()).toEqual(["{{DONE}} oat milk", "{{TODO}} tea"]);
+    await press();
+    expect(both()).toEqual(["{{TODO}} oat milk", "{{TODO}} tea"]);
+    await press();
+    expect(both()).toEqual(["{{TODO}} milk", "{{TODO}} tea"]);
+    await press(true);
+    await press(true);
+    expect(both()).toEqual(["{{DONE}} oat milk", "{{TODO}} tea"]);
+    expect(sync.sent.at(-1)).toEqual(
+      [update("{{DONE}} oat milk", "{{TODO}} oat milk")]);
+  });
+
+  it("from a line being edited shows what it undid", async () => {
+    await mount(PAGES, [ALPHA]);
+    await tick(0);
+    fireEvent.click(within(page(ALPHA)).getByText("tea"));
+    await press(false, textarea());
+    expect(both()).toEqual(["{{TODO}} milk", "{{TODO}} tea"]);
+    // the due strip stands still while a line is edited
+    expect(document.activeElement).not.toBeInstanceOf(HTMLTextAreaElement);
+  });
+
+  it("does not undo again what the notice's Undo did", async () => {
+    const { sync } = await mount(PAGES);
+    await tick(0);
+    await tick(1);
+    undo();
+    await wait();
+    await press();
+    expect(both()).toEqual(["{{TODO}} milk", "{{TODO}} tea"]);
+    expect(sync.sent).toHaveLength(4);
+    await press();
+    expect(sync.sent).toHaveLength(4);
+  });
+
+  it("with the list gone goes to the Todos page, which says what it undid",
+    async () => {
+      const { sync } = await mount(PAGES);
+      await tick(0);
+      showList(false);
+      await press();
+      expect(sync.sent.at(-1)).toEqual(
+        [update("{{TODO}} milk", "{{DONE}} milk")]);
+      expect(path).toBe("/todos");
+      showList(true);
+      await wait();
+      expect(notice()).toBe('Undone: "milk"');
+      showList(false);
+      showList(true);
+      expect(notice()).toBeUndefined();
+    });
+
+  it("waits to say that an Undo was refused once no list is left", async () => {
+    const { sync, server } = await mount(PAGES);
+    await tick(0);
+    const answer = defer<DeliveryOutcome>();
+    deliverAs(sync, server, answer.promise);
+    await press();
+    showList(false);
+    answer.resolve({ status: "failed", error: "no room" });
+    await wait();
+    expect(path).toBe("/");
+    showList(true);
+    expect(notice()).toBe('The Undo for "milk" failed: no room');
+  });
+
+  it("on another list says what it undid, which may not be listed there",
+    async () => {
+      await mount(PAGES);
+      await tick(0);
+      showList(false);
+      showList(true);
+      await press();
+      expect(notice()).toBe('Undone: "milk"');
+      expect(path).toBe("/");
+    });
+
+  it("says so when nothing is left of a change, and goes on to the one before",
+    async () => {
+      const { sync, server } = await mount(PAGES);
+      await tick(0);
+      await tick(1);
+      remote(server, sync, [{ op: "update_text", uid: B, text: "tea" }]);
+      server.pages.set("Alpha", [at("tuid-a", "{{DONE}} milk", 0),
+                                 at("tuid-b", "tea", 1)]);
+      sync.sent.length = 0;
+      await press();
+      expect(notice()).toMatch(/^Nothing to undo/);
+      await press();
+      expect(textOf(A)).toBe("{{TODO}} milk");
+      await press(true);
+      await press(true);
+      expect(sync.sent.map((b) => b.map((op) => op.op === "update_text"
+        && op.text))).toEqual([["{{TODO}} milk"], ["{{DONE}} milk"]]);
+    });
+
+  it("can be pressed again when the todo could not be read", async () => {
+    const { sync, server } = await mount(PAGES);
+    await tick(0);
+    await wait(1000);
+    server.down = true;
+    await press();
+    expect(notice()).toMatch(/^Undo failed: /);
+    server.down = false;
+    await press();
+    expect(sync.sent.slice(1)).toEqual([
+      [update("{{TODO}} milk", "{{DONE}} milk")]]);
+    expect(notice()).toBeUndefined();
+  });
+
+  it("skips a change the server refused", async () => {
+    const { sync, server } = await mount(PAGES);
+    await tick(0);
+    deliverAs(sync, server, failed("no room"));
+    await tick(1);
+    await press();
+    expect(sync.sent.at(-1)).toEqual(
+      [update("{{TODO}} milk", "{{DONE}} milk")]);
+  });
+
+  it("takes an added todo away, and Shift-Cmd-Z adds it again", async () => {
+    const { sync } = await mount({ TODO: [] });
+    act(() => { writes.add("milk", null); });
+    await wait();
+    await press();
+    expect(entries).toEqual([]);
+    await press(true);
+    expect(entries.map((e) => e.text)).toEqual(["{{TODO}} milk"]);
+    expect(notice()).toBe('Added to TODO: "milk"');
+    expect(sync.sent[2]).toEqual(sync.sent[0]);
+    await press();
+    expect(entries).toEqual([]);
+  });
 });
 
 describe("add", () => {

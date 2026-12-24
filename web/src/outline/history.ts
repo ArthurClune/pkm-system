@@ -270,24 +270,33 @@ function inverseGroup(now: BlockNode[], pageTitle: CanonicalTitle, undo: Undo): 
   return [...creates, ...collapses];
 }
 
-export interface HistoryState {
-  undo: HistoryEntry[];
-  redo: HistoryEntry[];
+/** Two stacks of entries, whatever a replay of one does. */
+export interface HistoryState<E extends Undoable = HistoryEntry> {
+  undo: E[];
+  redo: E[];
+}
+
+export interface Undoable {
+  /** Files that undoing it deletes, so that it cannot be redone. */
+  freshAssets: readonly Sha256Hex[];
 }
 
 export const HISTORY_CAP = 100;
 
-export function emptyHistory(): HistoryState {
+export function emptyHistory<
+  E extends Undoable = HistoryEntry,
+>(): HistoryState<E> {
   return { undo: [], redo: [] };
 }
 
-export function recordEntry(state: HistoryState,
-                            entry: HistoryEntry): HistoryState {
+export function recordEntry<E extends Undoable>(
+  state: HistoryState<E>, entry: E,
+): HistoryState<E> {
   return { undo: [...state.undo, entry].slice(-HISTORY_CAP), redo: [] };
 }
 
-export function takeUndo(state: HistoryState):
-    { state: HistoryState; entry: HistoryEntry | null } {
+export function takeUndo<E extends Undoable>(state: HistoryState<E>):
+    { state: HistoryState<E>; entry: E | null } {
   const entry = state.undo[state.undo.length - 1] ?? null;
   if (!entry) return { state, entry: null };
   // Undoing an upload is final: its file is deleted, so redo could not
@@ -296,8 +305,8 @@ export function takeUndo(state: HistoryState):
   return { state: { undo: state.undo.slice(0, -1), redo }, entry };
 }
 
-export function takeRedo(state: HistoryState):
-    { state: HistoryState; entry: HistoryEntry | null } {
+export function takeRedo<E extends Undoable>(state: HistoryState<E>):
+    { state: HistoryState<E>; entry: E | null } {
   const entry = state.redo[state.redo.length - 1] ?? null;
   if (!entry) return { state, entry: null };
   return {
@@ -306,37 +315,36 @@ export function takeRedo(state: HistoryState):
   };
 }
 
-/** Undoes a takeUndo ("undo") or takeRedo ("redo") of `entry` whose replay
- * was refused, as though it had been refused at the take. `taken` is the
- * state that take returned; an entry in neither of its stacks was recorded
- * since. The entry leaves the other stack, if still there. A refused undo
- * goes back on its own stack below every entry recorded since the take, or
- * on top when there is none. A refused redo goes back on top of redo only
- * when nothing was recorded since: a record cleared the redo stack, so the
- * entry is dropped, and it stays off undo too, since it never applied.
- * Taking an entry already on a stack is not a record. An upload's take
- * clears the redo stack, but its inverse places no blocks, so its replay is
- * never refused and never reaches here. */
-export function restoreEntry(state: HistoryState, entry: HistoryEntry,
-                             kind: "undo" | "redo",
-                             taken: HistoryState): HistoryState {
-  const without = (stack: HistoryEntry[]): HistoryEntry[] => {
-    const at = stack.lastIndexOf(entry);
-    return at < 0 ? stack : [...stack.slice(0, at), ...stack.slice(at + 1)];
-  };
-  const known = new Set([...taken.undo, ...taken.redo]);
-  const isFresh = (e: HistoryEntry) => e !== entry && !known.has(e);
-  if (kind === "redo") {
-    const recorded = state.undo.some(isFresh) || state.redo.some(isFresh);
-    return recorded
-      ? { undo: without(state.undo), redo: state.redo }
-      : { undo: without(state.undo), redo: [...state.redo, entry] };
-  }
-  const firstFresh = state.undo.findIndex(isFresh);
-  const at = firstFresh < 0 ? state.undo.length : firstFresh;
-  return {
-    undo: [...state.undo.slice(0, at), entry, ...state.undo.slice(at)]
-      .slice(-HISTORY_CAP),
-    redo: without(state.redo),
-  };
+const without = <E>(stack: readonly E[], entry: E): E[] =>
+  stack.filter((e) => e !== entry);
+
+/** `entry` in neither stack: there is nothing of it to undo or redo. */
+export function dropEntry<E extends Undoable>(
+  state: HistoryState<E>, entry: E,
+): HistoryState<E> {
+  return { undo: without(state.undo, entry), redo: without(state.redo, entry) };
+}
+
+/** takeUndo of an entry that need not be the newest; null when it is not
+ * there to undo. */
+export function takeUndoOf<E extends Undoable>(
+  state: HistoryState<E>, entry: E,
+): HistoryState<E> | null {
+  if (!state.undo.includes(entry)) return null;
+  const { undo, redo } = dropEntry(state, entry);
+  return { undo, redo: [...redo, entry] };
+}
+
+/** Puts `entry`, whose replay was refused, back on the `kind` stack, below
+ * the first entry that `isAbove` it. */
+export function restoreEntry<E extends Undoable>(
+  state: HistoryState<E>, entry: E, kind: "undo" | "redo",
+  isAbove: (e: E) => boolean,
+): HistoryState<E> {
+  const dropped = dropEntry(state, entry);
+  const stack = dropped[kind];
+  const above = stack.findIndex(isAbove);
+  const at = above < 0 ? stack.length : above;
+  return { ...dropped, [kind]:
+    [...stack.slice(0, at), entry, ...stack.slice(at)].slice(-HISTORY_CAP) };
 }

@@ -126,6 +126,19 @@ test("today's own todo: ticked both ways, then dated while typed in",
     await notice(page).getByRole("button", { name: "Undo" }).click();
     await expect(box(blockRow(page, mine))).not.toBeChecked();
     await expect(stripRow(page, mine)).toHaveCount(1);
+
+    // By key, also from a line that is being edited.
+    await box(stripRow(page, mine)).click();
+    await expect(stripRow(page, mine)).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(stripRow(page, mine)).toHaveCount(1);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect(stripRow(page, mine)).toHaveCount(0);
+    await edit(page, mine);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(stripRow(page, mine)).toHaveCount(1);
+    await expect(box(blockRow(page, mine))).not.toBeChecked();
+
     await box(blockRow(page, mine)).click();
     await expect(stripRow(page, mine)).toHaveCount(0);
     await box(blockRow(page, mine)).click();

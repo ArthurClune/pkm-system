@@ -304,6 +304,19 @@ for a retry (`restoreEntry`). An undo for an unmounted page whose read fails,
 and a cross-page drop, reach `editRefusal` with no tree, so the server judges
 their depth.
 
+### The undo history
+
+One history per tab holds the outline edits and the changes made from a list
+of todos, so Cmd-Z undoes what was done last, wherever that was. An outline
+edit is a batch and its inverse (`HistoryEntry`). A list's change replays
+itself (`ListEntry`), because it transforms the text the block has by then.
+A query cell's edit is not in it ([Tables](#tables)).
+
+Replays run one at a time in keypress order, and some must first read a page
+or a block. An entry changes stacks at the keypress, not when its replay ends,
+so the next press takes the next entry. The
+[contract](contracts/frontend-editor.md#the-undo-history) has the cases.
+
 ### Drafts and commit points
 
 Plain typing debounces into a draft, which every commit point flushes

@@ -15,6 +15,8 @@ a change in behaviour edits the row here and the models together:
   `validateOutlineFocus` with that row model;
 - `web/src/props/outline/draftModel.ts`, which the draft property
   (`draft.prop.ts`) checks the real editor against;
+- `web/src/props/todos/historyRun.ts`, which `history.prop.ts` checks the
+  undo history in `outline/undoManager.ts` against;
 - `web/src/props/tables/model.ts`, which `viewState.prop.ts` checks
   `stepView` against;
 - `web/src/props/tables/queryModel.ts` and `queryFetch.ts`, which
@@ -220,6 +222,26 @@ by row:
 | the textarea, a draft pending | shows the draft; text that lands on the tree is not adopted | |
 | the textarea, no draft pending | adopts the tree's text each time it changes | |
 | the textarea, an IME composition in progress | adopts nothing; at `compositionend` it adopts the tree's text if no draft is pending | replacing the value mid-composition disturbs the native composition UI |
+
+## The undo history
+
+Each entry is on the undo stack, the redo stack or neither, since the moment
+it got there. A press takes the entry that came last to its stack.
+
+| Event | The entry | The others |
+|---|---|---|
+| A change is made | on undo, since now | all on redo are on neither |
+| Cmd-Z, or Shift-Cmd-Z | to the other stack, since now, at the press | |
+| The same with nothing on that stack | | nothing happens |
+| The Undo of a list change's notice | as Cmd-Z, however many came after it | |
+| That Undo when the change is not on undo | nothing happens | |
+| A replay is sent | stays where the press put it | |
+| An undo is refused, or could not read what it needs | back on undo, since when it was there before | keep their places |
+| The same for a redo | back on redo, since when it was there before; on neither if a change was made after the press | keep their places |
+| A list change's replay finds nothing left to undo or redo | on neither | |
+| The server refuses a list's change, or all its parts | on neither | |
+
+A replay starts once the one before it is over, in the order of the presses.
 
 ## When a draft flushes
 

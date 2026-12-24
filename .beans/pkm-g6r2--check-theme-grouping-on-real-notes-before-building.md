@@ -21,7 +21,7 @@ Rule to test: on a daily note, a line takes its theme from its outermost block (
 
 ## Results so far
 
-Run read-only over five separate weeks from February to December 2026. Not yet judged with Arthur.
+Run read-only over five separate weeks from February to December 2026.
 
 | Rule | Result |
 |---|---|
@@ -31,3 +31,8 @@ Run read-only over five separate weeks from February to December 2026. Not yet j
 | A meeting that links no project takes the project its other names last went with | tested by hiding known projects: right 21 times, wrong 5, no guess 21 |
 
 Daily notes are mostly meetings, so few themes a week come from them: three to five. Most edited pages are reading, and they join no project.
+
+## Decided with Arthur, 2026-12-24
+
+- A project can hold any type of page, reading included: a body of notes on one subject is a project too. Not only meetings and project pages.
+- The app does not guess or suggest a project for a page that names none. He gives that context himself, so the last rule in the table is dropped.

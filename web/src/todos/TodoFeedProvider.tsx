@@ -5,7 +5,7 @@
 // own reading of it changed.
 import { createContext, useCallback, useContext, useEffect, useRef, useState,
          useSyncExternalStore, type ReactNode } from "react";
-import type { BlockUid } from "../api/brands";
+import type { BlockUid, RawTitle } from "../api/brands";
 import { useResync, useSyncActions, useSyncHealth } from "../sync/SyncProvider";
 import { useToday } from "../useToday";
 import { createFeedStore, type FeedStore } from "./feedStore";
@@ -65,10 +65,12 @@ export function useTodoFeedHoldsDone(): boolean {
   return useSyncExternalStore(store.subscribe, store.holdsDone);
 }
 
-/** Refreshes on mount, or once no longer `skip`; with `done`, the feed also
- * holds finished todos while mounted. */
+/** Refreshes on mount, once no longer `skip`, and for each new `page`; with
+ * `done`, the feed also holds finished todos while mounted. */
 export function useTodoFeedRefresh(
-  { done, skip = false }: { done: boolean; skip?: boolean },
+  { done, skip = false, page }: {
+    done: boolean; skip?: boolean; page?: RawTitle;
+  },
 ): void {
   const store = useContext(FeedContext);
   useEffect(() => {
@@ -76,7 +78,7 @@ export function useTodoFeedRefresh(
     const release = done ? store.needDone() : undefined;
     store.ask();
     return release;
-  }, [store, done, skip]);
+  }, [store, done, skip, page]);
 }
 
 /** Loads again after a failure. */

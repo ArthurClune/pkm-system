@@ -201,7 +201,10 @@ export function useTodoWrites() {
       return;
     }
     const edits = targets.flatMap(({ uid, page_title: title }) => {
-      const live = liveText(title, uid);
+      // A list can still show a block that is gone, and the tab still have
+      // the text it had when its page was last open.
+      const gone = textOf(uid) === null && !isOutlineMounted(title);
+      const live = gone ? null : liveText(title, uid);
       return live === null ? []
         : planChange(uid, title, live, asked) ?? [];
     });
@@ -220,7 +223,7 @@ export function useTodoWrites() {
       made = edits.filter((e) => !failed.includes(e));
       show(failureMessage(failed, error), made.length > 0 ? undo : undefined);
     });
-  }, [liveText, sendEdits, undoEdits, show, today]);
+  }, [liveText, textOf, sendEdits, undoEdits, show, today]);
 
   const undoAdd = useCallback(async function run(
     uid: BlockUid, text: string,

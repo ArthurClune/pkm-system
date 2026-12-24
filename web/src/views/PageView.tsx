@@ -1,5 +1,5 @@
 // pattern: Imperative Shell
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { BacklinksSection } from "../components/BacklinksSection";
 import { BlockRefProvider } from "../components/BlockRefProvider";
@@ -11,7 +11,7 @@ import { titleFromPathname } from "../paths";
 import { useResync } from "../sync/SyncProvider";
 import { substituteMissingDaily } from "../outline/missingPage";
 import { useOutlinePageLoad } from "../outline/useOutlinePageLoad";
-import { DueStrip } from "../todos/DueStrip";
+import { PageDueStrip } from "../todos/DueStrip";
 import { stripNote } from "../todos/sections";
 import { useTodoFeedRefresh } from "../todos/TodoFeedProvider";
 import { useRestoresHistoryScroll } from "../useHistoryScrollRestore";
@@ -28,9 +28,12 @@ export function PageView() {
   const title = titleFromPathname(pathname);
   const { payload, error, reload } =
     useOutlinePageLoad(title, substituteMissingDaily);
-  const strip = stripNote(title, useToday());
-  // After the page's own read, which goes out first.
-  useTodoFeedRefresh({ done: false, skip: strip === null });
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  // The page's own title once it is there: the address may spell it otherwise.
+  const page = payload?.page.title ?? title;
+  // For the due strip. After the page's own read, which goes out first.
+  useTodoFeedRefresh(
+    { done: false, skip: stripNote(page, useToday()) === null, page });
   const [linkedRefreshGeneration, setLinkedRefreshGeneration] = useState(0);
   const { stamps } = useContext(BlockStampsContext);
 
@@ -65,9 +68,10 @@ export function PageView() {
   return (
     <BlockRefProvider seed={payload.block_ref_texts}>
       <article className="page">
-        <PageTitle title={payload.page.title} />
+        <PageTitle title={payload.page.title} headingRef={titleRef} />
         {/* keyed, so that a notice does not go along to another day */}
-        {strip !== null && <DueStrip key={`due-${title}`} note={strip} />}
+        <PageDueStrip key={`due-${payload.page.title}`}
+                      title={payload.page.title} titleRef={titleRef} />
         <EditablePage key={payload.page.title} title={payload.page.title}
                       initial={payload.blocks} stamps={stamps}
                       refCounts={payload.block_ref_counts}

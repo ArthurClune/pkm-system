@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen,
          within } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it,
          vi } from "vitest";
 import type { CanonicalTitle } from "../api/brands";
@@ -13,8 +13,9 @@ import { todoOf } from "../grammar/todo";
 import { applyOps } from "../outline/tree";
 import { resetHistory } from "../outline/undoManager";
 import { SyncContext } from "../sync/SyncProvider";
-import { block, canonicalTitleOf, journalBacklinks, jsonResponse, makeSync,
-         pageIdOf, pagePayload, type SyncFake } from "../test-helpers";
+import { block, canonicalTitleOf, clientIdOf, journalBacklinks, jsonResponse,
+         makeSync, pageIdOf, pagePayload, uidOf,
+         type SyncFake } from "../test-helpers";
 import { TodoFeedProvider } from "../todos/TodoFeedProvider";
 import { Journal } from "./Journal";
 import { PageView } from "./PageView";
@@ -32,6 +33,9 @@ const PAGES = new Map<CanonicalTitle, BlockNode[]>([
   [ALPHA, [block("tuid-alpha", "plain")]],
 ]);
 
+/** The path that answers 500. */
+const down: { path: string | null } = { path: null };
+
 /** Answers with `PAGES` and what the tab sent applied. `hold` keeps back the
  * answers of a path. */
 function serve(sync: SyncFake, days: CanonicalTitle[] = [TODAY, YESTERDAY],
@@ -43,6 +47,9 @@ function serve(sync: SyncFake, days: CanonicalTitle[] = [TODAY, YESTERDAY],
     const url = new URL(String(input), "http://app.test");
     asked.push(url.pathname);
     if (url.pathname === hold?.path) return new Promise(() => undefined);
+    if (url.pathname === down.path) {
+      return Promise.resolve(jsonResponse({ detail: "down" }, 500));
+    }
     const answer = (): unknown => {
       if (url.pathname === "/api/journal") {
         return { days: days.map((title) => ({
@@ -63,8 +70,10 @@ function serve(sync: SyncFake, days: CanonicalTitle[] = [TODAY, YESTERDAY],
         return { groups, total: groups.length };
       }
       if (!url.pathname.startsWith("/api/page/")) return {};
+      // Spaces are made one, as the server does.
       const title = canonicalTitleOf(
-        decodeURIComponent(url.pathname.slice("/api/page/".length)));
+        decodeURIComponent(url.pathname.slice("/api/page/".length))
+          .replace(/ +/g, " "));
       return pagePayload(title, now(title));
     };
     return Promise.resolve(jsonResponse(answer()));
@@ -85,9 +94,25 @@ async function mount(page: ReactNode, sync: SyncFake, path = "/") {
   return view;
 }
 
-const onPage = (title: CanonicalTitle, sync: SyncFake) => mount(
-  <Routes><Route path="/page/*" element={<PageView />} /></Routes>, sync,
-  `/page/${encodeURIComponent(title)}`);
+let go: (path: string) => Promise<void>;
+/** The app's routes, `go` moving between them. */
+function Views() {
+  const navigate = useNavigate();
+  go = async (path) => {
+    act(() => { void navigate(path); });
+    await wait();
+  };
+  return (
+    <Routes>
+      <Route path="/" element={<Journal />} />
+      <Route path="/elsewhere" element={null} />
+      <Route path="/page/*" element={<PageView />} />
+    </Routes>
+  );
+}
+const pathOf = (page: string) => `/page/${encodeURIComponent(page)}`;
+const onPage = (page: string, sync: SyncFake) =>
+  mount(<Views />, sync, pathOf(page));
 
 const strips = () => screen.queryAllByRole("region", { name: "Due" });
 const listed = () =>
@@ -120,6 +145,7 @@ async function mountReal(sync: SyncFake) {
 }
 
 beforeEach(() => {
+  down.path = null;
   vi.useFakeTimers();
   vi.setSystemTime(NOON);
   vi.stubGlobal("IntersectionObserver", class {
@@ -189,6 +215,21 @@ describe("in the journal", () => {
     });
 });
 
+it("the row of a block deleted while it is typed in goes with its editor",
+  async () => {
+    const sync = makeSync();
+    serve(sync);
+    await mount(<Journal />, sync);
+    fireEvent.click(blockRow("now").querySelector(".block-text")!);
+    const editor = blockRow("now").querySelector("textarea")!;
+    expect(editor).toHaveFocus();
+    act(() => sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops: [
+      { op: "delete", uid: uidOf("tuid-now") }] }));
+    expect(editor).not.toBeInTheDocument();
+    await wait();
+    expect(listed()).toEqual(["late"]);
+  });
+
 describe("on a page of its own", () => {
   it.each([
     [TODAY, ["late", "now"]], [LATER, ["soon"]],
@@ -210,3 +251,108 @@ describe("on a page of its own", () => {
     expect(strips()).toEqual([]);
   });
 });
+
+describe("when the todos are read again", () => {
+  const reads = (asked: string[]) =>
+    asked.filter((path) => path === "/api/todos").length;
+
+  it("on each visit to the journal, today's note and a later day's",
+    async () => {
+      const sync = makeSync();
+      const asked = serve(sync);
+      await mount(<Views />, sync, "/elsewhere");
+      expect(reads(asked)).toBe(1);
+      await go("/");
+      expect(reads(asked)).toBe(2);
+      await go(pathOf(TODAY));
+      expect(reads(asked)).toBe(3);
+      await go(pathOf(LATER));
+      expect(reads(asked)).toBe(4);
+      await go(pathOf(LATER.replace(" ", "  ")));
+      expect(reads(asked)).toBe(5);
+    });
+
+  it("not for a page that has no strip", async () => {
+    const sync = makeSync();
+    const asked = serve(sync);
+    await mount(<Views />, sync, "/elsewhere");
+    await go(pathOf(ALPHA));
+    await go(pathOf(YESTERDAY));
+    expect(document.querySelector(".page .block-row")).not.toBeNull();
+    expect(reads(asked)).toBe(1);
+  });
+
+  it("another day tries again after a failure", async () => {
+    const sync = makeSync();
+    serve(sync);
+    down.path = "/api/todos";
+    await onPage(TODAY, sync);
+    expect(screen.getByText(/Could not load what is due/)).toBeInTheDocument();
+    down.path = null;
+    await go(pathOf(LATER));
+    expect(screen.queryByText(/Could not load what is due/)).toBeNull();
+    expect(listed()).toEqual(["soon"]);
+  });
+});
+
+it("an address with odd spaces shows its day's strip", async () => {
+  const sync = makeSync();
+  serve(sync);
+  await onPage(LATER.replace(" ", "  "), sync);
+  expect(listed()).toEqual(["soon"]);
+});
+
+it("today's own page keeps its strip past midnight while it is typed in",
+  async () => {
+    const sync = makeSync();
+    serve(sync);
+    await onPage(TODAY, sync);
+    fireEvent.click(blockRow("now").querySelector(".block-text")!);
+    const editor = blockRow("now").querySelector("textarea")!;
+    await wait(12 * 60 * 60 * 1000 + 1000);
+    expect(listed()).toEqual(["late", "now"]);
+    act(() => { editor.blur(); });
+    await wait();
+    expect(strips()).toEqual([]);
+  });
+
+it("the row of a todo made with Enter waits until the editor is left",
+  async () => {
+    const sync = makeSync();
+    serve(sync);
+    await mount(<Journal />, sync);
+    fireEvent.click(blockRow("now").querySelector(".block-text")!);
+    const editor = blockRow("now").querySelector("textarea")!;
+    fireEvent.change(editor, { target: { value: "no todo" } });
+    fireEvent.keyDown(editor, { key: "Enter" });
+    await wait(1000);
+    const next = document.querySelector<HTMLElement>("textarea.block-input")!;
+    expect(next).not.toBe(editor);
+    expect(next).toHaveFocus();
+    expect(listed()).toEqual(["late", "now"]);
+    act(() => { next.blur(); });
+    await wait();
+    expect(listed()).toEqual(["late"]);
+  });
+
+it.each<[string, (sync: SyncFake) => Promise<unknown>]>([
+  ["the journal", (sync) => mount(<Journal />, sync)],
+  ["its own page", (sync) => onPage(LATER, sync)],
+])("dismissing the last notice by keyboard goes to the day's title: %s",
+  async (_, open) => {
+    const sync = makeSync();
+    serve(sync);
+    await open(sync);
+    const press = (el: HTMLElement) => {
+      act(() => { el.focus(); });
+      fireEvent.keyDown(el, { key: " " });
+      fireEvent.click(el);
+    };
+    while (listed().length > 0) {
+      press(within(strips()[0]).getAllByRole("checkbox")[0]);
+    }
+    press(within(strips()[0]).getByRole("button", { name: "Dismiss" }));
+    expect(strips()).toEqual([]);
+    expect(document.activeElement)
+      .toBe(screen.getAllByRole("heading", { level: 1 })[0]);
+  });

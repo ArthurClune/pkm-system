@@ -9,9 +9,11 @@ import type { TodosPayload } from "../api/payloads";
 import { BlockRefProvider } from "../components/BlockRefProvider";
 import { todoOf } from "../grammar/todo";
 import { DUE_STRIP_STORAGE_KEY } from "../prefKeys";
+import { acquireOutlineSession } from "../outline/outlineSessions";
+import type { DeliveryOutcome } from "../sync/opQueue";
 import { SyncContext } from "../sync/SyncProvider";
-import { canonicalTitleOf, clientIdOf, isoDateOf, jsonResponse, makeSync,
-         pageIdOf, uidOf, type SyncFake } from "../test-helpers";
+import { block, canonicalTitleOf, clientIdOf, defer, isoDateOf, jsonResponse,
+         makeSync, pageIdOf, uidOf, type SyncFake } from "../test-helpers";
 import { DueStrip } from "./DueStrip";
 import { TodoFeedProvider } from "./TodoFeedProvider";
 
@@ -30,11 +32,14 @@ const TODOS: Stored = {
   "tuid-some": { text: "{{TODO}} someday", page: "Alpha" },
 };
 
-/** Answers /api/todos with `todos` and what the tab sent applied. */
+/** What other devices wrote. */
+let elsewhere: BlockOp[];
+
+/** Answers /api/todos with `todos` and every write applied. */
 function serve(sync: SyncFake, todos: Stored) {
   vi.stubGlobal("fetch", vi.fn(async () => {
     const all = new Map(Object.entries(todos));
-    for (const op of sync.sent.flat()) {
+    for (const op of [...sync.sent.flat(), ...elsewhere]) {
       if (op.op !== "update_text") continue;
       all.set(op.uid, { ...all.get(op.uid)!, text: op.text });
     }
@@ -62,7 +67,7 @@ const tree = (sync: SyncFake, note: "today" | IsoDate | null) => (
     <MemoryRouter>
       <TodoFeedProvider>
         <BlockRefProvider seed={{}}>
-          {note !== null && <DueStrip note={note} />}
+          {note !== null && <DueStrip note={note} titleRef={{ current: null }} />}
           <div className="block-row" data-uid="tuid-now">
             <textarea className="block-input" aria-label="editor" />
           </div>
@@ -109,8 +114,17 @@ const write = (sync: SyncFake, tag: string, text: string) => act(() => {
                ["page", canonicalTitleOf("Alpha")]);
 });
 
+/** Another device's. */
+const remote = (sync: SyncFake, tag: string, text: string) => act(() => {
+  const ops: BlockOp[] = [
+    { op: "update_text", uid: uidOf(`tuid-${tag}`), text }];
+  elsewhere.push(...ops);
+  sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops });
+});
+
 // Once, on the real clock: later mounts start with the loaded rows.
 beforeAll(async () => {
+  elsewhere = [];
   const sync = makeSync();
   serve(sync, { "tuid-now": due("2000-01-01", "warm") });
   render(tree(sync, "today"));
@@ -119,6 +133,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  elsewhere = [];
   vi.useFakeTimers();
   vi.setSystemTime(NOON);
   localStorage.clear();
@@ -255,6 +270,19 @@ describe("by keyboard", () => {
     expect(focused()).toBe(box("late"));
   });
 
+  it("scrolls to it for the user's own change only", async () => {
+    const { sync } = await mount(TODOS);
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    press(box("late"));
+    expect(focused()).toBe(box("also late"));
+    expect(focus.mock.lastCall).toEqual([{ preventScroll: false }]);
+    await wait();
+    remote(sync, "later", "{{DONE | due: 2026-12-21}} also late");
+    expect(focused()).toBe(box("now"));
+    expect(focus.mock.lastCall).toEqual([{ preventScroll: true }]);
+    focus.mockRestore();
+  });
+
   it("Dismiss goes to the row after the one that left", async () => {
     await mount(TODOS);
     press(box("late"));
@@ -270,49 +298,254 @@ describe("by keyboard", () => {
 });
 
 describe("while a block is typed in", () => {
-  it("its row stays put with a half-typed marker, and goes on leaving",
-    async () => {
-      const { sync } = await mount(TODOS);
-      act(() => { editor().focus(); });
-      write(sync, "now", "{{TODO | due: 2026-12-2}} now");
-      expect(texts()).toEqual(["late", "also late", "now"]);
-      write(sync, "now", "{{TODO | due: 2026-12-29}} now");
-      expect(texts()).toEqual(["late", "also late", "now"]);
-      act(() => { editor().blur(); });
-      expect(texts()).toEqual(["late", "also late"]);
-    });
+  const type = () => { act(() => { editor().focus(); }); };
+  const leave = async () => {
+    act(() => { editor().blur(); });
+    await wait();
+  };
+
+  it("the rows and their order stay, and catch up on leaving", async () => {
+    const { sync } = await mount(TODOS);
+    type();
+    remote(sync, "late", "{{DONE | due: 2026-12-20}} late");
+    remote(sync, "later", "{{TODO | due: 2026-12-19}} also late");
+    remote(sync, "some", "{{TODO | due: 2026-12-23}} someday");
+    write(sync, "now", "{{TODO | due: 2026-12-2}} now");
+    expect(texts()).toEqual(["late", "also late", "now"]);
+    await wait(1000);
+    expect(texts()).toEqual(["late", "also late", "now"]);
+    await leave();
+    expect(texts()).toEqual(["also late", "someday"]);
+  });
+
+  it("what a row says, and the counts, stay live", async () => {
+    const { sync } = await mount(TODOS);
+    type();
+    write(sync, "now", "{{TODO | due: 2026-12-23}} now or never");
+    remote(sync, "late", "{{DONE | due: 2026-12-20}} late");
+    remote(sync, "later", "{{TODO | due: 2026-12-23}} also late");
+    expect(texts()).toEqual(["late", "also late", "now or never"]);
+    expect(box("late")).toBeChecked();
+    expect(within(row("also late")).getByRole("button", { name: /^Due Today/ }))
+      .toBeInTheDocument();
+    expect(summary()).toBe("2 today");
+  });
 
   it("a todo made there is listed on leaving", async () => {
     const { sync } = await mount({});
-    act(() => { editor().focus(); });
+    type();
     write(sync, "now", "{{TODO | due: 2026-12-23}} n");
+    await wait(1000);
     expect(strip()).toBeNull();
-    act(() => { editor().blur(); });
+    await leave();
     expect(texts()).toEqual(["n"]);
   });
 
-  it("its words, and another device's change elsewhere, show at once",
+  it("a feed that answers late waits", async () => {
+    const sync = makeSync();
+    serve(sync, TODOS);
+    const answer = fetch;
+    const late = defer<void>();
+    vi.stubGlobal("fetch", async (...args: Parameters<typeof fetch>) => {
+      await late.promise;
+      return answer(...args);
+    });
+    render(tree(sync, "today"));
+    type();
+    late.resolve();
+    await wait();
+    expect(strip()).toBeNull();
+    await leave();
+    expect(texts()).toEqual(["late", "also late", "now"]);
+  });
+
+  it("the last row, finished elsewhere, leaves the strip there", async () => {
+    const { sync } = await mount({ "tuid-now": TODOS["tuid-now"] });
+    type();
+    remote(sync, "now", "{{DONE | due: 2026-12-23}} now");
+    expect(texts()).toEqual(["now"]);
+    expect(summary()).toBe("Nothing left for today");
+    await leave();
+    expect(strip()).toBeNull();
+  });
+
+  it("midnight changes the counts only", async () => {
+    await mount({ ...TODOS, "tuid-next": due("2026-12-24", "next") });
+    type();
+    await wait(12 * 60 * 60 * 1000 + 1000);
+    expect(texts()).toEqual(["late", "also late", "now"]);
+    expect(summary()).toBe("3 overdue");
+    await leave();
+    expect(texts()).toEqual(["late", "also late", "now", "next"]);
+  });
+
+  it("a change made in the strip shows at once, though the browser leaves"
+    + " the focus in the editor", async () => {
+    await mount(TODOS);
+    type();
+    fireEvent.click(box("late"));
+    await wait();
+    expect(texts()).toEqual(["also late", "now"]);
+    expect(notice()).toContain('Done: "late"');
+  });
+
+  it("a refusal that comes later waits, like the row it brings back",
     async () => {
-      const { sync } = await mount(TODOS);
-      act(() => { editor().focus(); });
-      write(sync, "now", "{{TODO | due: 2026-12-23}} now or never");
-      expect(texts()).toContain("now or never");
-      act(() => sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops: [
-        { op: "update_text", uid: uidOf("tuid-late"),
-          text: "{{DONE | due: 2026-12-20}} late" }] }));
-      expect(texts()).toEqual(["also late", "now or never"]);
+      const { sync } = await mount({ "tuid-now": TODOS["tuid-now"] });
+      const refusal = defer<DeliveryOutcome>();
+      const enqueue = sync.enqueue;
+      sync.enqueue = (...args) =>
+        ({ ...enqueue(...args), delivered: refusal.promise });
+      fireEvent.click(box("now"));
+      fireEvent.click(button("Dismiss"));
+      expect(strip()).toBeNull();
+      type();
+      refusal.resolve({ status: "failed", error: new Error("no") });
+      await wait(1000);
+      expect(strip()).toBeNull();
+      await leave();
+      expect(notice()).toContain("no");
     });
 
-  it("a press that ends the typing is over before a row moves", async () => {
+  it("a click on the row of a deleted block writes nothing", async () => {
+    const { sync } = await mount(TODOS);
+    // The tab still has the block's text, though no outline shows its page.
+    const page = acquireOutlineSession(canonicalTitleOf("Beta"), [
+      block("tuid-later", TODOS["tuid-later"].text)]);
+    type();
+    act(() => sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops: [
+      { op: "delete", uid: uidOf("tuid-later") }] }));
+    expect(texts()).toEqual(["late", "also late", "now"]);
+    fireEvent.click(box("also late"));
+    await wait();
+    expect(sync.sent).toEqual([]);
+    expect(notice()).toBeUndefined();
+    expect(texts()).toEqual(["late", "now"]);
+    page.release();
+  });
+});
+
+describe("during a press", () => {
+  const down = (el: Element = document.body) => {
+    act(() => { fireEvent.mouseDown(el, { buttons: 1 }); });
+  };
+  const finished = (sync: SyncFake) =>
+    remote(sync, "late", "{{DONE | due: 2026-12-20}} late");
+
+  it("no row moves under the pointer before its click", async () => {
+    const { sync } = await mount(TODOS);
+    down(box("also late"));
+    finished(sync);
+    await wait(1000);
+    expect(texts()).toEqual(["late", "also late", "now"]);
+    fireEvent.mouseUp(box("also late"));
+    expect(texts()).toEqual(["late", "also late", "now"]);
+    fireEvent.click(box("also late"));
+    await wait();
+    expect(texts()).toEqual(["now"]);
+  });
+
+  it("a press that ends the typing holds on after it", async () => {
     const { sync } = await mount(TODOS);
     act(() => { editor().focus(); });
     write(sync, "now", "{{TODO | due: 2026-12-29}} now");
-    fireEvent.mouseDown(box("late"));
+    down(box("late"));
     act(() => { editor().blur(); });
+    await wait(1000);
     expect(texts()).toContain("now");
     fireEvent.mouseUp(box("late"));
     fireEvent.click(box("late"));
     await wait();
     expect(texts()).toEqual(["also late"]);
+  });
+
+  it("a day picked in a row's date picker takes it away after the press",
+    async () => {
+      await mount(TODOS);
+      fireEvent.click(within(row("late"))
+        .getByRole("button", { name: /change date$/ }));
+      const day = within(screen.getByRole("dialog", { name: "due date" }))
+        .getByRole("button", { name: "Tomorrow" });
+      down(day);
+      fireEvent.mouseUp(day);
+      fireEvent.click(day);
+      await wait();
+      expect(texts()).toEqual(["also late", "now"]);
+    });
+
+  const target = document.body;
+  it.each<[string, () => void]>([
+    ["the button's release", () => fireEvent.mouseUp(target)],
+    ["a context menu", () => fireEvent.contextMenu(target)],
+    ["a drop", () => fireEvent.drop(target)],
+    ["the end of a drag", () => fireEvent.dragEnd(target)],
+    ["a cancelled pointer", () => fireEvent.pointerCancel(target)],
+    ["a key", () => fireEvent.keyDown(target, { key: "x" })],
+    ["a move with no button", () => fireEvent.mouseMove(target)],
+    ["the window losing the focus", () => fireEvent.blur(window)],
+  ])("%s ends it", async (_, end) => {
+    const { sync } = await mount(TODOS);
+    down();
+    finished(sync);
+    fireEvent.mouseMove(target, { buttons: 1 });
+    fireEvent.blur(target);
+    await wait(1000);
+    expect(texts()).toContain("late");
+    end();
+    await wait();
+    expect(texts()).toEqual(["also late", "now"]);
+  });
+
+  it("one that follows another at once is not ended with it", async () => {
+    const { sync } = await mount(TODOS);
+    down();
+    fireEvent.mouseUp(target);
+    down();
+    finished(sync);
+    await wait();
+    expect(texts()).toContain("late");
+  });
+});
+
+describe("a first load that fails", () => {
+  const failing = () =>
+    vi.stubGlobal("fetch", async () => jsonResponse({ detail: "down" }, 500));
+  const line = () => screen.queryByText(/Could not load what is due/);
+
+  it("leaves one line, whose Retry loads", async () => {
+    const sync = makeSync();
+    failing();
+    render(tree(sync, "today"));
+    await wait();
+    expect(line()).toBeInTheDocument();
+    expect(strip()).toBeNull();
+    fireEvent.click(button("Retry"));
+    await wait();
+    expect(line()).toBeInTheDocument();
+    serve(sync, TODOS);
+    fireEvent.click(button("Retry"));
+    await wait();
+    expect(line()).toBeNull();
+    expect(texts()).toHaveLength(3);
+  });
+
+  it("waits with its line while a block is typed in", async () => {
+    failing();
+    render(tree(makeSync(), "today"));
+    act(() => { editor().focus(); });
+    await wait();
+    expect(line()).toBeNull();
+    act(() => { editor().blur(); });
+    await wait();
+    expect(line()).toBeInTheDocument();
+  });
+
+  it("is not told of a later one: the older rows are there", async () => {
+    const { sync } = await mount(TODOS);
+    failing();
+    act(() => { sync.emitOtherWrite(); });
+    await wait(1000);
+    expect(line()).toBeNull();
+    expect(texts()).toHaveLength(3);
   });
 });

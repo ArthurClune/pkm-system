@@ -2,7 +2,7 @@
 // The due strip's box: its rows, changed in place, and the notice of the last
 // change, which outlives the row it is about. DueStrip.tsx loads it and says
 // what to list.
-import { useRef } from "react";
+import { useRef, type RefObject } from "react";
 import type { IsoDate } from "../api/brands";
 import { addDays } from "../grammar/isoDate";
 import { DUE_STRIP_STORAGE_KEY, DUE_STRIP_VALUES } from "../prefKeys";
@@ -13,18 +13,22 @@ import { stripSummary, type TodoEntry } from "./sections";
 import { TodoRow } from "./TodoRow";
 import type { TodoChange } from "./todoWrites";
 import { CONTROL_OF, useRowFocus } from "./useRowFocus";
+import { leaveEditor, useStill, useStripHold } from "./useStripHold";
 import { useTodoWrites } from "./useTodoWrites";
 
-export function DueStripBox({ rows, note, today }: {
+export function DueStripBox({ rows, note, today, titleRef }: {
   rows: readonly TodoEntry[]; note: "today" | IsoDate; today: IsoDate;
+  titleRef: RefObject<HTMLElement | null>;
 }) {
   const { canEdit } = useSyncEditability();
   const [folded, toggleFolded] =
     useStoredToggle(DUE_STRIP_STORAGE_KEY, DUE_STRIP_VALUES, false);
-  const { change, notice, noticeRef, dismiss } = useTodoWrites();
+  const { change, notice: newest, noticeRef, dismiss } = useTodoWrites();
+  // One can come late, for a write that was refused, and makes room too.
+  const notice = useStill(newest, useStripHold());
   const heading = useRef<HTMLHeadingElement>(null);
   const { pageProps, rowProps, noticeProps, noticeIsAbout } =
-    useRowFocus(heading);
+    useRowFocus(heading, titleRef);
   if (rows.length === 0 && notice === null) return null;
 
   const uids = rows.map((e) => e.uid);
@@ -34,7 +38,11 @@ export function DueStripBox({ rows, note, today }: {
     change([entry], asked);
   };
   return (
-    <section className="due-strip" aria-label="Due" {...pageProps}>
+    <section className="due-strip" aria-label="Due" {...pageProps}
+             onClickCapture={() => {
+               leaveEditor();
+               pageProps.onClickCapture();
+             }}>
       <div className="due-strip-header">
         <h2 ref={heading} tabIndex={-1}>Due</h2>
         <span className="due-strip-summary">

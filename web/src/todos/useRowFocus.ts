@@ -44,8 +44,10 @@ function find(page: HTMLElement, { uids, control }: Place): HTMLElement | null {
 }
 
 /** The control the keyboard is on gets the focus back when a commit takes it
- * off the page; `fallback` gets it when its place is gone too. */
-export function useRowFocus(fallback: RefObject<HTMLElement | null>) {
+ * off the page; `fallback` gets it when its place is gone too, and `outside`
+ * when all of the page is. */
+export function useRowFocus(fallback: RefObject<HTMLElement | null>,
+                            outside?: RefObject<HTMLElement | null>) {
   const page = useRef<HTMLElement>(null);
   const pointer = useRef(false);
   const held = useRef<(Place & { el: Element }) | null>(null);
@@ -68,16 +70,16 @@ export function useRowFocus(fallback: RefObject<HTMLElement | null>) {
     const lost = held.current;
     if (lost === null || lost.el.isConnected) return;
     held.current = null;
-    if (page.current === null
-        || document.activeElement !== document.body) return;
-    const control = find(page.current, lost);
+    if (document.activeElement !== document.body) return;
+    const control = page.current && find(page.current, lost);
     if (control === null && lost.control === ADD_LINE) {
       // Hidden while nothing can be edited, and back after that.
       held.current = lost;
       return;
     }
     // Another device's change must not move what is being read.
-    (control ?? fallback.current)?.focus({ preventScroll: !own.current });
+    (control ?? fallback.current ?? outside?.current)
+      ?.focus({ preventScroll: !own.current });
     if (control) held.current = { ...lost, el: control };
   });
 

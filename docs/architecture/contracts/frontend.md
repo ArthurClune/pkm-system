@@ -157,6 +157,35 @@ throughout:
 | The server refuses the todo later | The notice quotes its whole text and its date; the line is left alone | another todo may be in it by then |
 | A day picked, or No date | It wins until the todo is added or another is picked, and date words stay in the text | |
 
+## The due strip's rows
+
+A daily note's strip stands above the outline, so whatever comes or goes in it
+moves the line being typed, or the button about to be clicked. It is therefore
+**held** (`todos/heldRows.ts`) while a block or table cell is being edited in
+any outline, and while a press lasts. Four things hold throughout:
+
+- Held, it lists the same todos in the same order. The strip itself, the line
+  that says it could not load, and its notice neither come nor go.
+- Not held, it shows exactly `stripEntries` (`todos/sections.ts`).
+- What a listed row says, and the counts, are always as the feed has them now.
+  A row the feed no longer has, such as one with a half-typed marker, keeps
+  the last text it had there.
+- With no editor open and no button down it is not held.
+
+| Case | Rule | Reason |
+|---|---|---|
+| It has shown nothing yet when the hold begins | It goes on showing nothing, whatever loads | the whole box would drop in above the line |
+| `/todo`, then Enter and more typing | The todo is listed once the editor is left, not on Enter | the next block is being typed in |
+| Midnight | The rows stay and the counts change; today's own page keeps its strip | |
+| A tick, a date or Undo in the strip | Shows at once, after the press. The click also leaves any open editor | the user's own change must not seem to do nothing |
+| A listed block was deleted | The row stays until the hold ends, and a click on it writes nothing | the tab may still have the block's old text |
+| The editor or the press ends | Judged in the next task | the click follows the release in its task, a drop is still to be handled, and between two blocks no editor has the focus |
+| An editor is taken off the page | It says so itself (`editorGone`) | a browser need not tell of focus lost with its element |
+| The release is never heard: over an embedded frame, or taken by a menu or a drag | The press also ends at a context menu, a drop, a drag's end, a cancelled pointer, a key, the window losing the focus, or a move with no button down | else it would be held for good |
+
+A browser may cancel the pointer when a drag begins, so a drag is not a press:
+the strip may change while a block is dragged.
+
 ## The chat machine
 
 The turn's phases and moves are the diagram in

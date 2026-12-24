@@ -1249,7 +1249,7 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   border-radius: var(--radius-pill); color: var(--color-text-secondary); }
 .add-todo-keep:hover { background: var(--color-selected-bg);
   color: var(--color-text); }
-.add-todo-keep:focus-visible, .todos-page .page-title:focus-visible,
+.add-todo-keep:focus-visible, h1.page-title:focus-visible,
 .due-strip h2:focus-visible {
   outline: 2px solid var(--color-link); outline-offset: 1px; }
 .todo-section { margin-top: 26px; }

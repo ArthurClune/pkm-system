@@ -26,14 +26,23 @@ const box = (row: Locator) => row.getByRole("checkbox");
 let mine: string;
 /** The daily notes a test wrote to. */
 let notes: RawTitle[];
+/** Those among them that no other spec uses. */
+let own: RawTitle[];
 
 test.beforeEach(() => {
   mine = `ds${Date.now()}`;
   notes = [];
+  own = [];
 });
 
 test.afterEach(async ({ page }) => {
-  for (const title of notes) {
+  for (const title of own) {
+    const res = await page.request.delete(
+      `/api/page/${encodeURIComponent(title)}`);
+    // 404: the test ended before it wrote.
+    expect([200, 404], `DELETE ${title}`).toContain(res.status());
+  }
+  for (const title of notes.filter((t) => !own.includes(t))) {
     const res = await page.request.get(
       `/api/page/${encodeURIComponent(title)}`);
     if (!res.ok()) continue;
@@ -137,6 +146,7 @@ test("a later day's note: typed words and a new date are both kept",
   async ({ page, ownPage: _ }) => {
     const day = addDays(today(), 40);
     const title = titleForDate(dateOfIso(day));
+    own.push(title);
     await page.goto(`/page/${encodeURIComponent(title)}`);
     await expect(strip(page)).toHaveCount(0);
     const text = `{{TODO | due: ${day}}} pack ${mine}`;

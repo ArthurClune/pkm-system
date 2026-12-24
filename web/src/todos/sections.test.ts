@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { BlockUid } from "../api/brands";
 import { canonicalTitleOf, isoDateOf, uidOf } from "../test-mint";
 import {
-  holdEdited, overdueCount, stripEntries, stripNote, stripSummary,
-  todoSections, type TodoEntry,
+  overdueCount, stripEntries, stripNote, stripSummary, todoSections,
+  type TodoEntry,
 } from "./sections";
 
 const today = isoDateOf("2026-12-23");
@@ -157,37 +156,5 @@ describe("stripSummary", () => {
     const day = isoDateOf("2026-12-25");
     expect(stripSummary([friday, friday, friday], day, today)).toBe("3 due");
     expect(stripSummary([], day, today)).toBe("Nothing left for this day");
-  });
-});
-
-describe("holdEdited", () => {
-  const [a, b, c] = ["a", "b", "c"].map((tag) => due(tag, "2026-12-23"));
-  const all = [a, b, c];
-  const hold = (shown: TodoEntry[] | null, next: TodoEntry[],
-                entries: TodoEntry[], uid: BlockUid | null = b.uid) =>
-    holdEdited({ shown, next, entries, edited: uid });
-
-  it("changes nothing with no block edited, or nothing shown yet", () => {
-    expect(hold([a], all, all, null)).toEqual(all);
-    expect(hold(null, all, all)).toEqual(all);
-  });
-
-  it("keeps a new row out", () => {
-    expect(hold([a, c], all, all)).toEqual([a, c]);
-  });
-
-  it("keeps a row in its place while its marker is half typed", () => {
-    expect(hold(all, [a, c], [a, c])).toEqual(all);
-  });
-
-  it("shows a kept row as it now reads", () => {
-    const ticked = entry("b", "{{DONE | due: 2026-12-23}} b");
-    expect(hold(all, [a, c], [a, ticked, c])).toEqual([a, ticked, c]);
-  });
-
-  it("lets the words of a listed row, and every other row, change", () => {
-    const longer = due("b", "2026-12-23");
-    longer.text += " and more";
-    expect(hold(all, [longer, c], [longer, c])).toEqual([longer, c]);
   });
 });

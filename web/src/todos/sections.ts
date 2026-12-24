@@ -120,22 +120,3 @@ export function stripSummary(
     .flatMap(([count, name]) => count === 0 ? [] : [`${count} ${name}`]);
   return counts.join(", ") || "Nothing left for today";
 }
-
-/** `next`, but the row of the block being `edited` neither comes nor goes: a
- * half-typed marker is no todo for a moment, and a row that came above the
- * outline would move the line being typed. `shown` is what the strip lists
- * now, null before it has listed anything. */
-export function holdEdited({ shown, next, entries, edited }: {
-  shown: readonly TodoEntry[] | null;
-  next: readonly TodoEntry[];
-  entries: readonly TodoEntry[];
-  edited: BlockUid | null;
-}): readonly TodoEntry[] {
-  if (edited === null || shown === null) return next;
-  const isEdited = (e: TodoEntry) => e.uid === edited;
-  const at = shown.findIndex(isEdited);
-  if (at < 0) return next.filter((e) => !isEdited(e));
-  if (next.some(isEdited)) return next;
-  const kept = entries.find(isEdited) ?? shown[at];
-  return [...next.slice(0, at), kept, ...next.slice(at)];
-}

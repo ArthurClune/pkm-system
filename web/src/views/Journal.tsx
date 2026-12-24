@@ -43,6 +43,7 @@ export function Journal() {
   const activeReadsRef = useRef(
     new Set<Map<string, CapturedOutlineRead>>(),
   );
+  const firstTitleRef = useRef<HTMLHeadingElement>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const sessionsRef = useRef(new Map<string, OutlineSessionHandle>());
   const sessionLoaderCleanupRef = useRef(new Map<string, () => void>());
@@ -184,11 +185,12 @@ export function Journal() {
           .filter(({ day, i }) => day.exists || i === 0)
           .map(({ day, i }) => (
             <section className="journal-day" key={day.date}>
-              <h1 className="page-title">
+              <h1 className="page-title" tabIndex={-1}
+                  ref={i === 0 ? firstTitleRef : undefined}>
                 <Link to={pagePath(day.title)}>{day.title}</Link>
               </h1>
               {/* also once its date is over, until the days are read again */}
-              {i === 0 && <DueStrip note="today" />}
+              {i === 0 && <DueStrip note="today" titleRef={firstTitleRef} />}
               <EditablePage title={day.title} initial={day.blocks}
                             refCounts={refCounts} />
               <JournalDayReferences title={day.title}

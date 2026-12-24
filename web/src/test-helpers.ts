@@ -1,5 +1,5 @@
 import { expect, vi } from "vitest";
-import { acquireOutlineSession } from "./outline/outlineSessions";
+import { acquireOutlineSession, isOutlineEditorActive } from "./outline/outlineSessions";
 import { applyOps, findNode } from "./outline/tree";
 import type { Outline } from "./outline/useOutline";
 import type { BlockOp } from "./api/ops";
@@ -25,16 +25,14 @@ export function typeProbe(probe: () => void): void {
 }
 
 /** Hold the outline editor for `title` so a test's own mount cannot win the
- * lease, and return the release. Sessions are global to the module, so the
- * handle is released before throwing on an ungranted lease:
- * leaking it would cascade into every later test in the process. */
+ * lease, and return the release. The lease is granted once that mount
+ * supplies the page's tree. */
 export function reserveOutlineEditor(title: CanonicalTitle): () => void {
-  const handle = acquireOutlineSession(title, null);
-  const lease = handle.claimEditor(Symbol(`test-reservation:${title}`));
-  if (!lease.granted) {
-    handle.release();
+  if (isOutlineEditorActive(title)) {
     throw new Error(`Could not reserve editor for ${title}`);
   }
+  const handle = acquireOutlineSession(title, null);
+  const lease = handle.claimEditor(Symbol(`test-reservation:${title}`));
   return () => {
     lease.release();
     handle.release();

@@ -183,7 +183,17 @@ export function EditablePage({ title, initial, stamps = false, refCounts, reveal
           {pickerNotice}
         </DismissibleNotice>
       )}
-      {outline.blocks.length === 0 && ownsEditor ? (
+      {outline.readError !== null && (
+        <p className="error">
+          Could not load "{title}": {outline.readError}{" "}
+          <button className="btn-secondary" onClick={outline.readAgain}>
+            Try again
+          </button>
+        </p>
+      )}
+      {outline.unread ? (
+        outline.readError === null && <p className="loading">Loading…</p>
+      ) : outline.blocks.length === 0 && ownsEditor ? (
         <div className="empty-drop-zone">
           <button className="empty-page" disabled={outline.readOnly}
                   onClick={() => outline.createFirstBlock()}>

@@ -15,7 +15,7 @@
 //   apiPost("/api/pages", { body: { title } })
 
 import { encodePathSegments } from "../paths";
-import { apiFetch } from "./client";
+import { apiFetch, replicaFetch } from "./client";
 import type { paths } from "./types";
 
 export type HttpMethod = "get" | "post" | "put" | "delete";
@@ -151,6 +151,14 @@ export function apiGet<P extends PathFor<"get">>(
   path: P, ...args: Args<Op<"get", P>>
 ): Promise<ResponseOf<Op<"get", P>>> {
   return send("GET", path, args[0] as RawOptions | undefined);
+}
+
+/** apiGet from this device's replica; null when it cannot answer
+ * (client.ts's replicaFetch). */
+export function replicaGet<P extends PathFor<"get">>(
+  path: P, ...args: Args<Op<"get", P>>
+): Promise<ResponseOf<Op<"get", P>> | null> {
+  return replicaFetch(buildUrl(path, args[0] as RawOptions | undefined));
 }
 
 export function apiPost<P extends PathFor<"post">>(

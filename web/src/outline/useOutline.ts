@@ -41,6 +41,7 @@ import { applyOps, findNode, hidingAncestors, insertSubtree, removeSubtree,
 import { extendSelection, needsDeleteConfirmation, pruneSelection,
          selectedUids, startSelection,
          type BlockSelection } from "./blockSelection";
+import { NO_TREE } from "./outlineState";
 import { acquireOutlineSession,
          type OutlineSessionHandle } from "./outlineSessions";
 import { dropDraft, setRefusedDraftPending } from "./droppedDrafts";
@@ -57,6 +58,12 @@ export interface Outline {
   focus: FocusTarget | null;
   selection: BlockSelection | null;
   readOnly: boolean;
+  /** Nothing has read the page yet, so `blocks` says nothing about it. */
+  unread: boolean;
+  /** Why the page could not be read, while what it shows is not up to
+   * date. */
+  readError: string | null;
+  readAgain(): void;
   handlers: OutlineHandlers;
   dnd: OutlineDndApi;
   createFirstBlock(): void;
@@ -98,6 +105,8 @@ export function useOutline(
   // A live multi-block selection (Shift+Arrow), mutually exclusive with an
   // editing focus: starting one blurs the textarea, focusing a block clears it.
   const [selection, setSelection] = useState<BlockSelection | null>(null);
+  const [unread, setUnread] = useState(initial === NO_TREE);
+  const [readError, setReadError] = useState<string | null>(null);
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   // run() needs the focus at record time (undo history's focusBefore).
@@ -150,7 +159,9 @@ export function useOutline(
     const handle = acquireOutlineSession(pageTitle, bootstrapRef.current);
     sessionRef.current = handle;
     const adoptShared = () => {
-      const shared = handle.getSnapshot().blocks;
+      const { blocks: shared, tree, readError } = handle.getSnapshot();
+      setUnread(tree === "unread");
+      setReadError(readError);
       blocksRef.current = shared;
       releaseUnshownRef.current();
       setBlocks(shared);
@@ -163,7 +174,8 @@ export function useOutline(
     // this outline still go through the shared missing-daily policy either
     // way (see outlineSessions' LOADER_PRECEDENCE).
     const removeLoader = handle.setAuthoritativeLoader(
-      "editable", () => loadOutlineBlocks(pageTitle, substituteMissingDaily),
+      "editable", (source) =>
+        loadOutlineBlocks(pageTitle, substituteMissingDaily, source),
     );
     const lease = editorOwner ? handle.claimEditor(editorOwner) : null;
     const updateLease = () => setOwnsEditor(lease?.granted ?? false);
@@ -174,8 +186,8 @@ export function useOutline(
     return () => {
       unsubscribeLease?.();
       lease?.release();
-      removeLoader();
       unsubscribe();
+      removeLoader();
       if (sessionRef.current === handle) sessionRef.current = null;
       handle.release();
     };
@@ -387,8 +399,8 @@ export function useOutline(
     const handle = sessionRef.current;
     if (!handle) return;
     void handle
-      .requestAuthoritative(() =>
-        loadOutlineBlocks(pageTitle, substituteMissingDaily))
+      .requestAuthoritative((source) =>
+        loadOutlineBlocks(pageTitle, substituteMissingDaily, source))
       .catch(() => undefined); // next resync will repair
   }, [pageTitle]);
 
@@ -737,6 +749,9 @@ export function useOutline(
     blocks,
     session,
     ownsEditor,
+    unread,
+    readError,
+    readAgain: refetch,
     focus,
     selection,
     // offline editing: the replica persists + renders edits

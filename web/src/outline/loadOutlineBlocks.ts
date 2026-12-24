@@ -5,23 +5,31 @@
 // and applies it — because these loaders, not the view-level guards, are what
 // repair epochs and post-settlement catch-up reads actually hit.
 import { ApiError } from "../api/client";
-import { apiGet } from "../api/typedClient";
+import { apiGet, replicaGet } from "../api/typedClient";
 import type { RawTitle } from "../api/brands";
-import type { BlockNode } from "../api/payloads";
+import type { BlockNode, PagePayload } from "../api/payloads";
 import type { MissingPagePolicy } from "./missingPage";
+import type { ReadSource } from "./outlineState";
 
 /** The HTTP status a read failed with, or null when the failure was not an
  * HTTP error at all (transport, offline). */
 export const statusOf = (error: unknown): number | null =>
   error instanceof ApiError ? error.status : null;
 
+/** The whole page from one source, or null when the replica was asked and
+ * cannot answer. */
+export const readPage = (title: RawTitle,
+                         source: ReadSource): Promise<PagePayload | null> =>
+  (source === "replica" ? replicaGet : apiGet)(
+    "/api/page/{title}", { path: { title } });
+
 export async function loadOutlineBlocks<Title extends RawTitle>(
   title: Title,
   missingPage: MissingPagePolicy<Title>,
-): Promise<BlockNode[]> {
+  source: ReadSource,
+): Promise<BlockNode[] | null> {
   try {
-    const page = await apiGet("/api/page/{title}", { path: { title } });
-    return page.blocks;
+    return (await readPage(title, source))?.blocks ?? null;
   } catch (e: unknown) {
     const substitute = missingPage(title, statusOf(e));
     if (substitute) return substitute.blocks;

@@ -61,9 +61,10 @@ const hooks = new Map<CanonicalTitle, Set<OutlineHistoryHooks>>();
 const pendingNotices = new Map<string, string>();
 let navigator: ((path: string) => void) | null = null;
 
-type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[]>;
+type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[] | null>;
 const defaultPageLoader: PageLoader =
-  (title) => loadOutlineBlocks(title, substituteMissingDaily);
+  (title) =>
+    loadOutlineBlocks(title, substituteMissingDaily, "server");
 let loadPage: PageLoader = defaultPageLoader;
 // Dispatches that had to wait for a page read, in keypress order.
 let chain: Promise<void> = Promise.resolve();
@@ -313,14 +314,12 @@ async function dispatchUnmounted(
   title: CanonicalTitle, focus: FocusTarget | null, onRefused: () => void,
   stale: () => boolean,
 ): Promise<Dispatched> {
-  // A session disappears only when it has no handles and no undelivered
-  // writes, so with none this tab holds nothing unresolved for the page and
-  // the page as the normal read returns it is a correct tree to re-key and
-  // stamp against. If that read fails the recorded batch ships as it is
-  // (planReplay with no tree). A session that mounted during the read (an
-  // earlier step's settle() navigated here) is newer than the read and must
-  // apply the replay, so it wins over both. A reset during the read drops
-  // the dispatch whole.
+  // No session holds the page's tree, so the page as the normal read returns
+  // it is the tree to re-key and stamp against. If that read fails the
+  // recorded batch ships as it is (planReplay with no tree). A session that
+  // mounted during the read (an earlier step's settle() navigated here) is
+  // newer than the read and must apply the replay, so it wins over both. A
+  // reset during the read drops the dispatch whole.
   let live: BlockNode[] | null;
   let readError: unknown = null;
   try {

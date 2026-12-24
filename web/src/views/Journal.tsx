@@ -3,15 +3,15 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { CanonicalTitle } from "../api/brands";
 import { apiGet, apiPost } from "../api/typedClient";
-import type { BlockRefText, JournalDay, PagePayload } from "../api/payloads";
+import type { BlockRefText, JournalDay } from "../api/payloads";
 import { BlockRefProvider } from "../components/BlockRefProvider";
 import { JournalDayReferences } from "../components/JournalDayReferences";
 import { loadOutlineBlocks } from "../outline/loadOutlineBlocks";
 import { substituteMissingDay } from "../outline/missingPage";
 import { acquireOutlineSession,
          captureActiveOutlineReads,
-         isOutlineSessionActive,
-         type CapturedOutlineRead,
+         type CapturedOutlineReads,
+         type OutlineLoader,
          type OutlineSessionHandle } from "../outline/outlineSessions";
 import { pagePath } from "../paths";
 import { useResync } from "../sync/SyncProvider";
@@ -28,8 +28,8 @@ import { initialJournalPaging, journalPager, journalPaging, loadInFlight,
 // created) underneath us — an empty-daily prune, or the server's
 // today-only auto-create declining a non-today title. Either
 // way that's an empty day, not a failed load (substituteMissingDay).
-const fetchDayBlocks = (title: CanonicalTitle): Promise<PagePayload["blocks"]> =>
-  loadOutlineBlocks(title, substituteMissingDay);
+const dayLoader = (title: CanonicalTitle): OutlineLoader =>
+  (source) => loadOutlineBlocks(title, substituteMissingDay, source);
 
 export function Journal() {
   // The IntersectionObserver callback and the fetches read current(), never
@@ -40,9 +40,7 @@ export function Journal() {
   const [refTexts, setRefTexts] = useState<Record<string, BlockRefText>>({});
   const [refCounts, setRefCounts] = useState<Record<string, number>>({});
   const mountedRef = useRef(false);
-  const activeReadsRef = useRef(
-    new Set<Map<string, CapturedOutlineRead>>(),
-  );
+  const activeReadsRef = useRef(new Set<CapturedOutlineReads>());
   const firstTitleRef = useRef<HTMLHeadingElement>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const sessionsRef = useRef(new Map<string, OutlineSessionHandle>());
@@ -54,16 +52,13 @@ export function Journal() {
       session = acquireOutlineSession(title, null);
       sessionsRef.current.set(title, session);
       sessionLoaderCleanupRef.current.set(title,
-        session.setAuthoritativeLoader("day", () => fetchDayBlocks(title)));
+        session.setAuthoritativeLoader("day", dayLoader(title)));
     }
     return session;
   }, []);
 
-  const releaseReads = useCallback((
-    reads: Map<string, CapturedOutlineRead>,
-  ) => {
-    if (!activeReadsRef.current.delete(reads)) return;
-    for (const read of reads.values()) read.release();
+  const releaseReads = useCallback((reads: CapturedOutlineReads) => {
+    if (activeReadsRef.current.delete(reads)) reads.release();
   }, []);
 
   const releaseAllReads = useCallback(() => {
@@ -81,19 +76,10 @@ export function Journal() {
       });
       if (!live()) return;
       const received = p.days.map((day) => {
-        const activeAtResponse = isOutlineSessionActive(day.title);
-        const session = sessionFor(day.title);
-        const captured = reads.get(day.title);
-        if (captured) {
-          captured.receive(day.blocks);
-        } else if (activeAtResponse) {
-          void session.requestAuthoritative(() => fetchDayBlocks(day.title))
-            .catch(() => undefined);
-        } else {
-          const token = session.beginAuthoritativeRead();
-          session.receiveAuthoritative(token, day.blocks);
-        }
-        return { ...day, blocks: session.getSnapshot().blocks };
+        // The outline shows a read of its own that fails.
+        reads.receive(day.title, day.blocks, () => sessionFor(day.title),
+                      dayLoader(day.title));
+        return { ...day, blocks: sessionFor(day.title).getSnapshot().blocks };
       });
       // A head load replaces the ref-text map so stale resolutions can't
       // linger; older batches merge.

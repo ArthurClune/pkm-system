@@ -221,8 +221,16 @@ export function SyncProvider({ children, replica }: {
       // cold start that is truly offline is caught by apiFetch's
       // fetch-failure fallback instead.
       offline: () => session.status() === "reconnecting",
-      handle: async (path, init) => {
+      handle: async (path, init, opts) => {
         if (modeRef.current !== "ready") return { handled: false };
+        // start() pulls to the journal's head, and false or a rejection says
+        // it could not; the mode may have changed meanwhile.
+        if (opts?.caughtUp) {
+          await session.replicaSync?.start().catch(() => false);
+          if (session.replicaState().mode !== "ready") {
+            return { handled: false };
+          }
+        }
         const method = init?.method ?? "GET";
         const result = await r.localApi({
           method,

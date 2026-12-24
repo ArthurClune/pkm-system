@@ -22,7 +22,7 @@ import {
   sentOps,
   stringContaining,
 } from "../test-helpers";
-import { apiFetch } from "../api/client";
+import { apiFetch, replicaFetch } from "../api/client";
 import type { WsBatch } from "./socket";
 import { clientId, createOpQueue } from "./opQueue";
 import { RETRY_BASE_MS } from "./replicaSync";
@@ -2102,6 +2102,59 @@ describe("offline and cold start", () => {
     await act(async () => { lastWs().drop(); });
     await expect(apiFetch("/api/x")).resolves.toEqual({ local: true });
     unmount(); // deregisters the gateway for later tests
+  });
+
+  test("a replica read while connected pulls what the server has first", async () => {
+    const fetchMock = stubFetch([
+      ["/api/sync/snapshot", SNAPSHOT],
+      ["/api/sync/changes", EMPTY_FEED],
+      ["/api/ops", { ok: true }],
+    ]);
+    const pulls = () => fetchMock.mock.calls.filter(
+      ([url]) => String(url).startsWith("/api/sync/changes")).length;
+    const replica = fakeReplicaForProvider();
+    const pullsAtAsk: number[] = [];
+    replica.localApi = async () => {
+      pullsAtAsk.push(pulls());
+      return { handled: true, status: 200, body: { local: true } };
+    };
+    const { unmount } = render(<SyncProvider replica={replica}><div /></SyncProvider>);
+    await act(async () => { lastWs().open(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const before = pulls();
+    await expect(replicaFetch("/api/page/X")).resolves.toEqual({ local: true });
+    expect(pullsAtAsk).toEqual([before + 1]);
+
+    // a pull that fails leaves an answer as old as an offline one
+    fetchMock.mockImplementationOnce(async () => new Response("{}", { status: 500 }));
+    await expect(replicaFetch("/api/page/X")).resolves.toEqual({ local: true });
+
+    // offline there is nothing to pull from
+    await act(async () => { lastWs().drop(); });
+    const dropped = pulls();
+    await expect(replicaFetch("/api/page/X")).resolves.toEqual({ local: true });
+    expect(pullsAtAsk[2]).toBe(dropped);
+    unmount();
+  });
+
+  test("a replica that the pull shows to be stalled answers no read", async () => {
+    const fetchMock = stubFetch([
+      ["/api/sync/snapshot", SNAPSHOT],
+      ["/api/sync/changes", EMPTY_FEED],
+      ["/api/ops", { ok: true }],
+    ]);
+    const replica = fakeReplicaForProvider();
+    replica.localApi = async () => ({ handled: true, status: 200, body: {} });
+    const { unmount } = render(<SyncProvider replica={replica}><div /></SyncProvider>);
+    await act(async () => { lastWs().open(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fetchMock.mockImplementation(async () => new Response("{}", { status: 500 }));
+    const answers: unknown[] = [];
+    for (let i = 0; i < 3; i++) {
+      await act(async () => { answers.push(await replicaFetch("/api/page/X")); });
+    }
+    expect(answers).toEqual([{}, {}, null]);
+    unmount();
   });
 
   test("offline with a ready replica keeps editing enabled and counts pending", async () => {

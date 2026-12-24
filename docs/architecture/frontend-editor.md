@@ -46,11 +46,45 @@ ref-counted session, sharing a flushed tree and a monotonic revision. One view
 holds the **editor lease** and the others render read-only, so the same page in
 the main pane and the sidebar cannot double-edit.
 
-A fetched payload carries a `ReadToken` and is adopted only if it is the newest
-request, the revision is unchanged, and no relevant write ticket is unsettled.
-The pure reducer is `outlineState.ts::transitionOutline`. `repairEpochs.ts`
-runs the post-settlement repair
+A fetched payload carries a `ReadToken`, and only the newest request can be
+adopted. While an outline keeps the tree up to date, a read also waits until
+the revision is unchanged and no relevant write ticket is unsettled. The pure
+reducer is `outlineState.ts::transitionOutline`. `repairEpochs.ts` runs the
+post-settlement repair
 ([sync-recovery.md](sync-recovery.md#a-local-write-fails)).
+
+### Reading a page while a write to it waits
+
+Only a tree that a mounted outline keeps up to date is newer than a read.
+`OutlineState.tree` says whether the session has one:
+
+| `tree` | When |
+|---|---|
+| `unread` | a view acquired the session, and nothing has read the page |
+| `behind` | the last outline went while a write was unsettled, which keeps the session but stops it hearing other devices |
+| `current` | an outline keeps it up to date, or is about to mount on it |
+
+A page whose tree is not `current` has to be read while its writes wait.
+**Never work out from a tree which writes it holds.** The server may have
+committed any of them before its ack arrives, and another device's edits can
+make a tree that holds none look like one that holds them all. The replica can
+answer: it stores a write before the write is sent, and applies every stored
+one on top of the server's rows. So such a page is read from the replica, even
+while connected (`readSource`,
+[frontend.md](frontend.md#how-reads-and-writes-flow)), and shown as it came.
+The read that follows settlement goes to the server as usual
+([contract](contracts/frontend-editor.md#per-title-outline-sessions)).
+
+A write that is in memory only, or a replica that cannot answer, leaves no
+source for the page. It then shows as loading until the writes settle, which
+offline means until reconnect. A journal day left `behind` shows its old
+blocks read-only meanwhile.
+
+Nothing may edit a tree that is not the page's, so the editor lease is granted
+only while it is `current`. `peekOutlineSession` answers null for an `unread`
+page, as for one that is not open, but still answers a `behind` one. That tree
+holds this tab's unsettled writes, and an undo hashed against a server copy
+that lacks them would come back as a conflict.
 
 ### Driving a session from a view
 
@@ -66,7 +100,9 @@ thread cannot compute. A first read that reports a different
 that page uses (the hook's header walks it).
 
 The Journal bypasses the hook. It loads many days in one `/api/journal`
-request and delivers each day's blocks through its own capture-ticket path.
+request and hands each day's blocks to `captureActiveOutlineReads`, which knows
+the days that changed while the request was out. Such a day is read again on
+its own, and so is one with a write waiting.
 
 ### Loader election
 

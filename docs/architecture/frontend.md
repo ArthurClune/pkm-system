@@ -64,6 +64,8 @@ flowchart LR
         TC --> AF["apiFetch<br/>(api/client.ts)"]
         AF -->|socket up| SRV["Server"]
         AF -->|"socket down,<br/>or fetch threw"| SHIM["replica/localApi/router.ts<br/>(replica worker)"]
+        PG["page with a write waiting"] --> RF["replicaGet<br/>(replicaFetch)"]
+        RF -->|"after a pull,<br/>while connected"| SHIM
     end
     subgraph Writes
         ED["useOutline command"] --> SES["outline session<br/>applyLocal → applyOps"]
@@ -80,6 +82,10 @@ flowchart LR
   offline, so a cold start reaches the gateway through a failed fetch. The
   shim and its "online only" routes are in
   [sync-and-offline.md](sync-and-offline.md).
+- `replicaFetch` asks the replica even while connected, for a read that must
+  hold the writes still waiting
+  ([frontend-editor.md](frontend-editor.md#reading-a-page-while-a-write-to-it-waits)).
+  It pulls first, because the replica is only as fresh as its last pull.
 - Views refetch when `resyncGeneration` bumps
   ([sync-and-offline.md](sync-and-offline.md#when-views-refetch)).
 - `OfflineIndicator`'s wording states what is true of unsent work, so it

@@ -1,13 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
+import type { TicketId } from "../sync/opQueue";
 import {
   block, orderIdxOf, uidOf, requestIdOf, ticketIdOf, typeProbe, rawTitleOf,
 } from "../test-helpers";
 import {
   beginAuthoritativeRead,
   createOutlineState,
+  NO_TREE,
+  readSource,
   transitionOutline,
+  type OutlineEvent,
+  type OutlineState,
+  type ReadSource,
   type ReadToken,
 } from "./outlineState";
 import { findNode } from "./tree";
@@ -130,7 +136,7 @@ describe("outline causality", () => {
     }).state;
 
     const result = transitionOutline(deferred, {
-      type: "write-settled", ticketId: ticketIdOf("write-1"),
+      type: "write-settled", ticketId: ticketIdOf("write-1"), refused: false,
     });
 
     expect(result.state.blocks[0].text).toBe("old");
@@ -153,7 +159,7 @@ describe("outline causality", () => {
     }).state;
 
     const result = transitionOutline(deferred, {
-      type: "write-settled", ticketId: ticketIdOf("write-1"),
+      type: "write-settled", ticketId: ticketIdOf("write-1"), refused: false,
     });
 
     expect(result.state.blocks[0].text).toBe("local");
@@ -209,10 +215,10 @@ describe("outline causality", () => {
     }).state;
 
     const once = transitionOutline(deferred, {
-      type: "write-settled", ticketId: ticketIdOf("write-1"),
+      type: "write-settled", ticketId: ticketIdOf("write-1"), refused: false,
     });
     const twice = transitionOutline(once.state, {
-      type: "write-settled", ticketId: ticketIdOf("write-1"),
+      type: "write-settled", ticketId: ticketIdOf("write-1"), refused: false,
     });
 
     expect(once.state.blocks[0].text).toBe("local");
@@ -235,7 +241,7 @@ describe("outline causality", () => {
       ops: [{ op: "update_text", uid: uidOf("tuid-u1"), text: "later local" }],
     }).state;
     const rejectedSettled = transitionOutline(later, {
-      type: "write-settled", ticketId: ticketIdOf("rejected"),
+      type: "write-settled", ticketId: ticketIdOf("rejected"), refused: true,
     }).state;
     const started = beginAuthoritativeRead(rejectedSettled);
 
@@ -394,7 +400,7 @@ describe("outline causality", () => {
       },
     ).state;
     const settled = transitionOutline(tracked, {
-      type: "write-settled", ticketId: ticketIdOf("terminal-move"),
+      type: "write-settled", ticketId: ticketIdOf("terminal-move"), refused: true,
     }).state;
     const started = beginAuthoritativeRead(settled);
 
@@ -403,6 +409,142 @@ describe("outline causality", () => {
     });
 
     expect(findNode(repaired.state.blocks, uidOf("tuid-moved"))).toBeNull();
+  });
+});
+
+it("reads again when another device changes a block whose delete was refused "
+   + "while the page is being read", () => {
+  const deleted = transitionOutline(
+    createOutlineState(rawTitleOf("Page"), [block("tuid-u1", "old")]), {
+      type: "local-ops", ticketId: ticketIdOf("write-1"), nowMs: 0,
+      ops: [{ op: "delete", uid: uidOf("tuid-u1") }],
+    }).state;
+  const theirs = {
+    type: "remote-ops" as const, nowMs: 0, ops: [update("theirs")] };
+  // A block deleted for good is gone from the server's page as well.
+  expect(transitionOutline(deleted, theirs).state).toBe(deleted);
+
+  const refused = transitionOutline(deleted, {
+    type: "write-settled", ticketId: ticketIdOf("write-1"), refused: true,
+  }).state;
+  const { state, token } = beginAuthoritativeRead(refused);
+  const heard = transitionOutline(state, theirs).state;
+  const result = transitionOutline(heard, {
+    type: "authoritative", token, blocks: [block("tuid-u1", "old")],
+  });
+  expect(result.state.blocks).toEqual([]);
+  expect(result.effects).toEqual([{
+    type: "request-authoritative", reason: "revision-advanced",
+  }]);
+});
+
+describe("a tree that no outline keeps up to date", () => {
+  const page = rawTitleOf("Page");
+  const FIRST = ticketIdOf("write-1");
+  const SECOND = ticketIdOf("write-2");
+  const send = (state: OutlineState, ...events: OutlineEvent[]) =>
+    events.reduce((s, event) => transitionOutline(s, event).state, state);
+  const started = (ticketId: TicketId): OutlineEvent => ({
+    type: "write-started", ticketId, scope: ["page", "Page"],
+    replay: [{ type: "ops", ops: [update("ticked")] }],
+  });
+  const stored = (ticketId: TicketId): OutlineEvent =>
+    ({ type: "write-stored", ticketId });
+  const settled = (ticketId: TicketId): OutlineEvent =>
+    ({ type: "write-settled", ticketId, refused: false });
+  const remote: OutlineEvent = {
+    type: "remote-ops", nowMs: 0, ops: [{
+      op: "create", uid: uidOf("tuid-new"), page_title: page,
+      parent_uid: null, order_idx: orderIdxOf(1), text: "new",
+    }],
+  };
+  const unread = () => createOutlineState(page, null);
+  const behind = () => send(createOutlineState(page, [block("tuid-u1", "old")]),
+                            { type: "outline-left" });
+  const ANSWER = [block("tuid-u1", "read")];
+  const UNFIT = [{ type: "request-authoritative", reason: "unfit-read" }];
+  const answer = (before: OutlineState, source: ReadSource,
+                  ...meanwhile: OutlineEvent[]) => {
+    const { state, token } = beginAuthoritativeRead(before, source);
+    return transitionOutline(send(state, ...meanwhile),
+                             { type: "authoritative", token, blocks: ANSWER });
+  };
+
+  it("is read from the replica once that holds every waiting write", () => {
+    for (const start of [unread(), behind()]) {
+      expect(readSource(start)).toBe("server");
+      const one = send(start, started(FIRST));
+      expect(readSource(one)).toBeNull();
+      expect(readSource(send(one, stored(FIRST)))).toBe("replica");
+      const two = send(one, stored(FIRST), started(SECOND));
+      expect(readSource(two)).toBeNull();
+      expect(readSource(send(two, settled(SECOND)))).toBe("replica");
+      expect(readSource(send(two, settled(FIRST), settled(SECOND))))
+        .toBe("server");
+    }
+    expect(readSource(send(createOutlineState(page, []), started(FIRST))))
+      .toBe("server");
+  });
+
+  it("takes a fit read as it came", () => {
+    for (const start of [unread(), behind()]) {
+      const waiting = send(start, started(FIRST), stored(FIRST));
+      for (const result of [answer(start, "server"),
+                            answer(waiting, "replica"),
+                            answer(waiting, "replica", settled(FIRST))]) {
+        expect(result.state).toMatchObject({ tree: "current" });
+        expect(result.state.blocks).toBe(ANSWER);
+        expect(result.effects).toEqual([]);
+      }
+    }
+  });
+
+  it("refuses a read that may lack a write or a batch, and asks for another",
+     () => {
+       for (const start of [unread(), behind()]) {
+         const waiting = send(start, started(FIRST));
+         const held = send(waiting, stored(FIRST));
+         const cases: [OutlineState, ReadSource, ...OutlineEvent[]][] = [
+           [waiting, "server"], [held, "server"], [waiting, "replica"],
+           [waiting, "replica", stored(FIRST)],
+           [held, "replica", started(SECOND)],
+           [send(held, started(SECOND), stored(SECOND)), "replica",
+            { type: "write-settled", ticketId: FIRST, refused: true }],
+           [start, "server", started(FIRST)],
+           [start, "server", started(FIRST), stored(FIRST)],
+           [start, "server", remote],
+         ];
+         for (const [before, source, ...meanwhile] of cases) {
+           const { state, effects } = answer(before, source, ...meanwhile);
+           expect(state.tree).toBe(start.tree);
+           expect(effects).toEqual(UNFIT);
+         }
+       }
+     });
+
+  it("stays unread through writes and batches, and has no blocks", () => {
+    const state = send(unread(), {
+      type: "local-ops", ticketId: FIRST, nowMs: 0, ops: [{
+        op: "create", uid: uidOf("tuid-mine"), page_title: page,
+        parent_uid: null, order_idx: orderIdxOf(0), text: "mine",
+      }],
+    }, remote, { type: "local-tree", blocks: ANSWER }, { type: "outline-left" });
+    expect(state.tree).toBe("unread");
+    expect(state.blocks).toBe(NO_TREE);
+  });
+
+  it("puts off a read once it is current, while the write still waits", () => {
+    const shown = answer(send(unread(), started(FIRST), stored(FIRST)),
+                         "replica").state;
+    const again = beginAuthoritativeRead(shown);
+    const { state } = transitionOutline(again.state, {
+      type: "authoritative", token: again.token,
+      blocks: [block("tuid-u1", "older")],
+    });
+    expect(state.blocks).toBe(ANSWER);
+    expect(transitionOutline(state, settled(FIRST)).effects).toEqual([{
+      type: "request-authoritative", reason: "write-settled",
+    }]);
   });
 });
 

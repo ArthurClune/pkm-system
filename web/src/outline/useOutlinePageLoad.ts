@@ -48,15 +48,18 @@
 //    read publishes through the readiness promise (which resolves with
 //    whichever same-title read actually won) rather than from its own
 //    response;
+//  * a read put off, because the writes waiting to be delivered are in no
+//    source (the session's readSource) or the replica cannot answer, leaves
+//    the hook loading, and starts when the session says so;
+//  * an answer the session cannot show (mustReadAgain) starts another read;
 //  * cleanup bumps the generation, releases readiness, removes the parent
 //    controller, cancels the outstanding token, removes the loader and
 //    releases the session — in that order, so cancellation can never elect
 //    a controller belonging to the unmounting surface.
 import type { CanonicalTitle, RawTitle } from "../api/brands";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGet } from "../api/typedClient";
 import type { PagePayload } from "../api/payloads";
-import { loadOutlineBlocks, statusOf } from "./loadOutlineBlocks";
+import { loadOutlineBlocks, readPage, statusOf } from "./loadOutlineBlocks";
 import type { MissingPagePolicy } from "./missingPage";
 import {
   acquireOutlineSession,
@@ -104,6 +107,7 @@ export function useOutlinePageLoad(
   const seqRef = useRef(0);
   const sessionRef = useRef<OutlineSessionHandle | null>(null);
   const readRef = useRef<OutlineRead | null>(null);
+  const cancelPutOffRef = useRef<(() => void) | null>(null);
   const missingPageRef = useRef(missingPage);
   missingPageRef.current = missingPage;
 
@@ -111,12 +115,22 @@ export function useOutlinePageLoad(
                             handle = sessionRef.current) => {
     if (!handle) return;
     const seq = ++seqRef.current;
+    cancelPutOffRef.current?.();
+    cancelPutOffRef.current = null;
     const previous = readRef.current;
+    readRef.current = null;
     if (previous) {
       previous.readiness?.release();
       previous.handle.cancelAuthoritativeRead(previous.token);
     }
-    const token = handle.beginAuthoritativeRead();
+    const again = () => load(source, handle);
+    const from = handle.readSource();
+    if (from === null) {
+      cancelPutOffRef.current = handle.whenReadable(again);
+      setErrorState(null);
+      return;
+    }
+    const token = handle.beginAuthoritativeRead(from);
     const readiness = source === "parent"
       ? handle.registerParentReadiness(token)
       : null;
@@ -152,6 +166,10 @@ export function useOutlinePageLoad(
         handle.cancelAuthoritativeRead(token);
         return;
       }
+      if (handle.mustReadAgain(token)) {
+        again();
+        return;
+      }
       const accepted = handle.receiveParentAuthoritative(token, page);
       if (readRef.current === read && (accepted || source !== "parent")) {
         readRef.current = null;
@@ -167,8 +185,19 @@ export function useOutlinePageLoad(
         });
       }
     };
-    apiGet("/api/page/{title}", { path: { title: key } })
-      .then(deliver)
+    readPage(key, from)
+      .then((page) => {
+        if (page !== null) {
+          deliver(page);
+          return;
+        }
+        if (seq === seqRef.current) {
+          cancelPutOffRef.current = handle.whenSettled(again);
+          readRef.current = null;
+        }
+        readiness?.release();
+        handle.cancelAuthoritativeRead(token);
+      })
       .catch((e: unknown) => {
         const substitute = missingPageRef.current(key, statusOf(e));
         if (substitute) {
@@ -197,7 +226,8 @@ export function useOutlinePageLoad(
     // same injected missing-page policy the view was constructed with.
     const removeLoader = handle.setAuthoritativeLoader(
       "page",
-      () => loadOutlineBlocks(key, (t, s) => missingPageRef.current(t, s)),
+      (from) => loadOutlineBlocks(
+        key, (t, s) => missingPageRef.current(t, s), from),
     );
     const removeParentController = handle.setParentReadController(
       () => load("parent", handle),

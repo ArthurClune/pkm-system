@@ -1,0 +1,181 @@
+// A page opened while a change made to it from elsewhere is undelivered shows
+// its blocks with that change on them, not "Click to start writing…"; one
+// left meanwhile and opened again shows other devices' changes too. The
+// change is a query-table cell, written while no outline of its page is open.
+// The page is a book, so taking it for empty would also write the Book
+// template into it.
+import type { Page, WebSocketRoute } from "@playwright/test";
+import type { RawTitle } from "../src/api/brands";
+import { rawTitleOf } from "../src/test-mint";
+import { expect, test } from "./ownPage";
+import { waitForServerText } from "./server-state";
+
+const PASSWORD = "e2e-pw";
+const START = "Click to start writing…";
+
+const seeded: RawTitle[] = [];
+const queryBlocks: string[] = [];
+
+// The query block goes first: the server refuses to delete a page that a
+// query macro names.
+test.afterEach(async ({ page }) => {
+  for (const uid of queryBlocks.splice(0)) {
+    const ops = await page.request.post("/api/ops", { data: {
+      client_id: "e2e-first-read", batch_id: `e2e-first-read-rm-${uid}`,
+      ops: [{ op: "delete", uid }],
+    } });
+    expect(ops.ok(), `delete block ${uid}: ${ops.status()}`).toBeTruthy();
+  }
+  for (const title of seeded.splice(0)) {
+    const gone = await page.request.delete(`/api/page/${encodeURIComponent(title)}`);
+    expect(gone.ok(), `delete ${title}: ${gone.status()}`).toBeTruthy();
+  }
+});
+
+/** Logs in with a hydrated replica, and opens a scratch page whose query lists
+ * one book. Returns the book's page. */
+async function openQuery(page: Page, open: () => Promise<RawTitle>) {
+  const snapshot = page.waitForResponse("**/api/sync/snapshot");
+  const changes = page.waitForResponse("**/api/sync/changes*");
+  await page.goto("/login");
+  await page.fill("#pw", PASSWORD);
+  await page.click("text=log in");
+  await page.waitForURL("**/");
+  await snapshot;
+  await changes;
+
+  const stamp = Date.now();
+  const tag = rawTitleOf(`e2e first read ${stamp}`);
+  const book = rawTitleOf(`Book/e2e First ${stamp}`);
+  const made = await page.request.post("/api/pages", { data: { title: book } });
+  expect(made.ok()).toBeTruthy();
+  seeded.push(book, tag);
+  const home = await open();
+  const queryUid = `e2efr${stamp}q`;
+  queryBlocks.push(queryUid);
+  const hydrated = page.waitForResponse("**/api/sync/changes*");
+  const lines = [`Type:: [[${tag}]]`, "Author:: Xavier",
+                 "Reading Status:: Unread"];
+  const ops = await page.request.post("/api/ops", { data: {
+    client_id: "e2e-first-read", batch_id: `e2e-first-read-${stamp}`,
+    ops: [
+      ...lines.map((text, i) => ({
+        op: "create", uid: `e2efr${stamp}${i}`, page_title: book,
+        parent_uid: null, order_idx: i, text,
+      })),
+      { op: "create", uid: queryUid, page_title: home, parent_uid: null,
+        order_idx: 0, text: `{{query: {and: [[${tag}]]}}}` },
+    ],
+  } });
+  expect(ops.ok()).toBeTruthy();
+  await hydrated;
+  await expect(page.getByText("1 of 1 results")).toBeVisible();
+  return book;
+}
+
+async function editStatus(page: Page) {
+  const table = page.locator(".query-block table.data-table");
+  await table.getByRole("cell", { name: "Unread", exact: true }).click();
+  const editor = page.locator("textarea.cell-editor");
+  await editor.fill("Read");
+  await editor.press("Enter");
+  await expect(editor).toHaveCount(0);
+}
+
+async function openBook(page: Page, book: RawTitle) {
+  await page.locator(".query-block table.data-table")
+    .getByRole("link", { name: book }).click();
+  await expect(page.locator("h1.page-title")).toHaveText(book);
+}
+
+async function expectChangedPage(page: Page) {
+  const blocks = page.locator("main .block-text");
+  await expect(blocks).toHaveCount(3);
+  await expect(blocks.nth(2)).toContainText("Read");
+  await expect(blocks.nth(2)).not.toContainText("Unread");
+  await expect(page.getByText(START)).toHaveCount(0);
+}
+
+/** Edits the book's status with every delivery failing. The returned call
+ * lets the retries through. */
+async function editUndelivered(page: Page) {
+  let held = true;
+  let attempts = 0;
+  await page.route("**/api/ops", (route) => {
+    if (!held) return route.continue();
+    attempts += 1;
+    return route.abort();
+  });
+  await editStatus(page);
+  await expect.poll(() => attempts).toBeGreaterThan(0);
+  return () => { held = false; };
+}
+
+test("online, a page opened before a change to it is delivered shows both",
+     async ({ page, scratch }) => {
+  const book = await openQuery(page, () => scratch.open());
+  const release = await editUndelivered(page);
+
+  await openBook(page, book);
+  await expectChangedPage(page);
+
+  release();
+  await waitForServerText(page, book, "Reading Status:: Read");
+  await expectChangedPage(page);
+});
+
+test("a page left before a change to it is delivered shows another device's "
+     + "change when opened again", async ({ page, scratch }) => {
+  const book = await openQuery(page, () => scratch.open());
+  const release = await editUndelivered(page);
+  await openBook(page, book);
+  await expectChangedPage(page);
+  await page.goBack();
+
+  const author = queryBlocks[0].replace(/q$/, "1");
+  const elsewhere = await page.request.post("/api/ops", { data: {
+    client_id: "e2e-first-read", batch_id: `e2e-first-read-else-${author}`,
+    ops: [{ op: "update_text", uid: author, text: "Author:: Yolanda" }],
+  } });
+  expect(elsewhere.ok()).toBeTruthy();
+
+  await openBook(page, book);
+  await expectChangedPage(page);
+  await expect(page.locator("main .block-text").nth(1)).toContainText("Yolanda");
+
+  release();
+  await waitForServerText(page, book, "Reading Status:: Read");
+  await expectChangedPage(page);
+  await expect(page.locator("main .block-text").nth(1)).toContainText("Yolanda");
+});
+
+test("offline, a page opened after a change to it shows both",
+     async ({ page, context, scratch }) => {
+  test.setTimeout(60_000);
+  let offline = false;
+  const live: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/api\/ws$/, (ws) => {
+    if (offline) {
+      void ws.close();
+      return;
+    }
+    ws.connectToServer();
+    live.push(ws);
+  });
+  const book = await openQuery(page, () => scratch.open());
+  // Cells are edited online only, so the link drops after the edit.
+  const release = await editUndelivered(page);
+
+  offline = true;
+  await context.setOffline(true);
+  for (const ws of live.splice(0)) await ws.close();
+  await expect(page.locator(".ws-banner")).toContainText("Offline");
+  await openBook(page, book);
+  await expectChangedPage(page);
+
+  release();
+  offline = false;
+  await context.setOffline(false);
+  await waitForServerText(page, book, "Reading Status:: Read");
+  await expectChangedPage(page);
+});

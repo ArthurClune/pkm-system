@@ -1,9 +1,13 @@
 # Contract: the outline editor
 
-Which blocks the editor shows as rows, what one block's draft does, and what
-a table's view and cell editor do, case by case. These models are written from this file and never from the code, so
+What a page shows when it is opened, which blocks the editor shows as rows,
+what one block's draft does, and what a table's view and cell editor do, case
+by case. These models are written from this file and never from the code, so
 a change in behaviour edits the row here and the models together:
 
+- `web/src/props/outline/pageRead.ts` and `pageReadHarness.tsx`, which the
+  page-read property (`pageRead.prop.ts`) checks the sessions, the page loader
+  and `useOutline` against;
 - `web/src/props/outline/visibleTree.ts`, the row model that
   `web/src/outline/visibleUids.props.test.tsx` checks `visibleUids`,
   `selectableUids` and `EditableBlockTree` against;
@@ -25,6 +29,61 @@ a change in behaviour edits the row here and the models together:
 Each section's principle, and why it holds, is in
 [frontend-editor.md](../frontend-editor.md) under the same section name; a
 reason that belongs to one row sits in that row.
+
+## Per-title outline sessions
+
+"Waiting" writes are the page's tickets not yet settled. One is "stored" once
+its `settled` says `persisted`, and "in memory" once it says `failed`. A tree
+is "not current" when `OutlineState.tree` is `unread` or `behind`.
+
+Where a page is read from (`readSource`), judged when the read is sent:
+
+| Case | Source | Reason |
+|---|---|---|
+| no write waits | the server | |
+| the tree is `current` | the server | the answer is put off until the writes settle |
+| not current, and every waiting write is stored | the replica | |
+| not current, and a waiting write is not stored yet | none; the read is sent once it is stored | |
+| not current, and a waiting write is in memory | none; the read is sent once it settles | the replica lacks it |
+| the replica was asked and cannot answer (`handled: false`, or the call failed) | none; the read is sent once every write settles | |
+| a repair epoch | the server | a rejection pauses the queue, so the server holds none of the later writes, and each is replayed |
+
+What the session does with the newest read's answer:
+
+| Case | The session | Reason |
+|---|---|---|
+| not current; when it was sent every waiting write was stored and the replica was asked, or none waited; nothing has changed since | adopts it as it came | |
+| that, and a waiting write was delivered since | adopts it as it came | the answer holds the write |
+| not current; a write was made since | reads again | the answer may lack it |
+| not current; a waiting write was refused since | reads again | the answer may hold it |
+| not current; an outline heard another device's batch since | reads again | the answer may lack it |
+| not current; a server read was sent while a write waited (a journal day) | reads again | the answer may lack the write, or hold it |
+| `current`, writes waiting | keeps its tree | |
+| `current`, no write waiting, the revision unchanged | adopts it | |
+| `current`, no write waiting, the revision moved | reads again | a batch the answer may lack moved it |
+| the tree shows a refused write, and a batch is heard that changes nothing on it | the revision moves | the batch may be for a block that write deleted |
+| a 404 the missing-page policy turns into a page | as the empty page it gives | |
+| a read that a newer one superseded | ignored; `tree` stays as it was | |
+
+What moves `tree`:
+
+| Case | `tree` |
+|---|---|
+| a view's read is adopted | `current` |
+| a read the session started is adopted | `current` if an outline is mounted, else `behind` |
+| the last outline, or the last view, goes | `current` becomes `behind`; `unread` stays |
+| the last waiting write settles | unchanged; one read is asked for |
+
+What the page shows:
+
+| Case | Shown | Can it be edited? |
+|---|---|---|
+| `unread` | "Loading…" | no |
+| `unread` or `behind`, and the session's own read failed | "Could not load", with "Try again" | no |
+| `behind`, on a journal day | its old blocks | no |
+| `behind`, on a page or a sidebar panel opened again | "Loading…" | no |
+| `current` and empty | "Click to start writing…" | yes |
+| `current` | its blocks | yes |
 
 ## Rules an edit must not break
 

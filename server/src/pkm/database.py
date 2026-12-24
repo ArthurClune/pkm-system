@@ -9,7 +9,7 @@ import os
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast
 
 from pkm.rows import Row, row_problems
 
@@ -105,11 +105,13 @@ class Db:
         return {str(r[1])
                 for r in self._con.execute(f"PRAGMA table_info({table})")}
 
-    def trigger_sql(self, name: str) -> str | None:
-        """The stored SQL of trigger `name`, or None when it is absent."""
+    def stored_sql(self, kind: Literal["index", "trigger"],
+                   name: str) -> str | None:
+        """The SQL that made the index or trigger `name`, or None when it is
+        absent."""
         found = self._con.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'trigger'"
-            " AND name = ?", (name,)).fetchone()
+            "SELECT sql FROM sqlite_master WHERE type = ?"
+            " AND name = ?", (kind, name)).fetchone()
         return None if found is None else str(found[0])
 
     def backup_to(self, path: Path) -> None:

@@ -11,9 +11,10 @@ from fastapi import HTTPException, Request
 
 from pkm.database import Db, connect
 from pkm.refs import extract
-from pkm.schema import BLOCKS_CHG_AD_TRIGGER, DDL
+from pkm.schema import BLOCKS_CHG_AD_TRIGGER, DDL, TODO_INDEX_DDL
 from pkm.server.config import Config
 from pkm.server.db_core import sqlite_too_old
+from pkm.todo import marker_sql
 
 
 # Genuine writer contention (two connections' write transactions racing)
@@ -41,6 +42,16 @@ def _ensure_schema_migrations(con: Db) -> None:
             "ALTER TABLE block_rewrites ADD COLUMN kind TEXT NOT NULL"
             " DEFAULT 'retitle' CHECK(kind IN ('retitle','unlink','inline'))")
     _ensure_changes_page_id(con)
+    _ensure_todo_index(con)
+
+
+def _ensure_todo_index(con: Db) -> None:
+    """Replace an index made for an earlier `marker_sql`: IF NOT EXISTS keeps
+    it, and no query repeats its predicate any more."""
+    index = con.stored_sql("index", "idx_blocks_todo")
+    if index is None or marker_sql("text") not in index:
+        con.execute("DROP INDEX IF EXISTS idx_blocks_todo")
+        con.execute(TODO_INDEX_DDL)
 
 
 def _ensure_changes_page_id(con: Db) -> None:
@@ -51,7 +62,7 @@ def _ensure_changes_page_id(con: Db) -> None:
     columns = con.table_columns("changes")
     if "page_id" not in columns:
         con.execute("ALTER TABLE changes ADD COLUMN page_id INTEGER")
-    trigger = con.trigger_sql("blocks_chg_ad")
+    trigger = con.stored_sql("trigger", "blocks_chg_ad")
     if trigger is None or "page_id" not in trigger:
         con.execute("DROP TRIGGER IF EXISTS blocks_chg_ad")
         con.execute(BLOCKS_CHG_AD_TRIGGER)

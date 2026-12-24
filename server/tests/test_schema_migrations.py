@@ -222,11 +222,17 @@ def test_block_rewrites_gains_kind_on_an_old_database(tmp_path):
     con.close()
 
 
-def test_an_old_database_finds_its_todos_by_index(tmp_path):
+@pytest.mark.parametrize("before", [
+    None,
+    "CREATE INDEX idx_blocks_todo ON blocks(uid)"
+    " WHERE instr(text, 'TODO') BETWEEN 3 AND 7"])
+def test_an_old_database_finds_its_todos_by_index(tmp_path, before):
     db_path = tmp_path / "pkm.sqlite3"
     init_db(db_path)
     con = open_db(db_path)
     con.execute("DROP INDEX idx_blocks_todo")
+    if before is not None:
+        con.execute(before)
     con.commit()
     con.close()
 

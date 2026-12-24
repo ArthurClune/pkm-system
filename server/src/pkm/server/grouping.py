@@ -1,8 +1,8 @@
 # pattern: Functional Core
 """Group block rows into the per-page shape every grouped read payload
 shares: `{page_id, page_title, items: [...]}`, groups in first-appearance
-order (callers order their rows by page title, then uid; `group_todos` puts
-each group's items in page order itself).
+order (callers order their rows by page title, and by uid within a page;
+`group_todos` puts each group's items in page order itself).
 
 Backlinks and query results keep loops of their own rather than using
 `_by_page`: each of their items carries a breadcrumb trail, as positions in

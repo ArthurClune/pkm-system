@@ -154,9 +154,7 @@ END;
 
 # The few blocks that may hold a todo marker, for /api/todos, which would
 # otherwise look at every block's text. Server-only, since a change to
-# BASE_DDL has every device download its replica again. A change to
-# marker_sql needs a new index name and a DROP of the old one: IF NOT EXISTS
-# would keep the old predicate, which no query repeats any more.
+# BASE_DDL has every device download its replica again.
 TODO_INDEX_DDL = f"""
 CREATE INDEX IF NOT EXISTS idx_blocks_todo ON blocks(uid)
   WHERE {marker_sql("text")};

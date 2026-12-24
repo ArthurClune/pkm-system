@@ -82,11 +82,11 @@ def test_table_columns(tmp_path: Path) -> None:
     assert _db(tmp_path).table_columns("blocks") == {"uid", "text"}
 
 
-def test_trigger_sql(tmp_path: Path) -> None:
+def test_stored_sql(tmp_path: Path) -> None:
     db = _db(tmp_path)
-    assert db.trigger_sql("nope") is None
+    assert db.stored_sql("trigger", "nope") is None
     db.execute("CREATE TRIGGER trg AFTER DELETE ON blocks BEGIN SELECT 1; END")
-    assert "AFTER DELETE" in (db.trigger_sql("trg") or "")
+    assert "AFTER DELETE" in (db.stored_sql("trigger", "trg") or "")
 
 
 def test_executemany_reports_rowcount(tmp_path: Path) -> None:

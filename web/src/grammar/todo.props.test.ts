@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { isoDate } from "./isoDate";
 import type { TodoState } from "./scan";
 import { todoOf, withDue, withTodoState } from "./todo";
+import { topicOf, topicValue, withTopic } from "./todoTopic";
 
 // The server's properties and alphabet (test_todo.py _texts). The pipes at a
 // segment's edge sit against the " | " that separates segments.
@@ -15,6 +16,12 @@ const TAILS = [
   "", " x", "x", "  two  spaces", " {{TODO}} later", " a | b }}",
   "\nsecond line",
 ];
+// A `topic` with nothing after it is an ordinary option, never touched.
+const NO_TOPIC_HELD = ["topic:", "topic:  "];
+const TOPIC = ["topic: A", "TOPIC : b c  ", "topic: x |"];
+// What a caller may ask for; the last has nothing left, which clears.
+const NAME = fc.constantFrom(
+  "W", "Two words", "R&D [core] | ops", "a |", "[]");
 const STATE: fc.Arbitrary<TodoState> = fc.constantFrom(
   "TODO", "DOING", "WAITING", "DONE");
 const DAY = fc.date({
@@ -74,5 +81,30 @@ describe("todo marker", () => {
       expect(withDue(withDue(t.text, due), null)).toBe(
         bare ? t.text.replace("[[", "").replace("]]", "") : t.text);
     }), RUNS);
+  });
+
+  it("setting or clearing the topic changes only the topic", async () => {
+    await fc.assert(fc.property(
+      texts([...NOT_DUE, ...DUE, ...TOPIC, ...NO_TOPIC_HELD]), fc.option(NAME),
+      (t, name) => {
+        const before = todoOf(t.text);
+        expect(before).not.toBeNull();
+        const after = withTopic(t.text, name);
+        expect(todoOf(after)).toEqual(before);
+        expect(topicOf(after)).toBe(name === null ? null : topicValue(name));
+        expect(after.startsWith(`${t.quote}{{`)).toBe(true);
+        expect(after.endsWith(`}}${t.tail}`)).toBe(true);
+      }), RUNS);
+  });
+
+  it("setting then clearing a topic gives the text back", async () => {
+    await fc.assert(fc.property(
+      texts([...NOT_DUE, ...DUE, ...NO_TOPIC_HELD]), NAME, (t, name) => {
+        expect(topicOf(t.text)).toBeNull();
+        const state = todoOf(t.text)?.state;
+        const bare = state === "DOING" || state === "WAITING";
+        expect(withTopic(withTopic(t.text, name), null)).toBe(
+          bare ? t.text.replace("[[", "").replace("]]", "") : t.text);
+      }), RUNS);
   });
 });

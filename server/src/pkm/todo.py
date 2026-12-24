@@ -1,6 +1,7 @@
 # pattern: Functional Core
-"""Block-start todo marker `{{STATE | due: YYYY-MM-DD}}`: the Python mirror
-of web/src/grammar/todo.ts, held to it by shared/fixtures/todo_parity.json.
+"""Block-start todo marker `{{STATE | due: YYYY-MM-DD | topic: name}}`: the
+Python mirror of web/src/grammar/todo.ts and todoTopic.ts, held to them by
+shared/fixtures/todo_parity.json.
 The web's scanner accepts each bracket side independently (documented
 leniency), so the regex does too. Only a marker at block start (after an
 exact '> ' quote prefix) counts."""
@@ -29,8 +30,17 @@ NO_DATE: Final = NoDate.NO_DATE
 Due = datetime.date | NoDate
 
 
+class NoTopic(Enum):
+    """A topic asked to be cleared; None stands for a topic not given."""
+    NO_TOPIC = "none"
+
+
+NO_TOPIC: Final = NoTopic.NO_TOPIC
+Topic = str | NoTopic
+
+
 class TodoWordError(ValueError):
-    """A date or date filter word that names nothing."""
+    """A date, date filter or topic word that names nothing."""
 
 
 _WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday",
@@ -48,12 +58,15 @@ _MARKER_RE = re.compile(
     r"^(?P<quote>> )?\{\{(?P<open>\[\[)?(?P<state>TODO|DOING|WAITING|DONE)"
     r"(?P<close>\]\])?(?P<options> +\| [^{}\[\]`\n]*)?\}\}")
 _ISO_DATE_RE = re.compile(r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}")
+# what no option can hold, and the "|" that separates them
+_NOT_IN_TOPIC_RE = re.compile(r"[{}\[\]|`\n]")
 
 
 @dataclass(frozen=True)
 class TodoMarker:
     state: TodoState
     due: datetime.date | None
+    topic: str | None = None
 
 
 def _split_options(options: str) -> tuple[str, list[str]]:
@@ -84,13 +97,30 @@ def _due_value(segment: str) -> datetime.date | None:
     return _iso_day(segment.partition(":")[2].strip())
 
 
+def _topic_in(segment: str) -> str | None:
+    """The value of a `topic` segment; None for any other segment, and for
+    one with nothing after the colon, which stays as typed."""
+    name, _, value = segment.partition(":")
+    if name.strip().lower() != "topic":
+        return None
+    return value.strip() or None
+
+
+def topic_value(name: str) -> str | None:
+    """`name` as a marker can hold it, or None when nothing is left."""
+    spaced = _NOT_IN_TOPIC_RE.sub(" ", name)
+    return re.sub(" {2,}", " ", spaced).strip() or None
+
+
 def parse_marker(text: str) -> TodoMarker | None:
     m = _MARKER_RE.match(text)
     if m is None:
         return None
     _, segments = _split_options(m.group("options") or "")
     dates = [d for s in segments if _is_due(s) and (d := _due_value(s))]
-    return TodoMarker(_STATES[m.group("state")], dates[-1] if dates else None)
+    topics = [t for s in segments if (t := _topic_in(s))]
+    return TodoMarker(_STATES[m.group("state")], dates[-1] if dates else None,
+                      topics[-1] if topics else None)
 
 
 def marker_sql(column: str) -> str:
@@ -136,6 +166,12 @@ def with_state(text: str, state: TodoState | None) -> str:
     return _render(m, state, m.group("options") or "")
 
 
+def _with_options(m: re.Match[str], lead: str, segments: list[str]) -> str:
+    """The matched text with `segments` as its options."""
+    return _render(m, m.group("state"),
+                   lead + " | ".join(segments) if segments else "")
+
+
 def with_due(text: str, due: datetime.date | None) -> str:
     """Return `text` with its marker's date set, or cleared when due is None;
     text with no marker comes back unchanged. Other options keep their
@@ -149,8 +185,29 @@ def with_due(text: str, due: datetime.date | None) -> str:
     if due is not None:
         first = next((i for i, s in enumerate(segments) if _is_due(s)), 0)
         kept.insert(first, f"due: {due.isoformat()}")
-    return _render(m, m.group("state"),
-                   lead + " | ".join(kept) if kept else "")
+    return _with_options(m, lead, kept)
+
+
+def with_topic(text: str, topic: str | None) -> str:
+    """Return `text` with its marker's topic set to `topic_value(topic)`, or
+    cleared when that or `topic` is None; text with no marker comes back
+    unchanged. A new `topic` goes after the last `due`, else last, but never
+    after a segment ending in " |", where the separator would be misread."""
+    m = _MARKER_RE.match(text)
+    if m is None:
+        return text
+    lead, segments = _split_options(m.group("options") or "")
+    kept = [s for s in segments if _topic_in(s) is None]
+    value = None if topic is None else topic_value(topic)
+    if value is not None:
+        at = next((i for i, s in enumerate(segments) if _topic_in(s)), None)
+        if at is None:
+            at = max((i + 1 for i, s in enumerate(kept) if _is_due(s)),
+                     default=len(kept))
+            if at and kept[at - 1].endswith(" |"):
+                at -= 1
+        kept.insert(at, f"topic: {value}")
+    return _with_options(m, lead, kept)
 
 
 def parse_due(word: str, today: datetime.date) -> Due:
@@ -211,6 +268,16 @@ def parse_when(word: str, today: datetime.date) -> DueFilter:
     return DueFilter((day, day))
 
 
+def given_topic(word: str | None) -> Topic | None:
+    """The topic a write is asked for; None stays "not given"."""
+    if word is None:
+        return None
+    value = topic_value(word)
+    if value is None:
+        raise TodoWordError(f"{echo(word)} is not a topic: use a name or none")
+    return NO_TOPIC if value.lower() == "none" else value
+
+
 def status_matches(text: str, status: StatusFilter) -> bool:
     marker = parse_marker(text)
     return marker is not None and marker.state in _STATUS_STATES[status]
@@ -227,25 +294,28 @@ def settled_due(text: str, state: TodoState | None, due: Due | None,
 
 
 def change_todo(text: str, state: TodoState | None, due: Due | None,
-                today: datetime.date) -> str:
-    """Return `text` as a todo with the asked state and date; None leaves
-    either as it is. Text with no marker becomes a todo, dated today when no
-    date is given unless it is made DONE. Every status or date a tool sets,
-    and every todo it makes, goes through here; a text write stores a marker
-    as typed."""
-    if state is None and due is None:
-        raise ValueError("change_todo needs a state or a due date")
+                today: datetime.date, topic: Topic | None = None) -> str:
+    """Return `text` as a todo with the asked state, date and topic; None
+    leaves each as it is. Text with no marker becomes a todo, dated today
+    when no date is given unless it is made DONE. Every status, date or topic
+    a tool sets, and every todo it makes, goes through here; a text write
+    stores a marker as typed."""
+    if state is None and due is None and topic is None:
+        raise ValueError("change_todo needs a state, a due date or a topic")
     before = parse_marker(text)
     wanted: TodoState = state or (before.state if before else "TODO")
     due = settled_due(text, state, due, today)
     after = with_state(text, wanted)
-    if due is None:
-        return after
-    return with_due(after, None if isinstance(due, NoDate) else due)
+    if due is not None:
+        after = with_due(after, None if isinstance(due, NoDate) else due)
+    if topic is not None:
+        after = with_topic(after, None if isinstance(topic, NoTopic) else topic)
+    return after
 
 
-__all__ = ["NO_DATE", "Due", "DueFilter", "NoDate", "StatusFilter",
-           "TodoMarker", "TodoState", "TodoWordError", "change_todo",
-           "due_date", "given_due", "marker_sql", "parse_due", "parse_marker",
-           "parse_when", "settled_due", "status_matches", "with_due",
-           "with_state"]
+__all__ = ["NO_DATE", "NO_TOPIC", "Due", "DueFilter", "NoDate", "NoTopic",
+           "StatusFilter", "TodoMarker", "TodoState", "TodoWordError", "Topic",
+           "change_todo", "due_date", "given_due", "given_topic", "marker_sql",
+           "parse_due", "parse_marker", "parse_when", "settled_due",
+           "status_matches", "topic_value", "with_due", "with_state",
+           "with_topic"]

@@ -4,6 +4,7 @@
       "text": "{{TODO}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} x",
         "DOING": "{{DOING}} x",
@@ -12,12 +13,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
     },
     {
       "text": "{{DOING}} x",
       "state": "DOING",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} x",
         "DOING": "{{DOING}} x",
@@ -26,12 +30,15 @@
         "plain": "x"
       },
       "with_due": "{{DOING | due: 2026-12-25}} x",
-      "without_due": "{{DOING}} x"
+      "without_due": "{{DOING}} x",
+      "with_topic": "{{DOING | topic: Work}} x",
+      "without_topic": "{{DOING}} x"
     },
     {
       "text": "{{WAITING}} x",
       "state": "WAITING",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} x",
         "DOING": "{{DOING}} x",
@@ -40,12 +47,15 @@
         "plain": "x"
       },
       "with_due": "{{WAITING | due: 2026-12-25}} x",
-      "without_due": "{{WAITING}} x"
+      "without_due": "{{WAITING}} x",
+      "with_topic": "{{WAITING | topic: Work}} x",
+      "without_topic": "{{WAITING}} x"
     },
     {
       "text": "{{DONE}} x",
       "state": "DONE",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} x",
         "DOING": "{{DOING}} x",
@@ -54,12 +64,15 @@
         "plain": "x"
       },
       "with_due": "{{DONE | due: 2026-12-25}} x",
-      "without_due": "{{DONE}} x"
+      "without_due": "{{DONE}} x",
+      "with_topic": "{{DONE | topic: Work}} x",
+      "without_topic": "{{DONE}} x"
     },
     {
       "text": "{{TODO | due: 2026-12-25}} x",
       "state": "TODO",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 2026-12-25}} x",
         "DOING": "{{DOING | due: 2026-12-25}} x",
@@ -68,12 +81,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 2026-12-25 | topic: Work}} x",
+      "without_topic": "{{TODO | due: 2026-12-25}} x"
     },
     {
       "text": "> {{WAITING | due: 2026-12-25}} x",
       "state": "WAITING",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "> {{TODO | due: 2026-12-25}} x",
         "DOING": "> {{DOING | due: 2026-12-25}} x",
@@ -82,12 +98,15 @@
         "plain": "> x"
       },
       "with_due": "> {{WAITING | due: 2026-12-25}} x",
-      "without_due": "> {{WAITING}} x"
+      "without_due": "> {{WAITING}} x",
+      "with_topic": "> {{WAITING | due: 2026-12-25 | topic: Work}} x",
+      "without_topic": "> {{WAITING | due: 2026-12-25}} x"
     },
     {
       "text": "{{[[TODO]] | due: 2026-12-25}} x",
       "state": "TODO",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "{{[[TODO]] | due: 2026-12-25}} x",
         "DOING": "{{DOING | due: 2026-12-25}} x",
@@ -96,12 +115,15 @@
         "plain": "x"
       },
       "with_due": "{{[[TODO]] | due: 2026-12-25}} x",
-      "without_due": "{{[[TODO]]}} x"
+      "without_due": "{{[[TODO]]}} x",
+      "with_topic": "{{[[TODO]] | due: 2026-12-25 | topic: Work}} x",
+      "without_topic": "{{[[TODO]] | due: 2026-12-25}} x"
     },
     {
       "text": "{{TODO   |   DUE:   2026-12-25  }} x",
       "state": "TODO",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO   |   DUE:   2026-12-25  }} x",
         "DOING": "{{DOING   |   DUE:   2026-12-25  }} x",
@@ -110,12 +132,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO   | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO   |   DUE:   2026-12-25   | topic: Work}} x",
+      "without_topic": "{{TODO   |   DUE:   2026-12-25  }} x"
     },
     {
       "text": "{{TODO | due: 2026-02-30}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 2026-02-30}} x",
         "DOING": "{{DOING | due: 2026-02-30}} x",
@@ -124,12 +149,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 2026-02-30 | topic: Work}} x",
+      "without_topic": "{{TODO | due: 2026-02-30}} x"
     },
     {
       "text": "{{TODO | due: 25 Dec}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 25 Dec}} x",
         "DOING": "{{DOING | due: 25 Dec}} x",
@@ -138,12 +166,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 25 Dec | topic: Work}} x",
+      "without_topic": "{{TODO | due: 25 Dec}} x"
     },
     {
       "text": "{{TODO | colour: red}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | colour: red}} x",
         "DOING": "{{DOING | colour: red}} x",
@@ -152,12 +183,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25 | colour: red}} x",
-      "without_due": "{{TODO | colour: red}} x"
+      "without_due": "{{TODO | colour: red}} x",
+      "with_topic": "{{TODO | colour: red | topic: Work}} x",
+      "without_topic": "{{TODO | colour: red}} x"
     },
     {
       "text": "{{TODO | }} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | }} x",
         "DOING": "{{DOING | }} x",
@@ -166,12 +200,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25 | }} x",
-      "without_due": "{{TODO | }} x"
+      "without_due": "{{TODO | }} x",
+      "with_topic": "{{TODO |  | topic: Work}} x",
+      "without_topic": "{{TODO | }} x"
     },
     {
       "text": "{{TODO | due: 2026-12-25 | due: nope}} x",
       "state": "TODO",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 2026-12-25 | due: nope}} x",
         "DOING": "{{DOING | due: 2026-12-25 | due: nope}} x",
@@ -180,12 +217,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 2026-12-25 | due: nope | topic: Work}} x",
+      "without_topic": "{{TODO | due: 2026-12-25 | due: nope}} x"
     },
     {
       "text": "{{TODO|due: 2026-12-25}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} {{TODO|due: 2026-12-25}} x",
         "DOING": "{{DOING}} {{TODO|due: 2026-12-25}} x",
@@ -194,12 +234,15 @@
         "plain": "{{TODO|due: 2026-12-25}} x"
       },
       "with_due": "{{TODO|due: 2026-12-25}} x",
-      "without_due": "{{TODO|due: 2026-12-25}} x"
+      "without_due": "{{TODO|due: 2026-12-25}} x",
+      "with_topic": "{{TODO|due: 2026-12-25}} x",
+      "without_topic": "{{TODO|due: 2026-12-25}} x"
     },
     {
       "text": "{{TODO | due: [[A]]}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} {{TODO | due: [[A]]}} x",
         "DOING": "{{DOING}} {{TODO | due: [[A]]}} x",
@@ -208,12 +251,15 @@
         "plain": "{{TODO | due: [[A]]}} x"
       },
       "with_due": "{{TODO | due: [[A]]}} x",
-      "without_due": "{{TODO | due: [[A]]}} x"
+      "without_due": "{{TODO | due: [[A]]}} x",
+      "with_topic": "{{TODO | due: [[A]]}} x",
+      "without_topic": "{{TODO | due: [[A]]}} x"
     },
     {
       "text": "{{TODO | due: 2026-12-25",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} {{TODO | due: 2026-12-25",
         "DOING": "{{DOING}} {{TODO | due: 2026-12-25",
@@ -222,12 +268,15 @@
         "plain": "{{TODO | due: 2026-12-25"
       },
       "with_due": "{{TODO | due: 2026-12-25",
-      "without_due": "{{TODO | due: 2026-12-25"
+      "without_due": "{{TODO | due: 2026-12-25",
+      "with_topic": "{{TODO | due: 2026-12-25",
+      "without_topic": "{{TODO | due: 2026-12-25"
     },
     {
       "text": "{{[[TODO]] | a: b}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{[[TODO]] | a: b}} x",
         "DOING": "{{DOING | a: b}} x",
@@ -236,12 +285,15 @@
         "plain": "x"
       },
       "with_due": "{{[[TODO]] | due: 2026-12-25 | a: b}} x",
-      "without_due": "{{[[TODO]] | a: b}} x"
+      "without_due": "{{[[TODO]] | a: b}} x",
+      "with_topic": "{{[[TODO]] | a: b | topic: Work}} x",
+      "without_topic": "{{[[TODO]] | a: b}} x"
     },
     {
       "text": "{{[[TODO]]}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{[[TODO]]}} x",
         "DOING": "{{DOING}} x",
@@ -250,12 +302,15 @@
         "plain": "x"
       },
       "with_due": "{{[[TODO]] | due: 2026-12-25}} x",
-      "without_due": "{{[[TODO]]}} x"
+      "without_due": "{{[[TODO]]}} x",
+      "with_topic": "{{[[TODO]] | topic: Work}} x",
+      "without_topic": "{{[[TODO]]}} x"
     },
     {
       "text": "{{[[DONE]]}} x",
       "state": "DONE",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{[[TODO]]}} x",
         "DOING": "{{DOING}} x",
@@ -264,12 +319,15 @@
         "plain": "x"
       },
       "with_due": "{{[[DONE]] | due: 2026-12-25}} x",
-      "without_due": "{{[[DONE]]}} x"
+      "without_due": "{{[[DONE]]}} x",
+      "with_topic": "{{[[DONE]] | topic: Work}} x",
+      "without_topic": "{{[[DONE]]}} x"
     },
     {
       "text": "{{[[DOING]]}} x",
       "state": "DOING",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{[[TODO]]}} x",
         "DOING": "{{DOING}} x",
@@ -278,12 +336,15 @@
         "plain": "x"
       },
       "with_due": "{{DOING | due: 2026-12-25}} x",
-      "without_due": "{{DOING}} x"
+      "without_due": "{{DOING}} x",
+      "with_topic": "{{DOING | topic: Work}} x",
+      "without_topic": "{{DOING}} x"
     },
     {
       "text": "> {{TODO | due: 2026-12-25}} x",
       "state": "TODO",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "> {{TODO | due: 2026-12-25}} x",
         "DOING": "> {{DOING | due: 2026-12-25}} x",
@@ -292,12 +353,15 @@
         "plain": "> x"
       },
       "with_due": "> {{TODO | due: 2026-12-25}} x",
-      "without_due": "> {{TODO}} x"
+      "without_due": "> {{TODO}} x",
+      "with_topic": "> {{TODO | due: 2026-12-25 | topic: Work}} x",
+      "without_topic": "> {{TODO | due: 2026-12-25}} x"
     },
     {
       "text": "> {{TODO}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "> {{TODO}} x",
         "DOING": "> {{DOING}} x",
@@ -306,12 +370,15 @@
         "plain": "> x"
       },
       "with_due": "> {{TODO | due: 2026-12-25}} x",
-      "without_due": "> {{TODO}} x"
+      "without_due": "> {{TODO}} x",
+      "with_topic": "> {{TODO | topic: Work}} x",
+      "without_topic": "> {{TODO}} x"
     },
     {
       "text": "{{TODO | due: 2026-01-01 | a: b}} x",
       "state": "TODO",
       "due": "2026-01-01",
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 2026-01-01 | a: b}} x",
         "DOING": "{{DOING | due: 2026-01-01 | a: b}} x",
@@ -320,12 +387,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25 | a: b}} x",
-      "without_due": "{{TODO | a: b}} x"
+      "without_due": "{{TODO | a: b}} x",
+      "with_topic": "{{TODO | due: 2026-01-01 | topic: Work | a: b}} x",
+      "without_topic": "{{TODO | due: 2026-01-01 | a: b}} x"
     },
     {
       "text": "{{TODO | due: nope | a: b | due: x}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: nope | a: b | due: x}} x",
         "DOING": "{{DOING | due: nope | a: b | due: x}} x",
@@ -334,12 +404,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25 | a: b}} x",
-      "without_due": "{{TODO | a: b}} x"
+      "without_due": "{{TODO | a: b}} x",
+      "with_topic": "{{TODO | due: nope | a: b | due: x | topic: Work}} x",
+      "without_topic": "{{TODO | due: nope | a: b | due: x}} x"
     },
     {
       "text": "> {{[[DONE]] | due: 2026-12-25}} x",
       "state": "DONE",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "> {{[[TODO]] | due: 2026-12-25}} x",
         "DOING": "> {{DOING | due: 2026-12-25}} x",
@@ -348,12 +421,15 @@
         "plain": "> x"
       },
       "with_due": "> {{[[DONE]] | due: 2026-12-25}} x",
-      "without_due": "> {{[[DONE]]}} x"
+      "without_due": "> {{[[DONE]]}} x",
+      "with_topic": "> {{[[DONE]] | due: 2026-12-25 | topic: Work}} x",
+      "without_topic": "> {{[[DONE]] | due: 2026-12-25}} x"
     },
     {
       "text": "{{TODO   |   a: b}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO   |   a: b}} x",
         "DOING": "{{DOING   |   a: b}} x",
@@ -362,12 +438,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO   | due: 2026-12-25 |   a: b}} x",
-      "without_due": "{{TODO   |   a: b}} x"
+      "without_due": "{{TODO   |   a: b}} x",
+      "with_topic": "{{TODO   |   a: b | topic: Work}} x",
+      "without_topic": "{{TODO   |   a: b}} x"
     },
     {
       "text": "{{TODO | a: b}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | a: b}} x",
         "DOING": "{{DOING | a: b}} x",
@@ -376,12 +455,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25 | a: b}} x",
-      "without_due": "{{TODO | a: b}} x"
+      "without_due": "{{TODO | a: b}} x",
+      "with_topic": "{{TODO | a: b | topic: Work}} x",
+      "without_topic": "{{TODO | a: b}} x"
     },
     {
       "text": "{{TODO | x |}} y",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | x |}} y",
         "DOING": "{{DOING | x |}} y",
@@ -390,12 +472,15 @@
         "plain": "y"
       },
       "with_due": "{{TODO | due: 2026-12-25 | x |}} y",
-      "without_due": "{{TODO | x |}} y"
+      "without_due": "{{TODO | x |}} y",
+      "with_topic": "{{TODO | topic: Work | x |}} y",
+      "without_topic": "{{TODO | x |}} y"
     },
     {
       "text": "{{[[TODO}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{[[TODO}} x",
         "DOING": "{{DOING}} x",
@@ -404,12 +489,15 @@
         "plain": "x"
       },
       "with_due": "{{[[TODO | due: 2026-12-25}} x",
-      "without_due": "{{[[TODO}} x"
+      "without_due": "{{[[TODO}} x",
+      "with_topic": "{{[[TODO | topic: Work}} x",
+      "without_topic": "{{[[TODO}} x"
     },
     {
       "text": "{{TODO]]}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO]]}} x",
         "DOING": "{{DOING}} x",
@@ -418,12 +506,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO]] | due: 2026-12-25}} x",
-      "without_due": "{{TODO]]}} x"
+      "without_due": "{{TODO]]}} x",
+      "with_topic": "{{TODO]] | topic: Work}} x",
+      "without_topic": "{{TODO]]}} x"
     },
     {
       "text": "{{DONE}}x",
       "state": "DONE",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}}x",
         "DOING": "{{DOING}}x",
@@ -432,12 +523,15 @@
         "plain": "x"
       },
       "with_due": "{{DONE | due: 2026-12-25}}x",
-      "without_due": "{{DONE}}x"
+      "without_due": "{{DONE}}x",
+      "with_topic": "{{DONE | topic: Work}}x",
+      "without_topic": "{{DONE}}x"
     },
     {
       "text": "{{TODO}}",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}}",
         "DOING": "{{DOING}}",
@@ -446,12 +540,15 @@
         "plain": ""
       },
       "with_due": "{{TODO | due: 2026-12-25}}",
-      "without_due": "{{TODO}}"
+      "without_due": "{{TODO}}",
+      "with_topic": "{{TODO | topic: Work}}",
+      "without_topic": "{{TODO}}"
     },
     {
       "text": "{{TODO | due: 2026-12-25\u0085}} x",
       "state": "TODO",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 2026-12-25\u0085}} x",
         "DOING": "{{DOING | due: 2026-12-25\u0085}} x",
@@ -460,12 +557,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 2026-12-25\u0085 | topic: Work}} x",
+      "without_topic": "{{TODO | due: 2026-12-25\u0085}} x"
     },
     {
       "text": "{{TODO | due: 2026-12-25\ufeff}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 2026-12-25\ufeff}} x",
         "DOING": "{{DOING | due: 2026-12-25\ufeff}} x",
@@ -474,12 +574,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 2026-12-25\ufeff | topic: Work}} x",
+      "without_topic": "{{TODO | due: 2026-12-25\ufeff}} x"
     },
     {
       "text": "{{TODO | due: 2026-01-01 | due: 2026-02-02}} x",
       "state": "TODO",
       "due": "2026-02-02",
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 2026-01-01 | due: 2026-02-02}} x",
         "DOING": "{{DOING | due: 2026-01-01 | due: 2026-02-02}} x",
@@ -488,12 +591,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 2026-01-01 | due: 2026-02-02 | topic: Work}} x",
+      "without_topic": "{{TODO | due: 2026-01-01 | due: 2026-02-02}} x"
     },
     {
       "text": "{{TODO | a: b | due: 2026-01-01}} x",
       "state": "TODO",
       "due": "2026-01-01",
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | a: b | due: 2026-01-01}} x",
         "DOING": "{{DOING | a: b | due: 2026-01-01}} x",
@@ -502,12 +608,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | a: b | due: 2026-12-25}} x",
-      "without_due": "{{TODO | a: b}} x"
+      "without_due": "{{TODO | a: b}} x",
+      "with_topic": "{{TODO | a: b | due: 2026-01-01 | topic: Work}} x",
+      "without_topic": "{{TODO | a: b | due: 2026-01-01}} x"
     },
     {
       "text": "{{TODO | due: 2026-12-25x}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 2026-12-25x}} x",
         "DOING": "{{DOING | due: 2026-12-25x}} x",
@@ -516,12 +625,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 2026-12-25x | topic: Work}} x",
+      "without_topic": "{{TODO | due: 2026-12-25x}} x"
     },
     {
       "text": "{{TODO | due: 12026-12-25}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 12026-12-25}} x",
         "DOING": "{{DOING | due: 12026-12-25}} x",
@@ -530,12 +642,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 12026-12-25 | topic: Work}} x",
+      "without_topic": "{{TODO | due: 12026-12-25}} x"
     },
     {
       "text": "{{TODO | due: 0999-01-01}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due: 0999-01-01}} x",
         "DOING": "{{DOING | due: 0999-01-01}} x",
@@ -544,12 +659,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due: 0999-01-01 | topic: Work}} x",
+      "without_topic": "{{TODO | due: 0999-01-01}} x"
     },
     {
       "text": "{{TODO\t| due: 2026-12-25}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} {{TODO\t| due: 2026-12-25}} x",
         "DOING": "{{DOING}} {{TODO\t| due: 2026-12-25}} x",
@@ -558,12 +676,15 @@
         "plain": "{{TODO\t| due: 2026-12-25}} x"
       },
       "with_due": "{{TODO\t| due: 2026-12-25}} x",
-      "without_due": "{{TODO\t| due: 2026-12-25}} x"
+      "without_due": "{{TODO\t| due: 2026-12-25}} x",
+      "with_topic": "{{TODO\t| due: 2026-12-25}} x",
+      "without_topic": "{{TODO\t| due: 2026-12-25}} x"
     },
     {
       "text": "{{TODO | a: `b` | due: 2026-12-25}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} {{TODO | a: `b` | due: 2026-12-25}} x",
         "DOING": "{{DOING}} {{TODO | a: `b` | due: 2026-12-25}} x",
@@ -572,12 +693,15 @@
         "plain": "{{TODO | a: `b` | due: 2026-12-25}} x"
       },
       "with_due": "{{TODO | a: `b` | due: 2026-12-25}} x",
-      "without_due": "{{TODO | a: `b` | due: 2026-12-25}} x"
+      "without_due": "{{TODO | a: `b` | due: 2026-12-25}} x",
+      "with_topic": "{{TODO | a: `b` | due: 2026-12-25}} x",
+      "without_topic": "{{TODO | a: `b` | due: 2026-12-25}} x"
     },
     {
       "text": "{{TODO | a: b\nc | due: 2026-12-25}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} {{TODO | a: b\nc | due: 2026-12-25}} x",
         "DOING": "{{DOING}} {{TODO | a: b\nc | due: 2026-12-25}} x",
@@ -586,12 +710,15 @@
         "plain": "{{TODO | a: b\nc | due: 2026-12-25}} x"
       },
       "with_due": "{{TODO | a: b\nc | due: 2026-12-25}} x",
-      "without_due": "{{TODO | a: b\nc | due: 2026-12-25}} x"
+      "without_due": "{{TODO | a: b\nc | due: 2026-12-25}} x",
+      "with_topic": "{{TODO | a: b\nc | due: 2026-12-25}} x",
+      "without_topic": "{{TODO | a: b\nc | due: 2026-12-25}} x"
     },
     {
       "text": "{{TODO | a: { | due: 2026-12-25}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} {{TODO | a: { | due: 2026-12-25}} x",
         "DOING": "{{DOING}} {{TODO | a: { | due: 2026-12-25}} x",
@@ -600,12 +727,15 @@
         "plain": "{{TODO | a: { | due: 2026-12-25}} x"
       },
       "with_due": "{{TODO | a: { | due: 2026-12-25}} x",
-      "without_due": "{{TODO | a: { | due: 2026-12-25}} x"
+      "without_due": "{{TODO | a: { | due: 2026-12-25}} x",
+      "with_topic": "{{TODO | a: { | due: 2026-12-25}} x",
+      "without_topic": "{{TODO | a: { | due: 2026-12-25}} x"
     },
     {
       "text": "{{todo}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} {{todo}} x",
         "DOING": "{{DOING}} {{todo}} x",
@@ -614,12 +744,15 @@
         "plain": "{{todo}} x"
       },
       "with_due": "{{todo}} x",
-      "without_due": "{{todo}} x"
+      "without_due": "{{todo}} x",
+      "with_topic": "{{todo}} x",
+      "without_topic": "{{todo}} x"
     },
     {
       "text": ">{{TODO}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} >{{TODO}} x",
         "DOING": "{{DOING}} >{{TODO}} x",
@@ -628,12 +761,15 @@
         "plain": ">{{TODO}} x"
       },
       "with_due": ">{{TODO}} x",
-      "without_due": ">{{TODO}} x"
+      "without_due": ">{{TODO}} x",
+      "with_topic": ">{{TODO}} x",
+      "without_topic": ">{{TODO}} x"
     },
     {
       "text": "{{TODO | a|due: 2026-12-25}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | a|due: 2026-12-25}} x",
         "DOING": "{{DOING | a|due: 2026-12-25}} x",
@@ -642,12 +778,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25 | a|due: 2026-12-25}} x",
-      "without_due": "{{TODO | a|due: 2026-12-25}} x"
+      "without_due": "{{TODO | a|due: 2026-12-25}} x",
+      "with_topic": "{{TODO | a|due: 2026-12-25 | topic: Work}} x",
+      "without_topic": "{{TODO | a|due: 2026-12-25}} x"
     },
     {
       "text": "{{TODO | due\u0085: 2026-12-25}} x",
       "state": "TODO",
       "due": "2026-12-25",
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due\u0085: 2026-12-25}} x",
         "DOING": "{{DOING | due\u0085: 2026-12-25}} x",
@@ -656,12 +795,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25}} x",
-      "without_due": "{{TODO}} x"
+      "without_due": "{{TODO}} x",
+      "with_topic": "{{TODO | due\u0085: 2026-12-25 | topic: Work}} x",
+      "without_topic": "{{TODO | due\u0085: 2026-12-25}} x"
     },
     {
       "text": "{{TODO | due\ufeff: 2026-12-25}} x",
       "state": "TODO",
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO | due\ufeff: 2026-12-25}} x",
         "DOING": "{{DOING | due\ufeff: 2026-12-25}} x",
@@ -670,12 +812,15 @@
         "plain": "x"
       },
       "with_due": "{{TODO | due: 2026-12-25 | due\ufeff: 2026-12-25}} x",
-      "without_due": "{{TODO | due\ufeff: 2026-12-25}} x"
+      "without_due": "{{TODO | due\ufeff: 2026-12-25}} x",
+      "with_topic": "{{TODO | due\ufeff: 2026-12-25 | topic: Work}} x",
+      "without_topic": "{{TODO | due\ufeff: 2026-12-25}} x"
     },
     {
       "text": "> quoted",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "> {{TODO}} quoted",
         "DOING": "> {{DOING}} quoted",
@@ -684,12 +829,15 @@
         "plain": "> quoted"
       },
       "with_due": "> quoted",
-      "without_due": "> quoted"
+      "without_due": "> quoted",
+      "with_topic": "> quoted",
+      "without_topic": "> quoted"
     },
     {
       "text": "plain",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} plain",
         "DOING": "{{DOING}} plain",
@@ -698,12 +846,15 @@
         "plain": "plain"
       },
       "with_due": "plain",
-      "without_due": "plain"
+      "without_due": "plain",
+      "with_topic": "plain",
+      "without_topic": "plain"
     },
     {
       "text": " {{TODO}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}}  {{TODO}} x",
         "DOING": "{{DOING}}  {{TODO}} x",
@@ -712,12 +863,15 @@
         "plain": " {{TODO}} x"
       },
       "with_due": " {{TODO}} x",
-      "without_due": " {{TODO}} x"
+      "without_due": " {{TODO}} x",
+      "with_topic": " {{TODO}} x",
+      "without_topic": " {{TODO}} x"
     },
     {
       "text": "see {{TODO}} x",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} see {{TODO}} x",
         "DOING": "{{DOING}} see {{TODO}} x",
@@ -726,12 +880,15 @@
         "plain": "see {{TODO}} x"
       },
       "with_due": "see {{TODO}} x",
-      "without_due": "see {{TODO}} x"
+      "without_due": "see {{TODO}} x",
+      "with_topic": "see {{TODO}} x",
+      "without_topic": "see {{TODO}} x"
     },
     {
       "text": "",
       "state": null,
       "due": null,
+      "topic": null,
       "with_state": {
         "TODO": "{{TODO}} ",
         "DOING": "{{DOING}} ",
@@ -740,7 +897,289 @@
         "plain": ""
       },
       "with_due": "",
-      "without_due": ""
+      "without_due": "",
+      "with_topic": "",
+      "without_topic": ""
+    },
+    {
+      "text": "{{TODO | topic: Work}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "Work",
+      "with_state": {
+        "TODO": "{{TODO | topic: Work}} x",
+        "DOING": "{{DOING | topic: Work}} x",
+        "WAITING": "{{WAITING | topic: Work}} x",
+        "DONE": "{{DONE | topic: Work}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: Work}} x",
+      "without_due": "{{TODO | topic: Work}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | due: 2026-12-25 | topic: Home}} x",
+      "state": "TODO",
+      "due": "2026-12-25",
+      "topic": "Home",
+      "with_state": {
+        "TODO": "{{TODO | due: 2026-12-25 | topic: Home}} x",
+        "DOING": "{{DOING | due: 2026-12-25 | topic: Home}} x",
+        "WAITING": "{{WAITING | due: 2026-12-25 | topic: Home}} x",
+        "DONE": "{{DONE | due: 2026-12-25 | topic: Home}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: Home}} x",
+      "without_due": "{{TODO | topic: Home}} x",
+      "with_topic": "{{TODO | due: 2026-12-25 | topic: Work}} x",
+      "without_topic": "{{TODO | due: 2026-12-25}} x"
+    },
+    {
+      "text": "> {{[[TODO]] | topic: A | x: 1}} y",
+      "state": "TODO",
+      "due": null,
+      "topic": "A",
+      "with_state": {
+        "TODO": "> {{[[TODO]] | topic: A | x: 1}} y",
+        "DOING": "> {{DOING | topic: A | x: 1}} y",
+        "WAITING": "> {{WAITING | topic: A | x: 1}} y",
+        "DONE": "> {{[[DONE]] | topic: A | x: 1}} y",
+        "plain": "> y"
+      },
+      "with_due": "> {{[[TODO]] | due: 2026-12-25 | topic: A | x: 1}} y",
+      "without_due": "> {{[[TODO]] | topic: A | x: 1}} y",
+      "with_topic": "> {{[[TODO]] | topic: Work | x: 1}} y",
+      "without_topic": "> {{[[TODO]] | x: 1}} y"
+    },
+    {
+      "text": "{{TODO | topic: }} x",
+      "state": "TODO",
+      "due": null,
+      "topic": null,
+      "with_state": {
+        "TODO": "{{TODO | topic: }} x",
+        "DOING": "{{DOING | topic: }} x",
+        "WAITING": "{{WAITING | topic: }} x",
+        "DONE": "{{DONE | topic: }} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: }} x",
+      "without_due": "{{TODO | topic: }} x",
+      "with_topic": "{{TODO | topic:  | topic: Work}} x",
+      "without_topic": "{{TODO | topic: }} x"
+    },
+    {
+      "text": "{{TODO | TOPIC :  Two words  }} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "Two words",
+      "with_state": {
+        "TODO": "{{TODO | TOPIC :  Two words  }} x",
+        "DOING": "{{DOING | TOPIC :  Two words  }} x",
+        "WAITING": "{{WAITING | TOPIC :  Two words  }} x",
+        "DONE": "{{DONE | TOPIC :  Two words  }} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | TOPIC :  Two words  }} x",
+      "without_due": "{{TODO | TOPIC :  Two words  }} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | topic: a: b}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "a: b",
+      "with_state": {
+        "TODO": "{{TODO | topic: a: b}} x",
+        "DOING": "{{DOING | topic: a: b}} x",
+        "WAITING": "{{WAITING | topic: a: b}} x",
+        "DONE": "{{DONE | topic: a: b}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: a: b}} x",
+      "without_due": "{{TODO | topic: a: b}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | topic: A | a: b | topic: B}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "B",
+      "with_state": {
+        "TODO": "{{TODO | topic: A | a: b | topic: B}} x",
+        "DOING": "{{DOING | topic: A | a: b | topic: B}} x",
+        "WAITING": "{{WAITING | topic: A | a: b | topic: B}} x",
+        "DONE": "{{DONE | topic: A | a: b | topic: B}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: A | a: b | topic: B}} x",
+      "without_due": "{{TODO | topic: A | a: b | topic: B}} x",
+      "with_topic": "{{TODO | topic: Work | a: b}} x",
+      "without_topic": "{{TODO | a: b}} x"
+    },
+    {
+      "text": "{{TODO | topic: A | topic: }} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "A",
+      "with_state": {
+        "TODO": "{{TODO | topic: A | topic: }} x",
+        "DOING": "{{DOING | topic: A | topic: }} x",
+        "WAITING": "{{WAITING | topic: A | topic: }} x",
+        "DONE": "{{DONE | topic: A | topic: }} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: A | topic: }} x",
+      "without_due": "{{TODO | topic: A | topic: }} x",
+      "with_topic": "{{TODO | topic: Work | topic: }} x",
+      "without_topic": "{{TODO | topic: }} x"
+    },
+    {
+      "text": "{{TODO | due: 2026-12-25 |}} y",
+      "state": "TODO",
+      "due": null,
+      "topic": null,
+      "with_state": {
+        "TODO": "{{TODO | due: 2026-12-25 |}} y",
+        "DOING": "{{DOING | due: 2026-12-25 |}} y",
+        "WAITING": "{{WAITING | due: 2026-12-25 |}} y",
+        "DONE": "{{DONE | due: 2026-12-25 |}} y",
+        "plain": "y"
+      },
+      "with_due": "{{TODO | due: 2026-12-25}} y",
+      "without_due": "{{TODO}} y",
+      "with_topic": "{{TODO | topic: Work | due: 2026-12-25 |}} y",
+      "without_topic": "{{TODO | due: 2026-12-25 |}} y"
+    },
+    {
+      "text": "{{TODO | a: b | due: 2026-12-25 | c}} x",
+      "state": "TODO",
+      "due": "2026-12-25",
+      "topic": null,
+      "with_state": {
+        "TODO": "{{TODO | a: b | due: 2026-12-25 | c}} x",
+        "DOING": "{{DOING | a: b | due: 2026-12-25 | c}} x",
+        "WAITING": "{{WAITING | a: b | due: 2026-12-25 | c}} x",
+        "DONE": "{{DONE | a: b | due: 2026-12-25 | c}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | a: b | due: 2026-12-25 | c}} x",
+      "without_due": "{{TODO | a: b | c}} x",
+      "with_topic": "{{TODO | a: b | due: 2026-12-25 | topic: Work | c}} x",
+      "without_topic": "{{TODO | a: b | due: 2026-12-25 | c}} x"
+    },
+    {
+      "text": "{{TODO | topic: x\u0085}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "x",
+      "with_state": {
+        "TODO": "{{TODO | topic: x\u0085}} x",
+        "DOING": "{{DOING | topic: x\u0085}} x",
+        "WAITING": "{{WAITING | topic: x\u0085}} x",
+        "DONE": "{{DONE | topic: x\u0085}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: x\u0085}} x",
+      "without_due": "{{TODO | topic: x\u0085}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | topic: \ufeff}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "\ufeff",
+      "with_state": {
+        "TODO": "{{TODO | topic: \ufeff}} x",
+        "DOING": "{{DOING | topic: \ufeff}} x",
+        "WAITING": "{{WAITING | topic: \ufeff}} x",
+        "DONE": "{{DONE | topic: \ufeff}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: \ufeff}} x",
+      "without_due": "{{TODO | topic: \ufeff}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | topic\u0085: A}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "A",
+      "with_state": {
+        "TODO": "{{TODO | topic\u0085: A}} x",
+        "DOING": "{{DOING | topic\u0085: A}} x",
+        "WAITING": "{{WAITING | topic\u0085: A}} x",
+        "DONE": "{{DONE | topic\u0085: A}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic\u0085: A}} x",
+      "without_due": "{{TODO | topic\u0085: A}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | topic\ufeff: A}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": null,
+      "with_state": {
+        "TODO": "{{TODO | topic\ufeff: A}} x",
+        "DOING": "{{DOING | topic\ufeff: A}} x",
+        "WAITING": "{{WAITING | topic\ufeff: A}} x",
+        "DONE": "{{DONE | topic\ufeff: A}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic\ufeff: A}} x",
+      "without_due": "{{TODO | topic\ufeff: A}} x",
+      "with_topic": "{{TODO | topic\ufeff: A | topic: Work}} x",
+      "without_topic": "{{TODO | topic\ufeff: A}} x"
+    }
+  ],
+  "topic_values": [
+    {
+      "name": "Work",
+      "value": "Work"
+    },
+    {
+      "name": "  Two   words ",
+      "value": "Two words"
+    },
+    {
+      "name": "R&D [core] | ops",
+      "value": "R&D core ops"
+    },
+    {
+      "name": "a{b}c`d`e\nf|g",
+      "value": "a b c d e f g"
+    },
+    {
+      "name": "",
+      "value": null
+    },
+    {
+      "name": " [|] ",
+      "value": null
+    },
+    {
+      "name": "\ta\t\tb\t",
+      "value": "a\t\tb"
+    },
+    {
+      "name": "\u0085a\u00a0",
+      "value": "a"
+    },
+    {
+      "name": "\ufeffa\ufeff",
+      "value": "\ufeffa\ufeff"
+    },
+    {
+      "name": "a\r\nb",
+      "value": "a\r b"
     }
   ]
 }

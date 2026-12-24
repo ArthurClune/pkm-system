@@ -97,13 +97,14 @@ def _due_value(segment: str) -> datetime.date | None:
     return _iso_day(segment.partition(":")[2].strip())
 
 
-def _topic_in(segment: str) -> str | None:
-    """The value of a `topic` segment; None for any other segment, and for
-    one with nothing after the colon, which stays as typed."""
-    name, _, value = segment.partition(":")
-    if name.strip().lower() != "topic":
-        return None
-    return value.strip() or None
+def _is_topic(segment: str) -> bool:
+    name, colon, _ = segment.partition(":")
+    return bool(colon) and name.strip().lower() == "topic"
+
+
+def _topic_name(segment: str) -> str:
+    """The topic of a `topic` segment, empty when it names none."""
+    return segment.partition(":")[2].strip()
 
 
 def topic_value(name: str) -> str | None:
@@ -118,7 +119,7 @@ def parse_marker(text: str) -> TodoMarker | None:
         return None
     _, segments = _split_options(m.group("options") or "")
     dates = [d for s in segments if _is_due(s) and (d := _due_value(s))]
-    topics = [t for s in segments if (t := _topic_in(s))]
+    topics = [t for s in segments if _is_topic(s) and (t := _topic_name(s))]
     return TodoMarker(_STATES[m.group("state")], dates[-1] if dates else None,
                       topics[-1] if topics else None)
 
@@ -191,16 +192,18 @@ def with_due(text: str, due: datetime.date | None) -> str:
 def with_topic(text: str, topic: str | None) -> str:
     """Return `text` with its marker's topic set to `topic_value(topic)`, or
     cleared when that or `topic` is None; text with no marker comes back
-    unchanged. A new `topic` goes after the last `due`, else last, but never
-    after a segment ending in " |", where the separator would be misread."""
+    unchanged. Every `topic` segment goes, empty ones too, and the new one
+    stands where the first did; with none it goes after the last `due`, else
+    last, but never after a segment ending in " |", where the separator would
+    be misread."""
     m = _MARKER_RE.match(text)
     if m is None:
         return text
     lead, segments = _split_options(m.group("options") or "")
-    kept = [s for s in segments if _topic_in(s) is None]
+    kept = [s for s in segments if not _is_topic(s)]
     value = None if topic is None else topic_value(topic)
     if value is not None:
-        at = next((i for i, s in enumerate(segments) if _topic_in(s)), None)
+        at = next((i for i, s in enumerate(segments) if _is_topic(s)), None)
         if at is None:
             at = max((i + 1 for i, s in enumerate(kept) if _is_due(s)),
                      default=len(kept))

@@ -165,7 +165,10 @@ def test_topic_value(name, value):
      "{{TODO | topic: W | due: 2026-12-25 |}} y"),
     ("{{TODO | topic: A | a: b | topic: B}} x", "C",
      "{{TODO | topic: C | a: b}} x"),
-    ("{{TODO | topic: }} x", "W", "{{TODO | topic:  | topic: W}} x"),
+    ("{{TODO | topic: }} x", "Work", "{{TODO | topic: Work}} x"),
+    ("{{TODO | topic: | topic: A}} x", "B", "{{TODO | topic: B}} x"),
+    ("{{TODO | a: b | topic: | c | topic: A}} x", "B",
+     "{{TODO | a: b | topic: B | c}} x"),
     ("{{TODO}} x", "R&D [core] | ops", "{{TODO | topic: R&D core ops}} x"),
     ("{{[[DOING]]}} x", "W", "{{DOING | topic: W}} x"),
     ("plain", "W", "plain"),
@@ -179,7 +182,9 @@ def test_with_topic_sets(text, topic, after):
     ("{{TODO | due: 2026-12-25 | topic: W}} x",
      "{{TODO | due: 2026-12-25}} x"),
     ("{{TODO | topic: A | a: b | topic: B}} x", "{{TODO | a: b}} x"),
-    ("{{TODO | topic: }} x", "{{TODO | topic: }} x"),
+    ("{{TODO | topic: }} x", "{{TODO}} x"),
+    ("{{TODO | topic: | topic: A}} x", "{{TODO}} x"),
+    ("{{TODO | topic}} x", "{{TODO | topic}} x"),
     ("{{TODO}} x", "{{TODO}} x"),
     ("plain", "plain"),
 ])
@@ -192,6 +197,9 @@ def test_the_other_writes_keep_a_topic():
     assert with_due(text, XMAS) == "{{TODO | due: 2026-12-25 | topic: W}} x"
     assert with_due(with_due(text, XMAS), None) == text
     assert with_state(text, "DONE") == "{{DONE | topic: W}} x"
+    empty = "{{TODO | topic: }} x"
+    assert with_due(empty, XMAS) == "{{TODO | due: 2026-12-25 | topic: }} x"
+    assert with_state(empty, "DONE") == "{{DONE | topic: }} x"
 
 
 @pytest.mark.parametrize("word, topic", [
@@ -220,8 +228,8 @@ _DUE = ["due: 2026-12-25", "DUE:2026-01-31  ", *_BAD_DUE]
 _TAILS = st.sampled_from(["", " x", "x", "  two  spaces", " {{TODO}} later",
                           " a | b }}", "\nsecond line"])
 _DATES = st.dates(min_value=date(1000, 1, 1))
-# a `topic` with nothing after it is an ordinary option, never touched
-_NO_TOPIC_HELD = ["topic:", "topic:  "]
+# these read as no topic, but a write of the topic replaces or drops them
+_EMPTY_TOPIC = ["topic:", "topic:  "]
 _TOPIC = ["topic: A", "TOPIC : b c  ", "topic: x |"]
 # what a caller may ask for; the last has nothing left, which clears
 _NAMES = st.sampled_from(["W", "Two words", "R&D [core] | ops", "a |", "[]"])
@@ -281,7 +289,17 @@ def _outside_marker(text: str) -> tuple[str, str]:
     return text[:text.index("{{")], text[text.index("}}"):]
 
 
-@given(_texts(_NOT_DUE + _DUE + _TOPIC + _NO_TOPIC_HELD), st.none() | _NAMES)
+def _topic_apart(text: str) -> tuple[list[str], list[str]]:
+    """The `topic` segments of a marked text, and its other segments."""
+    head = text[:text.index("}}")]
+    segments = (head[head.index("| ") + 2:].split(" | ")
+                if "| " in head else [])
+    named = [s for s in segments
+             if ":" in s and s.partition(":")[0].strip().lower() == "topic"]
+    return named, [s for s in segments if s not in named]
+
+
+@given(_texts(_NOT_DUE + _DUE + _TOPIC + _EMPTY_TOPIC), st.none() | _NAMES)
 @settings(max_examples=400)
 def test_with_topic_changes_only_the_topic(drawn, name):
     text, _ = drawn
@@ -291,9 +309,12 @@ def test_with_topic_changes_only_the_topic(drawn, name):
     wanted = None if name is None else topic_value(name)
     assert parse_marker(after) == TodoMarker(before.state, before.due, wanted)
     assert _outside_marker(after) == _outside_marker(text)
+    named, others = _topic_apart(after)
+    assert named == ([] if wanted is None else [f"topic: {wanted}"])
+    assert others == _topic_apart(text)[1]
 
 
-@given(_texts(_NOT_DUE + _DUE + _NO_TOPIC_HELD), _NAMES)
+@given(_texts(_NOT_DUE + _DUE), _NAMES)
 @settings(max_examples=400)
 def test_setting_then_clearing_a_topic_gives_the_text_back(drawn, name):
     text, _ = drawn

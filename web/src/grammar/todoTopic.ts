@@ -7,15 +7,15 @@ import { strip } from "./macroOptions";
 import { isDueOption } from "./scan";
 import { optionsText, presented, render } from "./todo";
 
-/** The value of a `topic` segment; null for any other segment, and for one
- * with nothing after the colon, which stays as typed. */
-function topicIn(segment: string): string | null {
+function isTopicOption(segment: string): boolean {
   const colon = segment.indexOf(":");
-  if (colon === -1
-      || strip(segment.slice(0, colon)).toLowerCase() !== "topic") {
-    return null;
-  }
-  return strip(segment.slice(colon + 1)) || null;
+  return colon !== -1
+    && strip(segment.slice(0, colon)).toLowerCase() === "topic";
+}
+
+/** The topic of a `topic` segment, empty when it names none. */
+function topicName(segment: string): string {
+  return strip(segment.slice(segment.indexOf(":") + 1));
 }
 
 /** `name` as a marker can hold it, or null when nothing is left. */
@@ -26,22 +26,24 @@ export function topicValue(name: string): string | null {
 
 export function topicOf(text: string): string | null {
   const options = presented(text).marker?.options ?? [];
-  return options.reduce<string | null>(
-    (topic, segment) => topicIn(segment) ?? topic, null);
+  return options.filter(isTopicOption).map(topicName).filter(Boolean)
+    .at(-1) ?? null;
 }
 
 /** `text` with its marker's topic set to `topicValue(topic)`, or cleared
- * when that or `topic` is null; text with no marker comes back unchanged. A
- * new `topic` goes after the last `due`, else last, but never after a segment
- * ending in " |", where the separator would be misread. */
+ * when that or `topic` is null; text with no marker comes back unchanged.
+ * Every `topic` segment goes, empty ones too, and the new one stands where
+ * the first did; with none it goes after the last `due`, else last, but
+ * never after a segment ending in " |", where the separator would be
+ * misread. */
 export function withTopic(text: string, topic: string | null): string {
   const { quote, content, marker } = presented(text);
   if (!marker) return text;
   const { options } = marker;
-  const kept = options.filter((s) => topicIn(s) === null);
+  const kept = options.filter((s) => !isTopicOption(s));
   const value = topic === null ? null : topicValue(topic);
   if (value !== null) {
-    let at = options.findIndex((s) => topicIn(s) !== null);
+    let at = options.findIndex(isTopicOption);
     if (at === -1) {
       at = kept.reduce(
         (after, s, i) => (isDueOption(s) ? i + 1 : after), kept.length);

@@ -16,8 +16,8 @@ const TAILS = [
   "", " x", "x", "  two  spaces", " {{TODO}} later", " a | b }}",
   "\nsecond line",
 ];
-// A `topic` with nothing after it is an ordinary option, never touched.
-const NO_TOPIC_HELD = ["topic:", "topic:  "];
+// These read as no topic, but a write of the topic replaces or drops them.
+const EMPTY_TOPIC = ["topic:", "topic:  "];
 const TOPIC = ["topic: A", "TOPIC : b c  ", "topic: x |"];
 // What a caller may ask for; the last has nothing left, which clears.
 const NAME = fc.constantFrom(
@@ -46,6 +46,16 @@ const texts = (segments: readonly string[]) => fc.record({
 });
 
 const RUNS = { numRuns: 500 };
+
+/** The `topic` segments of a marked text, and its other segments. */
+function topicApart(text: string): [string[], string[]] {
+  const head = text.slice(0, text.indexOf("}}"));
+  const segments = head.includes("| ")
+    ? head.slice(head.indexOf("| ") + 2).split(" | ") : [];
+  const named = (s: string) => s.includes(":")
+    && s.slice(0, s.indexOf(":")).trim().toLowerCase() === "topic";
+  return [segments.filter(named), segments.filter((s) => !named(s))];
+}
 
 describe("todo marker", () => {
   it("setting the state changes nothing else", async () => {
@@ -85,13 +95,17 @@ describe("todo marker", () => {
 
   it("setting or clearing the topic changes only the topic", async () => {
     await fc.assert(fc.property(
-      texts([...NOT_DUE, ...DUE, ...TOPIC, ...NO_TOPIC_HELD]), fc.option(NAME),
+      texts([...NOT_DUE, ...DUE, ...TOPIC, ...EMPTY_TOPIC]), fc.option(NAME),
       (t, name) => {
         const before = todoOf(t.text);
         expect(before).not.toBeNull();
         const after = withTopic(t.text, name);
         expect(todoOf(after)).toEqual(before);
-        expect(topicOf(after)).toBe(name === null ? null : topicValue(name));
+        const wanted = name === null ? null : topicValue(name);
+        expect(topicOf(after)).toBe(wanted);
+        const [named, others] = topicApart(after);
+        expect(named).toEqual(wanted === null ? [] : [`topic: ${wanted}`]);
+        expect(others).toEqual(topicApart(t.text)[1]);
         expect(after.startsWith(`${t.quote}{{`)).toBe(true);
         expect(after.endsWith(`}}${t.tail}`)).toBe(true);
       }), RUNS);
@@ -99,7 +113,7 @@ describe("todo marker", () => {
 
   it("setting then clearing a topic gives the text back", async () => {
     await fc.assert(fc.property(
-      texts([...NOT_DUE, ...DUE, ...NO_TOPIC_HELD]), NAME, (t, name) => {
+      texts([...NOT_DUE, ...DUE]), NAME, (t, name) => {
         expect(topicOf(t.text)).toBeNull();
         const state = todoOf(t.text)?.state;
         const bare = state === "DOING" || state === "WAITING";

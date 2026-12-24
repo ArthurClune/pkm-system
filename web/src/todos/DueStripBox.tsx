@@ -34,7 +34,7 @@ export function DueStripBox({ note, titleRef }: {
   const { canEdit } = useSyncEditability();
   const [folded, toggleFolded] =
     useStoredToggle(DUE_STRIP_STORAGE_KEY, DUE_STRIP_VALUES, false);
-  const { change, notice: newest, noticeRef, dismiss } = useTodoWrites();
+  const { change, notice: newest, noticeRef } = useTodoWrites();
   // One can come late, for a write that was refused, and makes room too.
   const notice = useStill(newest, held);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -91,7 +91,7 @@ export function DueStripBox({ note, titleRef }: {
       {notice && (
         <div className="due-strip-notice" ref={noticeRef} {...noticeProps}>
           <WriteNotice key={notice.id} message={notice.message}
-                       onUndo={notice.undo} onDismiss={dismiss} />
+                       onUndo={notice.undo} onDismiss={notice.dismiss} />
         </div>
       )}
     </section>

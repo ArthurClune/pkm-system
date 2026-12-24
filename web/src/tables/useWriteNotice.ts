@@ -12,6 +12,8 @@ export interface ViewNotice {
   id: number;
   message: string;
   undo?: () => void;
+  /** Takes this one down, and none that has replaced it. */
+  dismiss: () => void;
 }
 
 export function useWriteNotice() {
@@ -47,13 +49,14 @@ export function useWriteNotice() {
   /** Replaces the notice. Its Undo takes it down, then runs `undo`. */
   const show = useCallback((message: string, undo?: () => void) => {
     const id = ++ids.current;
-    const made: ViewNotice = { id, message };
+    const dismiss = () => setNotice((cur) => (cur?.id === id ? null : cur));
+    const made: ViewNotice = { id, message, dismiss };
     if (undo) {
       let used = false;
       made.undo = () => {
         if (used) return;
         used = true;
-        setNotice((cur) => (cur?.id === id ? null : cur));
+        dismiss();
         undo();
       };
     }

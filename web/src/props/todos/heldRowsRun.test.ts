@@ -28,6 +28,17 @@ describe("the due strip property's runner", () => {
       .toMatch(/^frozen: a row came/);
   });
 
+  it("sees a drag that is let go of as it begins", () => {
+    const { problems, reached } = runHeld(today("ready", { t: "drag" },
+      { t: "tick" }, { t: "delete", pick: 0 }, { t: "end", by: "dragend" }));
+    expect(problems).toEqual([]);
+    expect(reached).toContain("held by a drag alone");
+    expect(runHeld(today("ready", { t: "drag" }, { t: "tick" }), {
+      ...REAL, pressSign: (e) =>
+        e.type === "pointercancel" ? "end" : REAL.pressSign(e),
+    }).problems[0]).toMatch(/^early/);
+  });
+
   it("sees a press that never ends", () => {
     const { problems } = runHeld(
       today("ready", { t: "down" }, { t: "up", lost: false }, { t: "tick" }),

@@ -16,7 +16,7 @@ import { feedEntries, initialFeed, stepFeed,
          type FeedEvent } from "../../todos/feed";
 import { heldRows } from "../../todos/heldRows";
 import { stripEntries, type TodoEntry } from "../../todos/sections";
-import { isHeld, stepHold, still, UNHELD,
+import { isHeld, pressSign, stepHold, still, UNHELD,
          type Hold } from "../../todos/stripHold";
 import { applied, todosOf, type Server } from "./model";
 
@@ -24,12 +24,14 @@ const START = isoDateOf("2026-12-23");
 const PAGES = ["Alpha", "Beta"].map(canonicalTitleOf);
 
 export interface Machine {
+  pressSign: typeof pressSign;
   stepHold: typeof stepHold;
   heldRows: typeof heldRows;
   /** For the line that says it failed. */
   stillFailed: (held: boolean, shown: boolean, now: boolean) => boolean;
 }
-export const REAL: Machine = { stepHold, heldRows, stillFailed: still };
+export const REAL: Machine = {
+  pressSign, stepHold, heldRows, stillFailed: still };
 
 /** `failed`: the line that says so stands in for the rows. */
 interface StripView {
@@ -46,18 +48,26 @@ export type Mark =
       readonly day: number }
   | { readonly m: "undated" | "half" | "gone" };
 
+const ENDS =
+  ["contextmenu", "dragend", "drop", "blur", "keydown"] as const;
+
 export type Step =
   | { readonly t: "focus"; readonly pick: number }
   | { readonly t: "leave" }
   /** Typing in the block that has the focus. */
   | { readonly t: "type"; readonly mark: Mark; readonly acked: boolean }
-  /** `lost`: the button comes up unheard. */
   | { readonly t: "down" }
+  /** `lost`: the button comes up unheard. */
   | { readonly t: "up"; readonly lost: boolean }
+  /** A drag starts, by touch with no button down. The browser cancels the
+   * pointer, and tells of no release. */
+  | { readonly t: "drag" }
   /** A move of the mouse, which tells whether a button is down. */
   | { readonly t: "mouse" }
-  /** A key, a menu, a drop: over, whatever the button does. */
-  | { readonly t: "end" }
+  /** A modifier key, which says nothing. */
+  | { readonly t: "modifier" }
+  /** Over, whatever the button does. */
+  | { readonly t: "end"; readonly by: typeof ENDS[number] }
   /** The next task. */
   | { readonly t: "tick" }
   /** A row ticked in the strip itself. */
@@ -99,7 +109,7 @@ const firstMarkArb: fc.Arbitrary<Mark> = fc.oneof(
 const pick = fc.nat({ max: 5 });
 const page = fc.nat({ max: 1 });
 
-const just = (...ts: ("leave" | "down" | "mouse" | "end" | "tick" | "read"
+const just = (...ts: ("leave" | "down" | "drag" | "mouse" | "modifier" | "tick" | "read"
   | "answer" | "no answer" | "chunk" | "no chunk" | "midnight" | "unmount"
   | "mount")[]) => fc.record({ t: fc.constantFrom(...ts) });
 
@@ -113,10 +123,12 @@ export const exampleArb: fc.Arbitrary<Example> = fc.record({
                                         pick }) },
     { weight: 5, arbitrary: fc.record({ t: fc.constant("type" as const),
       mark: markArb, acked: fc.boolean() }) },
-    { weight: 6, arbitrary: just("leave", "down") },
+    { weight: 8, arbitrary: just("leave", "down", "down", "drag") },
     { weight: 3, arbitrary: fc.record({ t: fc.constant("up" as const),
                                         lost: fc.boolean() }) },
-    { weight: 3, arbitrary: just("mouse", "end") },
+    { weight: 2, arbitrary: just("mouse", "mouse", "modifier") },
+    { weight: 2, arbitrary: fc.record({ t: fc.constant("end" as const),
+                                        by: fc.constantFrom(...ENDS) }) },
     { weight: 7, arbitrary: just("tick") },
     { weight: 3, arbitrary: fc.record({ t: fc.constant("own" as const),
       pick, by: fc.constantFrom("mouse" as const, "key" as const) }) },
@@ -188,6 +200,14 @@ export function runHeld({ later, start, marks, steps }: Example,
   let hold: Hold = UNHELD;
   let timer = false;
   let shown: StripView = NOTHING_SHOWN;
+  let dragged = false;
+  const hear = (type: string, more: { buttons?: number; key?: string } = {}) => {
+    if (!mounted) return;
+    const sign = machine.pressSign({ type, ...more });
+    if (sign === null) return;
+    tellHold({ t: sign });
+    if (sign === "end") timer = true;
+  };
   const tellHold = (event: Parameters<typeof stepHold>[1]) => {
     if (mounted) hold = machine.stepHold(hold, event);
   };
@@ -220,14 +240,14 @@ export function runHeld({ later, start, marks, steps }: Example,
     if (pressed) reached.add("pressed after a lost release");
     button = true;
     pressed = mounted;
-    tellHold({ t: "down" });
+    dragged = false;
+    hear("mousedown");
   };
-  const end = () => {
+  /** The press is over by the contract; `type` tells the strip. */
+  const end = (type: string, buttons?: number) => {
     if (pressed) pressedIn = task;
     pressed = false;
-    if (!mounted) return;
-    tellHold({ t: "end" });
-    timer = true;
+    hear(type, { buttons, key: "x" });
   };
 
   const render = (what: string) => {
@@ -298,6 +318,7 @@ export function runHeld({ later, start, marks, steps }: Example,
       }
       if (focus === null && pressed && kept.length + out.length > 0) {
         reached.add("held by a press alone");
+        if (dragged) reached.add("held by a drag alone");
       }
     }
     shown = view;
@@ -336,25 +357,34 @@ export function runHeld({ later, start, marks, steps }: Example,
         return;
       case "up":
         if (button && step.lost && pressed) reached.add("release lost");
-        if (button && !step.lost) end();
+        if (button && !step.lost && !dragged) end("mouseup");
         button = false;
         return;
-      case "mouse":
-        if (!button) end();
+      case "drag":
+        if (!button) reached.add("dragged by touch");
+        pressed = dragged = mounted;
+        hear("dragstart");
+        hear("pointercancel");
         return;
-      case "end": end(); return;
+      case "mouse":
+        hear("mousemove", { buttons: button ? 1 : 0 });
+        if (!button) end("mousemove", 0);
+        return;
+      case "modifier": hear("keydown", { key: "Shift" }); return;
+      case "end": end(step.by); return;
       case "tick": tick(); return;
       case "own": {
         const row = shown.rows[step.pick % (shown.rows.length || 1)];
         if (!mounted || button || row === undefined) return;
         if (step.by === "key") {
           if (focus !== null) return;
-          end();
+          end("keydown");
           tick();
         } else {
           down();
           leave();
-          end();
+          button = false;
+          end("mouseup");
         }
         // The write has nothing to start from for a block that is gone.
         if (!server.some((b) => b.uid === row.uid)) return;

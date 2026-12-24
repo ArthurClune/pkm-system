@@ -8,13 +8,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it,
          vi } from "vitest";
 import type { CanonicalTitle } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
+import { DndProvider } from "../dnd/DndContext";
 import { EditableSidebarPanel } from "../components/EditableSidebarPanel";
 import { todoOf } from "../grammar/todo";
 import { applyOps } from "../outline/tree";
 import { resetHistory } from "../outline/undoManager";
 import { SyncContext } from "../sync/SyncProvider";
-import { block, canonicalTitleOf, clientIdOf, journalBacklinks, jsonResponse,
-         makeSync, pageIdOf, pagePayload, uidOf,
+import { block, canonicalTitleOf, clientIdOf, dragTransfer, journalBacklinks,
+         jsonResponse, makeSync, orderIdxOf, pageIdOf, pagePayload, uidOf,
          type SyncFake } from "../test-helpers";
 import { TodoFeedProvider } from "../todos/TodoFeedProvider";
 import { Journal } from "./Journal";
@@ -292,6 +293,80 @@ describe("when the todos are read again", () => {
     await go(pathOf(LATER));
     expect(screen.queryByText(/Could not load what is due/)).toBeNull();
     expect(listed()).toEqual(["soon"]);
+  });
+});
+
+describe("something dragged over the outline", () => {
+  const kept = PAGES.get(TODAY)!;
+  /** Rows 30 high under a strip 40 high for each of its own. */
+  const lay = () => {
+    const rowsOf = (selector: string) =>
+      [...document.querySelectorAll(selector)];
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        const y = rowsOf(".due-strip li").length * 40
+          + Math.max(rowsOf(".block-row").indexOf(this), 0) * 30;
+        return new DOMRect(0, y, 100, 30);
+      });
+  };
+  const topOf = (tag: string) => blockRow(tag).getBoundingClientRect().top;
+  const order = () => [...document.querySelectorAll(".block-row")]
+    .map((el) => el.getAttribute("data-uid"));
+  /** The journal of one day, with "late" from another page in the strip. */
+  const open = async () => {
+    PAGES.set(TODAY, ["now", "b", "c", "d"].map((tag, i) => block(
+      `tuid-${tag}`, tag === "now" ? kept[0].text : tag,
+      { order_idx: orderIdxOf(i) })));
+    const sync = makeSync();
+    serve(sync, [TODAY]);
+    lay();
+    await mount(<DndProvider><Journal /></DndProvider>, sync);
+    return {
+      zone: document.querySelector(".outline-drop-zone")!,
+      finishLate: () => act(() => sync.emit(
+        { client_id: clientIdOf("other"), ts: NOON, ops: [
+          { op: "update_text", uid: uidOf("tuid-late"),
+            text: "{{DONE | due: 2026-12-22}} late" }] })),
+    };
+  };
+  afterEach(() => {
+    vi.restoreAllMocks();
+    PAGES.set(TODAY, kept);
+  });
+
+  it("a block lands where it was aimed, whatever the strip has to change",
+    async () => {
+      const { zone, finishLate } = await open();
+      const bullet = blockRow("now").querySelector(".bullet")!;
+      const dataTransfer = dragTransfer();
+      fireEvent.mouseDown(bullet, { buttons: 1 });
+      fireEvent.dragStart(bullet, { dataTransfer });
+      fireEvent.pointerCancel(bullet);
+      await wait();
+      fireEvent.dragOver(zone, { clientY: topOf("d") + 25, dataTransfer });
+      await wait(100);
+      finishLate();
+      await wait(100);
+      fireEvent.dragOver(zone, { clientY: topOf("d") + 3, dataTransfer });
+      await wait(100);
+      fireEvent.drop(zone, { clientY: topOf("d") + 3, dataTransfer });
+      fireEvent.dragEnd(bullet, { dataTransfer });
+      await wait();
+      expect(order()).toEqual(["tuid-b", "tuid-c", "tuid-now", "tuid-d"]);
+      expect(listed()).toEqual(["now"]);
+    });
+
+  it("files from outside hold it until they are dropped or leave", async () => {
+    const { zone, finishLate } = await open();
+    const dataTransfer = { types: ["Files"], files: [],
+                           items: [{ kind: "file", type: "image/png" }] };
+    fireEvent.dragEnter(zone, { dataTransfer });
+    finishLate();
+    await wait(100);
+    expect(listed()).toEqual(["late", "now"]);
+    fireEvent.dragLeave(zone, { dataTransfer });
+    await wait();
+    expect(listed()).toEqual(["now"]);
   });
 });
 

@@ -69,6 +69,23 @@ const MUTANTS: Record<string, Mutant> = {
     stepHold: (hold, event) =>
       event.t === "end" ? hold : REAL.stepHold(hold, event),
   },
+  "a cancelled pointer ends the press, so a drag is none": {
+    catches: ["early"],
+    pressSign: (e) => e.type === "pointercancel" ? "end" : REAL.pressSign(e),
+  },
+  "a drag by touch is no press": {
+    catches: ["early"],
+    pressSign: (e) => e.type === "dragstart" ? null : REAL.pressSign(e),
+  },
+  "a drag's end is not heard as one": {
+    catches: ["stuck"],
+    pressSign: (e) => e.type === "dragend" || e.type === "drop"
+      ? null : REAL.pressSign(e),
+  },
+  "a modifier key ends the press": {
+    catches: ["early"],
+    pressSign: (e) => e.type === "keydown" ? "end" : REAL.pressSign(e),
+  },
   "a press is over before its click": {
     catches: ["early"],
     stepHold: (hold, event) => event.t === "end"

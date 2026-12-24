@@ -407,6 +407,25 @@ describe("while a block is typed in", () => {
       expect(notice()).toContain("no");
     });
 
+  it("Dismiss takes down what is shown, not a refusal that waits",
+    async () => {
+      const { sync } = await mount(TODOS);
+      const refusal = defer<DeliveryOutcome>();
+      const enqueue = sync.enqueue;
+      sync.enqueue = (...args) =>
+        ({ ...enqueue(...args), delivered: refusal.promise });
+      fireEvent.click(box("late"));
+      type();
+      refusal.resolve({ status: "failed", error: new Error("no") });
+      await wait();
+      expect(notice()).toContain('Done: "late"');
+      fireEvent.click(button("Dismiss"));
+      await wait();
+      expect(notice()).toContain("Error: no");
+      fireEvent.click(button("Dismiss"));
+      expect(notice()).toBeUndefined();
+    });
+
   it("a click on the row of a deleted block writes nothing", async () => {
     const { sync } = await mount(TODOS);
     // The tab still has the block's text, though no outline shows its page.
@@ -478,8 +497,6 @@ describe("during a press", () => {
     ["the button's release", () => fireEvent.mouseUp(target)],
     ["a context menu", () => fireEvent.contextMenu(target)],
     ["a drop", () => fireEvent.drop(target)],
-    ["the end of a drag", () => fireEvent.dragEnd(target)],
-    ["a cancelled pointer", () => fireEvent.pointerCancel(target)],
     ["a key", () => fireEvent.keyDown(target, { key: "x" })],
     ["a move with no button", () => fireEvent.mouseMove(target)],
     ["the window losing the focus", () => fireEvent.blur(window)],
@@ -507,6 +524,35 @@ describe("during a press", () => {
       await wait();
       expect(texts()).toContain("late");
     });
+
+  it.each([["mouse", true], ["touch", false]])(
+    "a drag by %s is one, though the browser cancels its pointer",
+    async (_, mouse) => {
+      const { sync } = await mount(TODOS);
+      if (mouse) down();
+      act(() => { fireEvent.dragStart(target); });
+      fireEvent.pointerCancel(target);
+      await wait();
+      finished(sync);
+      expect(texts()).toContain("late");
+      fireEvent.dragEnd(target);
+      await wait();
+      expect(texts()).toEqual(["also late", "now"]);
+    });
+
+  it("a drag ends with its handle, though that has left the page", async () => {
+    const { sync } = await mount(TODOS);
+    const handle = document.createElement("span");
+    document.body.append(handle);
+    act(() => { fireEvent.dragStart(handle); });
+    finished(sync);
+    handle.remove();
+    await wait();
+    expect(texts()).toContain("late");
+    fireEvent.dragEnd(handle);
+    await wait();
+    expect(texts()).toEqual(["also late", "now"]);
+  });
 
   it("one that follows another at once is not ended with it", async () => {
     const { sync } = await mount(TODOS);

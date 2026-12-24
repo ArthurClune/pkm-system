@@ -1,14 +1,13 @@
 // pattern: Imperative Shell
 // Whether a block is being edited in an outline, wherever that is, or a press
-// lasts: the due strip then stands still. Read from the page's focus, since
-// the outlines keep it to themselves.
+// or a drag lasts: the due strip then stands still. Read from the page's
+// focus, since the outlines keep it to themselves.
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { isHeld, stepHold, still, UNHELD, type Hold,
+import { useDnd } from "../dnd/DndContext";
+import { isHeld, pressSign, stepHold, still, UNHELD, type Hold,
          type HoldEvent } from "./stripHold";
 
 const EDITOR = "textarea.block-input, textarea.cell-editor";
-
-const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
 const listeners = new Set<() => void>();
 let hold: Hold = UNHELD;
@@ -33,28 +32,29 @@ function settle() {
 }
 
 const focusIn = () => { if (openEditor()) tell({ t: "edit" }); };
-const down = () => tell({ t: "down" });
 const end = () => {
   if (hold.press !== "on") return;
   tell({ t: "end" });
   settle();
 };
-const move = (e: MouseEvent) => { if (e.buttons === 0) end(); };
-/** A modifier belongs to the click: where a held one repeats, it would end
- * the press of each Ctrl-click. */
-const key = (e: KeyboardEvent) => { if (!MODIFIERS.has(e.key)) end(); };
-/** Every element's blur is heard here too. */
-const blur = (e: FocusEvent) => { if (e.target === e.currentTarget) end(); };
+function press(e: Event) {
+  // Every element's blur is heard here too.
+  if (e.type === "blur" && e.target !== e.currentTarget) return;
+  const sign = pressSign(e);
+  if (sign === "end") end();
+  if (sign !== "down") return;
+  tell({ t: "down" });
+  // On the handle, as one that has left the page is not heard from here.
+  if (e.type === "dragstart") {
+    e.target?.addEventListener("dragend", press, { once: true });
+  }
+}
 
-type Heard = { [K in keyof WindowEventMap]?: (e: WindowEventMap[K]) => void };
-/** A release can go unheard: over an embedded frame, or taken by a menu or a
- * drag. So a press ends at any sign that it is over. */
-const HEARD: Heard = {
-  focusin: focusIn, focusout: settle, mousedown: down, mouseup: end,
-  mousemove: move, keydown: key, blur, contextmenu: end, drop: end,
-  dragend: end, pointercancel: end,
-};
-const heard = Object.entries(HEARD) as [string, EventListener][];
+const PRESS_EVENTS = ["mousedown", "mouseup", "mousemove", "dragstart",
+                      "drop", "contextmenu", "keydown", "blur"];
+const heard: [string, (e: Event) => void][] = [
+  ["focusin", focusIn], ["focusout", settle],
+  ...PRESS_EVENTS.map((type): [string, typeof press] => [type, press])];
 
 function subscribe(listener: () => void): () => void {
   if (listeners.size === 0) {
@@ -74,7 +74,10 @@ function subscribe(listener: () => void): () => void {
 const read = () => listeners.size === 0 ? openEditor() !== null : isHeld(hold);
 
 export function useStripHold(): boolean {
-  return useSyncExternalStore(subscribe, read);
+  const held = useSyncExternalStore(subscribe, read);
+  // Files from outside the app press nothing on the page.
+  const { drag } = useDnd();
+  return held || drag?.kind === "files";
 }
 
 /** `value`, or while `held` what it was before; `first` is what counts as

@@ -76,13 +76,16 @@ export function useRowFocus(fallback: RefObject<HTMLElement | null>,
     if (control) held.current = { ...lost, el: control };
   });
 
-  /** React sends these what happens in a row's date picker too, wherever
-   * that is in the DOM. A key as well as the focus, since a control that was
+  /** React sends these what happens in a row's popover too, wherever that
+   * is in the DOM. A key as well as the focus, since a control that was
    * clicked may then be used by keyboard. */
-  const holds = (placeOf: (el: Element) => Place) => {
+  const holds = (placeOf: (el: Element, inside: boolean) => Place) => {
     const hold = (e: SyntheticEvent<Element>) => {
       if (pointer.current || !(e.target instanceof Element)) return;
-      held.current = { ...placeOf(e.target), el: e.target };
+      held.current = {
+        ...placeOf(e.target, e.currentTarget.contains(e.target)),
+        el: e.target,
+      };
     };
     return { onFocusCapture: hold, onKeyDownCapture: hold };
   };
@@ -104,8 +107,10 @@ export function useRowFocus(fallback: RefObject<HTMLElement | null>,
   /** `list` is the uids of the row's list, in order. */
   const rowProps = (uid: BlockUid, list: readonly BlockUid[]) => ({
     [ROW_ATTR]: uid,
-    ...holds((el) => ({
-      uids: list.slice(list.indexOf(uid)),
+    ...holds((el, inside) => ({
+      // From a popover to no row: what is typed there would go on to act on
+      // the control that got the focus.
+      uids: inside ? list.slice(list.indexOf(uid)) : [],
       control: CONTROLS.find((selector) => el.matches(selector)),
     })),
   });

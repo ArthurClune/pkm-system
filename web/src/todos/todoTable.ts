@@ -129,6 +129,23 @@ export function todoGroups(
   ];
 }
 
+/** What the table shows: `now`, or while `held` the groups and rows of
+ * `shown` in their places, each todo as `now` has it. One that is gone stays,
+ * as it last was. */
+export function heldGroups({ held, shown, now }: {
+  held: boolean;
+  shown: readonly TodoTableGroup[]; now: readonly TodoTableGroup[];
+}): readonly TodoTableGroup[] {
+  if (!held) return now;
+  const rows = new Map(
+    now.flatMap((g) => g.rows).map((r) => [r.entry.uid, r]));
+  return shown.map((group) => ({
+    ...group,
+    rows: group.rows.map((r) =>
+      ({ ...rows.get(r.entry.uid) ?? r, depth: r.depth })),
+  }));
+}
+
 /** The topics of the listed todos, in alphabetical order. */
 export const listedTopics = (groups: readonly TodoTableGroup[]): string[] =>
   [...new Set(groups.flatMap((g) => g.rows.flatMap((r) => r.topic ?? [])))]

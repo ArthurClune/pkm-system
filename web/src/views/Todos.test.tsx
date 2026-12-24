@@ -606,6 +606,217 @@ describe("sorted by topic", () => {
     expect(isOn(button("loose", "Set topic"))).toBe(true);
   });
 
+  it("each control says which todo it is for", async () => {
+    await mount(NESTED);
+    const inRow = within(row("loose"));
+    for (const el of [inRow.getByRole("button", { name: "Set topic" }),
+                      inRow.getByRole("button", { name: "Set date" }),
+                      inRow.getByRole("link", { name: "Open on TODO" })]) {
+      expect(el).toHaveAccessibleDescription("loose");
+    }
+    expect(button("slides", /change date$/)).toHaveAccessibleDescription("slides");
+  });
+
+  describe("while a popover is open", () => {
+    type Mounted = Awaited<ReturnType<typeof mount>>;
+    /** Another device's `ops`, told to this tab; `stored` is what the server
+     * then answers with. */
+    function elsewhere({ sync }: Mounted, ops: BlockOp[],
+                       stored: () => void = () => undefined) {
+      stored();
+      act(() => sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops }));
+    }
+    const say = (tag: string, text: string): BlockOp =>
+      ({ op: "update_text", uid: uidOf(tag), text });
+    const gone = (tag: string): BlockOp => ({ op: "delete", uid: uidOf(tag) });
+    const order = () => screen.getAllByRole("rowgroup").slice(1).map((group) =>
+      [...group.querySelectorAll(".todo-row-text")].map((el) => el.textContent));
+    const field = () =>
+      topicPicker().getByRole<HTMLInputElement>("textbox", { name: "New topic" });
+    /** The picker of `text` by keyboard, with `typed` in its field. */
+    function typeIn(text: string, typed: string) {
+      press(button(text, /topic$/));
+      const el = field();
+      el.focus();
+      fireEvent.keyDown(el, { key: "B" });
+      fireEvent.change(el, { target: { value: typed } });
+      return el;
+    }
+    const heading = () => screen.getByRole("heading", { level: 1 });
+    /** A copy that a test may change. */
+    const stored = () => structuredClone(NESTED) as Record<string, Stored>;
+
+    const renamed = (todos: Record<string, Stored>, tag: string, line: string) =>
+      [say(`${tag}-line`, line), () => { todos[tag].line = line; }] as const;
+    const reworded = (todos: Record<string, Stored>, tag: string, text: string) =>
+      [say(tag, text), () => { todos[tag].text = text; }] as const;
+    const deleted = (todos: Record<string, Stored>, tag: string) =>
+      [gone(tag), () => { delete todos[tag]; }] as const;
+
+    it.each([
+      ["the line it is under is renamed", (t: Record<string, Stored>) =>
+        [renamed(t, "tuid-beds", "Attic")]],
+      ["it gets a topic of its own", (t: Record<string, Stored>) =>
+        [reworded(t, "tuid-beds", "{{WAITING | topic: Work}} beds")]],
+      ["it gets a date", (t: Record<string, Stored>) =>
+        [reworded(t, "tuid-beds", "{{WAITING | due: 2026-12-01}} beds")]],
+      ["it is finished", (t: Record<string, Stored>) =>
+        [reworded(t, "tuid-beds", "{{DONE}} beds")]],
+      ["another moves into its group", (t: Record<string, Stored>) =>
+        [reworded(t, "tuid-loose", "{{TODO | topic: Garden}} loose")]],
+      ["another is deleted", (t: Record<string, Stored>) =>
+        [deleted(t, "tuid-loose")]],
+      ["every other one is deleted", (t: Record<string, Stored>) =>
+        Object.keys(NESTED).filter((tag) => tag !== "tuid-beds")
+          .map((tag) => deleted(t, tag))],
+      ["it is deleted", (t: Record<string, Stored>) =>
+        [deleted(t, "tuid-beds")]],
+    ])("nothing moves and no typing is lost when %s", async (_, changes) => {
+      const todos = stored();
+      const page = await mount(todos);
+      const before = order();
+      const el = typeIn("beds", "Big");
+      for (const [op, store] of changes(todos)) elsewhere(page, [op], store);
+      for (const reload of [false, true]) {
+        if (reload) {
+          const asked = page.server.asked;
+          await wait(400);
+          expect(page.server.asked).toBeGreaterThan(asked);
+        }
+        expect(field()).toBe(el);
+        expect(el.value).toBe("Big");
+        expect(isOn(el)).toBe(true);
+        expect(order()).toEqual(before);
+      }
+      expect(page.sync.sent).toEqual([]);
+    });
+
+    it("another that is added shows once it closes", async () => {
+      const todos = stored();
+      const page = await mount(todos);
+      const before = order();
+      const el = typeIn("beds", "Big");
+      todos["tuid-new"] = under("Garden", "{{TODO}} brand new");
+      act(() => page.sync.emitOtherWrite());
+      await wait(400);
+      expect(order()).toEqual(before);
+      expect(isOn(el)).toBe(true);
+      fireEvent.keyDown(el, { key: "Escape" });
+      expect(section("Garden").getByText("brand new")).toBeInTheDocument();
+      expect(isOn(button("beds", /change topic$/))).toBe(true);
+    });
+
+    it("the row shows what is new of it, where it was", async () => {
+      const page = await mount(stored());
+      typeIn("loose", "Big");
+      elsewhere(page, [say("tuid-loose",
+        "{{TODO | due: 2026-12-24 | topic: Work}} loose ends")]);
+      const cells = [...row("loose ends").cells].map((c) => c.textContent.trim());
+      expect(cells.slice(0, 3)).toEqual(["loose ends", "Work", "Tomorrow"]);
+      expect(section("No topic").getByText("loose ends")).toBeInTheDocument();
+    });
+
+    it("what is typed goes to the todo as it now is, which then moves",
+      async () => {
+        const page = await mount(stored());
+        const el = typeIn("beds", "Big");
+        elsewhere(page, [say("tuid-beds-line", "Attic"),
+                         say("tuid-beds", "{{DOING | due: 2026-12-24}} all beds")]);
+        fireEvent.submit(el);
+        expect(sentTexts(page.sync)).toEqual(
+          [["{{DOING | due: 2026-12-24 | topic: Big}} all beds"]]);
+        expect(section("Big").getByText("all beds")).toBeInTheDocument();
+        expect(isOn(button("all beds", "Topic Big, change topic"))).toBe(true);
+      });
+
+    it("Escape lets the row go where it belongs, with the focus", async () => {
+      const page = await mount(stored());
+      const el = typeIn("beds", "Big");
+      elsewhere(page, [say("tuid-beds-line", "Attic")]);
+      expect(headings()).not.toContain("Attic 1");
+      fireEvent.keyDown(el, { key: "Escape" });
+      expect(section("Attic").getByText("beds")).toBeInTheDocument();
+      expect(isOn(button("beds", "Topic Attic, change topic"))).toBe(true);
+      expect(page.sync.sent).toEqual([]);
+    });
+
+    it.each(["submit", "Escape"])(
+      "a deleted todo gets nothing, and %s leaves the focus on no control",
+      async (how) => {
+        const page = await mount(stored());
+        // Another comes after it in its group.
+        const el = typeIn("slides", "Big");
+        elsewhere(page, [gone("tuid-slides")]);
+        if (how === "submit") fireEvent.submit(el);
+        else fireEvent.keyDown(el, { key: "Escape" });
+        expect(screen.queryByText("slides")).toBeNull();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(page.sync.sent).toEqual([]);
+        expect(isOn(heading())).toBe(true);
+      });
+
+    it("a topic no longer in use stays under the focus", async () => {
+      const page = await mount(stored());
+      press(button("lend", /change topic$/));
+      const home = topicPicker().getByRole("button", { name: "Home" });
+      expect(isOn(home)).toBe(true);
+      elsewhere(page, [say("tuid-lend", "{{TODO}} lend")]);
+      expect(isOn(home)).toBe(true);
+      const back = topicPicker().getByRole("button", { name: /^Use its section/ });
+      back.focus();
+      fireEvent.click(back);
+      expect(page.sync.sent).toEqual([]);
+    });
+
+    it("sorting is still the user's to do, and closes it", async () => {
+      const page = await mount(stored());
+      typeIn("beds", "Big");
+      const sort = screen.getByRole("button", { name: "Due" });
+      sort.focus();
+      fireEvent.click(sort);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(headings()[0]).toBe("Next 7 days 1");
+      expect(isOn(sort)).toBe(true);
+      elsewhere(page, [say("tuid-beds", due("2026-12-23", "beds"))]);
+      expect(headings()[0]).toBe("Today 1");
+    });
+
+    const dates = () =>
+      within(screen.getByRole("dialog", { name: "due date" }));
+
+    it.each([
+      ["gets a date", "loose", "tuid-loose", due("2026-12-01", "loose")],
+      ["loses its date", "slides", "tuid-slides", "{{TODO}} slides"],
+      ["gets another date", "slides", "tuid-slides", due("2026-12-01", "slides")],
+    ])("the date picker stays, on its button, when its todo %s",
+      async (_, text, tag, now) => {
+        localStorage.setItem("pkm:todos-sort", "due");
+        const page = await mount(stored());
+        const before = order();
+        press(button(text, /date$/));
+        const next = dates().getByRole("button", { name: "next month" });
+        next.focus();
+        elsewhere(page, [say(tag, now)]);
+        expect(isOn(next)).toBe(true);
+        expect(order()).toEqual(before);
+        press(dates().getByRole("button", { name: "Today" }));
+        expect(sentTexts(page.sync)).toEqual([[due("2026-12-23", text)]]);
+        expect(section("Today").getByText(text)).toBeInTheDocument();
+        expect(isOn(button(text, /change date$/))).toBe(true);
+      });
+
+    it("Set date closes when its todo is finished, onto no control",
+      async () => {
+        const page = await mount(stored());
+        press(button("loose", "Set date"));
+        dates().getByRole("button", { name: "Today" }).focus();
+        elsewhere(page, [say("tuid-loose", "{{DONE}} loose")]);
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(isOn(heading())).toBe(true);
+        expect(page.sync.sent).toEqual([]);
+      });
+  });
+
   it("has no Move all to today", async () => {
     await mount(EVERY);
     expect(screen.queryByRole("button", { name: "Move all to today" }))

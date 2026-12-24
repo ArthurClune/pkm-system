@@ -4,7 +4,7 @@ import * as fc from "fast-check";
 import { expect, it } from "vitest";
 import { canonicalTitleOf, isoDateOf, uidOf } from "../test-mint";
 import { todoSections, type TodoEntry } from "./sections";
-import { todoGroups, type TodoTableGroup } from "./todoTable";
+import { heldGroups, todoGroups, type TodoTableGroup } from "./todoTable";
 import { topicKey } from "./topics";
 
 const today = isoDateOf("2026-12-23");
@@ -74,4 +74,42 @@ it("a topic's rows all have it, and a row is one level under one above", async (
   }), { numRuns: 500 });
   // Or the rows were never nested, and this checked little.
   expect(nested).toBeGreaterThan(50);
+});
+
+const places = (groups: readonly TodoTableGroup[]) => groups.map((g) =>
+  [g.id, g.name, g.rows.map((r) => [r.entry.uid, r.depth])]);
+
+/** The list changes, and a popover may open or close, in any order. */
+const STEPS = fc.array(
+  fc.record({ entries: ENTRIES, held: fc.boolean() }),
+  { minLength: 1, maxLength: 6 });
+
+it("held, no row moves, comes or goes, and each is as it now reads", async () => {
+  let [differed, left] = [0, 0];
+  await fc.assert(fc.property(
+    fc.constantFrom("topic" as const, "due" as const), STEPS, (sort, steps) => {
+      let shown: readonly TodoTableGroup[] = [];
+      for (const { entries, held } of steps) {
+        const now = todoGroups(entries, sort, today, NOW);
+        const next = heldGroups({ held, shown, now });
+        const live = new Map(now.flatMap((g) => g.rows)
+          .map((r) => [r.entry.uid, r]));
+        const was = new Map(shown.flatMap((g) => g.rows)
+          .map((r) => [r.entry.uid, r]));
+        expect(places(next)).toEqual(places(held ? shown : now));
+        for (const r of next.flatMap((g) => g.rows)) {
+          const { uid: id } = r.entry;
+          expect({ ...r, depth: 0 })
+            .toEqual({ ...(live.get(id) ?? was.get(id)), depth: 0 });
+          if (!live.has(id)) left += 1;
+        }
+        if (held && JSON.stringify(places(shown)) !== JSON.stringify(places(now))) {
+          differed += 1;
+        }
+        shown = next;
+      }
+    }), { numRuns: 300 });
+  // Or holding made no difference, and this checked little.
+  expect(differed).toBeGreaterThan(100);
+  expect(left).toBeGreaterThan(100);
 });

@@ -2,8 +2,9 @@
 // A button that opens a popover beside it, for keyboard and mouse alike: the
 // due chip and a todo's topic. Focus goes into the popover as it opens and
 // back to the button as it closes.
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode,
-         type RefObject } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type ComponentProps,
+         type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { PopoverOpenContext } from "../contexts";
 import { Popover } from "../Popover";
 import { island } from "../tables/island";
 
@@ -26,21 +27,17 @@ export interface Opened {
 interface Content {
   /** The popover's accessible name. */
   dialog: string;
-  /** Selects what gets the focus as it opens. */
-  start: string;
   children: (opened: Opened) => ReactNode;
 }
 
-/** Holds the open state itself, so opening one renders no other button or
- * row, and an edit context going away takes the popover with it. */
-export function PopoverButton({ name, label, className, tooltip, ...content }:
-  Content & {
-    /** The button's accessible name. */
-    name: string;
-    label: string;
-    className: string;
-    tooltip?: string;
-  }) {
+type ButtonProps = ComponentProps<"button">;
+/** What the button shows and is called. */
+export type Face = Pick<ButtonProps, "title" | "aria-describedby">
+  & Required<Pick<ButtonProps, "aria-label" | "className" | "children">>;
+
+/** Holds the open state itself, so opening one in an outline renders no other
+ * button or row, and an edit context going away takes the popover with it. */
+export function PopoverButton({ face, ...content }: Content & { face: Face }) {
   const button = useRef<HTMLButtonElement>(null);
   const inside = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<Anchor | null>(null);
@@ -61,8 +58,7 @@ export function PopoverButton({ name, label, className, tooltip, ...content }:
   };
   return (
     <span {...island} onKeyDown={onKeyDown}>
-      <button type="button" ref={button} className={className} title={tooltip}
-              aria-label={name}
+      <button type="button" ref={button} {...face}
               aria-haspopup="dialog" aria-expanded={anchor !== null}
               // Popover would close on the press, and the click reopen it.
               onMouseDown={(e) => { if (anchor) e.stopPropagation(); }}
@@ -75,9 +71,7 @@ export function PopoverButton({ name, label, className, tooltip, ...content }:
                 const rect = e.currentTarget.getBoundingClientRect();
                 setAnchor({ x: rect.left, y: rect.bottom + GAP,
                             above: rect.top - GAP });
-              }}>
-        {label}
-      </button>
+              }} />
       {anchor && (
         <ButtonPopover anchor={anchor} inside={inside} close={close}
                        onKeyDown={onKeyDown} onClose={dismiss} {...content} />
@@ -87,7 +81,7 @@ export function PopoverButton({ name, label, className, tooltip, ...content }:
 }
 
 function ButtonPopover(
-  { anchor, inside, close, onKeyDown, onClose, dialog, start, children }:
+  { anchor, inside, close, onKeyDown, onClose, dialog, children }:
   Content & {
     anchor: Anchor; inside: RefObject<HTMLDivElement | null>;
     close: () => void; onClose: () => void;
@@ -95,12 +89,12 @@ function ButtonPopover(
   },
 ) {
   const [note, setNote] = useState<string | null>(null);
-  // As it was on opening: a later one must not move the focus.
-  const [first] = useState(start);
-  useEffect(() => {
-    inside.current?.querySelector<HTMLElement>(first)
-      ?.focus({ preventScroll: true });
-  }, [inside, first]);
+  const opened = useContext(PopoverOpenContext);
+  useLayoutEffect(opened, [opened]);
+  // Before the content's own effects, which may choose another place.
+  useLayoutEffect(() => {
+    inside.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [inside]);
   return (
     <Popover label={dialog} {...anchor} onClose={onClose} remeasure={[note]}>
       {/* Focusable because WebKit focuses not a pressed button but its

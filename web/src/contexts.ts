@@ -3,7 +3,7 @@
 // context identity itself is instantiated at module load), and every
 // context here exists purely to carry mutable app state/callbacks across
 // the tree -- there's no pure decision to extract.
-import { createContext } from "react";
+import { createContext, type EffectCallback } from "react";
 import type { BlockUid, IsoDate, RawTitle } from "./api/brands";
 import type { SeedTemplateState } from "./templates/pageTemplates";
 import type { BlockNode, BlockRefText } from "./api/payloads";
@@ -59,6 +59,12 @@ export interface BlockEditApi {
 }
 
 export const BlockEditContext = createContext<BlockEditApi | null>(null);
+
+/** Runs as a PopoverButton's popover opens, and what it returns as that
+ * closes. Published by the Todos table, whose rows stay where they are in
+ * between. */
+export const PopoverOpenContext =
+  createContext<EffectCallback>(() => undefined);
 
 /** Whether main-pane pages render the block-stamp margin column,
  * plus the toggle TopBar's page menu drives. One provider in App.tsx so the

@@ -149,21 +149,28 @@ test("Cmd-Z undoes the list's own changes, there and from another page",
     await expect(section(page, "No date")).toContainText(mine);
   });
 
+/** Another client's batch. */
+async function elsewhere(page: Page, id: string, ops: object[]) {
+  const res = await page.request.post("/api/ops", { data: {
+    client_id: "e2e-todos-view", batch_id: `${mine}-batch-${id}`, ops,
+  } });
+  expect(res.ok()).toBeTruthy();
+}
+
+const lineUid = (at: number) => uidOf(`e2e${mine}l${at}`);
+
 /** Writes a line on the scratch page with todos under it. */
 async function writeUnder(page: Page, title: RawTitle, line: string,
                           todos: string[], at: number) {
-  const parent = uidOf(`e2e${mine}l${at}`);
+  const parent = lineUid(at);
   const block = (uid: BlockUid, text: string, order: number,
                  under: BlockUid | null = null) => ({
     op: "create", uid, page_title: title, parent_uid: under,
     order_idx: order, text,
   });
-  const res = await page.request.post("/api/ops", { data: {
-    client_id: "e2e-todos-view", batch_id: `${mine}-batch-${at}`,
-    ops: [block(parent, line, at),
-          ...todos.map((t, i) => block(uidOf(`${parent}t${i}`), t, i, parent))],
-  } });
-  expect(res.ok()).toBeTruthy();
+  await elsewhere(page, String(at), [
+    block(parent, line, at),
+    ...todos.map((t, i) => block(uidOf(`${parent}t${i}`), t, i, parent))]);
 }
 
 test("todos show by the line they are under, and a topic can be picked",
@@ -195,6 +202,43 @@ test("todos show by the line they are under, and a topic can be picked",
     await page.reload();
     await expect(section(page, home)).toContainText(`slides ${mine}`);
   });
+
+for (const by of ["keyboard", "mouse"]) {
+  test(`a topic being typed survives its line renamed elsewhere, by ${by}`,
+    async ({ page, ownPage }) => {
+      const [work, attic] = [`Work ${mine}`, `Attic ${mine}`];
+      const [slides, big] = [`slides ${mine}`, `Big move ${mine}`];
+      await writeUnder(page, ownPage.title, work,
+                       [`{{TODO}} ${slides}`, `{{TODO}} budget ${mine}`], 1);
+      await page.goto("/todos");
+      const cell = row(page, slides).getByRole("button", { name: /topic$/ });
+      if (by === "mouse") await cell.click();
+      else {
+        await cell.focus();
+        await page.keyboard.press("Enter");
+      }
+      const field = topicPicker(page).getByRole("textbox");
+      if (by === "mouse") await field.click();
+      await page.keyboard.type("Big");
+      await expect(field).toHaveValue("Big");
+
+      await elsewhere(page, "rename",
+                      [{ op: "update_text", uid: lineUid(1), text: attic }]);
+      await expect(cell).toHaveText(attic);
+      await expect(field).toBeFocused();
+      // Its row has not gone to a group of the new name yet.
+      await expect(section(page, work)).toContainText(slides);
+
+      await page.keyboard.type(` move ${mine}`);
+      await page.keyboard.press("Enter");
+      await expect(section(page, big)).toContainText(slides);
+      await expect(section(page, attic)).toContainText(`budget ${mine}`);
+      await expect(row(page, slides).getByRole("checkbox")).not.toBeChecked();
+      await expect(cell).toBeFocused();
+      await waitForServerText(page, ownPage.title,
+                              `{{TODO | topic: ${big}}} ${slides}`);
+    });
+}
 
 for (const width of [1200, 390]) {
   test(`a long topic is cut and widens nothing at ${width}px`,

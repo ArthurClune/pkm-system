@@ -1,8 +1,9 @@
 // pattern: Imperative Shell
 // The Todos page: every todo in one table, changed in place.
 // views/Todos.tsx loads it and asks for the finished todos.
-import { useRef } from "react";
+import { useCallback, useRef, useState } from "react";
 import { BlockRefProvider } from "../components/BlockRefProvider";
+import { PopoverOpenContext } from "../contexts";
 import { WriteNotice } from "../tables/WriteNotice";
 import { useTodoEntries, useTodoFeedError,
          useTodoFeedRetry } from "./TodoFeedProvider";
@@ -20,6 +21,14 @@ export function TodosPage() {
   const heading = useRef<HTMLHeadingElement>(null);
   const { pageProps, rowProps, noticeProps, noticeIsAbout } =
     useRowFocus(heading);
+  // A row that went to another group would take its popover along, with what
+  // is typed there. Kept here because closing it moves rows, and useRowFocus
+  // finds the focus again only as this component commits.
+  const [popovers, setPopovers] = useState(0);
+  const popoverOpened = useCallback(() => {
+    setPopovers((n) => n + 1);
+    return () => setPopovers((n) => n - 1);
+  }, []);
 
   return (
     <article className="todos-page" {...pageProps}>
@@ -37,12 +46,15 @@ export function TodosPage() {
       )}
       {entries !== null && (
         <BlockRefProvider seed={NO_REFS}>
-          <TodosTable entries={entries} rowProps={rowProps}
-                     onChange={(targets, asked) => {
-                       noticeIsAbout({ uids: targets.map((e) => e.uid),
-                                       control: CONTROL_OF[asked.kind] });
-                       change(targets, asked);
-                     }} />
+          <PopoverOpenContext.Provider value={popoverOpened}>
+            <TodosTable entries={entries} popoverOpen={popovers > 0}
+                       rowProps={rowProps}
+                       onChange={(targets, asked) => {
+                         noticeIsAbout({ uids: targets.map((e) => e.uid),
+                                         control: CONTROL_OF[asked.kind] });
+                         change(targets, asked);
+                       }} />
+          </PopoverOpenContext.Provider>
         </BlockRefProvider>
       )}
       {/* After the rows, so that a notice moves none of them */}

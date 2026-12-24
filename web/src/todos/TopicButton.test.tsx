@@ -14,7 +14,7 @@ const cell = (topic: string | null, {
   own = false, place = null as string | null, topics = TOPICS,
 } = {}) => (
   <TopicButton topic={topic} ownTopic={own} topics={topics}
-               placeTopic={() => place} onPick={onPick} />
+               placeTopic={() => place} describedBy="text" onPick={onPick} />
 );
 
 const dialog = () => screen.getByRole("dialog", { name: "topic" });
@@ -201,6 +201,27 @@ describe("by keyboard", () => {
     fireEvent.click(screen.getByRole("button"));
     fireEvent.keyDown(field(), { key: "j" });
     expect(heard).not.toHaveBeenCalled();
+  });
+
+  it.each([["ArrowUp", "Work"], ["ArrowDown", "Garden"]])(
+    "from Add, %s goes as from the field", (key, name) => {
+      open("Work");
+      inside("Add").focus();
+      fireEvent.keyDown(inside("Add"), { key });
+      expect(inside(name)).toHaveFocus();
+    });
+
+  it("scrolls a long list to the topic it starts on", () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = function (arg?: unknown) {
+      scrolled(this.textContent, arg);
+    };
+    try {
+      open("Work");
+      expect(scrolled.mock.calls).toEqual([["Work", { block: "nearest" }]]);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 });
 

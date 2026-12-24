@@ -2,7 +2,8 @@
 // A todo's topic as a button that opens a picker: the topics in use, a field
 // for a new one, and a way back to the topic its place gives it. The list
 // writes the change, as for a TodoRow.
-import { useId, useRef, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState,
+         type KeyboardEvent } from "react";
 import { PopoverButton, type Opened } from "../components/PopoverButton";
 import { pickFromList, pickTyped, type TopicPick } from "./todoTable";
 
@@ -14,19 +15,20 @@ interface Props {
   topics: readonly string[];
   /** The topic it would have without its own. */
   placeTopic: () => string | null;
+  /** The id of the todo's text. */
+  describedBy: string;
   onPick: (topic: string | null) => void;
 }
 
 export function TopicButton(props: Props) {
-  const { topic, topics } = props;
+  const { topic, describedBy } = props;
   return (
-    <PopoverButton dialog="topic" label={topic ?? "Set topic"}
-                   name={topic === null ? "Set topic"
-                     : `Topic ${topic}, change topic`}
-                   tooltip={topic ?? undefined}
-                   className={topic === null ? "todo-unset" : "todo-topic-name"}
-                   start={topic !== null ? "[aria-pressed=true]"
-                     : topics.length > 0 ? "button" : "input"}>
+    <PopoverButton dialog="topic" face={{
+      "aria-label": topic === null ? "Set topic" : `Topic ${topic}, change topic`,
+      "aria-describedby": describedBy, title: topic ?? undefined,
+      className: topic === null ? "todo-unset" : "todo-topic-name",
+      children: topic ?? "Set topic",
+    }}>
       {(opened) => <TopicPicker {...props} {...opened} />}
     </PopoverButton>
   );
@@ -46,7 +48,10 @@ function movePlace(e: KeyboardEvent<HTMLElement>,
   if (step === undefined) return;
   const stops = [...e.currentTarget.querySelectorAll<HTMLElement>(
     "input, button:not([type=submit])")];
-  const at = stops.findIndex((el) => el === document.activeElement);
+  // Add belongs to the field.
+  const on = document.activeElement?.matches("[type=submit]")
+    ? field : document.activeElement;
+  const at = stops.findIndex((el) => el === on);
   e.preventDefault();
   stops[(at + step + stops.length) % stops.length]?.focus();
 }
@@ -54,7 +59,20 @@ function movePlace(e: KeyboardEvent<HTMLElement>,
 function TopicPicker({ topic, ownTopic, topics, placeTopic, onPick,
                        close, note, setNote }: Props & Opened) {
   const field = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
   const noteId = useId();
+  // What another device changes takes no button away, since one that had the
+  // focus would lose it.
+  const [offered] = useState(topics);
+  const [hadOwn] = useState(ownTopic);
+  useEffect(() => {
+    const start = list.current?.querySelector("button[aria-pressed=true]")
+      ?? list.current?.querySelector("button") ?? field.current;
+    if (!(start instanceof HTMLElement)) return;
+    start.focus({ preventScroll: true });
+    // Of the list alone, which may be longer than it is high.
+    if ("scrollIntoView" in start) start.scrollIntoView({ block: "nearest" });
+  }, []);
   const has = { topic, ownTopic };
   const act = (pick: TopicPick) => {
     if (pick.kind === "refuse") {
@@ -67,9 +85,9 @@ function TopicPicker({ topic, ownTopic, topics, placeTopic, onPick,
   return (
     <div className="topic-picker"
          onKeyDown={(e) => movePlace(e, field.current)}>
-      {topics.length > 0 && (
-        <div className="topic-picker-list">
-          {topics.map((name) => (
+      {offered.length > 0 && (
+        <div className="topic-picker-list" ref={list}>
+          {offered.map((name) => (
             <button key={name} type="button" title={name}
                     aria-pressed={name === topic}
                     onClick={() => act(pickFromList(name, has))}>
@@ -91,7 +109,7 @@ function TopicPicker({ topic, ownTopic, topics, placeTopic, onPick,
       {note !== null && (
         <p className="topic-picker-note" id={noteId} role="alert">{note}</p>
       )}
-      {ownTopic && (
+      {(hadOwn || ownTopic) && (
         <button type="button" className="topic-picker-clear"
                 onClick={() => act({ kind: "ask", topic: null })}>
           Use its section: {placeTopic() ?? "no topic"}

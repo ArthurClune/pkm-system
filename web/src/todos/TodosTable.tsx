@@ -1,7 +1,7 @@
 // pattern: Imperative Shell
 // The Todos page's table: a body for each group, sorted by topic or by due
 // date, whose rows ask for changes to their todo.
-import { useId, type CSSProperties } from "react";
+import { useId, useLayoutEffect, useRef, type CSSProperties } from "react";
 import type { IsoDate } from "../api/brands";
 import { PageLink } from "../components/PageLink";
 import { TodoMeta } from "../components/TodoMeta";
@@ -12,10 +12,10 @@ import { useStoredPref } from "../useStoredPref";
 import { useToday } from "../useToday";
 import type { TodoEntry } from "./sections";
 import { useTodoFeedError, useTodoFeedHoldsDone } from "./TodoFeedProvider";
-import { listedTopics, placeTopic, todoGroups, type TodoSort,
+import { heldGroups, listedTopics, placeTopic, todoGroups, type TodoSort,
          type TodoTableGroup, type TodoTableRow } from "./todoTable";
 import { TODO_PAGE, type TodoChange } from "./todoWrites";
-import { SetDateButton } from "./SetDateButton";
+import { RowDate } from "./RowDate";
 import { TopicButton } from "./TopicButton";
 import { lineTopic } from "./topics";
 import type { useRowFocus } from "./useRowFocus";
@@ -30,13 +30,21 @@ interface GroupProps extends TableProps {
   today: IsoDate;
   topics: readonly string[];
   topicByPlace: (entry: TodoEntry) => string | null;
+  held: boolean;
+}
+
+interface Shown {
+  sort: TodoSort;
+  groups: readonly TodoTableGroup[];
 }
 
 const isSort = (value: string | null | undefined): value is TodoSort =>
   TODOS_SORT_VALUES.some((sort) => sort === value);
 
-export function TodosTable({ entries, ...table }: TableProps & {
+export function TodosTable({ entries, popoverOpen, ...table }: TableProps & {
   entries: readonly TodoEntry[];
+  /** One in a row; the rows then stay in their places. */
+  popoverOpen: boolean;
 }) {
   const today = useToday();
   const holdsDone = useTodoFeedHoldsDone();
@@ -45,7 +53,11 @@ export function TodosTable({ entries, ...table }: TableProps & {
     useStoredPref<TodoSort>(TODOS_SORT_STORAGE_KEY, isSort, "topic");
   // Read when rendering: a finished todo leaves with the first render after
   // its week, which is at midnight at the latest.
-  const groups = todoGroups(entries, sort, today, Date.now());
+  const now = todoGroups(entries, sort, today, Date.now());
+  const shown = useRef<Shown>({ sort, groups: now });
+  const held = popoverOpen && shown.current.sort === sort;
+  const groups = heldGroups({ held, shown: shown.current.groups, now });
+  useLayoutEffect(() => { shown.current = { sort, groups }; });
   if (groups.length === 0) {
     // Opened from another page, the feed holds only open todos at first.
     if (!holdsDone) return failed ? null : <p className="loading">Loading…</p>;
@@ -77,6 +89,7 @@ export function TodosTable({ entries, ...table }: TableProps & {
         {groups.map((group) => (
           <Group key={group.id} group={group} today={today} topics={topics}
                  topicByPlace={(entry) => placeTopic(entries, entry.uid)}
+                 held={held}
                  {...table} />
         ))}
       </table>
@@ -121,7 +134,7 @@ const MOST_INDENTS = 5;
 const INDENT_PX = 22;
 
 function Row({ row: { entry, topic, ownTopic, depth, under }, uids, topics,
-               topicByPlace, onChange, rowProps }:
+               topicByPlace, held, onChange, rowProps }:
              Omit<GroupProps, "today"> & {
   row: TodoTableRow; uids: readonly TodoEntry["uid"][];
 }) {
@@ -132,16 +145,19 @@ function Row({ row: { entry, topic, ownTopic, depth, under }, uids, topics,
   const indent = {
     "--todo-indent": `${Math.min(depth, MOST_INDENTS) * INDENT_PX}px`,
   } as CSSProperties;
+  const textId = useId();
   const parent = under === null ? null : lineTopic(under);
   return (
     <BlockEditContext.Provider value={edit}>
       <tr className={done ? "todo-item done" : "todo-item"} style={indent}
-          {...rowProps(uid, uids)}>
+          // While held, a row goes only when another device deletes its todo,
+          // and a key meant for its popover must reach no other row.
+          {...rowProps(uid, held ? [uid] : uids)}>
         <td className="todo-cell">
           <div className="todo-main">
             {checkbox}
             <div className="todo-words">
-              <span className="todo-row-text">{body}</span>
+              <span className="todo-row-text" id={textId}>{body}</span>
               {/* Not beside the date, so that the dates line up */}
               {meta && <>{" "}<TodoMeta state={meta.state} due={null} /></>}
               {parent !== null && (
@@ -156,6 +172,7 @@ function Row({ row: { entry, topic, ownTopic, depth, under }, uids, topics,
           {edit
             ? <TopicButton topic={topic} ownTopic={ownTopic} topics={topics}
                            placeTopic={() => topicByPlace(entry)}
+                           describedBy={textId}
                            onPick={(picked) => onChange(
                              [entry], { kind: "topic", topic: picked })} />
             : topic !== null && (
@@ -163,12 +180,14 @@ function Row({ row: { entry, topic, ownTopic, depth, under }, uids, topics,
             )}
         </td>
         <td className="todo-row-when">
-          {due !== null
-            ? <TodoMeta state={done ? "DONE" : "TODO"} due={due} />
-            : edit && !done && <SetDateButton onPick={edit.setDue} />}
+          {edit && (due !== null || !done)
+            ? <RowDate state={done ? "DONE" : "TODO"} due={due}
+                       describedBy={textId} onPick={edit.setDue} />
+            : due !== null
+              && <TodoMeta state={done ? "DONE" : "TODO"} due={due} />}
         </td>
         <td className="todo-row-page">
-          <PageLink title={page} tag={false} uid={uid}>
+          <PageLink title={page} tag={false} uid={uid} describedBy={textId}>
             {page === TODO_PAGE
               ? <span className="visually-hidden">Open on {page}</span>
               : <span className="todo-page-name" title={page}>{page}</span>}

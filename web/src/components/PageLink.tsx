@@ -11,10 +11,13 @@ import { seedTemplateState } from "../templates/pageTemplates";
 import { pageNamespace } from "./pageNamespace";
 
 /** With `uid`, the link goes to that block on the page. */
-export function PageLink({ title, tag, uid, plain, onFollow, children }: {
+export function PageLink({ title, tag, uid, plain, onFollow, children,
+                           describedBy }: {
   title: RawTitle; tag: boolean; uid?: BlockUid;
   /** Shown instead of the title. */
   children?: ReactNode;
+  /** The id of what says more of it. */
+  describedBy?: string;
   /** No class or tree colour: the link is styled by what holds it. */
   plain?: boolean;
   /** Runs on every click, the sidebar's shift-click included. */
@@ -25,6 +28,7 @@ export function PageLink({ title, tag, uid, plain, onFollow, children }: {
     <Link
       to={uid === undefined ? pagePath(title) : `${pagePath(title)}#${uid}`}
       state={seedTemplateState(title, PAGE_TEMPLATES)}
+      aria-describedby={describedBy}
       className={plain ? undefined : tag ? "tag" : "page-link"}
       // tags are chips with their own colour; only prose links take the
       // per-tree colour (see the data-ns rules in styles.css)

@@ -41,7 +41,7 @@ web/src/
 │                                    sits beside its component (pdfViewerCore …)
 ├── assistant/                Shell  The chat panel; chatMachine.ts (Core) is its
 │                                    state, sse.ts (Core) parses frames
-├── help/                     Core   parseHelpMarkdown.ts, the /help renderer
+├── help/                     Shell  The Help page; parseHelpMarkdown.ts (Core)
 ├── dnd/                      Shell  Drag context and drop zones; dropGeometry.ts (Core)
 ├── grammar/                  Core   Block grammar (frontend-rendering.md)
 ├── tables/                   Shell  The table UI {{table}} blocks and query results
@@ -192,8 +192,13 @@ on is a `RawTitle`; `brands.ts` documents the title hierarchy above it.
 The routes are `STATIC_ROUTES` (`routeMeta.ts`) plus `/page/*`; any other path
 renders `NotFound`. `App.tsx` maps each route id to its view through `VIEWS`,
 which the compiler checks for completeness. TopBar and `useRouteTitle.ts`
-read the same array, so a route is labelled everywhere or nowhere. `/help`
-renders `docs/keyboard.md` through
+read the same array, so a route is labelled everywhere or nowhere.
+
+Todos and Help load on the first visit (`views/LazyPage.tsx`). Help
+(`help/HelpPage.tsx`) carries the whole of `docs/keyboard.md`, so in the entry
+chunk every word added there would count against
+[that chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches).
+No other code in the app may import that file or `help/`. The page renders it through
 `help/parseHelpMarkdown.ts`, which knows a narrow subset: a list or link there
 renders literally.
 

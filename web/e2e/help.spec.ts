@@ -34,3 +34,28 @@ test("top-bar help button navigates to /help", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Help" })).toBeVisible();
   await expect(page.locator(".top-bar-title")).toHaveText("Help");
 });
+
+test("/help opens offline, though its page was never loaded online",
+  async ({ page, context }) => {
+    await login(page);
+    await page.waitForFunction(async () => {
+      await navigator.serviceWorker.ready;
+      return navigator.serviceWorker.controller !== null;
+    });
+    await context.setOffline(true);
+    await page.goto("/help");
+    await expect(page.getByRole("heading", { level: 2, name: "Todos" }))
+      .toBeVisible();
+  });
+
+test("a reload of /help stays where it was scrolled to", async ({ page }) => {
+  await login(page);
+  await page.goto("/help");
+  const todos = page.getByRole("heading", { level: 2, name: "Todos" });
+  await todos.evaluate((el) => el.scrollIntoView());
+  const at = await page.evaluate(() => window.scrollY);
+  expect(at).toBeGreaterThan(500);
+  await page.reload();
+  await expect(todos).toBeInViewport();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(at);
+});

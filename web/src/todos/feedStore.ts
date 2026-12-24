@@ -122,12 +122,13 @@ export function createFeedStore(connected: () => boolean): FeedStore {
       doneNeeds += 1;
       return () => { doneNeeds -= 1; };
     },
-    local: ({ ticket, ops }) => {
+    local: ({ ticket, ops, leftover }) => {
       const { id } = ticket;
       const page = onlyPage(ticket.scope);
       const title = page === null ? null
         : titleReaderFor(plainSpaceTitleCanonicalizationNow())(page);
-      if (!tell({ type: "local", id, ops, title, nowMs: Date.now() })) return;
+      if (!tell({ type: "local", id, ops, title, nowMs: Date.now(),
+                  leftover })) return;
       void ticket.settled.then((outcome) => {
         // Connected, a load reads the server, which has it only once
         // delivered. A failed settle left the replica without it.

@@ -28,6 +28,7 @@ const stubClient = (over: Partial<ClientPort> = {}): ClientPort => ({
   lostReplyArmed: () => false,
   reload: unstubbed("reload"),
   connectLanded: unstubbed("connectLanded"),
+  leftoversTold: unstubbed("leftoversTold"),
   cursor: unstubbed("cursor"),
   killWorker: unstubbed("killWorker"),
   workerDead: () => false,

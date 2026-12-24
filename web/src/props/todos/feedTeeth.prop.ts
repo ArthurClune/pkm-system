@@ -26,7 +26,7 @@ function withPending(
   shown: FeedState["entries"],
 ): FeedState {
   const none = { id: "none", edits: [], reshapes: false, nowMs: 0,
-                 settled: false, coveredBy: null };
+                 leftover: false, settled: false, coveredBy: null };
   const next = REAL({ ...state, entries: shown, pending: [...pending, none] },
                     { type: "dropped", id: "none" });
   return { ...next, wanted: state.wanted };
@@ -89,6 +89,12 @@ const MUTANTS: Record<string, Mutant> = {
         next, [...next.pending.filter((b) => b !== news), news],
         state.entries);
     },
+  },
+  // Its delivery then strips the newer edit, which is taken for an older one.
+  "a leftover replays over newer edits": {
+    catches: ["local-text"],
+    reduce: (state, event) => REAL(state, event.type === "local"
+      ? { ...event, leftover: false } : event),
   },
   "a delivered batch replays under older settled ones": {
     catches: ["local-text"],

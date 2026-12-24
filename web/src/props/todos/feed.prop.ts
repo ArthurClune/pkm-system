@@ -49,12 +49,13 @@ test("todo feed property", async () => {
 const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 30 unseeded gate runs, 2026-12-23; the
-  // section lines' over 32 on 2026-12-24.
+  // section lines' over 32, and the leftover's over 30, on 2026-12-24.
   floors: {
     "another device's todo under a plain local edit": 0.05,
     "answer already holds a pending edit": 0.045,
     "batch dropped": 0.101,
     "deleted block made again": 0.048,
+    "leftover told under a newer edit": 0.024,
     "listed block made again": 0.002,
     "listed todo deleted": 0.048,
     "load fails": 0.07,

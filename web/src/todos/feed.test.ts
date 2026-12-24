@@ -34,6 +34,8 @@ const local = (
   type: "local", id, ops, nowMs: NOW,
   title: page === null ? null : canonicalTitleOf(page),
 });
+const leftover = (id: string, ...ops: BlockOp[]): FeedEvent =>
+  ({ type: "local", id, ops, nowMs: NOW, title: null, leftover: true });
 const remote = (...ops: BlockOp[]): FeedEvent =>
   ({ type: "remote", ops, nowMs: NOW });
 const start = (load: number): FeedEvent => ({ type: "load-started", load });
@@ -149,6 +151,30 @@ describe("a batch over the list", () => {
     const state = run(ready, local("1", [text("a", DONE)]),
                       remote(text("a", "{{TODO}} theirs")));
     expect(shown(state)?.[0]).toBe("Alpha: {{DONE}} milk");
+  });
+});
+
+describe("a batch an earlier page load left", () => {
+  const OLD = text("a", "{{TODO}} oat milk");
+
+  it("shows over an answer that lacks it", () => {
+    expect(shown(run(ready, leftover("left", OLD))))
+      .toEqual(["Alpha: {{TODO}} oat milk", "Beta: {{TODO}} bread"]);
+  });
+
+  it("stays under an edit made before it was told of, delivered or not", () => {
+    const both = run(ready, local("1", [text("a", DONE)]),
+                     leftover("left", OLD));
+    const list = ["Alpha: {{DONE}} milk", "Beta: {{TODO}} bread"];
+    expect(shown(both)).toEqual(list);
+    expect(shown(run(both, delivered("left")))).toEqual(list);
+    expect(shown(run(both, delivered("left"), delivered("1")))).toEqual(list);
+  });
+
+  it("stays over the one left before it", () => {
+    expect(shown(run(ready, leftover("1", OLD),
+                     leftover("2", text("a", DONE)))))
+      .toEqual(["Alpha: {{DONE}} milk", "Beta: {{TODO}} bread"]);
   });
 });
 

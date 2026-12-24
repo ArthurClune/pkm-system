@@ -63,6 +63,81 @@ const laneOnlyReplica = (over: Partial<Replica> = {}) => memReplica({
   ...over,
 });
 
+describe("batches an earlier page load left", () => {
+  const left = (n: number, poisoned = false) => ({
+    id: pendingRowIdOf(n), batch_id: bid(`left-${n}`),
+    ops: [op(`tuid-left${n}`)], poisoned,
+  });
+
+  test("each gets a ticket that its delivery resolves", async () => {
+    fetchSeq([() => jsonResponse({ ok: true })]);
+    const replica = memReplica();
+    replica.rows.push(left(1), left(2));
+    const q = createOpQueue(replica);
+
+    const adopted = await q.adoptLeftovers();
+    expect(adopted.map((w) => w.ops)).toEqual([left(1).ops, left(2).ops]);
+    await q.drain();
+    for (const { ticket } of adopted) {
+      await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
+    }
+  });
+
+  test("one the server rejects fails its ticket", async () => {
+    fetchSeq([() => jsonResponse({ detail: "no" }, 400)]);
+    const replica = memReplica();
+    replica.rows.push(left(1));
+    const q = createOpQueue(replica);
+
+    const [{ ticket }] = await q.adoptLeftovers();
+    await q.drain();
+    await expect(ticket.delivered).resolves.toMatchObject({ status: "failed" });
+  });
+
+  test("rejected ones, marked or still to be marked, are left out", async () => {
+    const replica = memReplica();
+    replica.rows.push(left(1, true), left(2), left(3));
+    const q = createOpQueue(replica, { poisonStore: {
+      read: () => [{ ...left(2), status: 400, message: "no" }],
+      write: () => undefined,
+    } });
+    const adopted = await q.adoptLeftovers();
+    expect(adopted.map((w) => w.ops)).toEqual([left(3).ops]);
+  });
+
+  test("a write of this session keeps its own ticket", async () => {
+    fetchSeq([() => jsonResponse({ ok: true })]);
+    const replica = memReplica();
+    replica.rows.push(left(1));
+    const q = createOpQueue(replica);
+    q.pause("startup");
+    const own = q.enqueue([op("tuid-own")]);
+    await q.settled();
+
+    const adopted = await q.adoptLeftovers();
+    expect(adopted.map((w) => w.ops)).toEqual([left(1).ops]);
+    q.resume("startup");
+    await q.drain();
+    await expect(own.delivered).resolves.toEqual({ status: "delivered" });
+  });
+
+  test("a replica that cannot answer gives none", async () => {
+    const q = createOpQueue(memReplica({
+      pendingBatches: async () => { throw new Error(CANTOPEN); },
+    }));
+    await expect(q.adoptLeftovers()).resolves.toEqual([]);
+  });
+
+  test("a queue disposed during the read gives none", async () => {
+    const replica = memReplica();
+    replica.rows.push(left(1));
+    const q = createOpQueue(replica);
+    const read = q.adoptLeftovers();
+    q.dispose();
+    await expect(read).resolves.toEqual([]);
+  });
+});
+
 describe("durable batch delivery", () => {
   test("clientId is stable and uid-shaped", () => {
     expect(clientId).toMatch(/^[a-zA-Z0-9_-]{6,32}$/);

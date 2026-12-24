@@ -56,7 +56,9 @@ decides when it runs (the last table below). These hold throughout:
   `section` it is shows the new text there, todo or not. Until the edit
   is delivered, nothing replaces it. After that, an answer that covers it does,
   or news of another device's edit. Two edits are not held to this: one to a todo whose page is not
-  known, and a `create` of a plain block, which is not kept.
+  known, and a `create` of a plain block, which is not kept. An edit an earlier
+  page load left in the queue, a **leftover**, counts from when the feed is
+  told of it, once the replica has opened.
 - With `wanted` false, no load in flight and nothing pending, the list is the
   server's. One thing can be old: an answer read without the finished todos
   does not name every finished todo above a listed one. Plain text typed over
@@ -86,8 +88,10 @@ makes a todo, and that are the `section` of no todo in `base`.
 | one the feed never kept, on `delivered`, `dropped` or `stored` | the same state object | |
 
 Kept batches replay as one sequence: settled ones first, then this tab's
-undelivered ones. The server will take an undelivered edit after every settled
-one, so a remote edit told later must not cover it. Settled batches keep the
+undelivered ones, leftovers before the rest. The server will take an
+undelivered edit after every settled one, so a remote edit told later must not
+cover it. It takes a leftover before any edit of this page load, which can be
+told first, so the leftover must not cover that either. Settled batches keep the
 order they settled in, so of two delivered edits the later shows.
 
 | A replayed op | Outcome |

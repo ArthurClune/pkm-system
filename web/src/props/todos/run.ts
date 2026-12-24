@@ -78,6 +78,9 @@ export function runExample(
   let server = START;
   let queue: Queued[] = [];
   let edits: readonly Edit[] = [];
+  /** The batches an earlier page load made, which come before the others. */
+  const left = new Set<string>();
+  let delivering = false;
   let untold: (readonly BlockOp[])[] = [];
   let loads: Load[] = [];
   let live: number | null = null;
@@ -204,6 +207,7 @@ export function runExample(
   const arrive = (): void => {
     const next = queue.findIndex((q) => q.arrived === null);
     if (next < 0) return;
+    delivering = true;
     receive(queue[next].ops);
     queue = queue.map((q, i) => i === next ? { ...q, arrived: now } : q);
   };
@@ -355,6 +359,29 @@ export function runExample(
         checkTyping("local edit", ops, before, landed && live === null);
         return;
       }
+      case "left": {
+        if (delivering) return;
+        const ops = drawn(step.ops, pool);
+        const id = `b${nextId++}`;
+        const before = state;
+        const listed = new Set(feedEntries(state)?.map((t) => t.uid));
+        const texts = new Set(ops.filter(isText).map((op) => op.uid));
+        if (edits.some((e) => !left.has(e.batch) && texts.has(e.uid))) {
+          reached.add("leftover told under a newer edit");
+        }
+        const mine = queue.filter((q) => !left.has(q.id));
+        const newer = edits.filter((e) => !left.has(e.batch));
+        queue = [...queue.filter((q) => left.has(q.id)),
+                 { id, ops, arrived: null }, ...mine];
+        edits = [...made(edits.filter((e) => left.has(e.batch)), id, ops,
+                         (op) => op.page_title != null || listed.has(op.uid)),
+                 ...newer];
+        left.add(id);
+        send({ type: "local", id, ops, title: null, nowMs: now,
+               leftover: true });
+        checkTyping("leftover", ops, before, landed && live === null);
+        return;
+      }
       case "remote": {
         const ops = drawn(step.ops, [...shared]);
         receive(ops);
@@ -367,6 +394,7 @@ export function runExample(
       case "refuse": {
         const next = queue.find((q) => q.arrived === null);
         if (next === undefined) return;
+        delivering = true;
         queue = queue.filter((q) => q !== next);
         edits = refused(edits, next.id);
         send({ type: "dropped", id: next.id });

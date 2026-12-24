@@ -100,8 +100,20 @@ export type DrainOutcome =
   | { status: "blocked"; reason: QueueBlockReason; pending: number;
       error?: unknown };
 
+/** A write as the queue holds it. */
+export interface QueuedWrite {
+  ticket: WriteTicket;
+  ops: readonly BlockOp[];
+}
+
 export interface OpQueue {
   enqueue(ops: BlockOp[], scope?: readonly string[]): WriteTicket;
+  /** The stored batches an earlier page load left undelivered, oldest first,
+   * each with a ticket that reports its delivery as `enqueue`'s does. They
+   * name no scope, since a stored row does not keep one. Only for the
+   * session's startup, before anything can drain: a batch delivered before
+   * this reads is not in it. Empty when the replica cannot answer. */
+  adoptLeftovers(): Promise<readonly QueuedWrite[]>;
   settled(): Promise<void>;
   drain(): Promise<DrainOutcome>;
   setOnline(online: boolean): void;
@@ -862,6 +874,26 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       };
       persistChain = persistChain.then(persist, persist);
       return ticket(scope, outcome, delivered);
+    },
+    async adoptLeftovers() {
+      let batches: readonly PendingBatch[];
+      try {
+        batches = await replica.pendingBatches();
+      } catch (error: unknown) {
+        noteReplicaFailure(error);
+        return [];
+      }
+      if (qstate.disposed) return [];
+      // A rejected batch is the poison repair's. One with a resolver is this
+      // session's own, enqueued while the read was out.
+      const rejected = new Set(poisonMarkIntents.map((e) => e.batch_id));
+      return batches
+        .filter(({ batch_id: id, poisoned }) => !poisoned && !rejected.has(id)
+          && !deliveries.has(id) && !laneResolvers.has(id))
+        .map(({ batch_id: id, ops }) => ({ ops, ticket: ticket(
+          undefined,
+          Promise.resolve({ status: "persisted", pending: pendingCount }),
+          new Promise((resolve) => { deliveries.set(id, resolve); })) }));
     },
     settled: settleAll,
     drain,

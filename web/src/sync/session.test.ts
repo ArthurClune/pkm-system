@@ -855,6 +855,7 @@ describe("the actions", () => {
 
     expect(seen.map(({ batch, posts }) => [batch.ops, posts]))
       .toEqual([[leftover(1).ops, 0], [leftover(2).ops, 0]]);
+    expect(seen.every(({ batch }) => batch.leftover)).toBe(true);
     expect(server.posts.map((p) => p.batch_id)).toEqual(["left-1", "left-2"]);
     for (const { batch } of seen) {
       await expect(batch.ticket.settled).resolves

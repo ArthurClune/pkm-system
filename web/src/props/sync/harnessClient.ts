@@ -240,6 +240,8 @@ interface LifeState {
   startAttempted: boolean;
   unsentInMemory: number;
   ended: boolean;
+  /** The session's read of the leftovers. */
+  leftoversRead: Promise<unknown>;
   /** Told to subscribeLocal before the startup had finished, when no edit
    * of this life's can have come. */
   leftovers: { id: BatchId | undefined; ticket: WriteTicket }[];
@@ -380,6 +382,9 @@ export async function startClient(
   const startLife = async (l: Life): Promise<void> => {
     const left = leftUndelivered();
     await l.session.startup();
+    // A startup whose poison mark fails ends without waiting for the worker.
+    await l.state.leftoversRead.catch(() => undefined);
+    await ticks(1);
     l.state.startupDone = true;
     const told = l.state.leftovers.length;
     // A worker that died before it answered had nothing to tell.
@@ -396,7 +401,7 @@ export async function startClient(
     const state: LifeState = {
       events: [], startupDone: false, failedMarkUnanswered: false,
       workerDead: false, startAttempted: false, unsentInMemory: 0, ended: false,
-      leftovers: [],
+      leftoversRead: Promise.resolve(), leftovers: [],
     };
     const handle = lifeDb(() => writeDb);
     const channel = new MessageChannel();
@@ -438,14 +443,17 @@ export async function startClient(
     // enqueues and marks, only replicaSync calls init, applyChanges,
     // applySnapshot and the recovery lease's calls, and only the runtime
     // asks for poisonedBatches.
-    let hiding = hideLeftovers;
+    let readLeftovers = false;
     const sessionReplica: Replica = {
       ...replica,
       // The session's own read of the leftovers is a life's first.
-      pendingBatches: async () => {
-        const hide = hiding;
-        hiding = false;
-        return hide ? [] : replica.pendingBatches();
+      pendingBatches: () => {
+        if (readLeftovers) return replica.pendingBatches();
+        readLeftovers = true;
+        const read = hideLeftovers ? Promise.resolve([])
+          : replica.pendingBatches();
+        state.leftoversRead = read;
+        return read;
       },
       // A lost reply rejects on this side while the worker's write goes on.
       // Not with a write failure armed, whose INSERT would store nothing.

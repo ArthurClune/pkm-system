@@ -37,7 +37,7 @@ import { BannerWatch, checkQuiescent, CursorWatch, ModeWatch } from "./oracle";
 import { quiesce, TIMED_OUT, within } from "./quiesce";
 import { connectServer, type ServerControl } from "./serverControl";
 import { settleReplicas } from "./settle";
-import { AwaitPoisonRepair, clientIn, HoldSnapshots, ReleaseSnapshots,
+import { AwaitBanner, AwaitPoisonRepair, clientIn, HoldSnapshots, ReleaseSnapshots,
          stallBehindMarkThenDiscard, waitUntil } from "./steps";
 import { checkGateProperty, EXAMPLES } from "../gate";
 import { bump, type Reach, type Tally } from "../reach";
@@ -534,6 +534,15 @@ test("reload during an in-flight post", async () => {
   await runExample(["A"], [
     new Edit("A", [draft({ kind: "update_text", text: "posted, then reloaded" })]),
     new Reload("A"),
+  ]);
+});
+
+// The second batch waits behind the first's failed mark, and the reload's own
+// mark fails before the worker has listed what was left.
+test("a reload whose startup ends before it hears what was left", async () => {
+  await runExample(["A"], [
+    new BadBatch("A", "fails"), new AwaitBanner("A", "rejected-batch mark-failed"),
+    new BadBatch("A", "fails"), new Reload("A"),
   ]);
 });
 

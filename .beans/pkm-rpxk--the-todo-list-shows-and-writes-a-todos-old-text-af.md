@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T01:44:30Z
-updated_at: 2026-12-24T17:38:48Z
+updated_at: 2026-12-24T17:56:24Z
 parent: pkm-1aqj
 ---
 
@@ -37,5 +37,6 @@ Not the replica read suggested above: the feed already knows how to hold an unde
 
 - The sync property suite checks that every leftover is told of once, in order, and that its ticket ends as the batch does.
 - Rules: `docs/architecture/frontend.md` § The todo feed, and `docs/architecture/contracts/frontend.md` § The todo feed.
-- Left as it is: a plain block made a todo by a leftover edit is not listed until delivery, since a stored row does not keep its page.
+- A leftover goes before every edit of this page load, even one told of first: the replica can take a second or more to open, and a todo can be ticked by then. The feed's property suite draws this.
+- Left as it is: until the replica has opened, the list still shows the server's old text, and a tick made then starts from it.
 - The same fault in an ordinary page is pkm-3xp1.

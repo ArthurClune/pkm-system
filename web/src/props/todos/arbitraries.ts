@@ -21,6 +21,9 @@ export type Step =
   /** This tab edits; `titled` says whether its batch names a page. */
   | { readonly t: "local"; readonly ops: readonly OpDraw[];
       readonly titled: boolean }
+  /** This tab hears of a batch an earlier page load made; none of its own
+   * has reached the server by then. */
+  | { readonly t: "left"; readonly ops: readonly OpDraw[] }
   /** Another device's batch reaches the server; this tab hears later. */
   | { readonly t: "remote"; readonly ops: readonly OpDraw[] }
   | { readonly t: "tell" }
@@ -71,6 +74,8 @@ export const stepArb: fc.Arbitrary<Step> = fc.oneof(
     t: fc.constant("local" as const), ops: opsArb,
     titled: fc.oneof({ weight: 4, arbitrary: fc.constant(true) },
                      { weight: 1, arbitrary: fc.constant(false) }) }) },
+  { weight: 2, arbitrary: fc.record({
+    t: fc.constant("left" as const), ops: opsArb }) },
   { weight: 4, arbitrary: fc.record({
     t: fc.constant("remote" as const), ops: opsArb }) },
   plain("tell", 5),

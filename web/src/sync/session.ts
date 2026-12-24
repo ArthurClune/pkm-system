@@ -30,9 +30,11 @@ import type { WsBatch, WsSeq } from "./socket";
 import { heldForPoison, transitionSync, type SyncEvent, type SyncProblem,
          type SyncState, type SyncStatus } from "./syncState";
 
-/** One write of this tab's: as `enqueue` was given it, or as an earlier page
- * load left it in the queue. */
-export type LocalBatch = QueuedWrite;
+/** One write of this tab's: as `enqueue` was given it, or, a `leftover`, as an
+ * earlier page load left it in the queue. */
+export interface LocalBatch extends QueuedWrite {
+  leftover?: boolean;
+}
 
 /** Everything callable. One object for the session's whole lifetime: every
  * outline keeps it in the dependencies of its handlers, its edit runner and
@@ -60,9 +62,10 @@ export interface SyncActions {
                       replay: readonly OutlineReplayAction[]): void;
   /** Remote batches only — own echoes are filtered out here. */
   subscribe(fn: (batch: WsBatch) => void): () => void;
-  /** This tab's own batches, told once each as the queue accepts them. Those
-   * an earlier page load left undelivered are told first, as the session
-   * starts: no server read holds them yet. */
+  /** This tab's own batches, told once each as the queue accepts them, and
+   * those an earlier page load left undelivered, which no server read holds
+   * yet. The leftovers are told before any batch is delivered, but once the
+   * replica has opened, so a write of this page load can be told first. */
   subscribeLocal(fn: (batch: LocalBatch) => void): () => void;
   /** The server changed by something other than a batch, from this client or
    * another: a page renamed or deleted, a pin, an asset deleted. It does not
@@ -294,7 +297,9 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     // only the writes of outlines open now.
     if (replica !== null) {
       void queue.adoptLeftovers().then((writes) => {
-        if (live()) writes.forEach((write) => local.emit(write));
+        if (live()) {
+          writes.forEach((write) => local.emit({ ...write, leftover: true }));
+        }
       });
     }
     if (runtime === null) {

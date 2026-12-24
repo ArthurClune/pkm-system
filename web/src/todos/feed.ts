@@ -11,9 +11,10 @@ import { titleReaderFor } from "../replica/titles";
 import type { TodoEntry } from "./sections";
 
 export type FeedEvent =
-  /** This tab's own batch, as its queue accepts it. */
+  /** This tab's own batch, as its queue accepts it. A `leftover` is one an
+   * earlier page load made, told of later than it was made. */
   | { type: "local"; id: string; ops: readonly BlockOp[];
-      title: CanonicalTitle | null; nowMs: number }
+      title: CanonicalTitle | null; nowMs: number; leftover?: boolean }
   /** Another client's batch, which the server has already applied. */
   | { type: "remote"; ops: readonly BlockOp[]; nowMs: number }
   | { type: "delivered" | "dropped" | "stored"; id: string }
@@ -40,6 +41,8 @@ interface Batch {
    * knows. */
   readonly reshapes: boolean;
   readonly nowMs: number;
+  /** An earlier page load made it. */
+  readonly leftover: boolean;
   /** The server has it. */
   readonly settled: boolean;
   /** The load whose answer includes it. */
@@ -48,7 +51,8 @@ interface Batch {
 
 export interface FeedState {
   readonly base: readonly TodoEntry[] | null;
-  /** Settled batches, then this tab's undelivered ones, each in order. */
+  /** Settled batches, then this tab's undelivered ones, leftovers first, each
+   * in order. */
   readonly pending: readonly Batch[];
   /** `pending` over `base`. */
   readonly entries: readonly TodoEntry[] | null;
@@ -84,10 +88,10 @@ function editOf(op: BlockOp, title: CanonicalTitle | null): Edit[] {
 
 function batchOf(
   id: string | null, ops: readonly BlockOp[], title: CanonicalTitle | null,
-  nowMs: number,
+  nowMs: number, leftover = false,
 ): Batch {
   return {
-    id, nowMs, settled: false, coveredBy: null,
+    id, nowMs, leftover, settled: false, coveredBy: null,
     edits: ops.flatMap((op) => editOf(op, title)),
     reshapes: ops.some((op) => op.op === "delete" || op.op === "move"),
   };
@@ -210,17 +214,26 @@ function acceptLocal(
   state: FeedState, event: Extract<FeedEvent, { type: "local" }>,
 ): FeedState {
   const batch = onListedPages(
-    batchOf(event.id, event.ops, event.title, event.nowMs), state.entries);
+    batchOf(event.id, event.ops, event.title, event.nowMs, event.leftover),
+    state.entries);
   // A plain edit is kept even when it changes nothing: another device can
   // make its block a todo before the server has this one.
   const kept = batch.reshapes
     || batch.edits.some((e) => e.kind === "update_text" || makesTodo(e));
   if (!kept) return state;
-  const entries = replay(state.entries, [batch], state.entries);
+  // The server takes a leftover before anything made in this page load, which
+  // may have been told of first.
+  const newer = batch.leftover
+    ? state.pending.filter((b) => !b.settled && !b.leftover) : [];
+  const pending =
+    [...state.pending.filter((b) => !newer.includes(b)), batch, ...newer];
+  const entries = newer.length === 0
+    ? replay(state.entries, [batch], state.entries)
+    : replay(state.base, pending, state.entries);
   const unplaced = batch.edits.some((e) =>
     e.kind === "update_text" && e.isTodo && e.title === null
     && !entries?.some((listed) => listed.uid === e.uid));
-  return { ...state, pending: [...state.pending, batch], entries,
+  return { ...state, pending, entries,
            wanted: state.wanted || unplaced };
 }
 

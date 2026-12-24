@@ -4,8 +4,9 @@ import sqlite3
 
 import pytest
 
-from rawread import read
+from rawread import query_plan, read
 from pkm.server.db import init_db, open_db
+from pkm.server.routes_search import TODO_ROWS
 from pkm.server.sync_meta import plain_space_title_canonicalization_active
 from pkm.contracts.ops import BlockUid, PageId
 from pkm.database import connect
@@ -219,3 +220,19 @@ def test_block_rewrites_gains_kind_on_an_old_database(tmp_path):
         con.execute("INSERT INTO block_rewrites VALUES"
                     " ('u2', 'a', 'b', 'x', 'y', 1, 'bogus')")
     con.close()
+
+
+def test_an_old_database_finds_its_todos_by_index(tmp_path):
+    db_path = tmp_path / "pkm.sqlite3"
+    init_db(db_path)
+    con = open_db(db_path)
+    con.execute("DROP INDEX idx_blocks_todo")
+    con.commit()
+    con.close()
+
+    init_db(db_path)
+
+    con = open_db(db_path)
+    plan = query_plan(con, f"{TODO_ROWS} ORDER BY p.title")
+    con.close()
+    assert "SCAN b USING INDEX idx_blocks_todo" in plan

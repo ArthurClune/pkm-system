@@ -93,6 +93,15 @@ def parse_marker(text: str) -> TodoMarker | None:
     return TodoMarker(_STATES[m.group("state")], dates[-1] if dates else None)
 
 
+def marker_sql(column: str) -> str:
+    """SQL that holds for every text `parse_marker` takes, and for few
+    others: a state starts at the third character, or up to four later behind
+    `> ` and `[[`. SQLite uses the index over it (schema.py) only for a query
+    that repeats it exactly."""
+    return "(" + " OR ".join(f"instr({column}, '{state}') BETWEEN 3 AND 7"
+                             for state in _STATES) + ")"
+
+
 def due_date(text: str) -> datetime.date | None:
     """The date of the todo `text` starts with, if it has one."""
     marker = parse_marker(text)
@@ -235,6 +244,6 @@ def change_todo(text: str, state: TodoState | None, due: Due | None,
 
 __all__ = ["NO_DATE", "Due", "DueFilter", "NoDate", "StatusFilter",
            "TodoMarker", "TodoState", "TodoWordError", "change_todo",
-           "due_date", "given_due", "parse_due", "parse_marker",
+           "due_date", "given_due", "marker_sql", "parse_due", "parse_marker",
            "parse_when", "settled_due", "status_matches", "with_due",
            "with_state"]

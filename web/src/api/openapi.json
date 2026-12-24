@@ -839,7 +839,7 @@
     "/api/todos": {
       "get": {
         "summary": "Todos",
-        "description": "Blocks whose text starts with a todo marker of the asked status,\ngrouped by page, each page's items in the order the page shows them;\n`open` is every status but done. The copies a conflict\nsaves below a `[[conflict]]` header are left out. There is no filter by\ndue date: what is overdue depends on the reader's day, not the\nserver's.\nSQL narrows to blocks holding `{{`, which every marker does; the shared\npkm.todo matcher (the grammar's block-start rule, both bracket variants,\n'> ' quote prefix) decides. A single substring test, because it runs on\nevery block.\nMarker-based rather than refs-based: the editor emits the bracket-less\n{{TODO}}, which creates no ref row to query.",
+        "description": "Blocks whose text starts with a todo marker of the asked status,\ngrouped by page, each page's items in the order the page shows them;\n`open` is every status but done. The copies a conflict\nsaves below a `[[conflict]]` header are left out. There is no filter by\ndue date: what is overdue depends on the reader's day, not the\nserver's.\nSQL narrows to the blocks `marker_sql` takes, which have an index; the\nshared pkm.todo matcher (the grammar's block-start rule, both bracket\nvariants, '> ' quote prefix) decides.\nMarker-based rather than refs-based: the editor emits the bracket-less\n{{TODO}}, which creates no ref row to query.",
         "operationId": "todos_api_todos_get",
         "parameters": [
           {

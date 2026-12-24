@@ -21,7 +21,8 @@ from pkm.server.conflict_notes import CONFLICT_PAGE, HEADER_START
 from pkm.server.db import get_db, read_txn
 from pkm.server.fts import escape_fts_query, like_escape
 from pkm.server.grouping import (ChangedRow, group_changed,
-                                    group_query_results, group_todos)
+                                    group_query_results, group_todos,
+                                    uids_to_order)
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
 from pkm.server.query import (
@@ -31,7 +32,7 @@ from pkm.server.query_exec import (
     parse_canonical_query)
 from pkm.server.query_records_db import records_in_snapshot
 from pkm.server.sync_meta import read_title
-from pkm.todo import StatusFilter, status_matches
+from pkm.todo import StatusFilter, marker_sql, status_matches
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -166,6 +167,12 @@ _CONFLICT_COPIES = """WITH RECURSIVE copies(uid) AS (
     )"""
 
 
+TODO_ROWS = f"""SELECT b.uid, b.text, p.id AS page_id, p.title AS page_title,
+       b.created_at, b.updated_at
+  FROM blocks b JOIN pages p ON p.id = b.page_id
+ WHERE {marker_sql("b.text")}"""
+
+
 @router.get("/api/todos", response_model=TodosPayload)
 def todos(page: str | None = None, status: StatusFilter = "open",
           db: Db = Depends(get_db)) -> TodosPayload:
@@ -175,10 +182,9 @@ def todos(page: str | None = None, status: StatusFilter = "open",
     saves below a `[[conflict]]` header are left out. There is no filter by
     due date: what is overdue depends on the reader's day, not the
     server's.
-    SQL narrows to blocks holding `{{`, which every marker does; the shared
-    pkm.todo matcher (the grammar's block-start rule, both bracket variants,
-    '> ' quote prefix) decides. A single substring test, because it runs on
-    every block.
+    SQL narrows to the blocks `marker_sql` takes, which have an index; the
+    shared pkm.todo matcher (the grammar's block-start rule, both bracket
+    variants, '> ' quote prefix) decides.
     Marker-based rather than refs-based: the editor emits the bracket-less
     {{TODO}}, which creates no ref row to query."""
     # One snapshot, so every kept todo is still there to be walked up from.
@@ -186,21 +192,15 @@ def todos(page: str | None = None, status: StatusFilter = "open",
         copies = {r["uid"] for r in db.select(
             f"{_CONFLICT_COPIES} SELECT uid FROM copies",
             [CONFLICT_PAGE, HEADER_START])}
-        sql = ("SELECT b.uid, b.text, p.id AS page_id, p.title AS page_title,"
-               "       b.created_at, b.updated_at"
-               "  FROM blocks b JOIN pages p ON p.id = b.page_id"
-               " WHERE instr(b.text, '{{') > 0")
+        sql = TODO_ROWS
         params: list[str] = []
         if page is not None:
             clause, bound = _page_filter(read_title(db, page))
             sql += clause
             params.append(bound)
-        # b.uid keeps blocks the outer scan; by title alone SQLite looks
-        # each page's blocks up by index, which costs more.
-        sql += " ORDER BY p.title, b.uid"
-        rows = [r for r in db.select(sql, params)
+        rows = [r for r in db.select(sql + " ORDER BY p.title", params)
                 if r["uid"] not in copies and status_matches(r["text"], status)]
-        tree = fetch_positions(db, [r["uid"] for r in rows])
+        tree = fetch_positions(db, uids_to_order(rows))
     return TodosPayload(groups=group_todos(rows, tree), total=len(rows))
 
 

@@ -1,5 +1,5 @@
 {
-  "commit": "4c3531bb",
+  "commit": "969b12ba",
   "env": {
     "python": "3.12.10",
     "sqlite": "3.47.1"
@@ -15,9 +15,13 @@
         "class": "exact",
         "value": 2
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 2.13
+        "value": 2.16
       },
       "statements": {
         "class": "exact",
@@ -41,9 +45,13 @@
         "class": "exact",
         "value": 2
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 2.69
+        "value": 2.68
       },
       "statements": {
         "class": "exact",
@@ -64,6 +72,10 @@
         "value": 4250
       },
       "full_scans": {
+        "class": "exact",
+        "value": 0
+      },
+      "index_scans": {
         "class": "exact",
         "value": 0
       },
@@ -93,9 +105,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 16.67
+        "value": 17.07
       },
       "statements": {
         "class": "exact",
@@ -119,9 +135,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 15.18
+        "value": 15.59
       },
       "statements": {
         "class": "exact",
@@ -145,9 +165,13 @@
         "class": "exact",
         "value": 2
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 16.41
+        "value": 16.54
       },
       "statements": {
         "class": "exact",
@@ -171,9 +195,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 2
+      },
       "median_ms": {
         "class": "timing",
-        "value": 14.78
+        "value": 15.08
       },
       "statements": {
         "class": "exact",
@@ -197,9 +225,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 2
+      },
       "median_ms": {
         "class": "timing",
-        "value": 14.93
+        "value": 15.33
       },
       "statements": {
         "class": "exact",
@@ -223,9 +255,13 @@
         "class": "exact",
         "value": 1
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 4.12
+        "value": 3.98
       },
       "statements": {
         "class": "exact",
@@ -246,6 +282,10 @@
         "value": 68
       },
       "full_scans": {
+        "class": "exact",
+        "value": 0
+      },
+      "index_scans": {
         "class": "exact",
         "value": 0
       },
@@ -275,6 +315,10 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
         "value": 3.23
@@ -301,9 +345,13 @@
         "class": "exact",
         "value": 1
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 4.2
+        "value": 4.22
       },
       "statements": {
         "class": "exact",
@@ -327,9 +375,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 2.69
+        "value": 2.68
       },
       "statements": {
         "class": "exact",
@@ -353,9 +405,13 @@
         "class": "exact",
         "value": 1
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 3.9
+        "value": 3.89
       },
       "statements": {
         "class": "exact",
@@ -379,9 +435,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 3.43
+        "value": 3.38
       },
       "statements": {
         "class": "exact",
@@ -405,9 +465,13 @@
         "class": "exact",
         "value": 1
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 4.05
+        "value": 4.03
       },
       "statements": {
         "class": "exact",
@@ -431,9 +495,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 3.08
+        "value": 3.14
       },
       "statements": {
         "class": "exact",
@@ -457,9 +525,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 16.62
+        "value": 17.05
       },
       "statements": {
         "class": "exact",
@@ -483,9 +555,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 16.36
+        "value": 16.63
       },
       "statements": {
         "class": "exact",
@@ -506,6 +582,10 @@
         "value": 22964
       },
       "full_scans": {
+        "class": "exact",
+        "value": 0
+      },
+      "index_scans": {
         "class": "exact",
         "value": 0
       },
@@ -535,9 +615,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 6.46
+        "value": 6.5
       },
       "statements": {
         "class": "exact",
@@ -561,9 +645,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 5.69
+        "value": 5.77
       },
       "statements": {
         "class": "exact",
@@ -587,9 +675,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 2.11
+        "value": 2.13
       },
       "statements": {
         "class": "exact",
@@ -613,9 +705,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 8.49
+        "value": 8.62
       },
       "statements": {
         "class": "exact",
@@ -639,9 +735,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 24.57
+        "value": 13.73
       },
       "statements": {
         "class": "exact",
@@ -653,7 +753,7 @@
       },
       "vm_steps_k": {
         "class": "exact",
-        "value": 348
+        "value": 113
       }
     },
     "rename/hub": {
@@ -665,9 +765,13 @@
         "class": "exact",
         "value": 1
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 65.32
+        "value": 66.89
       },
       "statements": {
         "class": "exact",
@@ -691,9 +795,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 61.05
+        "value": 63.59
       },
       "statements": {
         "class": "exact",
@@ -717,9 +825,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 61.72
+        "value": 63.56
       },
       "statements": {
         "class": "exact",
@@ -740,6 +852,10 @@
         "value": 2005
       },
       "full_scans": {
+        "class": "exact",
+        "value": 0
+      },
+      "index_scans": {
         "class": "exact",
         "value": 0
       },
@@ -769,9 +885,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 25.15
+        "value": 25.92
       },
       "statements": {
         "class": "exact",
@@ -795,9 +915,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 2.01
+        "value": 2.02
       },
       "statements": {
         "class": "exact",
@@ -821,9 +945,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 11.06
+        "value": 11.32
       },
       "statements": {
         "class": "exact",
@@ -847,9 +975,13 @@
         "class": "exact",
         "value": 1
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 1.81
+        "value": 1.84
       },
       "statements": {
         "class": "exact",
@@ -873,9 +1005,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
       "median_ms": {
         "class": "timing",
-        "value": 7.11
+        "value": 7.34
       },
       "statements": {
         "class": "exact",
@@ -897,15 +1033,19 @@
       },
       "full_scans": {
         "class": "exact",
-        "value": 2
+        "value": 3
+      },
+      "index_scans": {
+        "class": "exact",
+        "value": 1
       },
       "median_ms": {
         "class": "timing",
-        "value": 510.51
+        "value": 413.22
       },
       "statements": {
         "class": "exact",
-        "value": 216
+        "value": 9
       },
       "trigger_statements": {
         "class": "exact",
@@ -913,7 +1053,7 @@
       },
       "vm_steps_k": {
         "class": "exact",
-        "value": 1706
+        "value": 758
       }
     },
     "titles/infix": {
@@ -925,9 +1065,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 1
+      },
       "median_ms": {
         "class": "timing",
-        "value": 2.21
+        "value": 2.23
       },
       "statements": {
         "class": "exact",
@@ -951,9 +1095,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 1
+      },
       "median_ms": {
         "class": "timing",
-        "value": 2.78
+        "value": 2.79
       },
       "statements": {
         "class": "exact",
@@ -977,9 +1125,13 @@
         "class": "exact",
         "value": 0
       },
+      "index_scans": {
+        "class": "exact",
+        "value": 1
+      },
       "median_ms": {
         "class": "timing",
-        "value": 22.8
+        "value": 23.33
       },
       "statements": {
         "class": "exact",
@@ -1000,6 +1152,10 @@
         "value": 3819
       },
       "full_scans": {
+        "class": "exact",
+        "value": 0
+      },
+      "index_scans": {
         "class": "exact",
         "value": 0
       },

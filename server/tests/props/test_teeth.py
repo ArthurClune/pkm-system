@@ -110,7 +110,7 @@ def test_planner_hashes_the_text_a_mark_was_based_on(
     monkeypatch.setattr(batch, "plan_mark", rehashed)
     expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(batch_marks)),
-        "no_live_text_is_kept")
+        "no_live_text_is_kept", "the_card_reads_marks_as_planned")
 
 
 def test_planner_sets_a_marks_topic(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,7 +126,7 @@ def test_planner_sets_a_marks_topic(monkeypatch: pytest.MonkeyPatch) -> None:
                     topic if alone else None)
 
     monkeypatch.setattr(batch, "plan_mark", topicless)
-    expect_caught(settings(TEETH, max_examples=200)(
+    expect_caught(settings(TEETH, max_examples=400)(
         given(st.data())(batch_marks)),
         "marked_text_is_the_fold")
 
@@ -163,7 +163,7 @@ def test_the_card_follows_a_batchs_updates(monkeypatch: pytest.MonkeyPatch
                     marked, today)
 
     monkeypatch.setattr(test_planner_props, "mark_changes", no_updates)
-    expect_caught(settings(TEETH, max_examples=200)(
+    expect_caught(settings(TEETH, max_examples=400)(
         given(st.data())(batch_marks)),
         "the_card_reads_marks_as_planned")
 

@@ -439,7 +439,8 @@ export interface paths {
          * Todos
          * @description Blocks whose text starts with a todo marker of the asked status,
          *     grouped by page, each page's items in the order the page shows them;
-         *     `open` is every status but done. The copies a conflict
+         *     `open` is every status but done. Each says which todo it is under, and
+         *     which line the outermost of those is under. The copies a conflict
          *     saves below a `[[conflict]]` header are left out. There is no filter by
          *     due date: what is overdue depends on the reader's day, not the
          *     server's.
@@ -2330,7 +2331,13 @@ export interface components {
             /** Items */
             items: components["schemas"]["TodoItem"][];
         };
-        /** TodoItem */
+        /**
+         * TodoItem
+         * @description `parent` is the nearest todo above it, of any status. `section` is
+         *     the block directly above the outermost todo of its ancestors, itself
+         *     included. Each is left out when there is none, never null, so the
+         *     schema has no null.
+         */
         TodoItem: {
             /** Uid */
             uid: Brands.BlockUid;
@@ -2340,6 +2347,20 @@ export interface components {
             created_at: number | null;
             /** Updated At */
             updated_at: number | null;
+            /** Section */
+            section?: components["schemas"]["TodoSection"];
+            /** Parent */
+            parent?: Brands.BlockUid;
+        };
+        /**
+         * TodoSection
+         * @description The line a todo is under, as written.
+         */
+        TodoSection: {
+            /** Uid */
+            uid: Brands.BlockUid;
+            /** Text */
+            text: string;
         };
         /**
          * TodosPayload

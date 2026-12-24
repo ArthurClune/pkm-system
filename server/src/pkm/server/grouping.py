@@ -10,19 +10,19 @@ its group's list of ancestor texts.
 """
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from typing import TypedDict
+from typing import NamedTuple, TypedDict
 
 from pkm.changed import ChangeStatus
 from pkm.contracts.ops import BlockUid, OrderIdx, PageId
 from pkm.contracts.responses import (BacklinkGroup, BacklinkItem,
                                      BlockGroup, ChangedGroup, ChangedItem,
                                      GroupItem, QueryGroup, QueryItem,
-                                     TodoGroup, TodoItem)
+                                     TodoGroup, TodoItem, TodoSection)
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
 from pkm.server.tree import Ancestors
+from pkm.todo import parse_marker
 
 
 class ChangedRow(TypedDict):
@@ -37,8 +37,8 @@ class ChangedRow(TypedDict):
     status: ChangeStatus
 
 
-type BlockPosition = tuple[BlockUid | None, OrderIdx]
-"""A block's `(parent_uid, order_idx)`."""
+type BlockPosition = tuple[BlockUid | None, OrderIdx, str]
+"""A block's `(parent_uid, order_idx, text)`."""
 
 
 def page_order(tree: Mapping[BlockUid, BlockPosition]) -> dict[BlockUid, int]:
@@ -92,27 +92,55 @@ def group_by_page(rows: Sequence[Row]) -> list[BlockGroup]:
              GroupItem(uid=r["uid"], text=r["text"])) for r in rows)]
 
 
-def uids_to_order(rows: Sequence[Row]) -> list[BlockUid]:
-    """The todos `group_todos` needs the positions of: a page's only one has
-    no order to find."""
-    on_page = Counter(r["page_id"] for r in rows)
-    return [r["uid"] for r in rows if on_page[r["page_id"]] > 1]
+class _Under(NamedTuple):
+    parent: BlockUid | None
+    section: TodoSection | None
+
+
+def _todo_nesting(
+        tree: Mapping[BlockUid, BlockPosition], order: Iterable[BlockUid],
+) -> dict[BlockUid, _Under]:
+    """What each block of `tree` is under, were it a todo. In page `order` a
+    block's parent is worked out before it, so each block is looked at once;
+    one whose parent comes later (a corrupt cycle) starts from nothing. The
+    replica's `todoNesting` must answer the same."""
+    nothing = _Under(None, None)
+    nesting: dict[BlockUid, _Under] = {}
+    for uid in order:
+        above = tree[uid][0]
+        if above is None or above not in tree:
+            nesting[uid] = nothing
+            continue
+        text = tree[above][2]
+        over = nesting.get(above, nothing)
+        if parse_marker(text) is not None:
+            nesting[uid] = _Under(above, over.section)
+        elif over.parent is None:
+            nesting[uid] = _Under(None, TodoSection(uid=above, text=text))
+        else:
+            nesting[uid] = over
+    return nesting
 
 
 def group_todos(rows: Sequence[Row],
                 tree: Mapping[BlockUid, BlockPosition]) -> list[TodoGroup]:
     """Rows of `uid, text, page_id, page_title, created_at, updated_at` ->
     page groups for /api/todos, groups in row order and each group's items
-    in `page_order`. `tree` holds the positions of `uids_to_order(rows)`."""
+    in `page_order`. `tree` holds each row's position and its ancestors'."""
     ranks = page_order(tree)
+    nesting = _todo_nesting(tree, ranks)
+
+    def item(r: Row) -> TodoItem:
+        parent, section = nesting[r["uid"]]
+        return TodoItem(
+            uid=r["uid"], text=r["text"], created_at=r["created_at"],
+            updated_at=r["updated_at"], section=section, parent=parent)
+
     return [
-        TodoGroup(page_id=pid, page_title=title, items=items if len(items) == 1
-                  else sorted(items, key=lambda item: ranks[item.uid]))
+        TodoGroup(page_id=pid, page_title=title,
+                  items=sorted(items, key=lambda item: ranks[item.uid]))
         for pid, title, items in _by_page(
-            (r["page_id"], r["page_title"],
-             TodoItem(uid=r["uid"], text=r["text"],
-                      created_at=r["created_at"],
-                      updated_at=r["updated_at"])) for r in rows)]
+            (r["page_id"], r["page_title"], item(r)) for r in rows)]
 
 
 def group_changed(rows: Sequence[ChangedRow]) -> list[ChangedGroup]:

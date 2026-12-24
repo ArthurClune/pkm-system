@@ -441,6 +441,72 @@
         0,
         1000,
         2000
+      ],
+      [
+        "uid_l8",
+        9,
+        "uid_l2",
+        2,
+        "{{DONE}} sweep the gutter",
+        null,
+        0,
+        1000,
+        2000
+      ],
+      [
+        "uid_l9",
+        9,
+        "uid_l8",
+        0,
+        "once it is dry",
+        null,
+        0,
+        1000,
+        2000
+      ],
+      [
+        "uid_l10",
+        9,
+        "uid_l9",
+        0,
+        "{{TODO}} rinse the gutter",
+        null,
+        0,
+        1000,
+        2000
+      ],
+      [
+        "uid_l11",
+        9,
+        "uid_l2",
+        3,
+        "Tools",
+        null,
+        0,
+        1000,
+        2000
+      ],
+      [
+        "uid_l12",
+        9,
+        "uid_l11",
+        0,
+        "{{TODO}} return the ladder",
+        null,
+        0,
+        1000,
+        2000
+      ],
+      [
+        "uid_l13",
+        9,
+        "uid_l3",
+        0,
+        "{{TODO}} buy filler",
+        null,
+        0,
+        1000,
+        2000
       ]
     ],
     "refs": [
@@ -1132,31 +1198,76 @@
                 "uid": "uid_l7",
                 "text": "{{TODO}} clear the moss",
                 "created_at": 1000,
-                "updated_at": 2000
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_l2",
+                  "text": "Roof"
+                }
               },
               {
                 "uid": "uid_l6",
                 "text": "{{TODO}} borrow the steps",
                 "created_at": 1000,
-                "updated_at": 2000
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_l2",
+                  "text": "Roof"
+                },
+                "parent": "uid_l7"
               },
               {
                 "uid": "uid_l4",
                 "text": "{{TODO}} bin the moss",
                 "created_at": 1000,
-                "updated_at": 2000
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_l2",
+                  "text": "Roof"
+                }
               },
               {
                 "uid": "uid_l5",
                 "text": "{{TODO}} brush the slope",
                 "created_at": 1000,
-                "updated_at": 2000
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_l2",
+                  "text": "Roof"
+                }
+              },
+              {
+                "uid": "uid_l10",
+                "text": "{{TODO}} rinse the gutter",
+                "created_at": 1000,
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_l2",
+                  "text": "Roof"
+                },
+                "parent": "uid_l8"
+              },
+              {
+                "uid": "uid_l12",
+                "text": "{{TODO}} return the ladder",
+                "created_at": 1000,
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_l11",
+                  "text": "Tools"
+                }
               },
               {
                 "uid": "uid_l3",
                 "text": "{{TODO}} close the hole",
                 "created_at": 1000,
                 "updated_at": 2000
+              },
+              {
+                "uid": "uid_l13",
+                "text": "{{TODO}} buy filler",
+                "created_at": 1000,
+                "updated_at": 2000,
+                "parent": "uid_l3"
               }
             ]
           },
@@ -1222,18 +1333,26 @@
                 "uid": "uid_c5",
                 "text": "{{TODO}} beside the header",
                 "created_at": 1000,
-                "updated_at": 2000
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_c1",
+                  "text": "Sync notes"
+                }
               },
               {
                 "uid": "uid_c7",
                 "text": "{{TODO}} below a mention",
                 "created_at": 1000,
-                "updated_at": 2000
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_c6",
+                  "text": "read the [[conflict]] page"
+                }
               }
             ]
           }
         ],
-        "total": 16
+        "total": 19
       }
     },
     {
@@ -1291,13 +1410,21 @@
                 "uid": "uid_c5",
                 "text": "{{TODO}} beside the header",
                 "created_at": 1000,
-                "updated_at": 2000
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_c1",
+                  "text": "Sync notes"
+                }
               },
               {
                 "uid": "uid_c7",
                 "text": "{{TODO}} below a mention",
                 "created_at": 1000,
-                "updated_at": 2000
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_c6",
+                  "text": "read the [[conflict]] page"
+                }
               }
             ]
           }
@@ -1310,6 +1437,22 @@
       "path": "/api/todos?status=done",
       "response": {
         "groups": [
+          {
+            "page_id": 9,
+            "page_title": "Loft Jobs",
+            "items": [
+              {
+                "uid": "uid_l8",
+                "text": "{{DONE}} sweep the gutter",
+                "created_at": 1000,
+                "updated_at": 2000,
+                "section": {
+                  "uid": "uid_l2",
+                  "text": "Roof"
+                }
+              }
+            ]
+          },
           {
             "page_id": 7,
             "page_title": "Shed Jobs",
@@ -1329,7 +1472,7 @@
             ]
           }
         ],
-        "total": 2
+        "total": 3
       }
     },
     {

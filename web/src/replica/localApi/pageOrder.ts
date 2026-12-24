@@ -1,10 +1,13 @@
 // pattern: Functional Core
-// The order a page shows blocks in, as server grouping.page_order ranks it.
+// The order a page shows blocks in and what each todo is under, as server
+// grouping.page_order and grouping._todo_nesting work them out.
 
 import type { BlockUid, OrderIdx } from "../../api/brands";
+import type { TodoItem } from "../../api/payloads";
+import { todoOf } from "../../grammar/todo";
 
-/** A block's `[parent_uid, order_idx]`. */
-export type BlockPosition = readonly [BlockUid | null, OrderIdx];
+/** A block's `[parent_uid, order_idx, text]`. */
+export type BlockPosition = readonly [BlockUid | null, OrderIdx, string];
 
 const compare = <T extends number | string>(a: T, b: T): number =>
   a < b ? -1 : a > b ? 1 : 0;
@@ -40,4 +43,31 @@ export function pageOrder(
     }
   }
   return ranks;
+}
+
+type Under = Pick<TodoItem, "parent" | "section">;
+
+/** What each block of `tree` is under, were it a todo. In page `order` a
+ * block's parent is worked out before it, so each block is looked at once;
+ * one whose parent comes later (a corrupt cycle) starts from nothing. */
+export function todoNesting(
+  tree: ReadonlyMap<BlockUid, BlockPosition>, order: Iterable<BlockUid>,
+): Map<BlockUid, Under> {
+  const nesting = new Map<BlockUid, Under>();
+  for (const uid of order) {
+    const above = tree.get(uid)?.[0] ?? null;
+    const position = above === null ? undefined : tree.get(above);
+    if (above === null || position === undefined) {
+      nesting.set(uid, {});
+      continue;
+    }
+    const text = position[2];
+    const over = nesting.get(above) ?? {};
+    if (todoOf(text) !== null) nesting.set(uid, { ...over, parent: above });
+    else {
+      nesting.set(uid, over.parent === undefined
+        ? { section: { uid: above, text } } : over);
+    }
+  }
+  return nesting;
 }

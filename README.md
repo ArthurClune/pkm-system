@@ -227,8 +227,8 @@ and restore.
 - **[Security](docs/SECURITY.md)**: the threat model, what a logged-in session
   can reach, and the known limits; read it before exposing the app beyond
   your own devices
-- **[Keyboard shortcuts](docs/keyboard.md)**: shortcuts and slash commands,
-  also shown in the app at `/help`
+- **[Help](docs/keyboard.md)**: shortcuts, slash commands, todos and query
+  tables, also shown in the app at `/help`
 - **Specs and plans** in `docs/superpowers/`: per-feature designs, their
   rejected alternatives, and how each was built
 - **[CLI and MCP reference](docs/cli.md)**: every `pkm` verb, the batch

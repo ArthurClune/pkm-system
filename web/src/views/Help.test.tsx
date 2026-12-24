@@ -9,7 +9,7 @@ import { Help, HelpBlocks } from "./Help";
 it("renders the real doc as the /help page, with a title and a known shortcut row", () => {
   render(<Help />);
 
-  expect(screen.getByRole("heading", { level: 1, name: "Keyboard shortcuts" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1, name: "Help" })).toBeInTheDocument();
   const shortcutCell = screen.getByText(/Go to Daily Notes/);
   expect(shortcutCell.closest("tr")).toHaveTextContent("Ctrl+Shift+D");
 });

@@ -15,11 +15,11 @@ async function login(page: Page) {
   await expect(page.locator(".ws-banner")).toHaveCount(0);
 }
 
-test("/help renders the keyboard shortcut doc", async ({ page }) => {
+test("/help renders the help doc", async ({ page }) => {
   await login(page);
   await page.goto("/help");
 
-  await expect(page.getByRole("heading", { level: 1, name: "Keyboard shortcuts" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Help" })).toBeVisible();
   const shortcutCell = page.getByText("Go to Daily Notes", { exact: false });
   await expect(shortcutCell).toBeVisible();
   await expect(shortcutCell.locator("xpath=ancestor::tr")).toContainText("Ctrl+Shift+D");
@@ -31,6 +31,6 @@ test("top-bar help button navigates to /help", async ({ page }) => {
 
   await page.getByRole("button", { name: "help" }).click();
   await expect(page).toHaveURL(/\/help$/);
-  await expect(page.getByRole("heading", { level: 1, name: "Keyboard shortcuts" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Help" })).toBeVisible();
   await expect(page.locator(".top-bar-title")).toHaveText("Help");
 });

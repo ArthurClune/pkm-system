@@ -1,4 +1,6 @@
-# Keyboard shortcuts
+# Help
+
+## Keyboard shortcuts
 
 Shortcuts are listed Mac-first. Where a Ctrl variant exists for non-Mac
 keyboards, it is noted. Keys not listed here keep the browser's native text
@@ -142,6 +144,49 @@ list: `/py` narrows to the Python code block and `/query-o` to the OR query.
 Replace the `A` and `B` placeholders with `[[Page]]` links to run the query.
 Type `[[` to search for a page. The query shows an error until you fill them
 in.
+
+## Todos
+
+A todo is a block that starts with a marker, such as
+`{{TODO | due: 2026-12-25}}`. The block shows it as a checkbox and a date.
+
+| To | Do this |
+|---|---|
+| Add a todo | Type `/todo` in a block, or press Cmd+Enter in it. It is due today; `/todo` also offers other dates |
+| Change its date | Click the date and pick another, or No date. For a todo with no date, click Set date on the Todos page, or type `/todo` in the block |
+| Finish it | Click its checkbox, or press Cmd+Enter in the block |
+| Show that you have started it, or are waiting | Edit the block and change `TODO` in the marker to `DOING` or `WAITING` |
+| Give it a topic | Put it under a line that names the topic, or click Set topic, or the topic it has, on the Todos page |
+
+### Topics
+
+A todo's topic is the line it is directly under. Under a line `Work`, or
+`[[Work]]`, its topic is Work. A todo under another todo has that todo's
+topic. With no line above it, a todo has the title of its page as its topic,
+unless it is on a daily note or the page TODO.
+
+You can also give a todo a topic of its own, without moving it. On the Todos
+page, click its topic, then pick one or type a new one. "Use its section" takes
+that topic away again, and so does typing `none`.
+
+You can type the topic in the marker too:
+`{{TODO | due: 2026-12-25 | topic: Work}}`. It can't hold braces, square
+brackets, `|` or a backtick. The note shows it only while you edit the block.
+
+### The Todos page
+
+The page lists the todos of every page that are not done, then those done in
+the last week. Click the Topic or Due heading to sort by it.
+
+| Sorted by | Groups | In a group |
+|---|---|---|
+| Topic | Each topic, in alphabetical order, then No topic | By date, with undated todos last. A todo under another one of the same topic stays below it, indented |
+| Due | Overdue, Today, Next 7 days, Later, No date | By date. A todo under another one names it |
+
+When sorted by date, Move all to today gives every overdue todo today's date.
+The ↗ at the end of a row opens the todo where it is written; Shift-click opens
+it in the sidebar. The number beside Todos in the left sidebar is how many are
+overdue.
 
 ## Query tables
 

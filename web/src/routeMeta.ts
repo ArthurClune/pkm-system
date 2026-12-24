@@ -12,8 +12,7 @@ export interface StaticRoute {
   path: string;
   /** Top-bar label (TopBar.tsx). */
   label: string;
-  /** Browser <title>. May differ from the label: /help's top-bar label is
-   * "Help", its title "Keyboard shortcuts — pkm". */
+  /** Browser <title>. */
   documentTitle: string;
 }
 
@@ -27,7 +26,7 @@ export const STATIC_ROUTES = [
   { id: "todos", path: "/todos", label: "Todos",
     documentTitle: "Todos — pkm" },
   { id: "help", path: "/help", label: "Help",
-    documentTitle: "Keyboard shortcuts — pkm" },
+    documentTitle: "Help — pkm" },
   { id: "files", path: "/files", label: "Files",
     documentTitle: "Files — pkm" },
   { id: "settings", path: "/settings", label: "Settings",

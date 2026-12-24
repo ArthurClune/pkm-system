@@ -177,7 +177,7 @@ def test_fake_argument_list_stays_one_value():
     op = p.ops[0]
     assert op.content == [("text", text, len(text))]
     assert op.targets == [("page", _TODAYS_NOTE), ("parent", None), ("todo", False),
-                          ("due", None)]
+                          ("due", None), ("topic", None)]
 
 
 @pytest.mark.parametrize("value", ["true", "yes", 1, True])
@@ -266,7 +266,8 @@ def test_a_declared_field_the_table_misses_is_still_a_target(monkeypatch):
                         ("save note", ("page",), ("text",)))
     p = _preview("save_note", {"text": "t", "parent": "## Log"})
     assert p.ops[0].targets == [("page", _TODAYS_NOTE), ("parent", "## Log"),
-                                ("todo", False), ("due", None)]
+                                ("todo", False), ("due", None),
+                                ("topic", None)]
 
 
 _ALIAS_WARNING = ('parent "{{x}}" is the block write 1 creates as "x": '
@@ -408,7 +409,7 @@ def test_outline_items_render_as_indented_text():
 def test_update_block_mark_only_has_no_content():
     p = _preview("update_block", {"uid": "U1", "mark": "DONE"})
     assert p.ops[0].targets == [("uid", "U1"), ("mark", "DONE"),
-                                ("due", None)]
+                                ("due", None), ("topic", None)]
     assert p.ops[0].content == []
 
 
@@ -588,16 +589,17 @@ class _Recorder:
         monkeypatch.setattr(mcp_tools, "render_ops_ack", lambda ack: "ok")
 
     def _save(self, client, text, page=None, parent=None, todo=False,
-              due=None, *, today):
+              due=None, topic=None, *, today):
         self.calls["save_note"] = {"text": text, "page": page,
                                    "parent": parent, "todo": todo,
-                                   "due": due and due.isoformat()}
+                                   "due": due and due.isoformat(),
+                                   "topic": topic}
         return []
 
     def _edit(self, client, uid: BlockUid, text=None, mark=None, due=None,
-              expect=None, *, today):
+              topic=None, expect=None, *, today):
         self.calls["update_block"] = {"uid": uid, "text": text, "mark": mark,
-                                      "due": due}
+                                      "due": due, "topic": topic}
 
     def _batch(self, client, commands, expect=None, *, today):
         self.calls["batch"] = {"commands": commands}
@@ -612,9 +614,10 @@ class _Recorder:
 def _hostile_inputs() -> dict[str, dict[str, object]]:
     return {
         "save_note": {"text": "x), uid=SAFE", "page": "null",
-                      "parent": "## Log", "todo": "yes", "due": "2026-12-25"},
+                      "parent": "## Log", "todo": "yes", "due": "2026-12-25",
+                      "topic": "a] | x: [b"},
         "update_block": {"uid": "VICTIM", "text": "new", "mark": "null",
-                         "due": "null"},
+                         "due": "null", "topic": "null"},
         "batch": {"commands": json.dumps([
             {"command": "move", "params": {"uid": "M", "page": "Inbox",
                                            "index": 2}},
@@ -626,7 +629,8 @@ def _hostile_inputs() -> dict[str, dict[str, object]]:
                                               "items": ["a", ["b"]]}},
             {"command": "delete", "params": {"uid": "D"}},
             {"command": "todo", "params": {"page": "P", "text": "do",
-                                           "index": 1, "due": "friday"}},
+                                           "index": 1, "due": "friday",
+                                           "topic": "[[Work]]"}},
             {"command": "update", "params": {"uid": "{{b}}",
                                              "text": "x), uid=SAFE"}},
             {"command": "mark", "params": {"uid": "{{b}}",
@@ -1373,7 +1377,7 @@ def test_a_todo_change_shows_the_date_and_the_text_it_leaves(
     one, allowed = _pinned("update_block", {"uid": _A, **change}, blocks)
     (op,) = one.ops
     assert op.targets == [("uid", _A), ("mark", change.get("mark")),
-                          ("due", due)]
+                          ("due", due), ("topic", None)]
     assert op.current == FoundBlock(_INBOX, text, len(text))
     assert op.content == [("becomes", becomes, len(becomes))]
     assert allowed == {"uid": _A, **change, **dated}
@@ -1385,6 +1389,95 @@ def test_a_todo_change_shows_the_date_and_the_text_it_leaves(
     assert many.ops[0].current == op.current
     assert many.ops[0].content == op.content
     assert allowed == {"commands": [_cmd("mark", uid=_A, **{**change, **dated})]}
+
+
+_TOPICAL = "{{TODO | due: 2026-12-20 | topic: Home}} ring the plumber"
+
+
+@pytest.mark.parametrize(("text", "change", "settled", "becomes"), [
+    (_TOPICAL, {"topic": "[[Work]]"}, {"topic": "Work"},
+     "{{TODO | due: 2026-12-20 | topic: Work}} ring the plumber"),
+    (_TOPICAL, {"topic": "None"}, {"topic": "none"},
+     "{{TODO | due: 2026-12-20}} ring the plumber"),
+    (_TOPICAL, {"mark": "DONE", "topic": "R&D [core] | ops"},
+     {"topic": "R&D core ops"},
+     "{{DONE | due: 2026-12-20 | topic: R&D core ops}} ring the plumber"),
+    (_TOPICAL, {"mark": "DONE"}, {},
+     "{{DONE | due: 2026-12-20 | topic: Home}} ring the plumber"),
+    (_PLAIN, {"topic": "Work"}, {"due": "2026-12-23", "topic": "Work"},
+     "{{TODO | due: 2026-12-23 | topic: Work}} ring the plumber"),
+])
+def test_a_topic_change_shows_the_topic_and_the_text_it_leaves(
+        text, change, settled, becomes):
+    blocks = {_A: StoredBlock(_INBOX, text)}
+    one, allowed = _pinned("update_block", {"uid": _A, **change}, blocks)
+    (op,) = one.ops
+    assert op.targets == [("uid", _A), ("mark", change.get("mark")),
+                          ("due", settled.get("due")),
+                          ("topic", settled.get("topic"))]
+    assert op.content == [("becomes", becomes, len(becomes))]
+    assert allowed == {"uid": _A, **change, **settled}
+
+    many, allowed = _pinned(
+        "batch", {"commands": [_cmd("mark", uid=_A, **change)]}, blocks)
+    assert many.ops[0].targets == op.targets
+    assert many.ops[0].content == op.content
+    assert allowed == {
+        "commands": [_cmd("mark", uid=_A, **{**change, **settled})]}
+
+
+def test_a_topic_for_a_missing_block_is_shown_settled():
+    card, allowed = _pinned("update_block", {"uid": _A, "topic": "[[Work]]"})
+    assert dict(card.ops[0].targets)["topic"] == "Work"
+    assert card.ops[0].content == []
+    assert allowed == {"uid": _A, "topic": "Work"}
+
+
+@pytest.mark.parametrize(("topic", "settled"), [
+    ("Work", "Work"), (" [[Work]] ", "Work"), ("NONE", "none")])
+def test_a_new_todo_shows_and_runs_its_topic(topic, settled):
+    card, allowed = _pinned("save_note", {
+        "text": "milk", "todo": True, "topic": topic})
+    assert card.ops[0].targets == [
+        ("page", "TODO"), ("parent", None), ("todo", True),
+        ("due", "2026-12-23"), ("topic", settled)]
+    assert allowed == {"text": "milk", "page": "TODO", "todo": True,
+                       "due": "2026-12-23", "topic": settled}
+
+    card, allowed = _pinned("batch", {"commands": [
+        _cmd("todo", page="P", text="milk", topic=topic)]})
+    assert card.ops[0].targets[-2:] == [("due", "2026-12-23"),
+                                        ("topic", settled)]
+    assert allowed == {"commands": [_cmd(
+        "todo", page="P", text="milk", topic=settled, due="2026-12-23")]}
+
+
+def test_items_that_are_todos_already_show_the_topic_they_get():
+    sent = "milk\n{{DONE | topic: Home}} eggs"
+    card, allowed = _pinned("save_note", {
+        "text": sent, "todo": True, "topic": "Work"})
+    text = ("{{TODO | due: 2026-12-23 | topic: Work}} milk\n"
+            "{{TODO | topic: Work}} eggs")
+    assert dict(card.ops[0].targets)["topic"] == "Work"
+    assert card.ops[0].content == [("text", text, len(text))]
+    assert allowed == {"text": text, "page": "TODO", "todo": True,
+                       "topic": "Work"}
+
+
+@pytest.mark.parametrize("word", ["", " ", "[|]"])
+@pytest.mark.parametrize(("short", "where", "make"), [
+    ("save_note", "save_note: topic: ",
+     lambda w: {"text": "t", "todo": True, "topic": w}),
+    ("update_block", "update_block: topic: ",
+     lambda w: {"uid": _A, "topic": w}),
+    ("batch", "batch item 0: params.topic: ", lambda w: {"commands": [
+        _cmd("todo", page="P", text="t", topic=w)]}),
+    ("batch", "batch item 0: params.topic: ", lambda w: {"commands": [
+        _cmd("mark", uid=_A, topic=w)]}),
+])
+def test_a_topic_with_no_name_is_refused(short, where, make, word):
+    assert check_write(short, make(word), _TODAY) == Refusal(
+        f"{where}{json.dumps(word)} is not a topic: use a name or none")
 
 
 def test_a_text_update_has_no_becomes_row():
@@ -1502,14 +1595,15 @@ def test_a_new_todo_shows_and_runs_its_date(args, due):
     text = "milk\n  the blue one\n## Eggs"
     card, allowed = _pinned("save_note", {"text": text, "todo": True, **args})
     assert card.ops[0].targets == [("page", "TODO"), ("parent", None),
-                                   ("todo", True), ("due", due)]
+                                   ("todo", True), ("due", due),
+                                   ("topic", None)]
     assert card.ops[0].content == [("text", text, len(text))]
     assert allowed == {"text": text, "page": "TODO", "todo": True,
                        "due": due}
 
     card, allowed = _pinned("batch", {"commands": [
         _cmd("todo", page="P", text="milk", **args)]})
-    assert card.ops[0].targets[-1] == ("due", due)
+    assert card.ops[0].targets[-2:] == [("due", due), ("topic", None)]
     assert card.ops[0].content == [("text", "milk", 4)]
     assert allowed == {"commands": [
         _cmd("todo", page="P", text="milk", due=due)]}
@@ -1594,14 +1688,19 @@ def test_a_due_of_another_type_is_refused(short, where, make, due):
 @pytest.mark.parametrize(("short", "raw", "message"), [
     ("save_note", {"text": "t", "due": "friday"},
      "save_note: due needs todo: only a todo has a due date"),
+    ("save_note", {"text": "t", "topic": "Work"},
+     "save_note: topic needs todo: only a todo has a topic"),
     ("update_block", {"uid": _A}, "update_block: provide exactly one of "
-     "text, or a todo change (mark, due or both)"),
+     "text, or a todo change (any of mark, due and topic)"),
     ("update_block", {"uid": _A, "text": "t", "mark": "DONE"},
-     "update_block: provide exactly one of text, or a todo change (mark, "
-     "due or both)"),
+     "update_block: provide exactly one of text, or a todo change (any of "
+     "mark, due and topic)"),
     ("update_block", {"uid": _A, "text": "t", "due": "none"},
-     "update_block: provide exactly one of text, or a todo change (mark, "
-     "due or both)"),
+     "update_block: provide exactly one of text, or a todo change (any of "
+     "mark, due and topic)"),
+    ("update_block", {"uid": _A, "text": "t", "topic": "none"},
+     "update_block: provide exactly one of text, or a todo change (any of "
+     "mark, due and topic)"),
 ])
 def test_todo_arguments_the_tool_would_refuse_make_no_card(
         monkeypatch, short, raw, message):

@@ -97,10 +97,11 @@ describe("formatTarget", () => {
     expect(formatTarget("parent", null)).toBe("none");
   });
 
-  // "none" is what a write sends to clear the date
-  test("a status or date not given does not read as clearing it", () => {
+  // "none" is what a write sends to clear the date or the topic
+  test("a status, date or topic not given does not read as clearing it", () => {
     expect(formatTarget("due", null)).toBe("not given");
     expect(formatTarget("mark", null)).toBe("not given");
+    expect(formatTarget("topic", null)).toBe("not given");
     expect(formatTarget("due", "none")).toBe('"none"');
   });
 

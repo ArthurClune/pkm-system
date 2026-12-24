@@ -17,6 +17,7 @@ from pkm.contracts.ops import BatchId, BlockUid, text_hash
 from pkm.contracts.titles import RawTitle
 from pkm.render import RenderError
 from pkm.todo import TodoWordError
+from pkm.todo_topics import topics_of
 from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
 
 
@@ -192,8 +193,9 @@ def test_list_tools_under_default_budget_are_unchanged(
         pkm_client.run_query("{and: [[mcpfit Target]]}", expand=False))
     assert out["backlinks"] == render.render_backlinks(
         target, pkm_client.get_backlinks(target))
+    listed = pkm_client.todos(page="mcpfit Source")
     assert out["todos"] == render.render_todos(
-        pkm_client.todos(page="mcpfit Source"), local_day)
+        listed, topics_of(listed), local_day)
     assert out["changed_blocks"] == render.render_changed(
         pkm_client.changed("2000-01-01", until=None, page="mcpfit Source",
                            limit=500),
@@ -277,6 +279,25 @@ def test_todos_filters_by_date_and_status(tools, pkm_client):
     assert listed(status="waiting") == (["mcptodo1"], "(1 total)")
     assert listed(due="overdue", status="done") == (["mcptodo3"], "(1 total)")
     assert listed(due="none", status="done") == ([], "(0 total)")
+    assert listed(topic="ai") == (["mcptodo0", "mcptodo1", "mcptodo2"],
+                                  "(3 total)")
+    assert listed(topic="none") == ([], "(0 total)")
+
+
+def test_a_status_filter_keeps_the_topic_a_parent_gives(tools, pkm_client):
+    pkm_client.post_ops(
+        [{"op": "create", "uid": uid, "page_title": "TODO",
+          "parent_uid": parent, "order_idx": 0, "text": text}
+         for uid, parent, text in (
+             ("mcptopline", None, "[[Some Project]]"),
+             ("mcptoplead", "mcptopline", "{{TODO | topic: Home}} lead"),
+             ("mcptopwait", "mcptoplead",
+              "{{WAITING | due: 2026-12-25}} wait"))],
+        batch_id="mcp-todos-topics-1")
+    assert tools.todos(status="waiting", topic="HOME") == (
+        "## TODO\n- {{WAITING | due: 2026-12-25}} wait  ^mcptopwait"
+        "  (topic Home)\n\n(1 total)\n")
+    assert "(0 total)" in tools.todos(topic="Some Project")
 
 
 def test_a_filtered_todo_list_is_cut_with_the_filtered_count(
@@ -289,12 +310,13 @@ def test_a_filtered_todo_list_is_cut_with_the_filtered_count(
     assert len(out) <= 6000
     assert "(Partial list:" in out
     assert "of 13 blocks" in out
-    assert "due=" in out and "status=" in out
+    for name in ("page=", "topic=", "due=", "status="):
+        assert name in out
 
 
 @pytest.mark.usefixtures("summer_todo_read_in_winter")
 def test_todos_written_day_follows_the_clock_change(tools):
-    line = "- {{TODO}} swim  ^summertodo01  (written 2026-07-10)"
+    line = "- {{TODO}} swim  ^summertodo01  (topic AI)  (written 2026-07-10)"
     out = tools.todos()
     assert line in out.splitlines()
 
@@ -303,6 +325,8 @@ def test_todos_written_day_follows_the_clock_change(tools):
 def test_todos_refuses_a_mistyped_date_before_any_request(tools):
     with pytest.raises(TodoWordError, match="overdue, today, week, none"):
         tools.todos(due="soon")
+    with pytest.raises(TodoWordError, match="is not a topic: use a name or"):
+        tools.todos(topic="")
 
 
 @pytest.mark.usefixtures("no_requests")
@@ -398,6 +422,16 @@ def test_save_note_dates_a_todo(tools, pkm_client, due, stored):
         stored]
 
 
+@pytest.mark.usefixtures("a_wednesday")
+@pytest.mark.parametrize("topic, stored", [
+    ("Work", "{{TODO | due: 2026-12-23 | topic: Work}} x"),
+    ("none", "{{TODO | due: 2026-12-23}} x")])
+def test_save_note_gives_a_todo_a_topic(tools, pkm_client, topic, stored):
+    tools.save_note("x", page="New Todos", todo=True, topic=topic)
+    assert [n.text for n in pkm_client.get_page("New Todos").blocks] == [
+        stored]
+
+
 @pytest.mark.usefixtures("a_day_per_read")
 def test_a_todo_with_no_page_goes_to_the_todo_page(tools, pkm_client):
     tools.save_note("x", todo=True, due="today")
@@ -419,6 +453,20 @@ def test_a_date_that_cannot_be_used_is_refused_before_any_request(tools):
     with pytest.raises(BuildError, match=r'batch\[0\]: .*"soon"'):
         tools.batch([{"command": "todo", "params": {
             "page": "AI", "text": "x", "due": "soon"}}])
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_a_topic_that_cannot_be_used_is_refused_before_any_request(tools):
+    with pytest.raises(BuildError, match="topic needs todo"):
+        tools.save_note("x", topic="Work")
+    words = r'"\[\]" is not a topic: use a name or none'
+    with pytest.raises(TodoWordError, match=words):
+        tools.save_note("x", todo=True, topic="[]")
+    with pytest.raises(TodoWordError, match=words):
+        tools.update_block("uid_b6", topic="[]")
+    with pytest.raises(BuildError, match=rf"batch\[0\]: params.topic: {words}"):
+        tools.batch([{"command": "todo", "params": {
+            "page": "AI", "text": "x", "topic": "[]"}}])
 
 
 def test_save_note_twice_to_a_control_whitespace_titled_page_appends_and_reuses_the_heading(
@@ -456,7 +504,10 @@ def test_update_block_sets_status_and_date(tools, pkm_client):
     assert after(mark="DOING") == "{{DOING | due: 2026-12-24}} x"
     assert after(mark="WAITING", due="friday") == \
         "{{WAITING | due: 2026-12-25}} x"
-    assert after(mark="DONE", due="none") == "{{DONE}} x"
+    assert after(topic="Work") == \
+        "{{WAITING | due: 2026-12-25 | topic: Work}} x"
+    assert after(mark="DONE", due="none") == "{{DONE | topic: Work}} x"
+    assert after(topic="none") == "{{DONE}} x"
 
 
 def test_update_block_requires_exactly_one_change(tools):
@@ -466,6 +517,8 @@ def test_update_block_requires_exactly_one_change(tools):
         tools.update_block("uid_b6", text="x", mark="DONE")
     with pytest.raises(ValueError, match="exactly one"):
         tools.update_block("uid_b6", text="x", due="today")
+    with pytest.raises(ValueError, match="exactly one"):
+        tools.update_block("uid_b6", text="x", topic="none")
 
 
 @pytest.mark.usefixtures("no_requests")

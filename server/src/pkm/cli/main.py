@@ -21,8 +21,8 @@ from pkm.client import api as client_api
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError, CliConfig, ConfigError
 from pkm.client.local_day import local_day
-from pkm.client.workflows import (apply_batch, edit_block, raw_page,
-                                  save_blocks, upload_and_link)
+from pkm.client.workflows import (apply_batch, edit_block, list_todos,
+                                  raw_page, save_blocks, upload_and_link)
 from pkm.contracts.ops import UID_RE
 from pkm.contracts.responses import BlockPayload, PagePayload
 from pkm.contracts.titles import as_raw_title
@@ -38,8 +38,7 @@ from pkm.render import (RenderError, clip_depth, render_assets,
                         render_title_migration_audit, render_todos,
                         select_section)
 from pkm.todo import (StatusFilter, TodoState, TodoWordError, given_due,
-                      parse_when)
-from pkm.todo_list import filter_todos
+                      given_topic, parse_when)
 
 _RELATIVE = {"today": 0, "yesterday": -1, "tomorrow": 1}
 
@@ -141,8 +140,17 @@ day the block was created, after its ^uid.
   none         no due date
   YYYY-MM-DD   that day
 "today" is this machine's day. --status lists one status, done
-included; the default, open, is every status but done. The total counts
-the todos shown.
+included; the default, open, is every status but done.
+
+A todo's topic is shown after its ^uid, as "(topic Work)". It is the
+first of these that gives one:
+  - the "topic:" in its marker, as in {{TODO | topic: Work}}, or that of
+    the todo it is nested under
+  - the line it is under
+  - the title of its page, unless that is TODO or a daily note
+--topic NAME keeps one topic's todos, whatever the case, and --topic none
+those that have no topic. No filter changes a todo's topic. The total
+counts the todos shown.
 
 Everything below a block starting with "[[conflict]] " is left out: that
 is where a conflict saves its copies, but a todo you put there yourself
@@ -152,6 +160,7 @@ examples:
   pkm todos -p "Project Alpha"
   pkm todos --due overdue
   pkm todos --due week --status waiting
+  pkm todos --topic Work
 """
 
 _CHANGED_EPILOG = """\
@@ -201,6 +210,13 @@ DATE is one of:
   none              no due date
 "today" is this machine's day.
 
+--topic NAME, also with --todo, puts a topic in the marker:
+{{TODO | due: YYYY-MM-DD | topic: NAME}}. A todo under a line, or on a
+page that is not TODO or a daily note, has a topic without one; see
+`pkm todos --help`. NAME loses the characters a marker cannot hold: { } [ ] ` | and line
+breaks. An item's own topic stays unless --topic is given, and none
+clears it.
+
 A line beginning "# ", "## " or "### " becomes a real heading block at
 that level (1-3); the hashes are not stored as text. "#Tag" (no space)
 is a tag, not a heading, and is stored as written -- as is "#### " and
@@ -208,27 +224,26 @@ deeper, since blocks only carry levels 1-3.
 
 example:
   pkm save "Buy milk" --todo
-  pkm save "Book the room" --todo --due friday
+  pkm save "Book the room" --todo --due friday --topic Work
   printf "Groceries\\n  Milk\\n  Eggs\\n" | pkm save - --parent "## Notes"
 """
 
 _UPDATE_EPILOG = """\
-updates a block's text, or its status and date as a todo. The uid goes
-without the ^ it is printed with. Give either TEXT or a todo change, not
-both. TEXT may be "-" to read replacement
-text from stdin.
+updates a block's text, or its status, date and topic as a todo. The uid
+goes without the ^ it is printed with. Give either TEXT or a todo change,
+not both. TEXT may be "-" to read replacement text from stdin.
 
-A todo change is one status (-D {{DONE}}, -T {{TODO}}, --doing
-{{DOING}}, --waiting {{WAITING}}), --due DATE, or both. It changes only
-the todo marker: a status alone keeps the date, and --due alone keeps
-the status. A block that is not a todo becomes one, {{TODO}} unless a
-status is given, and due today unless --due is given or it is marked
-done. DATE is one of:
+A todo change is any of one status (-D {{DONE}}, -T {{TODO}}, --doing
+{{DOING}}, --waiting {{WAITING}}), --due DATE and --topic NAME. It
+changes only the todo marker, and what is not given stays as it is. A
+block that is not a todo becomes one, {{TODO}} unless a status is given,
+and due today unless --due is given or it is marked done. DATE is one of:
   YYYY-MM-DD        that day
   today, tomorrow
   a weekday name    the next one, never today (friday or fri)
   none              clears the due date
-"today" is this machine's day.
+"today" is this machine's day. NAME is as for `pkm save`; none clears the
+marker's topic, which leaves the todo the one its place gives.
 
 Text updates are hash-guarded, but the write always wins -- it is
 never rejected. `update` records the hash of the text you fetched; if
@@ -256,6 +271,7 @@ example:
   pkm update abcd1234wxyz "Finalize the report"
   pkm update abcd1234wxyz -D
   pkm update abcd1234wxyz --waiting --due friday
+  pkm update abcd1234wxyz --topic Work
 """
 
 _UPLOAD_EPILOG = """\
@@ -286,12 +302,13 @@ read from stdin, as one atomic write. Commands and their params:
       heading block at that level (1-3), hashes not stored; a heading
       created this way also satisfies a later "## Heading" parent for
       the same level and text rather than creating a second one.
-  todo     same params as create, plus due?; the text is stored as a
-      todo due today, or on "due": "YYYY-MM-DD", "today", "tomorrow", a
-      weekday name (the next one, never today), or "none" for no date.
-      A text that already starts with a todo marker, whatever its
-      status, becomes {{TODO}} and keeps the date it has, or its lack of
-      one, unless "due" is given.
+  todo     same params as create, plus due? and topic?; the text is stored
+      as a todo due today, or on "due": "YYYY-MM-DD", "today",
+      "tomorrow", a weekday name (the next one, never today), or "none"
+      for no date. "topic": "NAME" puts a topic in its marker. A text
+      that already starts with a todo marker, whatever its status,
+      becomes {{TODO}} and keeps the date and topic it has, or its lack
+      of one, unless "due" or "topic" is given.
   update   {uid, text}
       replaces a block's text (uid may be "{{alias}}"). A text
       beginning "# ", "## " or "### " sets the heading level; text
@@ -302,12 +319,12 @@ read from stdin, as one atomic write. Commands and their params:
       batch limit, so an update-heavy batch tops out at half the command
       count you might expect -- the client does not split an oversized
       batch, it just rejects it.
-  mark     {uid, mark?, due?}
-      sets a todo's status and date, leaving the rest of its text and
-      its heading level alone (uid may be "{{alias}}"). "mark" is "TODO",
-      "DOING", "WAITING" or "DONE"; "due" is as for todo, "none"
-      clearing the date. Give one or both; what is not given stays as it
-      is. A block that is not a todo becomes one, due today unless "due"
+  mark     {uid, mark?, due?, topic?}
+      sets a todo's status, date and topic, leaving the rest of its text
+      and its heading level alone (uid may be "{{alias}}"). "mark" is
+      "TODO", "DOING", "WAITING" or "DONE"; "due" and "topic" are as for
+      todo, "none" clearing the date or topic. Give at least one; what is
+      not given stays as it is. A block that is not a todo becomes one, due today unless "due"
       says otherwise or it is marked "DONE". It applies to the text as
       earlier commands in this batch left it, and is hash-guarded like
       `pkm update`: text changed by another writer since the batch read
@@ -549,10 +566,11 @@ def cmd_query(args: argparse.Namespace, client: PkmClient) -> int:
 def cmd_todos(args: argparse.Namespace, client: PkmClient) -> int:
     today = datetime.now().date()
     when = None if args.due is None else parse_when(args.due, today)
-    payload = client.todos(page=args.page, status=args.status)
-    if when is not None:
-        payload = filter_todos(payload, when)
-    _emit(payload, render_todos(payload, local_day), args.json)
+    topic = given_topic(args.topic)
+    listed = list_todos(client, page=args.page, status=args.status,
+                        when=when, topic=topic)
+    _emit(listed.payload,
+          render_todos(listed.payload, listed.topics, local_day), args.json)
     return 0
 
 
@@ -585,14 +603,16 @@ def _read_text_arg(text: str | None) -> str:
 
 
 def cmd_save(args: argparse.Namespace, client: PkmClient) -> int:
-    if args.due is not None and not args.todo:
-        print("--due needs --todo", file=sys.stderr)
-        return 1
+    for flag, word in (("--due", args.due), ("--topic", args.topic)):
+        if word is not None and not args.todo:
+            print(f"{flag} needs --todo", file=sys.stderr)
+            return 1
     text = _read_text_arg(args.text)
     today = date.today()  # after stdin, which can take past midnight
     save_ops = save_blocks(client, text, page=raw_page(args.page),
                            parent=args.parent, todo=args.todo,
-                           due=given_due(args.due, today), today=today)
+                           due=given_due(args.due, today),
+                           topic=given_topic(args.topic), today=today)
     for op in save_ops:
         print(f"created ^{op.uid}")
     return 0
@@ -600,15 +620,18 @@ def cmd_save(args: argparse.Namespace, client: PkmClient) -> int:
 
 def cmd_update(args: argparse.Namespace, client: PkmClient) -> int:
     marks: set[TodoState] = set(args.marks or ())
-    todo_change = bool(marks) or args.due is not None
+    todo_change = (bool(marks) or args.due is not None
+                   or args.topic is not None)
     if len(marks) > 1 or (args.text is not None) == todo_change:
-        print("give either TEXT, or a todo change: one of -D, -T, --doing or"
-              " --waiting, and/or --due DATE", file=sys.stderr)
+        print("give either TEXT, or a todo change: any of one status (-D, -T,"
+              " --doing or --waiting), --due DATE and --topic NAME",
+              file=sys.stderr)
         return 1
     if todo_change:
         today = date.today()
         edit_block(client, args.uid, mark=marks.pop() if marks else None,
-                   due=given_due(args.due, today), today=today)
+                   due=given_due(args.due, today),
+                   topic=given_topic(args.topic), today=today)
     else:
         new_text = _read_text_arg(args.text)
         if args.text in (None, "-"):
@@ -772,10 +795,13 @@ def build_parser() -> argparse.ArgumentParser:
                         " itself references X (one hop)")
     _common(p)
 
-    p = _add("todos", "list todo blocks by date and status", _TODOS_EPILOG)
+    p = _add("todos", "list todo blocks by date, topic and status",
+             _TODOS_EPILOG)
     p.add_argument("-p", "--page", default=None)
     p.add_argument("--due", default=None, metavar="WHEN",
                    help="overdue, today, week, none or YYYY-MM-DD")
+    p.add_argument("--topic", default=None, metavar="NAME",
+                   help="one topic's todos, or none for those without")
     p.add_argument("--status", type=str.lower, default="open",
                    choices=get_args(StatusFilter),
                    help="default: open, every status but done")
@@ -807,6 +833,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="make each top-level item a todo, due today")
     p.add_argument("--due", default=None, metavar="DATE",
                    help=f"with --todo: {_DATE_HELP}")
+    p.add_argument("--topic", default=None, metavar="NAME",
+                   help="with --todo: the topic to put in its marker")
 
     p = _add("update", "update a block's text or task state", _UPDATE_EPILOG)
     p.add_argument("uid")
@@ -819,6 +847,8 @@ def build_parser() -> argparse.ArgumentParser:
                        const=state, help=f"mark {{{{{state}}}}}")
     p.add_argument("--due", default=None, metavar="DATE",
                    help=f"set the due date: {_DATE_HELP}")
+    p.add_argument("--topic", default=None, metavar="NAME",
+                   help="set the marker's topic, or none to clear it")
 
     p = _add("upload", "upload a file and link it in a page",
              _UPLOAD_EPILOG)

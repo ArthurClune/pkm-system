@@ -22,7 +22,7 @@ from pkm.contracts.ops import BlockOp, BlockUid, MoveOp, UpdateTextOp, text_hash
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import RawTitle
 from pkm.server import ops_core
-from pkm.todo import Due, TodoState
+from pkm.todo import Due, TodoState, Topic
 from props import test_planner_props
 from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import OpsMachine
@@ -99,17 +99,36 @@ def test_planner_hashes_the_text_a_mark_was_based_on(
 
     def rehashed(uid: BlockUid, current_text: str, mark: TodoState | None,
                  due: Due | None, today: date,
-                 page_title: RawTitle | None = None) -> list[UpdateTextOp]:
+                 page_title: RawTitle | None = None,
+                 topic: Topic | None = None) -> list[UpdateTextOp]:
         return [UpdateTextOp(op="update_text", uid=op.uid, text=op.text,
                              base_text_hash=text_hash(op.text),
                              page_title=op.page_title)
                 for op in real(uid, current_text, mark, due, today,
-                               page_title)]
+                               page_title, topic)]
 
     monkeypatch.setattr(batch, "plan_mark", rehashed)
     expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(batch_marks)),
         "no_live_text_is_kept")
+
+
+def test_planner_sets_a_marks_topic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A batch mark that sets a status or date too loses its topic."""
+    real = batch.plan_mark
+
+    def topicless(uid: BlockUid, current_text: str, mark: TodoState | None,
+                  due: Due | None, today: date,
+                  page_title: RawTitle | None = None,
+                  topic: Topic | None = None) -> list[UpdateTextOp]:
+        alone = mark is None and due is None
+        return real(uid, current_text, mark, due, today, page_title,
+                    topic if alone else None)
+
+    monkeypatch.setattr(batch, "plan_mark", topicless)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data())(batch_marks)),
+        "marked_text_is_the_fold")
 
 
 def test_planner_guards_every_mark(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -118,11 +137,12 @@ def test_planner_guards_every_mark(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def unguarded(uid: BlockUid, current_text: str, mark: TodoState | None,
                   due: Due | None, today: date,
-                  page_title: RawTitle | None = None) -> list[UpdateTextOp]:
+                  page_title: RawTitle | None = None,
+                 topic: Topic | None = None) -> list[UpdateTextOp]:
         return [UpdateTextOp(op="update_text", uid=op.uid, text=op.text,
                              page_title=op.page_title)
                 for op in real(uid, current_text, mark, due, today,
-                               page_title)]
+                               page_title, topic)]
 
     monkeypatch.setattr(batch, "plan_mark", unguarded)
     expect_caught(settings(TEETH, max_examples=200)(

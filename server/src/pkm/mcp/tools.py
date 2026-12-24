@@ -18,12 +18,12 @@ from pkm.client import api as client_api
 from pkm.client.api import PkmClient
 from pkm.changed import local_tz
 from pkm.client.local_day import local_day
-from pkm.client.workflows import (apply_batch, edit_block, raw_page,
-                                  save_blocks, upload_and_link)
+from pkm.client.workflows import (apply_batch, edit_block, list_todos,
+                                  raw_page, save_blocks, upload_and_link)
 from pkm.contracts.ops import BlockUid, ExpectedBlock
 from pkm.contracts.titles import RawTitle
-from pkm.todo import StatusFilter, TodoState, given_due, parse_when
-from pkm.todo_list import filter_todos
+from pkm.todo import (StatusFilter, TodoState, given_due, given_topic,
+                      parse_when)
 from pkm.render import (render_assets, render_backlinks_bounded,
                         render_block_bounded, render_changed_bounded,
                         render_groups_bounded, render_ops_ack, render_rename,
@@ -130,7 +130,7 @@ def backlinks(title: RawTitle) -> str:
 
 
 def todos(page: str | None = None, due: str | None = None,
-          status: StatusFilter = "open") -> str:
+          topic: str | None = None, status: StatusFilter = "open") -> str:
     """List todo blocks grouped by page; optionally one page. `status` is
     'todo', 'doing', 'waiting', 'done' or 'open' (the default: every status
     but done). `due` keeps only the todos that are 'overdue', due 'today',
@@ -138,17 +138,23 @@ def todos(page: str | None = None, due: str | None = None,
     day, or that have no due date ('none'). A due date is shown in the
     marker, as in {{TODO | due: 2026-12-25}}; a todo with none has
     '(written <day>)', the day the block was created, after its ^uid.
+    A todo's topic is shown as '(topic <name>)' after its ^uid. It is the
+    `topic:` in its marker, or that of the todo it is nested under, else the
+    line it is under, else its page's title, unless that is TODO or a daily
+    note. `topic` keeps one topic's todos, whatever the case it is written
+    in, or with 'none' those that have no topic.
     Everything below a block starting with '[[conflict]] ' is left out:
     that is where a conflict saves its copies, but the user's own todos
     there are not listed either.
     Past a size limit the list is cut, says so, and says how to narrow it."""
     today = datetime.now().date()
     when = None if due is None else parse_when(due, today)
-    payload = _client().todos(page=page, status=status)
-    if when is not None:
-        payload = filter_todos(payload, when)
-    return render_todos_bounded(payload, local_day, _max_chars,
-                                "Narrow it with page=, due= or status=.")
+    wanted = given_topic(topic)
+    listed = list_todos(_client(), page=page, status=status, when=when,
+                        topic=wanted)
+    return render_todos_bounded(
+        listed.payload, listed.topics, local_day, _max_chars,
+        "Narrow it with page=, topic=, due= or status=.")
 
 
 def changed_blocks(since: str, until: str | None = None,
@@ -173,7 +179,7 @@ def changed_blocks(since: str, until: str | None = None,
 
 def save_note(text: str, page: str | None = None,
               parent: str | None = None, todo: bool = False,
-              due: str | None = None) -> str:
+              due: str | None = None, topic: str | None = None) -> str:
     """Create block(s). Multi-line `text` becomes an outline (2-space
     indent = nesting). A line beginning '# ', '## ' or '### ' becomes a
     real heading at that level (1-3) with the hashes stripped; '#Tag' (no
@@ -185,36 +191,42 @@ def save_note(text: str, page: str | None = None,
     marker, whatever its status, becomes {{TODO}} and keeps the date it
     has, or its lack of one. `due`, only with todo=True, sets another date:
     'YYYY-MM-DD', 'today', 'tomorrow', a weekday name (the next one, never
-    today), or 'none' for no date.
+    today), or 'none' for no date. `topic`, only with todo=True, puts a
+    topic in the marker, as in {{TODO | due: 2026-12-25 | topic: Work}}; a
+    todo saved under a line or on a page of its topic needs none.
     Markdown pipe tables do not render; a table is a
     '{{table}}' block whose children are rows (first = header), each
     row's cells a chain of single children nested one level per column."""
     today = date.today()
     save_ops = save_blocks(_client(), text, page=raw_page(page), parent=parent,
-                           todo=todo, due=given_due(due, today), today=today)
+                           todo=todo, due=given_due(due, today),
+                           topic=given_topic(topic), today=today)
     return "\n".join(f"created ^{op.uid}" for op in save_ops)
 
 
 def update_block(uid: BlockUid, text: str | None = None,
                  mark: TodoState | None = None, due: str | None = None,
+                 topic: str | None = None,
                  expect: list[ExpectedBlock] | None = None) -> str:
     """Replace a block's text, or change it as a todo. Provide either
-    `text`, or `mark` ('TODO', 'DOING', 'WAITING' or 'DONE'), `due` or both.
-    `due` is 'YYYY-MM-DD', 'today', 'tomorrow', a weekday name (the next
-    one, never today), or 'none' to clear the date. `mark` alone keeps the
-    date and `due` alone keeps the status. A block that is not a todo
-    becomes one, due today unless `due` says otherwise or it is marked
-    'DONE'. A `text` beginning '# ', '## ' or '### ' makes the block a
+    `text`, or any of `mark` ('TODO', 'DOING', 'WAITING' or 'DONE'), `due`
+    and `topic`. `due` is 'YYYY-MM-DD', 'today', 'tomorrow', a weekday name
+    (the next one, never today), or 'none' to clear the date. `topic` is a
+    name, or 'none' to clear the marker's own topic, which leaves the todo
+    the one its place gives. Each keeps what the others set. A block that is
+    not a todo becomes one, due today unless `due` says otherwise or it is
+    marked 'DONE'. A `text` beginning '# ', '## ' or '### ' makes the block a
     heading at that level (1-3); '#Tag' (no space) and '#### ' or deeper
     stay literal text. Text without those hashes clears any heading it
-    had. `mark` and `due` change only the todo marker, never the rest of
-    the text or the heading level. Concurrent-edit safe: the current
+    had. `mark`, `due` and `topic` change only the todo marker, never the
+    rest of the text or the heading level. Concurrent-edit safe: the current
     text's hash rides along. `expect` is set by the PKM assistant's
     approval card, which refuses it from anyone else; leave it out."""
     guard = _card_expect("update_block", expect)
     today = date.today()
     edit_block(_client(), uid, text=text, mark=mark,
-               due=given_due(due, today), expect=guard, today=today)
+               due=given_due(due, today), topic=given_topic(topic),
+               expect=guard, today=today)
     return f"updated ^{uid}"
 
 
@@ -222,11 +234,12 @@ def batch(commands: list[dict[str, object]],
           expect: list[ExpectedBlock] | None = None) -> str:
     """Apply several commands in ONE atomic transaction. Each item is
     {"command": ..., "params": {...}} with commands: create (page, text,
-    parent?, index?, as?), todo (like create, plus due?: stored as a
-    todo due today, or on `due`, which takes save_note's date words), update
-    (uid, text), mark (uid, mark?: TODO, DOING, WAITING or DONE, due?; one
-    or both: sets a todo's status and date, or makes a plain block a todo,
-    due today unless DONE or `due` is given; the rest of the text stays;
+    parent?, index?, as?), todo (like create, plus due? and topic?: stored
+    as a todo due today, or on `due`, which takes save_note's date words),
+    update (uid, text), mark (uid, mark?: TODO, DOING, WAITING or DONE,
+    due?, topic?; at least one: sets a todo's status, date and topic, or
+    makes a plain block a todo, due today unless DONE or `due` is given;
+    'none' clears a date or topic; the rest of the text stays;
     applies to the text as earlier commands in the batch left it), move
     (uid, page, parent?, index?), delete (uid), outline
     (page, parent?, items: nested string arrays). 'as' names a created

@@ -303,35 +303,50 @@ def _local(ms: int, tz: tzinfo) -> datetime:
     return datetime.fromtimestamp(ms / 1000, tz=tz)
 
 
-def _written(item: TodoItem, day_of: LocalDay) -> str:
-    """The day an undated todo was written, or nothing."""
-    if item.created_at is None or due_date(item.text) is not None:
-        return ""
-    return f"  (written {day_of(item.created_at)})"
+def _todo_notes(item: TodoItem, topic: str | None, day_of: LocalDay) -> str:
+    """What follows a todo's uid: its topic, if it has one, and the day an
+    undated one was written."""
+    notes = "" if topic is None else f"  (topic {topic})"
+    if item.created_at is not None and due_date(item.text) is None:
+        notes += f"  (written {day_of(item.created_at)})"
+    return notes
 
 
-def render_todos(payload: TodosPayload, day_of: LocalDay) -> str:
-    """Like render_groups, but an undated todo says which day it was
-    written. The marker is shown as stored, so it can be written back."""
+type Topics = Mapping[BlockUid, str | None]
+
+
+def render_todos(payload: TodosPayload, topics: Topics,
+                 day_of: LocalDay) -> str:
+    """Like render_groups, but a todo says its topic (`topics`, worked out
+    before any filter), and an undated one which day it was written. The
+    marker is shown as stored, so it can be written back."""
     lines: list[str] = []
     for g in payload.groups:
         lines.append(f"## {g.page_title}")
-        lines.extend(f"- {i.text}  ^{i.uid}{_written(i, day_of)}"
-                     for i in g.items)
+        lines.extend(
+            f"- {i.text}  ^{i.uid}{_todo_notes(i, topics.get(i.uid), day_of)}"
+            for i in g.items)
         lines.append("")
     lines.append(f"({payload.total} total)")
     return "\n".join(lines) + "\n"
 
 
-def render_todos_bounded(payload: TodosPayload, day_of: LocalDay,
-                         max_chars: int, hint: str) -> str:
-    """`render_groups_bounded` for `render_todos`."""
-    full = render_todos(payload, day_of)
+def render_todos_bounded(payload: TodosPayload, topics: Topics,
+                         day_of: LocalDay, max_chars: int, hint: str) -> str:
+    """`render_groups_bounded` for `render_todos`. A topic is clipped too:
+    it can be a whole line of notes, repeated on every todo under it."""
+    full = render_todos(payload, topics, day_of)
     if len(full) <= max_chars:
         return full
-    groups = [(g.page_title,
-               [_ListLine(i.text, i.uid, after=_written(i, day_of))
-                for i in g.items]) for g in payload.groups]
+
+    def notes(item: TodoItem) -> str:
+        topic = topics.get(item.uid)
+        return _todo_notes(
+            item, None if topic is None else _clip_first_line(topic)[0],
+            day_of)
+
+    groups = [(g.page_title, [_ListLine(i.text, i.uid, after=notes(i))
+                              for i in g.items]) for g in payload.groups]
     return _bounded_list([], groups, payload.total, len(groups), len(full),
                          max_chars, hint)
 

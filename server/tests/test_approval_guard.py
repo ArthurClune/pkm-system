@@ -412,6 +412,10 @@ def test_a_weekday_allowed_after_midnight_is_the_cards(overnight,
      ["{{TODO | due: 2026-12-23}} milk"]),
     ("batch", _batch(("todo", {"page": "AI", "text": "{{TODO}} milk"})),
      ["{{TODO}} milk"]),
+    ("save_note", {"text": "milk\n{{DONE}} eggs", "page": "AI",
+                   "todo": True, "topic": "[[Work]]"},
+     ["{{TODO | due: 2026-12-23 | topic: Work}} milk",
+      "{{TODO | topic: Work}} eggs"]),
 ])
 def test_a_new_todo_allowed_after_midnight_has_the_cards_date(
         overnight, pkm_client, short, tool_input, stored):
@@ -460,7 +464,8 @@ def test_a_mark_the_server_skips_puts_its_text_on_a_daily_note(
 @pytest.mark.parametrize("commands", [
     [("update", {"uid": _B4, "text": "## Errands"}),
      ("mark", {"uid": _B4, "mark": "DOING"}),
-     ("mark", {"uid": _B4, "mark": "WAITING", "due": "none"})],
+     ("mark", {"uid": _B4, "mark": "WAITING", "due": "none"}),
+     ("mark", {"uid": _B4, "topic": "R&D [core] | ops"})],
     [("mark", {"uid": _B4, "due": "friday"}),
      ("update", {"uid": _B4, "text": "{{DONE}} plain"}),
      ("mark", {"uid": _B4, "mark": "TODO"})],

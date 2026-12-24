@@ -38,7 +38,7 @@ tokens, sign cookies, or read the DB as a workaround.
     pkm refs "Page Title"                    # backlinks
     pkm query "{and: [[A]] [[B]]}"           # structured {and:/or:/not:}
     pkm query "{and: [[A]] [[B]]}" --expand  # one-hop: [[X]] also matches via a page X's own blocks reference
-    pkm todos [-p "Page"] [--due WHEN] [--status S]   # default: every todo not done
+    pkm todos [-p "Page"] [--due WHEN] [--topic NAME] [--status S]   # default: every todo not done
     pkm changed [today|yesterday|YYYY-MM-DD] [--since X] [--until Y] [-p "Page"]
     pkm local check                 # /api/local/ links whose file is missing or unreadable on the host
     pkm goodlinks check             # /api/goodlinks/ links GoodLinks no longer has
@@ -63,9 +63,9 @@ option. Use `--` to end option parsing, flags before it: `pkm get --
 
 ## Write verbs
 
-    pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo [--due DATE]] "text" | -
+    pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo [--due DATE] [--topic NAME]] "text" | -
     pkm update <uid> "new text" | -
-    pkm update <uid> [-D | -T | --doing | --waiting] [--due DATE]   # see Todos
+    pkm update <uid> [-D | -T | --doing | --waiting] [--due DATE] [--topic NAME]   # see Todos
     pkm upload file.png [-p "Page"] [--no-block]
     pkm batch < commands.json                # atomic multi-op transaction
     pkm rename "Old Title" "New Title" [--allow-merge] [--json]
@@ -121,32 +121,40 @@ option. Use `--` to end option parsing, flags before it: `pkm get --
 ## Todos
 
 A todo is a block starting `{{TODO}}`, `{{DOING}}`, `{{WAITING}}` or
-`{{DONE}}`, with any due date inside the marker:
-`{{TODO | due: 2026-12-25}} ring the plumber`.
+`{{DONE}}`, with any due date or topic of its own inside the marker:
+`{{TODO | due: 2026-12-25 | topic: Home}} ring the plumber`.
 
     pkm todos --due overdue                 # WHEN: overdue, today, week, none, YYYY-MM-DD
     pkm todos --due week --status waiting   # S: todo, doing, waiting, done, open
+    pkm todos --topic Home                  # any case; none = todos with no topic
     pkm save --todo "Ring the plumber"      # due today, on the page TODO
     pkm save --todo --due none "Learn to juggle"   # DATE: YYYY-MM-DD, today, tomorrow, a weekday, none
-    pkm update <uid> --due friday           # keeps the status
-    pkm update <uid> --waiting              # keeps the date
+    pkm update <uid> --due friday           # keeps the status and topic
+    pkm update <uid> --waiting              # keeps the date and topic
+    pkm update <uid> --topic Home           # none clears the marker's topic
     echo '[{"command": "mark", "params": {"uid": "<uid1>", "due": "tomorrow"}},
            {"command": "mark", "params": {"uid": "<uid2>", "mark": "DONE"}}]' | pkm batch
 
 - **A new todo is due today** unless you give a date, whether from
   `save --todo`, a batch `todo`, or a status or `mark` put on a plain block.
   Pass `none` for one with no date. A plain block marked done gets no date.
-- Change a todo with a status or `--due`, not by rewriting its text: they
-  leave everything outside the marker alone. For several at once, use one
-  batch of `mark` commands, each with `mark`, `due` or both.
+- **Most todos have a topic already.** It is the marker's `topic:`, else the
+  topic of the todo it is nested under, else the line it is under, else its
+  page's title (`TODO` and daily notes give none). Set `--topic` only for a
+  topic the todo's place does not give. After `--topic none` a todo has the
+  topic of its place, so it can still show one.
+- Change a todo with a status, `--due` or `--topic`, not by rewriting its text:
+  they leave everything outside the marker alone. For several at once, use one
+  batch of `mark` commands, each with any of `mark`, `due` and `topic`.
 - A weekday is the next one, never today. `week` is today and the next six
   days.
-- A `todos` line is the block's text, its `^uid`, then, for an undated todo,
-  `(written 2026-12-23)`: the day the block was created. The marker is part of
+- A `todos` line is the block's text, its `^uid`, then `(topic Home)` if it has
+  a topic, then, for an undated todo, `(written 2026-12-23)`: the day the block
+  was created. The marker is part of
   the text, so keep it if you do rewrite the block.
 - Give a uid to `update` or `batch` without the `^` it is printed with.
-- New text and `--due` or a status cannot go in one `update`: run two, the
-  text first.
+- New text and a status, `--due` or `--topic` cannot go in one `update`: run
+  two, the text first.
 - `--status open`, the default, is every status but done.
 - A marker typed into `save` text or `outline` items is stored as written,
   with no date added. Use `--todo` or a batch `todo` for one due today.

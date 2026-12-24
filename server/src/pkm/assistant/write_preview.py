@@ -33,9 +33,10 @@ A todo's date is settled when the card is made (`_settle`): a word such as
 "friday" becomes its ISO date, and so does the default of today, in the
 card and in the input Allow runs alike. So does the page a save goes to
 when none is given. An Allow pressed after midnight then writes the
-date, on the page, that the card showed. A write that sets a status or date
-also shows, as `becomes`, the whole text the block will have, which is what
-the tool's own planner makes of the text read.
+date, on the page, that the card showed. A topic is settled too, as the
+name the marker will hold. A write that changes a todo also shows, as
+`becomes`, the whole text the block will have, which is what the tool's own
+planner makes of the text read.
 
 Allow runs the write only while every block the card showed stands as
 shown: `approved_input` adds an `expect` entry per such block (its full
@@ -66,7 +67,7 @@ from pkm.assistant.policy import (CURRENT_TEXT_ENTRIES, GATE_FIELDS,
                                   WRITE_PREVIEW_FIELDS, WRITE_TOOLS)
 from pkm.batch import (BatchCommand, BatchItemError, NestedItem, alias_name,
                        batch_aliases, mark_changes, nested_items,
-                       validate_batch)
+                       todo_word_problem, validate_batch)
 from pkm.contracts.ops import (MAX_OPS_PER_BATCH, BlockUid, ExpectedBlock,
                                ExpectKind, Sha256Hex, text_hash)
 from pkm.contracts.responses import BlockRefText
@@ -77,8 +78,8 @@ from pkm.planning import (BuildError, NewTodo, check_edit, check_new_todo,
                           created_text, default_page_title, parse_outline,
                           parse_uid_spec, plan_mark, split_heading)
 from pkm.refs import parse_block_uid
-from pkm.todo import (Due, NoDate, TodoWordError, given_due, parse_marker,
-                      settled_due)
+from pkm.todo import (Due, NoDate, NoTopic, Topic, given_due, given_topic,
+                      parse_marker, settled_due)
 
 # The card sends every content value whole, so [show] can reveal all of
 # it; a longer one is refused rather than approved partly unseen.
@@ -642,11 +643,11 @@ def approved_input(checked: CheckedWrite,
                    ) -> dict[str, object]:
     """The input the write tool runs with once the user allows the card
     built from `checked` and `blocks`: `checked.tool_input` with its dates
-    settled as the card shows them, and for a tool in GUARDED_TOOLS the
-    `shown_blocks` as its `expect`, `[]` when the call names no stored
-    block (the tool then knows the card set it). Raises as `shown_blocks`
-    does, and ValueError for a call `build_write_preview` refuses to
-    settle."""
+    and topics settled as the card shows them, and for a tool in
+    GUARDED_TOOLS the `shown_blocks` as its `expect`, `[]` when the call
+    names no stored block (the tool then knows the card set it). Raises as
+    `shown_blocks` does, and ValueError for a call `build_write_preview`
+    refuses to settle."""
     settled = _settle(checked, blocks)
     if isinstance(settled, Refusal):
         raise ValueError(settled.message)
@@ -675,39 +676,43 @@ def build_write_preview(checked: CheckedWrite,
     return _bounded(out) if isinstance(out, Refusal) else out
 
 
-def _due_param(due: Due | None) -> dict[str, str]:
-    """`due` as a tool argument that reads the same on every day; empty for
-    no date given."""
-    if due is None:
-        return {}
-    return {"due": due.value if isinstance(due, NoDate) else due.isoformat()}
+def _todo_params(due: Due | None, topic: Topic | None) -> dict[str, str]:
+    """`due` and `topic` as tool arguments that read the same on every day,
+    without those not given."""
+    params: dict[str, str] = {}
+    if due is not None:
+        params["due"] = (due.value if isinstance(due, NoDate)
+                         else due.isoformat())
+    if topic is not None:
+        params["topic"] = topic.value if isinstance(topic, NoTopic) else topic
+    return params
 
 
 def _settled_todo(items: Sequence[tuple[int, str]], due: Due | None,
-                  today: date) -> dict[str, str]:
+                  topic: Topic | None, today: date) -> dict[str, str]:
     """The arguments of a create that makes the depth-0 `items` todos, with
-    its dates settled. Plain items share one date, so `due` carries it. When
-    one is a todo already, its own marker can keep a date the others do not
-    get, so `text` spells each item as it is stored instead; storing that
-    again changes nothing."""
+    its dates and topic settled. Plain items share one date, so `due`
+    carries it. When one is a todo already, its own marker can keep a date
+    the others do not get, so `text` spells each item as it is stored
+    instead; storing that again changes nothing."""
     tops = [split_heading(text)[0] for depth, text in items if depth == 0]
     if any(parse_marker(body) is not None for body in tops):
         lines: list[str] = []
         for depth, text in items:
             if depth == 0:
-                body, level = created_text(text, NewTodo(due, today))
+                body, level = created_text(text, NewTodo(due, today, topic))
                 text = f"{'#' * level} {body}" if level else body
             lines.append("  " * depth + text)
-        return {"text": "\n".join(lines), **_due_param(due)}
+        return {"text": "\n".join(lines), **_todo_params(due, topic)}
     if tops:
         due = settled_due(tops[0], "TODO", due, today)
-    return _due_param(due)
+    return _todo_params(due, topic)
 
 
 @dataclass(frozen=True)
 class _Settled:
-    """`checked` with its dates settled, and by op index the text each
-    todo change leaves its block with."""
+    """`checked` with its dates and topics settled, and by op index the text
+    each todo change leaves its block with."""
     checked: CheckedWrite
     becomes: dict[int, str]
 
@@ -715,23 +720,25 @@ class _Settled:
 def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
             ) -> _Settled | Refusal:
     """`checked` with every date word, and every date left to the default,
-    as the ISO date it means on `checked.today`, and a save with no page
-    given its default page by title. A default date depends on the text of
-    the block marked, so it waits for `blocks`. Refused when a batch
-    marks a block that does not exist, over which the tool fails the whole
-    batch, or when a text it would leave is too long for the card."""
+    as the ISO date it means on `checked.today`, every topic as the marker
+    will hold it, and a save with no page given its default page by title. A
+    default date depends on the text of the block marked, so it waits for
+    `blocks`. Refused when a batch marks a block that does not exist, over
+    which the tool fails the whole batch, or when a text it would leave is
+    too long for the card."""
     today = checked.today
     changed: dict[int, dict[str, str]] = {}
     becomes: dict[int, str] = {}
 
-    def mark(i: int, before: str, after: str, due: Due | None) -> str | None:
+    def mark(i: int, before: str, after: str, due: Due | None,
+             topic: Topic | None) -> str | None:
         """Record one todo change, or say why the card cannot show it."""
         if len(after) > CONTENT_LIMIT_CHARS:
             return (f"the block's new text is {len(after)} characters, more "
                     "than the card can show, so the assistant cannot mark it")
         becomes[i] = after
-        changed[i] = _due_param(settled_due(
-            before, checked.ops[i][1]["mark"], due, today))
+        changed[i] = _todo_params(settled_due(
+            before, checked.ops[i][1]["mark"], due, today), topic)
         return None
 
     for i, (entry, params) in enumerate(checked.ops):
@@ -739,23 +746,27 @@ def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
             if params["todo"]:
                 changed[i] = _settled_todo(
                     parse_outline(params["text"]),
-                    given_due(params["due"], today), today)
+                    given_due(params["due"], today),
+                    given_topic(params["topic"]), today)
             if params["page"] is None:
                 changed[i] = {**changed.get(i, {}),
                               "page": default_page_title(
                                   None, today, todo=params["todo"])}
         elif entry == "batch:todo":
             changed[i] = _settled_todo([(0, params["text"])],
-                                       given_due(params["due"], today), today)
+                                       given_due(params["due"], today),
+                                       given_topic(params["topic"]), today)
         elif entry == "update_block" and params["text"] is None:
             due = given_due(params["due"], today)
+            topic = given_topic(params["topic"])
             uid = _target_uid(entry, params)
             stored = blocks.get(uid) if uid is not None else None
             if uid is None or stored is None:
-                changed[i] = _due_param(due)
+                changed[i] = _todo_params(due, topic)
                 continue
-            (op,) = plan_mark(uid, stored.text, params["mark"], due, today)
-            problem = mark(i, stored.text, op.text, due)
+            (op,) = plan_mark(uid, stored.text, params["mark"], due, today,
+                              topic=topic)
+            problem = mark(i, stored.text, op.text, due, topic)
             if problem is not None:
                 return Refusal(f"{entry}: {problem}")
     try:
@@ -763,9 +774,10 @@ def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
                 checked.commands,
                 {uid: BlockRefText(text=b.text, page_title=b.page_title)
                  for uid, b in blocks.items()}, today):
-            problem = mark(
-                change.index, change.before, change.after,
-                given_due(checked.ops[change.index][1]["due"], today))
+            params = checked.ops[change.index][1]
+            problem = mark(change.index, change.before, change.after,
+                           given_due(params["due"], today),
+                           given_topic(params["topic"]))
             if problem is not None:
                 return Refusal(f"batch item {change.index}: {problem}")
     except BatchItemError as exc:
@@ -793,18 +805,20 @@ def _with_params(checked: CheckedWrite,
 def _argument_problem(short: str, validated: Mapping[str, Any],
                       today: date) -> str | None:
     """Why the tool would refuse arguments its model accepts, or None: a
-    date word that names nothing, or todo arguments that do not go
+    date or topic word that names nothing, or todo arguments that do not go
     together."""
     if short not in ("save_note", "update_block"):
         return None
+    problem = todo_word_problem(validated["due"], validated["topic"], today)
+    if problem is not None:
+        return problem
+    due = given_due(validated["due"], today)
+    topic = given_topic(validated["topic"])
     try:
-        due = given_due(validated["due"], today)
         if short == "save_note":
-            check_new_todo(validated["todo"], due)
+            check_new_todo(validated["todo"], due, topic)
         else:
-            check_edit(validated["text"], validated["mark"], due)
-    except TodoWordError as exc:
-        return f"due: {exc}"
+            check_edit(validated["text"], validated["mark"], due, topic)
     except BuildError as exc:
         return str(exc)
     return None

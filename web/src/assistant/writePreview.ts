@@ -209,12 +209,12 @@ export function quoteValue(s: string, keepNewline = true): string {
 
 /** How the card writes one target value. A target is one line, so a newline
  * in it is escaped: kept, it would start a line under the key column. A null
- * `mark` or `due` leaves the status or date to the write, while "none" clears
- * the date. JSON.stringify leaves DEL, C1 and format characters raw, so its
- * output is escaped as a quoted string is. */
+ * `mark`, `due` or `topic` leaves it to the write, while "none" clears the
+ * date or topic. JSON.stringify leaves DEL, C1 and format characters raw, so
+ * its output is escaped as a quoted string is. */
 export function formatTarget(key: string, value: unknown): string {
   if (value === null) {
-    return key === "mark" || key === "due" ? "not given" : "none";
+    return ["mark", "due", "topic"].includes(key) ? "not given" : "none";
   }
   if (typeof value === "string") return quoteValue(value, false);
   return escapeNonPrintable(JSON.stringify(value) ?? String(value));

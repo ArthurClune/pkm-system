@@ -46,14 +46,14 @@ from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp, CreatePageO
 from pkm.contracts.responses import (BlockNode, BlockRefText, OpsAck,
                                      walk_blocks)
 from pkm.planning import BuildError
-from pkm.todo import NO_DATE, Due, change_todo
+from pkm.todo import NO_DATE, NO_TOPIC, Due, Topic, change_todo
 from props.harness import (FROZEN_NOW, FreshApp, assert_unique_keys,
                            assert_well_formed, examples, fresh_app,
                            merge_floors, seed_ops, template_db_path)
 from props.model import Groups, MBlock, Model, Outcome, positions_after
 from props.strategies import (DUE_WORDS, MISSING_UID, PAGES, TODO_TEXTS,
-                              cli_batch, mark_batch, seed_tree, todo_tree,
-                              uid_pool)
+                              TOPIC_WORDS, cli_batch, mark_batch, seed_tree,
+                              todo_tree, uid_pool)
 from pkm.test_data.ids import (batch_id_of, canonical_title_of, raw_title_of,
                                uid_of)
 
@@ -316,6 +316,9 @@ _DUES: dict[str, Due] = {
     "today": TODAY, "Tomorrow": date(2026, 12, 24), "fri": date(2026, 12, 25),
     "2027-02-01": date(2027, 2, 1), "none": NO_DATE}
 assert set(_DUES) == set(DUE_WORDS)
+_TOPICS: dict[str, Topic] = {
+    "Work": "Work", "R&D [core] | ops": "R&D core ops", "None": NO_TOPIC}
+assert set(_TOPICS) == set(TOPIC_WORDS)
 _LEVELS: dict[int | None, HeadingLevel | None] = {None: None, 1: 1, 2: 2, 3: 3}
 _STORED = {sent: (stored, level) for sent, stored, level in TODO_TEXTS}
 
@@ -373,11 +376,12 @@ def _fold(rows: Sequence[MBlock], commands: Sequence[dict],
     for command in commands:
         kind, params = command["command"], command["params"]
         due = _DUES[params["due"]] if params.get("due") else None
+        topic = _TOPICS[params["topic"]] if params.get("topic") else None
         if kind in ("create", "todo"):
             uid = names[f"{{{{{params['as']}}}}}"] = next(minted)
             text, level = _STORED[params["text"]]
             if kind == "todo":
-                text = change_todo(text, "TODO", due, TODAY)
+                text = change_todo(text, "TODO", due, TODAY, topic)
             out.blocks[uid] = text, level
             parent = _named(params["parent"], names)
             if parent is None or parent in parents:
@@ -423,7 +427,9 @@ def _fold(rows: Sequence[MBlock], commands: Sequence[dict],
                     out.labels.add("mark: on an alias")
                 if level is not None:
                     out.labels.add("mark: on a heading")
-            text = change_todo(text, params.get("mark"), due, TODAY)
+                if topic is not None:
+                    out.labels.add("mark: with a topic")
+            text = change_todo(text, params.get("mark"), due, TODAY, topic)
         last[uid] = kind
         out.blocks[uid] = text, level
         out.sent.append((uid, text))
@@ -519,17 +525,18 @@ def batch_marks(data: st.DataObject) -> None:
         event(label)
 
 
-# Floors: half the lowest share over 30 unseeded merge runs, 2026-12-23. The
+# Floors: half the lowest share over 32 unseeded merge runs, 2026-12-24. The
 # three labels for a delete after a move the server skips have none: each
 # fell under ten events in some run. test_client_workflows.py pins them.
 @merge_floors({
-    "delete: after a move into it": 0.011,
-    "delete: of a marked block": 0.016,
-    "mark: after its block was deleted": 0.029,
-    "mark: after mark": 0.047,
-    "mark: after update": 0.044,
-    "mark: on a heading": 0.072,
-    "mark: on an alias": 0.06,
+    "delete: after a move into it": 0.013,
+    "delete: of a marked block": 0.012,
+    "mark: after its block was deleted": 0.032,
+    "mark: after mark": 0.05,
+    "mark: after update": 0.048,
+    "mark: on a heading": 0.07,
+    "mark: on an alias": 0.05,
+    "mark: with a topic": 0.116,
 }, "example")
 @settings(max_examples=examples("marks"))
 @given(data=st.data())

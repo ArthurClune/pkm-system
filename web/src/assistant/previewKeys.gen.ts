@@ -9,12 +9,12 @@ export type PreviewKeys = { targets: readonly string[];
   content: readonly string[]; current: boolean; descendants: boolean };
 export const PREVIEW_KEYS: ReadonlyMap<string, PreviewKeys> = new Map([
   ["add outline", { targets: ["page", "parent"], content: ["items"], current: false, descendants: false }],
-  ["create TODO", { targets: ["page", "parent", "index", "as", "due"], content: ["text"], current: false, descendants: false }],
+  ["create TODO", { targets: ["page", "parent", "index", "as", "due", "topic"], content: ["text"], current: false, descendants: false }],
   ["create block", { targets: ["page", "parent", "index", "as"], content: ["text"], current: false, descendants: false }],
   ["delete block", { targets: ["uid"], content: [], current: true, descendants: true }],
-  ["mark block", { targets: ["uid", "mark", "due"], content: ["becomes"], current: true, descendants: false }],
+  ["mark block", { targets: ["uid", "mark", "due", "topic"], content: ["becomes"], current: true, descendants: false }],
   ["move block", { targets: ["uid", "page", "parent", "index"], content: [], current: true, descendants: false }],
   ["rename page", { targets: ["title", "new_title", "allow_merge"], content: [], current: false, descendants: false }],
-  ["save note", { targets: ["page", "parent", "todo", "due"], content: ["text"], current: false, descendants: false }],
-  ["update block", { targets: ["uid", "mark", "due"], content: ["text", "becomes"], current: true, descendants: false }],
+  ["save note", { targets: ["page", "parent", "todo", "due", "topic"], content: ["text"], current: false, descendants: false }],
+  ["update block", { targets: ["uid", "mark", "due", "topic"], content: ["text", "becomes"], current: true, descendants: false }],
 ]);

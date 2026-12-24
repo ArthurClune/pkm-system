@@ -155,7 +155,7 @@ A todo is a block that starts with a marker, such as
 | Add a todo | Type `/todo` in a block, or press Cmd+Enter in it. It is due today; `/todo` also offers other dates |
 | Change its date | Click the date and pick another, or No date. For a todo with no date, click Set date on the Todos page, or type `/todo` in the block |
 | Finish it | Click its checkbox, or press Cmd+Enter in the block |
-| Show that you have started it, or are waiting | Edit the block and change `TODO` in the marker to `DOING` or `WAITING` |
+| Mark it as started or waiting | Edit the block and change `TODO` in the marker to `DOING` or `WAITING` |
 | Give it a topic | Put it under a line that names the topic, or click Set topic, or the topic it has, on the Todos page |
 
 ### Topics
@@ -181,7 +181,7 @@ the last week. Click the Topic or Due heading to sort by it.
 | Sorted by | Groups | In a group |
 |---|---|---|
 | Topic | Each topic, in alphabetical order, then No topic | By date, with undated todos last. A todo under another one of the same topic stays below it, indented |
-| Due | Overdue, Today, Next 7 days, Later, No date | By date. A todo under another one names it |
+| Due | Overdue, Today, Next 7 days, Later, No date | By date. A todo under another one says which |
 
 When sorted by date, Move all to today gives every overdue todo today's date.
 The ↗ at the end of a row opens the todo where it is written; Shift-click opens

@@ -1413,13 +1413,16 @@ h1.page-title:focus-visible, .due-strip h2:focus-visible {
 
 /* == Help and settings pages == */
 /* renders docs/keyboard.md (help/parseHelpMarkdown.ts); prose lines are
- * capped for readability, tables stay full width to fit their columns */
+ * capped for readability, tables take the pane's width */
 .help-page h1, .help-page h2, .help-page h3, .help-page p { max-width: 640px; }
 .help-page h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 16px; }
 .help-page h2 { font-size: 20px; font-weight: 600; margin: 32px 0 10px; }
 .help-page h3 { font-size: 16px; font-weight: 600; color: var(--color-text-secondary); margin: 20px 0 8px; }
 .help-page p { margin: 0 0 14px; color: var(--color-text-secondary); }
 .help-page .roam-table-scroll { margin: 4px 0 20px; }
+/* sentences, so cells wrap to the pane instead of scrolling */
+.help-page .roam-table { min-width: 0; }
+.help-page .roam-table td { vertical-align: top; }
 /* /settings: a plain list of sections, each free to grow its
  * own controls later -- same prose-width convention as .help-page. */
 .settings-page { max-width: 640px; }

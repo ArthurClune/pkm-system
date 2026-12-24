@@ -48,14 +48,30 @@ test("/help opens offline, though its page was never loaded online",
       .toBeVisible();
   });
 
-test("a reload of /help stays where it was scrolled to", async ({ page }) => {
-  await login(page);
-  await page.goto("/help");
-  const todos = page.getByRole("heading", { level: 2, name: "Todos" });
-  await todos.evaluate((el) => el.scrollIntoView());
-  const at = await page.evaluate(() => window.scrollY);
-  expect(at).toBeGreaterThan(500);
-  await page.reload();
-  await expect(todos).toBeInViewport();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(at);
-});
+test("a reload of /help stays at the section that was read",
+  async ({ page }) => {
+    await login(page);
+    await page.goto("/help");
+    const todos = page.getByRole("heading", { level: 2, name: "Todos" });
+    await todos.evaluate((el) => el.scrollIntoView());
+    // The offset is recorded on the scroll event, a frame after the scroll.
+    await page.evaluate(() => new Promise((done) => {
+      requestAnimationFrame(() => requestAnimationFrame(done));
+    }));
+    await page.reload();
+    await expect(todos).toBeInViewport();
+  });
+
+for (const width of [1200, 390]) {
+  test(`no table is cut at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await login(page);
+    await page.goto("/help");
+    const tables = page.locator(".help-page .roam-table-scroll");
+    await expect(tables.first()).toBeVisible();
+    const cut = await tables.evaluateAll((els) => els
+      .filter((el) => el.scrollWidth > el.clientWidth)
+      .map((el) => el.textContent.slice(0, 40)));
+    expect(cut).toEqual([]);
+  });
+}

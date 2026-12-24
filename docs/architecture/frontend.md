@@ -194,7 +194,7 @@ renders `NotFound`. `App.tsx` maps each route id to its view through `VIEWS`,
 which the compiler checks for completeness. TopBar and `useRouteTitle.ts`
 read the same array, so a route is labelled everywhere or nowhere.
 
-Todos and Help load on the first visit (`views/LazyPage.tsx`). Help
+`/todos` and `/help` load on the first visit (`views/LazyPage.tsx`). Help
 (`help/HelpPage.tsx`) carries the whole of `docs/keyboard.md`, so in the entry
 chunk every word added there would count against
 [that chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches).

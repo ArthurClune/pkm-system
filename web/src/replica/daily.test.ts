@@ -26,6 +26,16 @@ describe("dateForTitle", () => {
     expect(dateForTitle("Machine Learning")).toBeNull();
     expect(dateForTitle("July 13, 2026")).toBeNull();
     expect(dateForTitle("Smarch 13th, 2026")).toBeNull();
+    expect(dateForTitle("July 13st, 2026")).toBeNull();
+  });
+
+  test("takes only the title that the date would be given", () => {
+    for (const title of ["April 31st, 2026", "February 29th, 2026",
+      "July 45th, 2026", "July 0th, 2026", "July 01st, 2026",
+      "July 8th, 0026", "July 8th, 0999"]) {
+      expect(dateForTitle(title), title).toBeNull();
+    }
+    expect(dateForTitle("February 29th, 2028")).toEqual(new Date(2028, 1, 29));
   });
 });
 

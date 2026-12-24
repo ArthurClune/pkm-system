@@ -21,6 +21,7 @@ import { blockBacklinks, currentWorkPayload, fetchPage, pagePayload,
 import { searchPayload } from "./search";
 import { isTodoStatus, todosPayload } from "./todos";
 import { resolveRefUids } from "./tree";
+import { workClustersPayload, workDaysOf } from "./workClusters";
 
 export interface LocalApiRequest {
   method: string;
@@ -76,6 +77,11 @@ export function handleLocalApi(db: ReplicaDb, req: LocalApiRequest,
   }
   if (method === "GET" && path === "/api/current-work") {
     return ok(currentWorkPayload(db, req.nowMs));
+  }
+  if (method === "GET" && path === "/api/current-work/clusters") {
+    const days = workDaysOf(q.get("days") ?? "14");
+    if (days === null) return err(422, "days is 7, 14 or 28");
+    return ok(workClustersPayload(db, days, req.nowMs));
   }
   if (method === "GET" && path === "/api/titles") {
     return ok(titlesPayload(db, q.get("q") ?? "", Number(q.get("limit") ?? 10)));

@@ -858,3 +858,20 @@ def test_goodlinks_check_when_goodlinks_closed_on_host_exits_1(
     assert code == 1
     assert out == ""
     assert "Goodlinks is not running on the host" in err
+
+
+def test_current_work_lists_clusters(run, pkm_client):
+    run("save", "-p", "cliwork Kiln", "fires the [[cliwork Glue]]")
+    run("save", "-p", "cliwork Glue", "sticks")
+    code, out, _ = run("current-work", "--days", "7")
+    assert code == 0
+    assert "## cliwork" in out and "- [[cliwork Kiln]]\n" in out
+    assert "(last 7 days: " in out
+    code, out, _ = run("current-work", "--json")
+    assert code == 0
+    assert json.loads(out)["days"] == 14
+
+
+def test_current_work_refuses_another_window(run):
+    with pytest.raises(SystemExit):
+        run("current-work", "--days", "9")

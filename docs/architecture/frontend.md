@@ -130,7 +130,7 @@ use depends on how many requests of the same kind can be live:
 
 | Situation | Idiom | Because |
 |---|---|---|
-| One request live at a time (a debounced search, a popup, `CurrentWork`) | `useStaleGuard`: `begin()` per request, commit only if `!isStale(token)`, `cancel()` when the surface empties | a later input supersedes the earlier one, even when the offline gateway ignores an abort |
+| One request live at a time (a debounced search, a popup, `WorkClusters`) | `useStaleGuard`: `begin()` per request, commit only if `!isStale(token)`, `cancel()` when the surface empties | a later input supersedes the earlier one, even when the offline gateway ignores an abort |
 | One request tied to one effect (`SidebarNav`, `BlockRefBacklinksPopover`) | a `cancelled` flag local to the effect, set by its cleanup | the effect re-runs or unmounts when the answer stops mattering |
 | Several loads of one list that must stay valid together | a Core reducer whose events carry the load id they answer, driven through `useReducerRef` (its header says why): `journalPaging.ts`, `filesPaging.ts`, `backlinksPaging.ts` | `useStaleGuard` has a single live token; these loads join one generation |
 

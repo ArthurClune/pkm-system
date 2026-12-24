@@ -7,7 +7,8 @@ import pytest
 from pkm.render import (clip_depth, render_assets, render_backlinks,
                         render_block, render_changed, render_groups,
                         render_backlinks_bounded, render_block_bounded,
-                        render_changed_bounded, render_groups_bounded,
+                        render_changed_bounded, render_clusters,
+                        render_clusters_bounded, render_groups_bounded,
                         render_page,
                         render_page_bounded, render_rename, render_search,
                         render_todos, render_todos_bounded,
@@ -29,7 +30,9 @@ from pkm.contracts.responses import (AssetRef, AssetSearchItem,
                                      SearchPayload, TitleMigrationApplyResponse,
                                      TitleMigrationAuditPayload,
                                      TitleMigrationSidebarRetitle, TodoGroup,
-                                     TodoItem, TodosPayload)
+                                     TodoItem, TodosPayload, CurrentWorkPage,
+                                     WorkCluster, WorkClustersPayload,
+                                     WorkLine)
 from pkm.test_data.ids import (
     canonical_title_of, malformed_canonical_title, malformed_uid, order_idx_of,
     page_id_of, raw_title_of, sha_of, sidebar_entry_id_of, uid_of)
@@ -1093,3 +1096,44 @@ def test_count_label_picks_singular_only_at_one():
         "2 sidebar entries")
     assert count_label(1, "stored title is", "stored titles are") == (
         "1 stored title is")
+
+
+def _clusters(lines: int = 1, bulk: int = 0) -> WorkClustersPayload:
+    def page(n: int, name: str) -> CurrentWorkPage:
+        return CurrentWorkPage(id=page_id_of(n), title=canonical_title_of(name),
+                               updated_at=n)
+    return WorkClustersPayload(
+        days=14, bulk_pages=bulk, rest=[page(3, "Tent")],
+        clusters=[WorkCluster(
+            title=canonical_title_of("Kiln"),
+            pages=[page(1, "Glue"), page(2, "Kiln")],
+            lines=[WorkLine(uid=uid_of(f"cluline{n}"), text="lit it\nat last",
+                            page_title=canonical_title_of("July 8th, 2025"))
+                   for n in range(lines)])])
+
+
+def test_render_clusters():
+    assert render_clusters(_clusters(bulk=21)) == (
+        "## Kiln\n- [[Glue]]\n- [[Kiln]]\n"
+        "- [[July 8th, 2025]]: lit it\nat last  ^cluline0\n\n"
+        "## Not in a cluster\n- [[Tent]]\n\n"
+        "(last 14 days: 1 cluster, 2 pages; 1 page in no cluster; left out:"
+        " 21 pages changed only in a bulk edit)\n")
+
+
+def test_render_clusters_bounded_keeps_whole_rows_and_the_counts():
+    payload = _clusters(lines=40, bulk=21)
+    full = render_clusters(payload)
+    assert render_clusters_bounded(payload, len(full), "Hint.") == full
+    for limit in range(450, len(full), 37):
+        out = render_clusters_bounded(payload, limit, "Hint.")
+        assert len(out) <= limit
+        note, _, rows = out.partition("\n\n")
+        shown = [r for r in rows.splitlines() if r.startswith("- ")]
+        assert f"showing {len(shown)} of 43 rows" in note
+        assert "Hint." in note and "21 pages changed only" in note
+        assert all(r in full or "[clipped]" in r for r in shown)
+    empty = WorkClustersPayload(days=14, clusters=[], rest=[], bulk_pages=0)
+    for unfit in (payload, empty):
+        with pytest.raises(RenderError, match="not even its first row"):
+            render_clusters_bounded(unfit, 40, "Hint.")

@@ -146,6 +146,8 @@ _SUMMARY_KEYS: dict[str, tuple[str, str]] = {
 def tool_summary(short: str, tool_input: Mapping[str, object]) -> str:
     if short == "todos":
         return "listing TODOs"
+    if short == "current_work":
+        return "listing recent work"
     if short == "changed_blocks":
         since = tool_input.get("since")
         return f"listing changes since {_clip(since)}" if since else short
@@ -171,6 +173,8 @@ Retrieval questions ("what have I written about X", "who did I meet"):
 - "What did I add or change yesterday / this week": changed_blocks with
   a since/until window. It keeps only each block's latest edit time and
   cannot see deleted blocks; say so when the answer depends on it.
+- "What have I been working on": current_work, the pages edited lately in
+  clusters that link to each other.
 
 Editing and reorganisation ("tidy this page", "merge these notes"):
 - Read the page first with get_page; blocks carry uids.

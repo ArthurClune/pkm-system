@@ -21,12 +21,14 @@ from pkm.client.local_day import local_day
 from pkm.client.workflows import (apply_batch, edit_block, list_todos,
                                   raw_page, save_blocks, upload_and_link)
 from pkm.contracts.ops import BlockUid, ExpectedBlock
+from pkm.contracts.responses import WorkDays
 from pkm.contracts.titles import RawTitle
 from pkm.todo import (StatusFilter, TodoState, given_due, given_topic,
                       parse_when)
 from pkm.render import (render_assets, render_backlinks_bounded,
                         render_block_bounded, render_changed_bounded,
-                        render_groups_bounded, render_ops_ack, render_rename,
+                        render_clusters_bounded, render_groups_bounded,
+                        render_ops_ack, render_rename,
                         render_page_bounded, render_search,
                         render_todos_bounded)
 
@@ -177,6 +179,19 @@ def changed_blocks(since: str, until: str | None = None,
         "Narrow it with a shorter window or page=.")
 
 
+def current_work(days: WorkDays = 14) -> str:
+    """List what the user has been working on: the pages edited in the last
+    7, 14 or 28 days, in clusters joined by the links written there. Each
+    cluster has its pages, latest edited first, then the daily-note lines
+    that link to it. The edited pages in no cluster come last. For the
+    blocks that changed, use changed_blocks.
+
+    Past a size limit the list is cut, says so, and says how to narrow it."""
+    return render_clusters_bounded(
+        _client().work_clusters(days), _max_chars,
+        "Narrow it with a smaller days=.")
+
+
 def save_note(text: str, page: str | None = None,
               parent: str | None = None, todo: bool = False,
               due: str | None = None, topic: str | None = None) -> str:
@@ -309,5 +324,5 @@ def search_assets(q: str, limit: int = 20) -> str:
 
 
 TOOLS = (get_page, get_block, search, query, backlinks, todos,
-         changed_blocks, save_note, update_block, batch, upload_asset,
+         changed_blocks, current_work, save_note, update_block, batch, upload_asset,
          search_assets, rename_page)

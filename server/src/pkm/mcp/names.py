@@ -3,4 +3,4 @@ bounds, and those the in-app assistant may call without an approval card."""
 
 READ_TOOL_NAMES: tuple[str, ...] = (
     "get_page", "get_block", "search", "query", "backlinks", "todos",
-    "changed_blocks", "search_assets")
+    "changed_blocks", "current_work", "search_assets")

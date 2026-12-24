@@ -1,5 +1,5 @@
 {
-  "commit": "11d1523f",
+  "commit": "d7f142f8+dirty",
   "env": {
     "python": "3.12.10",
     "sqlite": "3.47.1"
@@ -184,6 +184,36 @@
       "vm_steps_k": {
         "class": "exact",
         "value": 343
+      }
+    },
+    "current-work/clusters": {
+      "bytes": {
+        "class": "exact",
+        "value": 19371
+      },
+      "full_scans": {
+        "class": "exact",
+        "value": 2
+      },
+      "index_scans": {
+        "class": "exact",
+        "value": 0
+      },
+      "median_ms": {
+        "class": "timing",
+        "value": 40.84
+      },
+      "statements": {
+        "class": "exact",
+        "value": 7
+      },
+      "trigger_statements": {
+        "class": "exact",
+        "value": 0
+      },
+      "vm_steps_k": {
+        "class": "exact",
+        "value": 506
       }
     },
     "journal/before": {

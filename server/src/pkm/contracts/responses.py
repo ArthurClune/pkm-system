@@ -433,6 +433,34 @@ class CurrentWorkPayload(StrictModel):
     sections: list[CurrentWorkSection]
 
 
+type WorkDays = Literal[7, 14, 28]
+
+
+class WorkLine(StrictModel):
+    """A top-level block of a daily note, `page_title`."""
+    uid: BlockUid
+    page_title: CanonicalTitle
+    text: str
+
+
+class WorkCluster(StrictModel):
+    """Pages edited lately that link to each other. `title` is the page
+    joined to the most of the others."""
+    title: CanonicalTitle
+    pages: list[CurrentWorkPage]
+    lines: list[WorkLine]
+
+
+class WorkClustersPayload(StrictModel):
+    """GET /api/current-work/clusters. `rest` is the edited pages in no
+    cluster. `bulk_pages` counts the pages in neither, which only bulk edits
+    changed. In a page here, `updated_at` is its latest edit that counted."""
+    days: WorkDays
+    clusters: list[WorkCluster]
+    rest: list[CurrentWorkPage]
+    bulk_pages: int
+
+
 class SearchPageHit(StrictModel):
     id: PageId
     title: CanonicalTitle

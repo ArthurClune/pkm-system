@@ -34,6 +34,7 @@ the defaults:
     pkm get "Page" --section "H"             # ...first block with that text
     pkm todos [-p "Page"] [--due WHEN] [--topic NAME] [--status S]   # open todos by default
     pkm changed [today|yesterday|YYYY-MM-DD] [--since X] [--until Y] [-p "Page"] [--limit N]
+    pkm current-work [--days 7|14|28]        # pages edited lately, in clusters
     pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo [--due DATE] [--topic NAME]] "text" | -
     pkm update <uid> "new text" | -
     pkm update <uid> [-D | -T | --doing | --waiting] [--due DATE] [--topic NAME]   # any of status, date and topic
@@ -189,6 +190,12 @@ optional `--until`, gives a custom window instead and cannot be combined with
 `DAY`. Each takes `YYYY-MM-DD` (local midnight) or an ISO datetime. `--until`
 is exclusive and defaults to now. A block edited twice shows only under its
 latest edit, and deleted blocks never show. The default `--limit` is 500.
+
+`pkm current-work` lists the pages edited in the last 14 days (`--days` takes
+7, 14 or 28), in clusters of pages joined by the links written in that time.
+Daily-note lines that link to a cluster follow its pages. An edit that changed
+many pages at once does not count, and the last line says how many pages that
+leaves out.
 
 `pkm refs` returns every backlink group, never a truncated first page
 ([how](architecture/cli-and-mcp.md#writes-uids-and-missing-pages)).

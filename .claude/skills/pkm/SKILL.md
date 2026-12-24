@@ -40,6 +40,7 @@ tokens, sign cookies, or read the DB as a workaround.
     pkm query "{and: [[A]] [[B]]}" --expand  # one-hop: [[X]] also matches via a page X's own blocks reference
     pkm todos [-p "Page"] [--due WHEN] [--topic NAME] [--status S]   # default: every todo not done
     pkm changed [today|yesterday|YYYY-MM-DD] [--since X] [--until Y] [-p "Page"]
+    pkm current-work [--days 7|14|28]        # pages edited lately, in clusters that link to each other
     pkm local check                 # /api/local/ links whose file is missing or unreadable on the host
     pkm goodlinks check             # /api/goodlinks/ links GoodLinks no longer has
 
@@ -52,6 +53,9 @@ operand from operands that just don't intersect.
 day, or `--since`/`--until` for a custom window. Each block is tagged
 `new` or `edited`. Only the latest edit time is kept per block, so one
 touched yesterday and again today shows up only under today, never both.
+
+"What have I been working on lately?" -> `pkm current-work` (14 days by
+default, 28 at most). It gives pages, not blocks, already grouped.
 
 `pkm get`/`pkm update` take a uid as a plain positional. Uids minted by any
 of this project's uid generators (CLI client, server, or web app) as of

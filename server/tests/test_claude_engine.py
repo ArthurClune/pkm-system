@@ -115,7 +115,8 @@ def test_create_conversation_options_and_config_file(tmp_path):
                         "MAX_MCP_OUTPUT_TOKENS": "40000"}
     assert set(opts.allowed_tools) == {
         f"mcp__pkm__{t}" for t in ("get_page", "get_block", "search", "query", "backlinks", "todos",
-                                    "changed_blocks", "search_assets")
+                                    "changed_blocks", "current_work",
+                                    "search_assets")
     }
     server_cfg = opts.mcp_servers["pkm"]
     assert server_cfg["command"] == "/usr/bin/env"

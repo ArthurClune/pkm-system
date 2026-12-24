@@ -24,12 +24,13 @@ from pkm.client.local_day import local_day
 from pkm.client.workflows import (apply_batch, edit_block, list_todos,
                                   raw_page, save_blocks, upload_and_link)
 from pkm.contracts.ops import UID_RE
-from pkm.contracts.responses import BlockPayload, PagePayload
+from pkm.contracts.responses import BlockPayload, PagePayload, WorkDays
 from pkm.contracts.titles import as_raw_title
 from pkm.planning import BuildError
 from pkm.refs import canonical_daily_title
 from pkm.render import (RenderError, clip_depth, render_assets,
                         render_backlinks, render_block, render_changed,
+                        render_clusters,
                         render_goodlinks_check, render_groups,
                         render_local_check, render_ops_ack, render_page,
                         render_rename,
@@ -184,6 +185,24 @@ examples:
   pkm changed
   pkm changed yesterday
   pkm changed --since 2026-09-01 --until 2026-09-08 -p "Project Alpha"
+"""
+
+_CURRENT_WORK_EPILOG = """\
+lists the pages edited lately in clusters: pages joined by the links
+written in the blocks edited in that time. A cluster is named after its
+most linked page, and the latest edited comes first. Lines of daily notes
+that link to a cluster follow its pages, each with its ^uid. The other
+edited pages are listed under "Not in a cluster".
+
+A page that many pages link to does not join others together. An edit
+that changed many pages at once, such as a rename or an import, does not
+count; the last line says how many pages that leaves out.
+
+--days is 7, 14 (default) or 28.
+
+examples:
+  pkm current-work
+  pkm current-work --days 28 --json
 """
 
 _SAVE_EPILOG = """\
@@ -599,6 +618,12 @@ def cmd_changed(args: argparse.Namespace, client: PkmClient) -> int:
     return 0
 
 
+def cmd_current_work(args: argparse.Namespace, client: PkmClient) -> int:
+    payload = client.work_clusters(args.days)
+    _emit(payload, render_clusters(payload), args.json)
+    return 0
+
+
 def _read_text_arg(text: str | None) -> str:
     if text is None or text == "-":
         return sys.stdin.read()
@@ -810,6 +835,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="default: open, every status but done")
     _common(p)
 
+    p = _add("current-work", "list the pages edited lately, in clusters",
+             _CURRENT_WORK_EPILOG)
+    p.add_argument("--days", type=int, default=14,
+                   choices=get_args(WorkDays.__value__))
+    _common(p)
+
     p = _add("changed", "list blocks changed in a time window",
              _CHANGED_EPILOG)
     p.add_argument("day", nargs="?", default=None, metavar="DAY",
@@ -906,6 +937,7 @@ def build_parser() -> argparse.ArgumentParser:
 _HANDLERS: dict[str, Callable[[argparse.Namespace, PkmClient], int]] = {
     "get": cmd_get, "search": cmd_search, "refs": cmd_refs,
     "query": cmd_query, "todos": cmd_todos, "changed": cmd_changed,
+    "current-work": cmd_current_work,
     "save": cmd_save, "update": cmd_update, "upload": cmd_upload,
     "batch": cmd_batch, "assets": cmd_assets, "local": cmd_local,
     "goodlinks": cmd_goodlinks,

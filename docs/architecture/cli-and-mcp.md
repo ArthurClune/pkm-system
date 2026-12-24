@@ -48,6 +48,7 @@ state in `mcp/tools.py` is set before `run()` and only read after.
 | `backlinks` | read | everything referencing `[[title]]`, grouped by source page |
 | `todos` | read | todo blocks by status, [due date](#todo-dates) and [topic](#todo-topics), grouped by page |
 | `changed_blocks` | read | blocks edited/created in a `since`/`until` window, grouped by page, tagged new/edited |
+| `current_work` | read | pages edited lately, in [clusters](backend.md#current-works-clusters) |
 | `search_assets` | read | uploads by image description or filename |
 | `save_note` | write | create block(s), as [todos](#todo-dates) if asked; multi-line text becomes an outline; `planning.default_page_title` picks the page when none is given |
 | `update_block` | write | replace a block's text, or set its status, date and topic as a todo; `expect` is set by the assistant's [approval card](assistant.md#the-write-approval-card) |
@@ -62,9 +63,10 @@ that does, and a `RenderError` when even the top level, or a block's own text,
 is over. A `get_block` outline keeps the block's own text whole and outlines
 only its children, because no other tool returns that text.
 
-`query`, `backlinks`, `todos` and `changed_blocks` render through
-`render_groups_bounded`, `render_backlinks_bounded`, `render_todos_bounded`
-and `render_changed_bounded`. A list that fits is the CLI's output unchanged. A
+`query`, `backlinks`, `todos`, `changed_blocks` and `current_work` render
+through `render_groups_bounded`, `render_backlinks_bounded`,
+`render_todos_bounded`, `render_changed_bounded` and
+`render_clusters_bounded`. A list that fits is the CLI's output unchanged. A
 longer one keeps whole items in payload order and clips each item's text at
 `OUTLINE_TEXT_CHARS`. It opens with a `(Partial list: ...)` note saying it is
 partial and how to fetch the rest. The CLI keeps the unbounded renderers.

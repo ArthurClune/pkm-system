@@ -3,6 +3,7 @@ import pytest
 from pkm.cli.main import main
 
 VERBS = ["login", "get", "search", "refs", "query", "todos", "changed",
+         "current-work",
          "save", "update", "upload", "batch", "assets",
          "migrate-titles", "rename"]
 

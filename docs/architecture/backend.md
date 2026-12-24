@@ -319,6 +319,7 @@ that still matches its files, and the banner never sticks.
 | GET | `/api/journal?before&days` | Daily-notes feed |
 | POST | `/api/journal/cleanup` | Prune empty, unreferenced daily pages from the week before today |
 | GET | `/api/current-work` | Recently edited pages, bucketed by age |
+| GET | `/api/current-work/clusters?days` | The pages edited in the last 7, 14 (the default) or 28 days, grouped by the links written there ([Current Work's clusters](#current-works-clusters)) |
 | **Migrations** | | |
 | GET | `/api/migrations/title-canonicalization` | Side-effect-free audit and digest: `groups`, `blockers`, `sidebar_retitles` ([Title integrity](titles-and-refs.md#title-integrity-and-one-time-activation)) |
 | POST | `/api/migrations/title-canonicalization` | Apply the audited digest, returning counts such as `sidebars_retitled` |
@@ -373,6 +374,27 @@ closed: neither the event loop nor a read snapshot waits on them. **A response
 that carries a credential never goes through `encode_body`**, because a
 compressed length shows how well a secret compresses beside text an attacker
 chose ([SECURITY.md](../SECURITY.md#known-limitations)).
+
+### Current Work's clusters
+
+`build_clusters` (`work_clusters.py`) joins two pages edited in the window
+when a block edited there links from one to the other. A cluster is
+whatever ends up joined, so nothing is stored and nothing is marked. Its
+offline twin is `clusterCore.ts`, held to it by `shim_parity.json`.
+
+- **`BULK_PAGES`.** A minute that changed more pages than this is a rename or
+  an import, and none of its blocks count. A page changed only that way is
+  counted in `bulk_pages`, so that what is missing is always said.
+- **`HUB_LINKS`.** A page that more pages than this link to is a broad subject
+  or a tag. It would join unrelated work into one cluster, so it joins nothing
+  and stays listed.
+- **Daily notes never join pages.** A day mentions everything its writer did.
+  Its lines appear under each cluster they link to instead.
+
+Beyond telling a daily note by its title, the rule never goes by what a page
+is called. Only a
+block's last edit is stored, so a window that ends in the past would miss
+every block edited since.
 
 ## Generated artifacts and parity fixtures
 

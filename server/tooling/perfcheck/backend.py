@@ -115,6 +115,7 @@ def scenarios(lm: Landmarks, max_seq: int) -> list[Scenario]:
           from_ms=int(FROZEN_NOW.timestamp() * 1000) - 180 * 86_400_000),
         g("todos/all", "/api/todos"),
         g("changed/week", "/api/changed", since="2026-06-08"),
+        g("current-work/clusters", "/api/current-work/clusters", days="28"),
         g("query/and-not", "/api/query", expr=f"{{and: [[{lm.hub}]] {{not: [[Hub Beta]]}}}}"),
         g("query/records", "/api/query/records", expr=f"{{and: [[{lm.hub}]] {{not: [[Hub Beta]]}}}}"),
         g("sidebar", "/api/sidebar"),

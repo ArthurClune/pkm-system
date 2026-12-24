@@ -32,6 +32,10 @@ export type JournalPayload = Schemas["JournalPayload"];
 
 export type CurrentWorkPage = Schemas["CurrentWorkPage"];
 export type CurrentWorkPayload = Schemas["CurrentWorkPayload"];
+export type WorkCluster = Schemas["WorkCluster"];
+export type WorkClustersPayload = Schemas["WorkClustersPayload"];
+export type WorkDays = WorkClustersPayload["days"];
+export type WorkLine = Schemas["WorkLine"];
 
 export type SearchPageHit = Schemas["SearchPageHit"];
 export type SearchBlockHit = Schemas["SearchBlockHit"];

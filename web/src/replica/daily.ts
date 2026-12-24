@@ -26,12 +26,13 @@ export function titleForDate(d: Date): CanonicalTitle {
     ` ${d.getFullYear()}`) as CanonicalTitle;
 }
 
+/** Null for a day that no month has, and for a day or year with a leading
+ * zero: those are ordinary pages, here as on the server. */
 export function dateForTitle(text: string): Date | null {
   const m = TITLE_RE.exec(text);
   if (!m) return null;
-  const day = Number(m[2]);
-  if (suffix(day) !== m[3]) return null;
-  return new Date(Number(m[4]), MONTHS.indexOf(m[1]), day);
+  const date = new Date(Number(m[4]), MONTHS.indexOf(m[1]), Number(m[2]));
+  return titleForDate(date) === text ? date : null;
 }
 
 /** `text` itself when it is a daily title (dateForTitle accepts it), which

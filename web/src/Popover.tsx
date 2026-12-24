@@ -7,6 +7,7 @@
 // back itself (PopoverButton.tsx).
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { isEditableTarget } from "./editableTarget";
 import { clampPopoverPosition, placeUnderAnchor } from "./popoverPosition";
 import { useDismiss } from "./useDismiss";
 import { visibleArea, windowIsCut } from "./visibleArea";
@@ -25,6 +26,18 @@ function showFocused(box: HTMLElement) {
   else if (field.top < top) box.scrollTop -= top - field.top;
 }
 
+/** Whether a text field in `box` has the focus and is out of sight. Above
+ * and below, any part of it counts. Sideways only the whole of it does: a
+ * pinch zoom can show less than its width, and it would never be in sight. */
+function fieldIsHidden(box: HTMLElement): boolean {
+  const field = document.activeElement;
+  if (!isEditableTarget(field) || !box.contains(field)) return false;
+  const { left, right, top, bottom } = field!.getBoundingClientRect();
+  const seen = visibleArea();
+  return top < seen.top || bottom > seen.bottom
+    || right <= seen.left || left >= seen.left + seen.width;
+}
+
 export function Popover(
   { label, x, y, above, onClose, remeasure, children }: {
   /** The dialog's accessible name. */
@@ -39,7 +52,7 @@ export function Popover(
    * change, resize the content and so invalidate the clamp — a loading
    * placeholder swapping for rows, an error line appearing. Re-renders the
    * caller does not declare here are deliberately NOT re-measured, so a
-   * popover cannot drift under the pointer for cosmetic reasons. Only an
+   * popover cannot drift under the pointer for cosmetic reasons. An
    * on-screen keyboard or a pinch zoom also places it again.
    *
    * Pass a fixed-length array: it is spread into the effect's dependency
@@ -50,19 +63,30 @@ export function Popover(
   const ref = useRef<HTMLDivElement | null>(null);
   const [pos, setPos] = useState({ x, y });
   const wasCut = useRef(false);
-  const [resizes, setResizes] = useState(0);
+  const [views, setViews] = useState(0);
 
-  // A resize of the visual viewport, never its scroll: a pan would drag the
-  // popover along. A render, not a measurement here, so that the keyboard
-  // bar has moved by the time it is measured.
+  // Every resize of a cut window, but of its pans only one that hides the
+  // field being typed in: any other would drag the popover along. A render,
+  // not a measurement here, so that the keyboard bar has moved by the time
+  // it is measured.
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
+    const placeAgain = () => setViews((n) => n + 1);
     const onResize = () => {
-      if (wasCut.current || windowIsCut()) setResizes((n) => n + 1);
+      if (wasCut.current || windowIsCut()) placeAgain();
+    };
+    const onPan = () => {
+      if (ref.current && windowIsCut() && fieldIsHidden(ref.current)) {
+        placeAgain();
+      }
     };
     vv.addEventListener("resize", onResize);
-    return () => vv.removeEventListener("resize", onResize);
+    vv.addEventListener("scroll", onPan);
+    return () => {
+      vv.removeEventListener("resize", onResize);
+      vv.removeEventListener("scroll", onPan);
+    };
   }, []);
 
   // An anchor is a wish: a badge at the right end of a long row would put a
@@ -98,7 +122,7 @@ export function Popover(
       });
     setPos({ x: placed.x + seen.left, y: placed.y + seen.top });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [x, y, above, resizes, ...remeasure]);
+  }, [x, y, above, views, ...remeasure]);
 
   useDismiss(ref, onClose, { preventDefaultOnEscape: true });
 

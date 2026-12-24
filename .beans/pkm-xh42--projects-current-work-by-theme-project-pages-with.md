@@ -14,4 +14,6 @@ blocked_by:
 - "Keep as project" turns a theme into a page with panes: draft, lines from daily notes, todos, reading
 - CLI and MCP: list themes for a window, read a project
 
-Draft until the grouping check has a result.
+The grouping check has its result: clusters of recently edited pages that link to each other (pkm-g6r2 has the rule). They are shown, and nothing is put in a project unless Arthur does it.
+
+Draft until the design is approved.

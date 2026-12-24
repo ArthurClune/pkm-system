@@ -12,7 +12,7 @@ import { useResync } from "../sync/SyncProvider";
 import { substituteMissingDaily } from "../outline/missingPage";
 import { useOutlinePageLoad } from "../outline/useOutlinePageLoad";
 import { PageDueStrip } from "../todos/DueStrip";
-import { stripNote } from "../todos/sections";
+import { stripNote } from "../todos/openTodos";
 import { useTodoFeedRefresh } from "../todos/TodoFeedProvider";
 import { useRestoresHistoryScroll } from "../useHistoryScrollRestore";
 import { useScrollFlashTarget } from "../useScrollFlashTarget";

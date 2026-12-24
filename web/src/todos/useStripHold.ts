@@ -3,10 +3,12 @@
 // lasts: the due strip then stands still. Read from the page's focus, since
 // the outlines keep it to themselves.
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { isHeld, stepHold, UNHELD, type Hold,
-         type HoldEvent } from "./heldRows";
+import { isHeld, stepHold, still, UNHELD, type Hold,
+         type HoldEvent } from "./stripHold";
 
 const EDITOR = "textarea.block-input, textarea.cell-editor";
+
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta"]);
 
 const listeners = new Set<() => void>();
 let hold: Hold = UNHELD;
@@ -38,35 +40,33 @@ const end = () => {
   settle();
 };
 const move = (e: MouseEvent) => { if (e.buttons === 0) end(); };
+/** A modifier belongs to the click: where a held one repeats, it would end
+ * the press of each Ctrl-click. */
+const key = (e: KeyboardEvent) => { if (!MODIFIERS.has(e.key)) end(); };
 /** Every element's blur is heard here too. */
 const blur = (e: FocusEvent) => { if (e.target === e.currentTarget) end(); };
 
-/** What ends a press. A release can go unheard: over an embedded frame, or
- * taken by a menu or a drag. */
-const ENDS = ["mouseup", "contextmenu", "drop", "dragend", "pointercancel",
-              "keydown"];
+type Heard = { [K in keyof WindowEventMap]?: (e: WindowEventMap[K]) => void };
+/** A release can go unheard: over an embedded frame, or taken by a menu or a
+ * drag. So a press ends at any sign that it is over. */
+const HEARD: Heard = {
+  focusin: focusIn, focusout: settle, mousedown: down, mouseup: end,
+  mousemove: move, keydown: key, blur, contextmenu: end, drop: end,
+  dragend: end, pointercancel: end,
+};
+const heard = Object.entries(HEARD) as [string, EventListener][];
 
 function subscribe(listener: () => void): () => void {
   if (listeners.size === 0) {
     hold = { ...UNHELD, editing: openEditor() !== null };
-    window.addEventListener("focusin", focusIn, true);
-    window.addEventListener("focusout", settle, true);
-    window.addEventListener("mousedown", down, true);
-    window.addEventListener("mousemove", move, true);
-    window.addEventListener("blur", blur, true);
-    for (const type of ENDS) window.addEventListener(type, end, true);
+    for (const [type, on] of heard) window.addEventListener(type, on, true);
   }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
     if (listeners.size > 0) return;
     clearTimeout(timer);
-    window.removeEventListener("focusin", focusIn, true);
-    window.removeEventListener("focusout", settle, true);
-    window.removeEventListener("mousedown", down, true);
-    window.removeEventListener("mousemove", move, true);
-    window.removeEventListener("blur", blur, true);
-    for (const type of ENDS) window.removeEventListener(type, end, true);
+    for (const [type, on] of heard) window.removeEventListener(type, on, true);
   };
 }
 
@@ -77,10 +77,11 @@ export function useStripHold(): boolean {
   return useSyncExternalStore(subscribe, read);
 }
 
-/** `value`, or while `held` what it was before. */
-export function useStill<T>(value: T, held: boolean): T {
-  const shown = useRef(value);
-  const now = held ? shown.current : value;
+/** `value`, or while `held` what it was before; `first` is what counts as
+ * that on mount. */
+export function useStill<T>(value: T, held: boolean, first = value): T {
+  const shown = useRef(first);
+  const now = still(held, shown.current, value);
   useLayoutEffect(() => { shown.current = now; });
   return now;
 }

@@ -1,31 +1,42 @@
 // pattern: Imperative Shell
 // The due strip's box: its rows, changed in place, and the notice of the last
-// change, which outlives the row it is about. DueStrip.tsx loads it and says
-// what to list.
-import { useRef, type RefObject } from "react";
+// change, which outlives the row it is about. DueStrip.tsx loads it once
+// there is any todo.
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { IsoDate } from "../api/brands";
 import { addDays } from "../grammar/isoDate";
 import { DUE_STRIP_STORAGE_KEY, DUE_STRIP_VALUES } from "../prefKeys";
 import { useSyncEditability } from "../sync/SyncProvider";
 import { WriteNotice } from "../tables/WriteNotice";
 import { useStoredToggle } from "../useStoredToggle";
-import { stripSummary, type TodoEntry } from "./sections";
+import { useToday } from "../useToday";
+import { heldRows } from "./heldRows";
+import { stripEntries, stripSummary, type TodoEntry } from "./sections";
+import { useTodoEntries } from "./TodoFeedProvider";
 import { TodoRow } from "./TodoRow";
 import type { TodoChange } from "./todoWrites";
 import { CONTROL_OF, useRowFocus } from "./useRowFocus";
 import { leaveEditor, useStill, useStripHold } from "./useStripHold";
 import { useTodoWrites } from "./useTodoWrites";
 
-export function DueStripBox({ rows, note, today, titleRef }: {
-  rows: readonly TodoEntry[]; note: "today" | IsoDate; today: IsoDate;
-  titleRef: RefObject<HTMLElement | null>;
+const NO_TODOS: readonly TodoEntry[] = [];
+
+export function DueStripBox({ note, titleRef }: {
+  note: "today" | IsoDate; titleRef: RefObject<HTMLElement | null>;
 }) {
+  const today = useToday();
+  const entries = useTodoEntries() ?? NO_TODOS;
+  const held = useStripHold();
+  const shown = useRef(NO_TODOS);
+  const rows = heldRows({ held, shown: shown.current, entries,
+                          due: stripEntries(entries, note, today) });
+  useLayoutEffect(() => { shown.current = rows; });
   const { canEdit } = useSyncEditability();
   const [folded, toggleFolded] =
     useStoredToggle(DUE_STRIP_STORAGE_KEY, DUE_STRIP_VALUES, false);
   const { change, notice: newest, noticeRef, dismiss } = useTodoWrites();
   // One can come late, for a write that was refused, and makes room too.
-  const notice = useStill(newest, useStripHold());
+  const notice = useStill(newest, held);
   const heading = useRef<HTMLHeadingElement>(null);
   const { pageProps, rowProps, noticeProps, noticeIsAbout } =
     useRowFocus(heading, titleRef);

@@ -24,7 +24,7 @@ describe("the due strip property's runner", () => {
     expect(problems).toEqual([]);
     expect(reached).toContain("a late chunk waits");
     expect(runHeld(today("loading", focus, { t: "chunk" }, { t: "answer" }),
-                   { ...REAL, stripView: ({ now }) => now }).problems[0])
+                   { ...REAL, heldRows: ({ due }) => due }).problems[0])
       .toMatch(/^frozen: a row came/);
   });
 

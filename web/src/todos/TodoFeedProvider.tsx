@@ -9,7 +9,8 @@ import type { BlockUid, RawTitle } from "../api/brands";
 import { useResync, useSyncActions, useSyncHealth } from "../sync/SyncProvider";
 import { useToday } from "../useToday";
 import { createFeedStore, type FeedStore } from "./feedStore";
-import { overdueCount, type TodoEntry } from "./sections";
+import { overdueCount } from "./openTodos";
+import type { TodoEntry } from "./sections";
 
 // Outside a provider the feed is one that never starts: empty, no requests.
 const FeedContext = createContext<FeedStore>(createFeedStore(() => true));

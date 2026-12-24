@@ -1,13 +1,12 @@
 // pattern: Imperative Shell
 // What is due, between a daily note's title and its outline. It lists todos
-// where they are written and writes nothing to the note. What draws it loads
-// the first time there is something to list, so the entry chunk goes without.
-import { useLayoutEffect, useRef, type RefObject } from "react";
+// where they are written and writes nothing to the note. This part, in the
+// entry chunk, only loads the rest and says when that or the feed failed.
+import type { RefObject } from "react";
 import type { CanonicalTitle, IsoDate } from "../api/brands";
 import { lazyLoader, useLazy } from "../components/lazyComponent";
 import { useToday } from "../useToday";
-import { NOTHING_SHOWN, stripView } from "./heldRows";
-import { stripEntries, stripNote } from "./sections";
+import { stripNote } from "./openTodos";
 import { useTodoEntries, useTodoFeedError,
          useTodoFeedRetry } from "./TodoFeedProvider";
 import { useStill, useStripHold } from "./useStripHold";
@@ -23,22 +22,15 @@ type TitleRef = RefObject<HTMLElement | null>;
 export function DueStrip({ note, titleRef }: {
   note: "today" | IsoDate; titleRef: TitleRef;
 }) {
-  const today = useToday();
   const entries = useTodoEntries();
   const feedError = useTodoFeedError();
   const retryFeed = useTodoFeedRetry();
+  // Subscribed before the box is there, which then knows of a press begun
+  // earlier.
   const held = useStripHold();
-  const due = entries === null ? [] : stripEntries(entries, note, today);
-  const box = useLazy(loadBox, due.length === 0);
+  const box = useLazy(loadBox, entries === null || entries.length === 0);
   const noFeed = entries === null && feedError !== null;
-  const noBox = box.status === "error" && due.length > 0;
-
-  const shown = useRef(NOTHING_SHOWN);
-  const { rows, failed } = stripView({
-    held, shown: shown.current, entries: entries ?? [],
-    now: { rows: box.status === "ok" ? due : [], failed: noFeed || noBox },
-  });
-  useLayoutEffect(() => { shown.current = { rows, failed }; });
+  const failed = useStill(noFeed || box.status === "error", held, false);
 
   if (failed) {
     const retry = () => {
@@ -54,9 +46,8 @@ export function DueStrip({ note, titleRef }: {
     );
   }
   if (box.status !== "ok") return null;
-  // With no rows too: its last notice may still be up.
   const Box = box.value;
-  return <Box rows={rows} note={note} today={today} titleRef={titleRef} />;
+  return <Box note={note} titleRef={titleRef} />;
 }
 
 /** The strip of the page `title`, if it has one. */

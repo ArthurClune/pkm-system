@@ -12,10 +12,7 @@ beforeEach(() => {
   vi.doMock("./DueStripBox", async () => {
     await chunk.late;
     if (chunk.missing) throw new Error("no chunk");
-    return {
-      DueStripBox: ({ rows }: { rows: unknown[] }) =>
-        <p>rows: {rows.length}</p>,
-    };
+    return vi.importActual("./DueStripBox");
   });
   chunk.missing = false;
   chunk.late = undefined;
@@ -52,11 +49,11 @@ it("rows that fail to load leave one line with Retry", async () => {
     .toBeInTheDocument();
   chunk.missing = false;
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("rows: 1")).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "Due" })).toBeInTheDocument();
 });
 
 it.each([
-  ["rows that load", false, "rows: 1"],
+  ["rows that load", false, "1 overdue"],
   ["a failure to load them", true, /Could not load what is due/],
 ])("%s while a block is typed in wait", async (_, missing, shown) => {
   const late = defer<void>();

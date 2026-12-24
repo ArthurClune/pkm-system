@@ -161,12 +161,12 @@ throughout:
 
 A daily note's strip stands above the outline, so whatever comes or goes in it
 moves the line being typed, or the button about to be clicked. It is therefore
-**held** (`todos/heldRows.ts`) while a block or table cell is being edited in
+**held** (`todos/stripHold.ts`) while a block or table cell is being edited in
 any outline, and while a press lasts. Four things hold throughout:
 
 - Held, it lists the same todos in the same order. The strip itself, the line
   that says it could not load, and its notice neither come nor go.
-- Not held, it shows exactly `stripEntries` (`todos/sections.ts`).
+- Not held, it lists exactly `stripEntries` (`todos/sections.ts`).
 - What a listed row says, and the counts, are always as the feed has them now.
   A row the feed no longer has, such as one with a half-typed marker, keeps
   the last text it had there.
@@ -181,7 +181,7 @@ any outline, and while a press lasts. Four things hold throughout:
 | A listed block was deleted | The row stays until the hold ends, and a click on it writes nothing | the tab may still have the block's old text |
 | The editor or the press ends | Judged in the next task | the click follows the release in its task, a drop is still to be handled, and between two blocks no editor has the focus |
 | An editor is taken off the page | It says so itself (`editorGone`) | a browser need not tell of focus lost with its element |
-| The release is never heard: over an embedded frame, or taken by a menu or a drag | The press also ends at a context menu, a drop, a drag's end, a cancelled pointer, a key, the window losing the focus, or a move with no button down | else it would be held for good |
+| The release is never heard: over an embedded frame, or taken by a menu or a drag | The press also ends at a context menu, a drop, a drag's end, a cancelled pointer, a key other than a modifier, the window losing the focus, or a move with no button down | else it would be held for good. A modifier may be held for the click itself, and repeats on some systems |
 
 A browser may cancel the pointer when a drag begins, so a drag is not a press:
 the strip may change while a block is dragged.

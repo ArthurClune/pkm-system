@@ -12,47 +12,40 @@ captureFaultWarnings("todos due strip teeth");
 interface Mutant extends Partial<Machine> { catches: readonly string[] }
 
 const MUTANTS: Record<string, Mutant> = {
-  "nothing is held": {
+  "no row is held": {
     catches: ["frozen"],
-    stripView: ({ now }) => now,
+    heldRows: ({ due }) => due,
   },
   // A late feed answer, or late rows, above a line being typed.
   "a strip that was not there is let in": {
     catches: ["frozen"],
-    stripView: (args) => args.shown.rows.length === 0 && !args.shown.failed
-      ? { ...REAL.stripView(args), rows: args.now.rows } : REAL.stripView(args),
+    heldRows: (args) =>
+      args.shown.length === 0 ? args.due : REAL.heldRows(args),
   },
   "the line that it failed is let in": {
     catches: ["frozen"],
-    stripView: (args) =>
-      ({ ...REAL.stripView(args), failed: args.now.failed }),
+    stillFailed: (_held, _shown, now) => now,
   },
   "the strip goes with its last todo": {
     catches: ["frozen"],
-    stripView: (args) => args.now.rows.length === 0
-      ? { ...REAL.stripView(args), rows: [] } : REAL.stripView(args),
+    heldRows: (args) => args.due.length === 0 ? [] : REAL.heldRows(args),
   },
   "a row goes once the feed has lost its block": {
     catches: ["frozen"],
-    stripView: (args) => {
-      const view = REAL.stripView(args);
-      return { ...view, rows: view.rows.filter((e) =>
-        args.entries.some((n) => n.uid === e.uid)) };
-    },
+    heldRows: (args) => REAL.heldRows(args).filter((e) =>
+      args.entries.some((n) => n.uid === e.uid)),
   },
   "held rows are sorted anew": {
     catches: ["frozen"],
-    stripView: (args) => {
-      const view = REAL.stripView(args);
+    heldRows: (args) => {
       const at = (row: TodoEntry) =>
-        args.now.rows.findIndex((e) => e.uid === row.uid);
-      return { ...view, rows: [...view.rows].sort(
-        (a, b) => at(a) - at(b)) };
+        args.due.findIndex((e) => e.uid === row.uid);
+      return [...REAL.heldRows(args)].sort((a, b) => at(a) - at(b));
     },
   },
   "a held row shows what it last showed": {
     catches: ["live"],
-    stripView: (args) => args.held ? args.shown : args.now,
+    heldRows: (args) => args.held ? args.shown : args.due,
   },
   "an open editor does not hold": {
     catches: ["early"],

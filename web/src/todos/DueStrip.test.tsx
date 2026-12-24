@@ -496,6 +496,18 @@ describe("during a press", () => {
     expect(texts()).toEqual(["also late", "now"]);
   });
 
+  it("a modifier key does not end it: it may be held for the click",
+    async () => {
+      const { sync } = await mount(TODOS);
+      down();
+      finished(sync);
+      for (const key of ["Shift", "Control", "Alt", "Meta"]) {
+        fireEvent.keyDown(target, { key });
+      }
+      await wait();
+      expect(texts()).toContain("late");
+    });
+
   it("one that follows another at once is not ended with it", async () => {
     const { sync } = await mount(TODOS);
     down();
@@ -534,6 +546,19 @@ describe("a first load that fails", () => {
     render(tree(makeSync(), "today"));
     act(() => { editor().focus(); });
     await wait();
+    expect(line()).toBeNull();
+    act(() => { editor().blur(); });
+    await wait();
+    expect(line()).toBeInTheDocument();
+  });
+
+  it("known before the strip is there waits too", async () => {
+    failing();
+    const sync = makeSync();
+    const { rerender } = render(tree(sync, null));
+    await wait();
+    act(() => { editor().focus(); });
+    rerender(tree(sync, "today"));
     expect(line()).toBeNull();
     act(() => { editor().blur(); });
     await wait();

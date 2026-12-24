@@ -1,12 +1,10 @@
 // pattern: Functional Core
 // Which todos are listed where, given what day it is: the Todos page's
-// sections, its overdue count and a daily note's strip.
+// sections and a daily note's strip.
 
-import type { BlockUid, CanonicalTitle, IsoDate,
-              RawTitle } from "../api/brands";
-import { addDays, isoDateOrNull } from "../grammar/isoDate";
+import type { BlockUid, CanonicalTitle, IsoDate } from "../api/brands";
 import { todoOf } from "../grammar/todo";
-import { dateForTitle, titleForDate } from "../replica/daily";
+import { openSection, openTodos, overdueCount, type Open } from "./openTodos";
 
 export interface TodoEntry {
   uid: BlockUid;
@@ -26,26 +24,11 @@ const ORDER: readonly SectionId[] =
 
 const DONE_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
 
-interface Open { entry: TodoEntry; due: IsoDate | null }
-
-const openTodos = (entries: readonly TodoEntry[]): Open[] =>
-  entries.flatMap((entry) => {
-    const todo = todoOf(entry.text);
-    return todo && todo.state !== "DONE" ? [{ entry, due: todo.due }] : [];
-  });
-
 /** By due date, then page; the sort is stable, so a page keeps the order
  * given. */
 function byDueThenPage(a: Open, b: Open): number {
   return (a.due ?? "").localeCompare(b.due ?? "")
     || a.entry.page_title.localeCompare(b.entry.page_title);
-}
-
-function openSection(due: IsoDate | null, today: IsoDate): SectionId {
-  if (due === null) return "none";
-  if (due < today) return "overdue";
-  if (due === today) return "today";
-  return due <= addDays(today, 7) ? "next7" : "later";
 }
 
 /** Finished within the last week, newest change first. */
@@ -71,26 +54,6 @@ export function todoSections(
           .map((o) => o.entry),
     }))
     .filter((section) => section.entries.length > 0);
-}
-
-export function overdueCount(
-  entries: readonly TodoEntry[], today: IsoDate,
-): number {
-  return openTodos(entries)
-    .filter((o) => openSection(o.due, today) === "overdue").length;
-}
-
-/** Which strip the page `title` has: none unless it is the note of today or
- * of a later day. */
-export function stripNote(
-  title: RawTitle, today: IsoDate,
-): "today" | IsoDate | null {
-  const date = dateForTitle(title);
-  // A Date takes February 30th for a day in March.
-  if (date === null || titleForDate(date) !== title) return null;
-  const day = isoDateOrNull(date);
-  if (day === null || day < today) return null;
-  return day === today ? "today" : day;
 }
 
 /** What a daily note's strip lists: for today's note everything open and due

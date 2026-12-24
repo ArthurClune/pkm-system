@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { canonicalTitleOf, isoDateOf, uidOf } from "../test-mint";
-import {
-  overdueCount, stripEntries, stripNote, stripSummary, todoSections,
-  type TodoEntry,
-} from "./sections";
+import { overdueCount, stripNote } from "./openTodos";
+import { stripEntries, stripSummary, todoSections,
+         type TodoEntry } from "./sections";
 
 const today = isoDateOf("2026-12-23");
 const NOW = new Date(2026, 11, 23, 12).getTime();

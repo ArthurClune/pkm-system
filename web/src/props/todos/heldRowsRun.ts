@@ -1,9 +1,9 @@
 // pattern: Functional Core
 // The due strip's rows property: drawn events run through the strip's own
-// rules (todos/heldRows.ts), over the real feed and a model server, and what
-// the strip shows is checked against docs/architecture/contracts/frontend.md,
-// "The due strip's rows". When it is held is worked out here from that
-// section, by counting the browser's tasks.
+// rules (todos/heldRows.ts, todos/stripHold.ts), over the real feed and a
+// model server, and what the strip shows is checked against
+// docs/architecture/contracts/frontend.md, "The due strip's rows". When it is
+// held is worked out here from that section, by counting the browser's tasks.
 import * as fc from "fast-check";
 import type { BlockUid } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
@@ -14,9 +14,10 @@ import { canonicalTitleOf, isoDateOf, orderIdxOf,
          uidOf } from "../../test-mint";
 import { feedEntries, initialFeed, stepFeed,
          type FeedEvent } from "../../todos/feed";
-import { isHeld, NOTHING_SHOWN, stepHold, stripView, UNHELD, type Hold,
-         type StripView } from "../../todos/heldRows";
+import { heldRows } from "../../todos/heldRows";
 import { stripEntries, type TodoEntry } from "../../todos/sections";
+import { isHeld, stepHold, still, UNHELD,
+         type Hold } from "../../todos/stripHold";
 import { applied, todosOf, type Server } from "./model";
 
 const START = isoDateOf("2026-12-23");
@@ -24,9 +25,18 @@ const PAGES = ["Alpha", "Beta"].map(canonicalTitleOf);
 
 export interface Machine {
   stepHold: typeof stepHold;
-  stripView: typeof stripView;
+  heldRows: typeof heldRows;
+  /** For the line that says it failed. */
+  stillFailed: (held: boolean, shown: boolean, now: boolean) => boolean;
 }
-export const REAL: Machine = { stepHold, stripView };
+export const REAL: Machine = { stepHold, heldRows, stillFailed: still };
+
+/** `failed`: the line that says so stands in for the rows. */
+interface StripView {
+  readonly rows: readonly TodoEntry[];
+  readonly failed: boolean;
+}
+const NOTHING_SHOWN: StripView = { rows: [], failed: false };
 
 /** What a block's marker becomes. A `half` one has a date that lacks its last
  * digit. */
@@ -228,12 +238,15 @@ export function runHeld({ later, start, marks, steps }: Example,
     const now: StripView = {
       rows: chunk === "ok" ? due : [],
       failed: entries === null ? feed.error !== null
-        : chunk === "error" && due.length > 0,
+        : chunk === "error",
     };
     const before = shown;
     const held = holds();
-    const fold = (from: StripView) => machine.stripView({
-      held: isHeld(hold), shown: from, now, entries: entries ?? [] });
+    const fold = (from: StripView): StripView => ({
+      rows: machine.heldRows({ held: isHeld(hold), shown: from.rows,
+                               due: now.rows, entries: entries ?? [] }),
+      failed: machine.stillFailed(isHeld(hold), from.failed, now.failed),
+    });
     const view = fold(before);
     const say = (problem: string) => problems.push(`${problem} (after ${what}; ${
       held ? "" : "not "}held, shows ${JSON.stringify(view)})`);
@@ -375,7 +388,10 @@ export function runHeld({ later, start, marks, steps }: Example,
       case "answer": land(); return;
       case "no answer": miss(); return;
       case "chunk": chunk = "ok"; return;
-      case "no chunk": if (chunk !== "ok") chunk = "error"; return;
+      case "no chunk":
+        // It is asked for once there is any todo.
+        if (chunk !== "ok" && feedEntries(feed)?.length) chunk = "error";
+        return;
       case "midnight": today = addDays(today, 1); return;
       case "unmount":
         mounted = false;

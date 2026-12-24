@@ -62,6 +62,16 @@ it.each([["has no answer", true], ["did not take the write", false]])(
     expect(await answer).toBe("server's");
   });
 
+it("reads again when the page is written to meanwhile", async () => {
+  const answers = ["before", "after"];
+  expect(await readOwnWrites([PAGE], async (source) => {
+    asked.push(source);
+    if (answers.length === 2) write();
+    return answers.shift() ?? null;
+  })).toBe("after");
+  expect(asked).toEqual(["server", "replica"]);
+});
+
 it("does not wait for ever", async () => {
   write(false);
   const answer = read("own");

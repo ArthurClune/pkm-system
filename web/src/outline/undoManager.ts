@@ -165,9 +165,14 @@ export function recordHistory(entry: Entry): void {
   recordedAt = ++clock;
   placed.set(entry, recordedAt);
   made.set(entry, true);
-  const oldest = state.undo.at(0);
+  const had = state.undo;
   state = recordEntry(state, entry);
-  if (oldest && !state.undo.includes(oldest)) fallen.add(oldest);
+  noteFallen(had);
+}
+
+/** `had` should all be on the undo stack still. */
+function noteFallen(had: readonly Entry[]): void {
+  for (const e of had) if (!state.undo.includes(e)) fallen.add(e);
 }
 
 /** Moves `entry` to the other stack, as `taken` has it, and gives what puts
@@ -180,10 +185,12 @@ function take(entry: Entry, kind: Kind, taken: typeof state): () => void {
   return () => {
     if (placed.get(entry) !== now) return;
     placed.set(entry, was);
+    const had = kind === "undo" ? [...state.undo, entry]
+      : state.undo.filter((e) => e !== entry);
     // A record since has cleared what could be redone.
     state = kind === "redo" && recordedAt > now ? dropEntry(state, entry)
       : restoreEntry(state, entry, kind, (e) => (placed.get(e) ?? 0) > was);
-    if (kind === "undo" && !state.undo.includes(entry)) fallen.add(entry);
+    noteFallen(had);
   };
 }
 

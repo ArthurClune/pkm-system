@@ -111,10 +111,16 @@ async function readTexts(
 ): Promise<void> {
   for (const some of chunks(blocks, UIDS_PER_READ)) {
     const args = { query: { uids: some.map((b) => b.uid).join(",") } };
-    const found = await readOwnWrites(some.map((b) => b.title), (source) =>
-      source === "replica"
-        ? replicaGet(() => undefined, "/api/block-refs", args)
-        : apiGet("/api/block-refs", args));
+    const found = await readOwnWrites(some.map((b) => b.title),
+      async (source) => {
+        if (source === "server") return apiGet("/api/block-refs", args);
+        let behind = false;
+        const local = await replicaGet(
+          () => { behind = true; }, "/api/block-refs", args);
+        // One that it lacks may not be gone, but not have reached it yet.
+        const lacks = some.some((b) => !local?.block_ref_texts[b.uid]);
+        return behind && lacks ? null : local;
+      });
     for (const { uid } of some) {
       texts.set(uid, found?.block_ref_texts[uid]?.text ?? null);
     }

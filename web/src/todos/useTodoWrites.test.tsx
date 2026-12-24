@@ -943,6 +943,27 @@ describe("Cmd-Z", () => {
       expect(local).toHaveBeenCalled();
     });
 
+  it("does not take a todo for gone that this device has not heard of",
+    async () => {
+      const { sync, server } = await mount(PAGES);
+      await tick(0);
+      await wait(1000);
+      const answer = defer<DeliveryOutcome>();
+      deliverAs(sync, server, answer.promise, answer.promise);
+      act(() => writes.change(entries.filter((e) => e.uid === B), TOGGLE));
+      await press();
+      setOfflineGateway({ offline: () => false, handle: async () => ({
+        handled: true, body: { block_ref_texts: {} },
+        behindUntil: new Promise(() => undefined),
+      }) });
+      await press();
+      answer.resolve({ status: "delivered" });
+      await wait();
+      expect(notice()).toBeUndefined();
+      expect(sync.sent.at(-1)).toEqual(
+        [update("{{TODO}} milk", "{{DONE}} milk")]);
+    });
+
   it("takes an added todo away, and Shift-Cmd-Z adds it again", async () => {
     const { sync } = await mount({ TODO: [] });
     act(() => { writes.add("milk", null); });

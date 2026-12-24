@@ -782,6 +782,24 @@ it("a list change's own Undo still works once the history is full", async () => 
   expect(replay.mock.calls.at(-1)).toEqual(["redo"]);
 });
 
+it("each change a full history lets go of keeps its own Undo", async () => {
+  const sync = makeSync();
+  const changes = [0, 1, 2].map(() =>
+    ({ freshAssets: [], replay: vi.fn(async () => "sent" as const) }));
+  changes.forEach(recordHistory);
+  for (let i = 2; i < HISTORY_CAP; i++) recordHistory(entry());
+  undoChange(changes[0]);
+  await historyIdle();
+  performRedo(sync); // one more on the stack than a record leaves
+  await historyIdle();
+  for (let i = 0; i < HISTORY_CAP; i++) recordHistory(entry());
+  changes.forEach(undoChange);
+  await historyIdle();
+  expect(changes[0].replay.mock.calls).toEqual([["undo"], ["redo"], ["undo"]]);
+  expect(changes[1].replay.mock.calls).toEqual([["undo"]]);
+  expect(changes[2].replay.mock.calls).toEqual([["undo"]]);
+});
+
 it("a refused redo is dropped when an edit was recorded during its read",
    async () => {
   const sync = makeSync();

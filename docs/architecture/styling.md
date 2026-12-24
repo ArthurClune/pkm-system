@@ -144,6 +144,9 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   under the neighbouring cells.
 - `.due-popover` sets `outline: none`. It takes focus only from a press
   inside it, never by Tab.
+- `.add-todo input` sets `outline: none`, and the `.add-todo` box around it
+  shows the ring instead (`:has(input:focus-visible)`), because the input and
+  its date chip read as one field.
 - `.cell-editor` sets `outline: none`. It exists only while focused, so its
   border is the focus signal.
 - `.bullet` uses the standard ring inside a `4px solid transparent` border
@@ -155,6 +158,11 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
 - **Nav controls.** `.nav-link` styles both `<a>` destinations and `<button>`
   controls in the left nav (`App.tsx`, `SidebarNav.tsx`, `ThemeToggle.tsx`),
   so reading `styles.css` alone will not find every focusable control.
+- **Headings focused from code.** The Todos page's `h1`, a daily note's title
+  and the due strip's `h2` carry `tabIndex={-1}`. They take the focus when the
+  row or notice that had it goes and leaves no other control for it
+  (`useRowFocus`). They show the standard ring, or the keyboard's place would
+  be lost from sight.
 - **Content anchors.** `a.page-link`, external links and the
   `.page-title > a` heading link keep the UA ring; at the block line-height an
   offset ring collides with the line above.

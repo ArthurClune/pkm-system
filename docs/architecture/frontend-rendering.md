@@ -135,7 +135,8 @@ as a block row. Row titles (`RecordLink`) keep media inert instead, under
 
 `TodoCheckbox`, a todo's due chip, a query's cell editor and its "Save this
 view" act on the host block through `BlockEditContext`. Only an editable row
-provides it, so a backlink, a sidebar panel or a read-only outline renders
+provides it, and `TodoRow`, which asks its list for the change instead of
+making it. So a backlink, a sidebar panel or a read-only outline renders
 them inert.
 `QueryResults` and `BlockRef` provide null beneath themselves: what they
 render is other blocks' text, and a TODO or query in it must never act on
@@ -144,8 +145,9 @@ the host.
 ## Lazy renderers and their caches
 
 KaTeX, beautiful-mermaid, stock mermaid, pdf.js, highlight.js, the
-`/link-local-file` picker and the tables chunk each load behind a cached
-module-level `import()` promise, so Vite emits each as its own chunk. A
+`/link-local-file` picker, the tables chunk, the Todos page and the due strip's
+rows each load behind a cached module-level `import()` promise, so Vite emits
+each as its own chunk. A
 rejected promise is cleared, so one failed fetch cannot wedge every later
 render. For a component, `lazyLoader` (`components/lazyComponent.ts`) is
 that cache and `useLazy` renders from it. Its `peek()` gives a mount after

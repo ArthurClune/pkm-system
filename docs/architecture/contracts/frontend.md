@@ -1,12 +1,13 @@
 # Contract: the app shell
 
-What the app shell's paged lists and its chat machine do, case by case. The
-property models in `web/src/props/journal`, `web/src/props/files`,
-`web/src/props/todos`, `web/src/props/backlinks` and
+What the app shell's paged lists, its todo lists and its chat machine do, case
+by case. The property models in `web/src/props/journal`,
+`web/src/props/files`, `web/src/props/todos`, `web/src/props/backlinks` and
 `web/src/props/assistant` are written from this file and never from the code,
-so a change in behaviour edits the row here and the model together. Each section's principle, and why it holds, is
-in [frontend.md](../frontend.md) under the same section name; a reason that
-belongs to one row sits in that row.
+so a change in behaviour edits the row here and the model together. Each
+section's principle, and why it holds, is in [frontend.md](../frontend.md)
+under the same section name; a reason that belongs to one row sits in that
+row.
 
 ## Paged lists
 

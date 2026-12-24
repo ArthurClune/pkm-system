@@ -721,7 +721,7 @@ h3.block-text, .block-input.heading-3 { font-size: 1.1rem; font-weight: 600; }
 .date-picker-day.outside { opacity: 0.45; }
 .date-picker-day.today { font-weight: 600; }
 .date-picker-day.selected { background: var(--color-selection-bg); }
-/* reached from a due chip's popover alone: the block editor's picker acts on
+/* reached from a PopoverButton alone: the block editor's picker acts on
  * mousedown and never takes focus */
 .date-picker-header button:focus-visible, .date-picker-day:focus-visible {
   outline: 2px solid var(--color-link); outline-offset: 1px; }
@@ -1013,8 +1013,8 @@ button.todo-due { font: inherit; line-height: 16px; background: none;
 button.todo-due:hover { border-color: var(--color-border-strong); }
 button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   outline-offset: 1px; }
-/* takes focus only from a press in it, never by Tab */
-.due-popover { outline: none; }
+/* a PopoverButton's; takes focus only from a press in it, never by Tab */
+.popover-content { outline: none; }
 .todo-due.overdue { color: var(--color-error); }
 .todo-due.today { background: var(--color-stamp-week);
   border-color: var(--color-stamp-week); color: var(--color-text); }
@@ -1234,44 +1234,155 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
 .journal-status { min-height: 1.5em; color: var(--color-text-muted); margin: 4px 0; }
 
 /* == Todos == */
-.todo-row .todo-due { font-size: 13px; padding: 1px 8px;
+:is(.todo-row, .todo-item) .todo-due { font-size: 13px; padding: 1px 8px;
   white-space: nowrap; }
 h1.page-title:focus-visible, .due-strip h2:focus-visible {
   outline: 2px solid var(--color-link); outline-offset: 1px; }
-.todo-section { margin-top: 26px; }
-.todo-section-header { display: flex; align-items: center;
-  justify-content: space-between; gap: 12px; padding-bottom: 4px; }
-.todo-section h2 { margin: 0; font-size: 17px; font-weight: 600; }
-.todo-section-count { margin-left: 6px; font-size: 13px; font-weight: 400;
+:is(.todo-row, .todo-item):hover { background: var(--color-row-hover); }
+:is(.todo-row, .todo-item) .todo-checkbox { flex: none; margin: 0;
+  position: relative; top: 1px; }
+.done .todo-row-text { text-decoration: line-through;
   color: var(--color-text-secondary); }
-.todo-section ul { list-style: none; margin: 0; padding: 0; }
+
+/* The Todos page's table. Its layout is fixed, so that no topic, page or long
+ * word widens it. The box is the container because what is fixed or sticky
+ * must stay out of one: the notice does, and popovers and overlays are
+ * portalled. */
+.todo-table-box { container-type: inline-size; }
+.todo-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.todo-table :is(th, td) { padding: 6px 8px; text-align: left;
+  vertical-align: baseline; }
+.todo-table thead th { padding-bottom: 4px; font-size: 13px; font-weight: 600;
+  color: var(--color-text-secondary);
+  border-bottom: 1px solid var(--color-border); }
+.todo-col-topic { width: 20%; }
+/* these two hold a date with its weekday and year, and a daily note's name */
+.todo-col-due { width: 140px; }
+.todo-col-page { position: relative; width: 20px; }
+.todo-table:has(.todo-page-name) .todo-col-page { width: 168px; }
+.todo-sort { display: inline-flex; align-items: baseline; gap: 4px; padding: 0;
+  font: inherit; color: inherit; background: none; border: none;
+  border-radius: var(--radius-control); cursor: pointer; }
+.todo-sort span { font-size: 10px; }
+.todo-sort:hover, [aria-sort] .todo-sort { color: var(--color-text); }
+.todo-sort:focus-visible { outline: 2px solid var(--color-link);
+  outline-offset: 1px; }
+.todo-group th { padding: 24px 8px 6px;
+  border-bottom: 1px solid var(--color-border); }
+.todo-group-heading { display: flex; align-items: baseline; gap: 8px; }
+.todo-group-name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 17px; font-weight: 600; }
+.todo-group-count { font-size: 13px; font-weight: 400;
+  color: var(--color-text-secondary); }
+.todo-group-heading button { flex: none; margin-left: auto; }
+.todo-item { border-bottom: 1px solid var(--color-border-subtle); }
+.todo-main { display: flex; align-items: baseline; gap: 12px;
+  padding-left: var(--todo-indent); }
+.todo-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.todo-under { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; color: var(--color-text-secondary); }
+/* A date that is set stands out from the "Set date" of the other rows. */
+.todo-item .todo-due:not(.overdue, .today) { color: var(--color-text); }
+.todo-item .todo-state { color: var(--color-text-secondary); }
+/* The negative margin puts the words under the column's heading. */
+.todo-topic-name, .todo-unset { display: inline-block;
+  max-width: 100%; font: inherit; font-size: 13px;
+  color: var(--color-text-secondary); vertical-align: baseline; }
+.todo-topic-name { overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.todo-item button:is(.todo-topic-name, .todo-unset) { padding: 1px 6px;
+  margin-left: -7px; max-width: calc(100% + 7px); text-align: left;
+  white-space: nowrap; background: none; border: 1px solid transparent;
+  border-radius: var(--radius-control); cursor: pointer; }
+.todo-item button:is(.todo-topic-name, .todo-unset):hover {
+  border-color: var(--color-border-strong); color: var(--color-text); }
+.todo-item button:is(.todo-topic-name, .todo-unset):focus-visible {
+  outline: 2px solid var(--color-link); outline-offset: 1px; }
+.todo-item .todo-row-page a { position: relative; display: flex;
+  justify-content: flex-end; gap: 4px; font-size: 13px; }
+.todo-page-name { min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+/* Too narrow for columns: the rest goes on a line of its own under the text.
+ * It goes by the pane, which a sidebar narrows, not by the window. */
+@container (max-width: 600px) {
+  .todo-table, .todo-table :is(thead, tbody, .todo-group, .todo-group th) {
+    display: block; }
+  .todo-table thead tr { display: flex; align-items: baseline; gap: 20px;
+    padding: 0 0 4px;
+    border-bottom: 1px solid var(--color-border); }
+  .todo-table thead th { width: auto; padding: 0; border: none; }
+  .todo-table .todo-col-text { flex: 1; }
+  .todo-table .todo-col-page { display: none; }
+  .todo-table .todo-group th { padding: 22px 0 6px; }
+  .todo-item { display: flex; flex-wrap: wrap; align-items: baseline;
+    gap: 2px 14px; padding: 8px 0;
+    /* the checkbox and its gap */
+    padding-left: calc(var(--todo-indent) + 25px); }
+  .todo-table .todo-item td { padding: 0; }
+  .todo-item .todo-cell { flex: 1 0 100%; margin-left: -25px; }
+  .todo-item .todo-main { padding-left: 0; }
+  .todo-item .todo-topic { flex: 0 1 auto; min-width: 0; max-width: 50%; }
+  .todo-item .todo-row-when { flex: none; }
+  .todo-item .todo-row-page { flex: 0 1 auto; min-width: 0;
+    margin-left: auto; }
+}
+
+/* A row of the due strip, which has no columns. */
 .todo-row { display: flex; align-items: baseline; gap: 12px; padding: 6px 4px;
-  border-bottom: 1px solid var(--color-border-subtle); }
-.todo-row:hover { background: var(--color-row-hover); }
-.todo-row .todo-checkbox { flex: none; margin: 0; position: relative; top: 1px; }
+  border-top: 1px solid var(--color-border-subtle); }
 /* The page and date go under the text as one where the two do not fit beside
  * it, which depends on the pane, not on the window. The text's grow factor
  * takes all the spare room while they share a line. */
 .todo-row-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap;
   align-items: baseline; gap: 4px 12px; }
-.todo-row-text { flex: 999 1 280px; min-width: 0; overflow-wrap: anywhere; }
-.todo-row.done .todo-row-text { text-decoration: line-through;
-  color: var(--color-text-secondary); }
-/* One width for every row of a section, so that the pages line up whatever
- * stands after them. */
+.todo-row .todo-row-text { flex: 999 1 280px; min-width: 0;
+  overflow-wrap: anywhere; }
+/* One width for every row, so that the pages line up whatever stands after
+ * them. */
 .todo-row-side { flex: 1 1 372px; min-width: 0; display: flex; flex-wrap: wrap;
   align-items: baseline; gap: 4px 12px; }
 /* room for a list's own buttons */
 .todo-row-side:has(.todo-row-when > button) { flex-basis: 430px; }
 /* The basis is how narrow it goes before the date moves to its own line. */
-.todo-row-page { flex: 1 1 120px; min-width: 0; font-size: 13px; }
-.todo-row-page:has(span) { flex-basis: 170px; display: flex; gap: 0.3em; }
-.todo-row-page span { flex: none; color: var(--color-text-secondary); }
+.todo-row .todo-row-page { flex: 1 1 170px; min-width: 0; font-size: 13px;
+  display: flex; gap: 0.3em; }
+.todo-row .todo-row-page span { flex: none;
+  color: var(--color-text-secondary); }
 /* cut here, not on the parent, which would clip the link's focus ring */
-.todo-row-page a { display: block; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
-.todo-row-when { min-width: 0; display: flex; flex-wrap: wrap;
+.todo-row .todo-row-page a { display: block; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.todo-row .todo-row-when { min-width: 0; display: flex; flex-wrap: wrap;
   align-items: baseline; gap: 6px; }
+
+/* The topic picker, in a popover. */
+.topic-picker { display: flex; flex-direction: column; gap: 8px; width: 256px;
+  padding: 4px 0; }
+.topic-picker-list { display: flex; flex-direction: column;
+  max-height: 34vh; overflow-y: auto; }
+.topic-picker :is(.topic-picker-list button, .topic-picker-clear) {
+  flex: none; padding: 5px 8px; font: inherit; text-align: left;
+  color: var(--color-text); background: none; border: none;
+  border-radius: var(--radius-control); cursor: pointer; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.topic-picker :is(.topic-picker-list button, .topic-picker-clear):hover {
+  background: var(--color-ac-selected-bg); }
+/* inside: the list scrolls, and clips a ring drawn outside */
+.topic-picker :is(.topic-picker-list button,
+  .topic-picker-clear):focus-visible { outline: 2px solid var(--color-link);
+  outline-offset: -2px; }
+.topic-picker-list button[aria-pressed="true"] {
+  background: var(--color-selected-bg); font-weight: 600; }
+.topic-picker form { display: flex; gap: 6px; }
+.topic-picker .input-control { flex: 1; min-width: 0; }
+.topic-picker-note { margin: 0; font-size: 13px; color: var(--color-error); }
+@media (pointer: coarse) {
+  .todo-sort { padding: 8px 0; }
+  .todo-table .todo-item :is(.todo-due, button.todo-topic-name,
+    button.todo-unset) { padding-block: 5px; }
+  .topic-picker :is(.topic-picker-list button, .topic-picker-clear) {
+    min-height: 44px; }
+}
+
 /* Stays in view, since the row that made it may be far down a long list.
  * After the rows in the document, so it paints over their chips. */
 .todos-notice { position: sticky; margin-top: 20px; padding: 0 12px;
@@ -1287,7 +1398,8 @@ h1.page-title:focus-visible, .due-strip h2:focus-visible {
 :is(.todos-notice, .due-strip-notice) button { flex: none;
   overflow-wrap: normal; }
 /* clear of the notice when the keyboard goes to a row behind it */
-.todo-row :is(input, a, button) { scroll-margin-bottom: 80px; }
+:is(.todo-row, .todo-item) :is(input, a, button) {
+  scroll-margin-bottom: 80px; }
 /* On a daily note, between the title and the outline. */
 .due-strip { margin: 0 0 22px; padding: 10px 16px;
   border: 1px solid var(--color-border); border-radius: var(--radius-panel); }
@@ -1296,9 +1408,6 @@ h1.page-title:focus-visible, .due-strip h2:focus-visible {
 .due-strip-summary { font-size: 13px; color: var(--color-text-secondary); }
 .due-strip-header button { margin-left: auto; }
 .due-strip ul { list-style: none; margin: 8px 0 0; padding: 0; }
-/* the box ends the list, and the header needs a line under it instead */
-.due-strip .todo-row { border-bottom: none;
-  border-top: 1px solid var(--color-border-subtle); }
 .due-strip-failed { display: flex; align-items: center; gap: 8px;
   margin: 0 0 16px; font-size: 14px; color: var(--color-text-secondary); }
 

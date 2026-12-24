@@ -13,7 +13,8 @@ import { topicOf, topicValue, withTopic } from "../grammar/todoTopic";
 import { sha256Hex } from "../replica/sha256";
 import { titleReaderFor } from "../replica/titles";
 
-/** Where a todo goes that names no page, as in the CLI and MCP tools. */
+/** The page the CLI and MCP tools keep todos on when no page is named. Being
+ * there says nothing of a todo: it gives no topic, and no row names it. */
 export const TODO_PAGE = titleReaderFor(false)("TODO");
 
 export type TodoChange =

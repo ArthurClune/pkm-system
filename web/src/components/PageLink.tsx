@@ -2,7 +2,7 @@
 // Reads SidebarContext and navigates via react-router's Link/shift-click --
 // runtime React context and navigation, not a pure rendering decision.
 import type { BlockUid, RawTitle } from "../api/brands";
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
 import { Link } from "react-router";
 import { SidebarContext } from "../contexts";
 import { pagePath } from "../paths";
@@ -11,8 +11,10 @@ import { seedTemplateState } from "../templates/pageTemplates";
 import { pageNamespace } from "./pageNamespace";
 
 /** With `uid`, the link goes to that block on the page. */
-export function PageLink({ title, tag, uid, plain, onFollow }: {
+export function PageLink({ title, tag, uid, plain, onFollow, children }: {
   title: RawTitle; tag: boolean; uid?: BlockUid;
+  /** Shown instead of the title. */
+  children?: ReactNode;
   /** No class or tree colour: the link is styled by what holds it. */
   plain?: boolean;
   /** Runs on every click, the sidebar's shift-click included. */
@@ -40,7 +42,7 @@ export function PageLink({ title, tag, uid, plain, onFollow }: {
         onFollow?.();
       }}
     >
-      {tag ? `#${title}` : title}
+      {children ?? (tag ? `#${title}` : title)}
     </Link>
   );
 }

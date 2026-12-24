@@ -135,8 +135,8 @@ as a block row. Row titles (`RecordLink`) keep media inert instead, under
 
 `TodoCheckbox`, a todo's due chip, a query's cell editor and its "Save this
 view" act on the host block through `BlockEditContext`. Only an editable row
-provides it, and `TodoRow`, which asks its list for the change instead of
-making it. So a backlink, a sidebar panel or a read-only outline renders
+provides it, and a row of the due strip or the Todos page (`useTodoParts`),
+which asks its list for the change instead of making it. So a backlink, a sidebar panel or a read-only outline renders
 them inert.
 `QueryResults` and `BlockRef` provide null beneath themselves: what they
 render is other blocks' text, and a TODO or query in it must never act on

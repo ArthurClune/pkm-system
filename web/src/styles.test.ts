@@ -172,7 +172,7 @@ describe("todo chip", () => {
   });
 
   test("the popover's content takes focus without an outline", () => {
-    expect(ruleFor(".due-popover")).toContain("outline: none;");
+    expect(ruleFor(".popover-content")).toContain("outline: none;");
   });
 
   test("screen-reader words take no room on screen", () => {

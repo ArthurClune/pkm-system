@@ -16,7 +16,11 @@ import { Todos } from "./Todos";
 const DAY = 24 * 60 * 60 * 1000;
 const NOON = new Date(2026, 11, 23, 12).getTime(); // a Wednesday
 
-interface Stored { text: string; page: string; updated: number }
+interface Stored {
+  text: string; page: string; updated: number;
+  /** The line it is under, and the uid of the todo it is under. */
+  line?: string; parent?: string;
+}
 
 /** Answers /api/todos with `todos` and what the tab sent applied. */
 function serve(sync: SyncFake, todos: Record<string, Stored>) {
@@ -42,8 +46,11 @@ function serve(sync: SyncFake, todos: Record<string, Stored>) {
       groups: pages.map((page, i) => ({
         page_id: pageIdOf(i + 1), page_title: canonicalTitleOf(page),
         items: rows.filter(([, r]) => r.page === page)
-          .map(([uid, { text, updated }]) => ({
+          .map(([uid, { text, updated, line, parent }]) => ({
             uid: uidOf(uid), text, created_at: updated, updated_at: updated,
+            ...(line === undefined ? {} : {
+              section: { uid: uidOf(`${uid}-line`), text: line } }),
+            ...(parent === undefined ? {} : { parent: uidOf(parent) }),
           })),
       })),
     };
@@ -135,11 +142,13 @@ const EVERY = {
   "tuid-old": todo("{{DONE}} long finished", "Alpha", NOON - 8 * DAY),
 };
 
-const headings = () =>
-  screen.queryAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+/** Each group's name and count, without its button. */
+const headings = () => screen.queryAllByRole("rowheader").map((h) =>
+  [...h.querySelectorAll("span")].map((el) => el.textContent).join(" "));
 const section = (name: string) =>
-  within(screen.getByRole("region", { name }));
-const row = (text: string) => screen.getByText(text).closest("li")!;
+  within(screen.getByRole("rowgroup", { name }));
+const row = (text: string) =>
+  screen.getByText(text, { selector: ".todo-row-text" }).closest("tr")!;
 const box = (text: string) => within(row(text)).getByRole("checkbox");
 const button = (text: string, name: string | RegExp) =>
   within(row(text)).getByRole("button", { name });
@@ -147,6 +156,11 @@ const notice = () => screen.queryByRole("status")?.textContent;
 const sentTexts = (sync: SyncFake) => sync.sent.map(
   (ops: BlockOp[]) => ops.map((op) => "text" in op ? op.text : op.op));
 const isOn = (el: Element) => document.activeElement === el;
+
+/** Picks in the open date picker. */
+const pick = (name: string) => fireEvent.click(
+  within(screen.getByRole("dialog", { name: "due date" }))
+    .getByRole("button", { name }));
 
 /** A press by keyboard: the key goes down on the control, then it acts. */
 function press(el: HTMLElement) {
@@ -170,13 +184,14 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOON);
+  localStorage.setItem("pkm:todos-sort", "due");
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-describe("sections", () => {
+describe("groups by due date", () => {
   it("come in order, each with its count", async () => {
     const { sync } = await mount(EVERY);
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Todos");
@@ -184,7 +199,7 @@ describe("sections", () => {
       "Overdue 2", "Today 1", "Next 7 days 1", "Later 1", "No date 1",
       "Done this week 1",
     ]);
-    expect(section("Overdue").getAllByRole("listitem")).toHaveLength(2);
+    expect(section("Overdue").getAllByRole("checkbox")).toHaveLength(2);
     expect(section("Done this week").getByRole("checkbox")).toBeChecked();
     expect(screen.queryByText("long finished")).toBeNull();
     // Looking changes nothing.
@@ -295,23 +310,26 @@ describe("changes", () => {
   it.each([
     ["Today", "2026-12-23"], ["Tomorrow", "2026-12-24"],
     ["Next week", "2026-12-28"],
-  ])("%s dates an undated row", async (name, day) => {
+  ])("Set date, then %s, dates an undated row", async (name, day) => {
     const { sync } = await mount(EVERY);
-    fireEvent.click(button("someday", name));
+    fireEvent.click(button("someday", "Set date"));
+    pick(name);
     expect(sentTexts(sync)).toEqual([[due(day, "someday")]]);
     expect(notice()).toContain("someday");
   });
 
-  it("only undated rows have those buttons", async () => {
-    await mount(EVERY);
-    expect(screen.getAllByRole("button", { name: "Tomorrow" })).toHaveLength(1);
+  it("only an open todo with no date says Set date", async () => {
+    await mount({ ...EVERY,
+                  "tuid-old": todo("{{DONE}} just finished", "Alpha", NOON) });
+    expect(screen.getAllByRole("button", { name: "Set date" })).toHaveLength(1);
+    // Nor are the days on the row itself.
+    expect(screen.queryByRole("button", { name: "Tomorrow" })).toBeNull();
   });
 
   it("a dated row's chip opens the picker", async () => {
     const { sync } = await mount(EVERY);
     fireEvent.click(button("soon", /change date$/));
-    const dialog = screen.getByRole("dialog", { name: "due date" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "No date" }));
+    pick("No date");
     expect(sentTexts(sync)).toEqual([["{{TODO}} soon"]]);
     expect(section("No date").getByText("soon")).toBeInTheDocument();
   });
@@ -346,8 +364,11 @@ describe("changes", () => {
 
   it("nothing can be changed where editing is off", async () => {
     await mount(EVERY, { canEdit: false });
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("button")).toBeNull();
+    // Only the two that sort
+    expect(screen.getAllByRole("button").map((b) => b.textContent))
+      .toEqual(["Topic", "Due▲"]);
+    expect(row("now").cells[1].textContent).toBe("Alpha");
+    expect(row("someday").textContent).not.toContain("Set");
     for (const el of screen.getAllByRole("checkbox")) expect(el).toBeDisabled();
   });
 });
@@ -362,16 +383,18 @@ describe("focus after a change by keyboard", () => {
 
   it("follows a dated row to its chip", async () => {
     await mount(EVERY);
-    press(button("someday", "Today"));
+    press(button("someday", "Set date"));
+    press(within(screen.getByRole("dialog"))
+      .getByRole("button", { name: "Today" }));
     expect(isOn(button("someday", /change date$/))).toBe(true);
   });
 
-  it("follows a row whose date went to its first date button", async () => {
+  it("follows a row whose date went to its Set date", async () => {
     await mount(EVERY);
     press(button("now", /change date$/));
     press(within(screen.getByRole("dialog"))
       .getByRole("button", { name: "No date" }));
-    expect(isOn(button("now", "Today"))).toBe(true);
+    expect(isOn(button("now", "Set date"))).toBe(true);
   });
 
   it("goes to the heading when its button is gone", async () => {
@@ -387,7 +410,9 @@ describe("focus after a change by keyboard", () => {
     expect(section("Overdue").getByText("late")).toBeInTheDocument();
     expect(isOn(box("late"))).toBe(true);
 
-    press(button("someday", "Tomorrow"));
+    press(button("someday", "Set date"));
+    press(within(screen.getByRole("dialog"))
+      .getByRole("button", { name: "Tomorrow" }));
     press(screen.getByRole("button", { name: "Dismiss" }));
     expect(isOn(button("someday", /change date$/))).toBe(true);
   });
@@ -447,5 +472,143 @@ describe("focus after a change by keyboard", () => {
     box("late").focus();
     fireEvent.click(box("late"));
     expect(document.activeElement).toBe(document.body);
+  });
+});
+
+const under = (line: string, text: string, more: Partial<Stored> = {}) =>
+  ({ ...todo(text, "TODO"), line, ...more });
+
+const NESTED = {
+  "tuid-slides": under("Work", due("2026-12-30", "slides")),
+  "tuid-photos": under("Work", "{{TODO}} photos", { parent: "tuid-slides" }),
+  "tuid-lend": under("Work", "{{TODO | topic: Home}} lend",
+                     { parent: "tuid-slides" }),
+  "tuid-beds": under("[[Garden]]", "{{WAITING}} beds"),
+  "tuid-loose": todo("{{TODO}} loose", "TODO"),
+  "tuid-shed": under("Garden", "{{DONE}} shed"),
+};
+
+describe("sorted by topic", () => {
+  beforeEach(() => { localStorage.removeItem("pkm:todos-sort"); });
+
+  const column = (name: string) => screen.getByRole("columnheader", { name });
+  const topicPicker = () =>
+    within(screen.getByRole("dialog", { name: "topic" }));
+  const pickTopic = (name: string) =>
+    fireEvent.click(topicPicker().getByRole("button", { name }));
+  function typeTopic(name: string) {
+    const field = topicPicker().getByRole("textbox", { name: "New topic" });
+    fireEvent.change(field, { target: { value: name } });
+    fireEvent.submit(field);
+  }
+
+  it("is the first sight, alphabetical, with those with none last", async () => {
+    await mount(NESTED);
+    expect(headings()).toEqual(
+      ["Garden 1", "Home 1", "Work 2", "No topic 1", "Done this week 1"]);
+    expect(column("Topic")).toHaveAttribute("aria-sort", "ascending");
+    expect(column("Due")).not.toHaveAttribute("aria-sort");
+    expect(screen.queryByText(/^under/)).toBeNull();
+  });
+
+  it("each heading sorts, and the choice is there the next time", async () => {
+    await mount(NESTED);
+    fireEvent.click(screen.getByRole("button", { name: "Due" }));
+    expect(headings()).toEqual(
+      ["Next 7 days 1", "No date 4", "Done this week 1"]);
+    expect(column("Due")).toHaveAttribute("aria-sort", "ascending");
+    expect(within(row("photos")).getByText("under slides")).toBeInTheDocument();
+    cleanup();
+    await mount(NESTED);
+    expect(headings()[0]).toBe("Next 7 days 1");
+    fireEvent.click(screen.getByRole("button", { name: "Topic" }));
+    expect(headings()[0]).toBe("Garden 1");
+    expect(localStorage.getItem("pkm:todos-sort")).toBe("topic");
+  });
+
+  it("indents a todo under its parent, and one of another topic not",
+    async () => {
+      await mount(NESTED);
+      const indent = (text: string) =>
+        row(text).style.getPropertyValue("--todo-indent");
+      expect(["slides", "photos", "lend"].map(indent))
+        .toEqual(["0px", "22px", "0px"]);
+    });
+
+  it("shows a long topic whole in its title, on the cell and the heading",
+    async () => {
+      const long = "Notes from the long meeting about everything there is";
+      await mount({ "tuid-a": under(`${long}:`, "{{TODO}} a") });
+      expect(screen.getAllByTitle(long).map((el) => el.textContent))
+        .toEqual([long, long]);
+    });
+
+  it("names the page beside the link, unless it is TODO", async () => {
+    await mount({ ...NESTED, "tuid-far": todo("{{TODO}} far", "Alpha") });
+    expect(within(row("far")).getByRole("link", { name: "Alpha" }))
+      .toHaveAttribute("href", "/page/Alpha#tuid-far");
+    expect(within(row("loose")).getByRole("link", { name: "Open on TODO" }))
+      .toHaveAttribute("href", "/page/TODO#tuid-loose");
+  });
+
+  it("says Waiting beside the words, not the date", async () => {
+    await mount(NESTED);
+    expect(row("beds").cells[0].textContent).toBe("beds Waiting");
+    expect(row("beds").cells[2].textContent).toBe("Set date");
+  });
+
+  it("a picked topic moves the row, and Undo brings it back", async () => {
+    const { sync } = await mount(NESTED);
+    fireEvent.click(button("loose", "Set topic"));
+    pickTopic("Work");
+    expect(section("Work").getByText("loose")).toBeInTheDocument();
+    expect(notice()).toContain('Topic Work: "loose"');
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(section("No topic").getByText("loose")).toBeInTheDocument();
+    expect(sentTexts(sync)).toEqual(
+      [["{{TODO | topic: Work}} loose"], ["{{TODO}} loose"]]);
+  });
+
+  it("a new topic is a new group", async () => {
+    const { sync } = await mount(NESTED);
+    fireEvent.click(button("beds", /change topic$/));
+    typeTopic("Attic");
+    expect(headings()[0]).toBe("Attic 1");
+    expect(sentTexts(sync)).toEqual([["{{WAITING | topic: Attic}} beds"]]);
+  });
+
+  it("clearing goes back to the topic of the place, and says which",
+    async () => {
+      const { sync } = await mount(NESTED);
+      fireEvent.click(button("lend", /change topic$/));
+      pickTopic("Use its section: Work");
+      expect(section("Work").getByText("lend")).toBeInTheDocument();
+      expect(sentTexts(sync)).toEqual([["{{TODO}} lend"]]);
+    });
+
+  it("the topic its line gives it already is not written", async () => {
+    const { sync } = await mount(NESTED);
+    fireEvent.click(button("slides", /change topic$/));
+    pickTopic("Work");
+    fireEvent.click(button("slides", /change topic$/));
+    typeTopic("work");
+    expect(sync.sent).toEqual([]);
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("the keyboard goes with the row to its topic", async () => {
+    await mount(NESTED);
+    press(button("loose", "Set topic"));
+    press(topicPicker().getByRole("button", { name: "Garden" }));
+    expect(section("Garden").getByText("loose")).toBeInTheDocument();
+    expect(isOn(button("loose", "Topic Garden, change topic"))).toBe(true);
+    press(screen.getByRole("button", { name: "Undo" }));
+    expect(isOn(button("loose", "Set topic"))).toBe(true);
+  });
+
+  it("has no Move all to today", async () => {
+    await mount(EVERY);
+    expect(screen.queryByRole("button", { name: "Move all to today" }))
+      .toBeNull();
   });
 });

@@ -72,7 +72,7 @@ export function DueStripBox({ note, titleRef }: {
         <ul>
           {rows.map((entry) => (
             <li key={entry.uid} {...rowProps(entry.uid, uids)}>
-              <TodoRow entry={entry} writtenIn
+              <TodoRow entry={entry}
                        onChange={(asked) =>
                          ask(entry, asked, CONTROL_OF[asked.kind])}>
                 {note === "today" && canEdit && (

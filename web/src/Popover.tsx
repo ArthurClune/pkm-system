@@ -3,7 +3,7 @@
 // at a fixed position, measured after layout and clamped into the viewport
 // (popoverPosition.ts), dismissed by Escape or an outside mousedown
 // (useDismiss.ts). It traps no focus and takes none on open; one that is
-// also for the keyboard moves focus in and back itself (TodoMeta.tsx).
+// also for the keyboard moves focus in and back itself (PopoverButton.tsx).
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { clampPopoverPosition, placeUnderAnchor } from "./popoverPosition";

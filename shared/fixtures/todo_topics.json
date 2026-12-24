@@ -206,7 +206,35 @@
     },
     {
       "text": "about ((abcdef01))",
-      "topic": "about ((abcdef01))"
+      "topic": "about"
+    },
+    {
+      "text": "Work((abcdef01))now",
+      "topic": "Work now"
+    },
+    {
+      "text": "Work: ((abcdef01))",
+      "topic": "Work"
+    },
+    {
+      "text": "see ((ab__cd__ef)) there",
+      "topic": "see there"
+    },
+    {
+      "text": "((**abcdef01**)) Work",
+      "topic": "Work"
+    },
+    {
+      "text": "((abcdef01)) ((abcdef02))",
+      "topic": null
+    },
+    {
+      "text": "**((abcdef01))**:",
+      "topic": null
+    },
+    {
+      "text": "about ((abc))",
+      "topic": "about ((abc))"
     },
     {
       "text": "((abc))",
@@ -480,6 +508,45 @@
         "Work",
         "Work",
         "\ufeff"
+      ]
+    },
+    {
+      "rule": "a block reference in a topic is no part of its name",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: ((abcdef01))}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO | topic: Home ((abcdef01))}} x",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Home ((abcdef02))"
+          },
+          "page_title": "Shed Jobs"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{TODO}} x",
+          "page_title": "Shed ((abcdef01))"
+        }
+      ],
+      "topics": [
+        "Work",
+        "Home",
+        "Home",
+        "Shed"
       ]
     },
     {

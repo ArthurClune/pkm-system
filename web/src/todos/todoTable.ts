@@ -176,7 +176,7 @@ export function pickTyped(
   const name = topicValue(typed);
   if (name === null) {
     return { kind: "refuse", why: strip(typed) === ""
-      ? "Type a name for the topic." : "A topic can't hold { } [ ] | or `." };
+      ? "Type a name for the topic." : "A topic can't hold { } [ ] | ` or a reference." };
   }
   const key = topicKey(name);
   if (key === "none") {

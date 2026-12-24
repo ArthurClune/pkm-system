@@ -39,6 +39,7 @@ from pkm.render import (RenderError, clip_depth, render_assets,
                         select_section)
 from pkm.todo import (StatusFilter, TodoState, TodoWordError, given_due,
                       given_topic, parse_when)
+from pkm.todo_topics import with_topics
 
 _RELATIVE = {"today": 0, "yesterday": -1, "tomorrow": 1}
 
@@ -142,8 +143,9 @@ day the block was created, after its ^uid.
 "today" is this machine's day. --status lists one status, done
 included; the default, open, is every status but done.
 
-A todo's topic is shown after its ^uid, as "(topic Work)". It is the
-first of these that gives one:
+A todo's topic is shown after its ^uid, as "(topic Work)", or as "topic"
+with --json, left out when it has none. It is the first of these that
+gives one:
   - the "topic:" in its marker, as in {{TODO | topic: Work}}, or that of
     the todo it is nested under
   - the line it is under
@@ -213,9 +215,9 @@ DATE is one of:
 --topic NAME, also with --todo, puts a topic in the marker:
 {{TODO | due: YYYY-MM-DD | topic: NAME}}. A todo under a line, or on a
 page that is not TODO or a daily note, has a topic without one; see
-`pkm todos --help`. NAME loses the # of a tag and the characters a
-marker cannot hold: { } [ ] ` | and line breaks. An item's own topic
-stays unless --topic is given, and none clears it.
+`pkm todos --help`. NAME loses the # of a tag, any ((uid)) and the
+characters a marker cannot hold: { } [ ] ` | and line breaks. An item's
+own topic stays unless --topic is given, and none clears it.
 
 A line beginning "# ", "## " or "### " becomes a real heading block at
 that level (1-3); the hashes are not stored as text. "#Tag" (no space)
@@ -570,7 +572,7 @@ def cmd_todos(args: argparse.Namespace, client: PkmClient) -> int:
     topic = given_topic(args.topic)
     listed = list_todos(client, page=args.page, status=args.status,
                         when=when, topic=topic)
-    _emit(listed.payload,
+    _emit(with_topics(listed.payload, listed.topics),
           render_todos(listed.payload, listed.topics, local_day), args.json)
     return 0
 

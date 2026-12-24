@@ -257,7 +257,7 @@ describe("what a pick in the topic picker asks for", () => {
     expect(pickTyped("  ", own, topics))
       .toEqual({ kind: "refuse", why: "Type a name for the topic." });
     expect(pickTyped("[] |", own, topics)).toEqual({
-      kind: "refuse", why: "A topic can't hold { } [ ] | or `.",
+      kind: "refuse", why: "A topic can't hold { } [ ] | ` or a reference.",
     });
   });
 });

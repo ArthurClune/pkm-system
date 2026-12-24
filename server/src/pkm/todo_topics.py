@@ -11,13 +11,17 @@ worked out before any filter takes some of them away."""
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from typing import ClassVar
+
+from pydantic import Field
 
 from pkm.contracts.daily import date_for_title
-from pkm.contracts.ops import BLOCK_REF_TOKEN, BlockUid
-from pkm.contracts.responses import TodoItem, TodosPayload
+from pkm.contracts.ops import BlockUid, PageId
+from pkm.contracts.responses import StrictModel, TodoItem, TodosPayload
 from pkm.contracts.titles import CanonicalTitle
 from pkm.planning import TODO_PAGE
-from pkm.todo import parse_marker, topic_value
+from pkm.todo import parse_marker, topic_value, without_block_refs
 from pkm.todo_list import keep_todos
 
 # A markdown link's label and destination, with the brackets and parens that
@@ -27,18 +31,18 @@ _LINK = (r"\[(?!\[)([^\[\]]*(?:(?:\[\[[^\[\]]*\]\]|\[[^\[\]]*\])[^\[\]]*)*)\]"
 _IMAGE_RE = re.compile("!" + _LINK)
 _LINK_RE = re.compile(_LINK)
 _MARKS_RE = re.compile(r"\[\[|\]\]|\*\*|__|~~|\^\^")
-_BLOCK_REF_RE = re.compile(rf"\(\({BLOCK_REF_TOKEN}\)\)")
 
 
 def line_topic(text: str) -> str | None:
     """The topic a line of an outline names: its first line of text without
-    its links' brackets, tag marks and emphasis, or None when it has no text
-    of its own."""
+    its links' brackets, tag marks, emphasis and block references, or None
+    when it has no text of its own."""
     line = text.strip().split("\n", 1)[0].removeprefix("> ").strip()
-    if (line.startswith(("{{", "```", "!["))
-            or _BLOCK_REF_RE.fullmatch(line)):
+    if line.startswith(("{{", "```", "![")):
         return None
-    line = _MARKS_RE.sub("", _LINK_RE.sub(r"\1", _IMAGE_RE.sub("", line)))
+    line = _LINK_RE.sub(r"\1", _IMAGE_RE.sub("", line))
+    # before the marks: a uid can hold the `__` of emphasis
+    line = _MARKS_RE.sub("", without_block_refs(line))
     return (topic_value(line) or "").rstrip(":").strip() or None
 
 
@@ -111,4 +115,36 @@ def filter_topic(payload: TodosPayload, name: str | None) -> TodosPayload:
     return keep_todos(payload, matches)
 
 
-__all__ = ["filter_topic", "line_topic", "topic_key", "topics_of"]
+class NamedTodo(TodoItem):
+    """A todo with its topic, left out when it has none."""
+    omit_when_empty: ClassVar[tuple[str, ...]] = (
+        *TodoItem.omit_when_empty, "topic")
+    topic: str | None = Field(default_factory=lambda: None)
+
+
+class NamedTodoGroup(StrictModel):
+    page_id: PageId
+    page_title: CanonicalTitle
+    items: list[NamedTodo]
+
+
+class NamedTodos(StrictModel):
+    """`TodosPayload` with each todo's topic: what `pkm todos --json`
+    prints."""
+    groups: list[NamedTodoGroup]
+    total: int
+
+
+def with_topics(payload: TodosPayload,
+                topics: Mapping[BlockUid, str | None]) -> NamedTodos:
+    """`payload` with the topics `topics_of` gave before any filter."""
+    return NamedTodos(total=payload.total, groups=[
+        NamedTodoGroup(
+            page_id=g.page_id, page_title=g.page_title,
+            items=[NamedTodo(**dict(i), topic=topics[i.uid])
+                   for i in g.items])
+        for g in payload.groups])
+
+
+__all__ = ["filter_topic", "line_topic", "topic_key", "topics_of",
+           "with_topics"]

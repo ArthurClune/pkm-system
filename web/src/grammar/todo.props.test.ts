@@ -57,40 +57,71 @@ function topicApart(text: string): [string[], string[]] {
   return [segments.filter(named), segments.filter((s) => !named(s))];
 }
 
+// Drawn twice, so that a run reaches them often enough for a floor.
+const ANY_TOPIC = [...TOPIC, ...EMPTY_TOPIC, ...TOPIC, ...EMPTY_TOPIC];
+
+/** Counts the drawn texts that had a topic, or only an empty one. */
+function topicReach() {
+  const reached = { topic: 0, emptyOnly: 0 };
+  return {
+    count: (text: string) => {
+      if (topicOf(text) !== null) reached.topic += 1;
+      else if (topicApart(text)[0].length > 0) reached.emptyOnly += 1;
+    },
+    check: () => {
+      expect(reached.topic).toBeGreaterThan(RUNS.numRuns / 10);
+      expect(reached.emptyOnly).toBeGreaterThan(RUNS.numRuns / 20);
+    },
+  };
+}
+
 describe("todo marker", () => {
   it("setting the state changes nothing else", async () => {
-    await fc.assert(fc.property(texts([...NOT_DUE, ...DUE]), STATE, (t, state) => {
-      const before = todoOf(t.text);
-      expect(before).not.toBeNull();
-      const after = withTodoState(t.text, state);
-      expect(todoOf(after)).toEqual({ state, due: before!.due });
-      expect(after.startsWith(`${t.quote}{{`)).toBe(true);
-      expect(after.endsWith(`${t.options}}}${t.tail}`)).toBe(true);
-    }), RUNS);
+    const reach = topicReach();
+    await fc.assert(fc.property(
+      texts([...NOT_DUE, ...DUE, ...ANY_TOPIC]), STATE, (t, state) => {
+        const before = todoOf(t.text);
+        expect(before).not.toBeNull();
+        reach.count(t.text);
+        const after = withTodoState(t.text, state);
+        expect(todoOf(after)).toEqual({ state, due: before!.due });
+        expect(topicApart(after)).toEqual(topicApart(t.text));
+        expect(after.startsWith(`${t.quote}{{`)).toBe(true);
+        expect(after.endsWith(`${t.options}}}${t.tail}`)).toBe(true);
+      }), RUNS);
+    reach.check();
   });
 
   it("setting or clearing the date changes only the date", async () => {
+    const reach = topicReach();
     await fc.assert(fc.property(
-      texts([...NOT_DUE, ...DUE]), fc.option(DAY), (t, due) => {
+      texts([...NOT_DUE, ...DUE, ...ANY_TOPIC]), fc.option(DAY), (t, due) => {
         const before = todoOf(t.text);
         expect(before).not.toBeNull();
+        reach.count(t.text);
         const after = withDue(t.text, due);
         expect(todoOf(after)).toEqual({ state: before!.state, due });
+        expect(topicOf(after)).toBe(topicOf(t.text));
+        expect(topicApart(after)[0]).toEqual(topicApart(t.text)[0]);
         expect(after.startsWith(`${t.quote}{{`)).toBe(true);
         expect(after.endsWith(`}}${t.tail}`)).toBe(true);
       }), RUNS);
+    reach.check();
   });
 
   it("setting then clearing a date gives the text back", async () => {
-    await fc.assert(fc.property(texts(NOT_DUE), DAY, (t, due) => {
+    const reach = topicReach();
+    await fc.assert(fc.property(texts([...NOT_DUE, ...ANY_TOPIC]), DAY, (t, due) => {
       const marker = todoOf(t.text);
       expect(marker?.due).toBeNull();
+      reach.count(t.text);
       // The one exception: DOING and WAITING are rewritten without inner
       // brackets.
       const bare = marker?.state === "DOING" || marker?.state === "WAITING";
       expect(withDue(withDue(t.text, due), null)).toBe(
         bare ? t.text.replace("[[", "").replace("]]", "") : t.text);
     }), RUNS);
+    reach.check();
   });
 
   it("setting or clearing the topic changes only the topic", async () => {
@@ -109,6 +140,26 @@ describe("todo marker", () => {
         expect(after.startsWith(`${t.quote}{{`)).toBe(true);
         expect(after.endsWith(`}}${t.tail}`)).toBe(true);
       }), RUNS);
+  });
+
+  // The pieces a block reference is made of, and what can stand between them.
+  it("a cleaned topic holds no block reference", async () => {
+    const pieces = fc.array(fc.constantFrom(
+      "((abcdef01))", "((#abcdef01))", "(#(abcdef01))", "(", ")", "abcdef01",
+      "#", " ", "|", "a"), { maxLength: 8 });
+    const reached = { dropped: 0, onlyTagged: 0 };
+    await fc.assert(fc.property(pieces, (chosen) => {
+      const name = chosen.join("");
+      const cleaned = topicValue(name) ?? "";
+      expect(cleaned).not.toMatch(/\(\([a-zA-Z0-9_-]{6,32}\)\)/);
+      expect(topicValue(cleaned) ?? "").toBe(cleaned);
+      if (name.includes("((abcdef01))")) reached.dropped += 1;
+      else if (name.replaceAll("#", "").includes("((abcdef01))")) {
+        reached.onlyTagged += 1;
+      }
+    }), RUNS);
+    expect(reached.dropped).toBeGreaterThan(RUNS.numRuns / 10);
+    expect(reached.onlyTagged).toBeGreaterThan(RUNS.numRuns / 10);
   });
 
   it("setting then clearing a topic gives the text back", async () => {

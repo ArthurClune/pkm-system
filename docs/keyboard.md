@@ -171,7 +171,8 @@ that topic away again, and so does typing `none`.
 
 You can type the topic in the marker too:
 `{{TODO | due: 2026-12-25 | topic: Work}}`. It can't hold braces, square
-brackets, `|` or a backtick. The note shows it only while you edit the block.
+brackets, `|`, a backtick or a block reference. The note shows it only while
+you edit the block.
 
 ### The Todos page
 

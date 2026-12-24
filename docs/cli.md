@@ -123,17 +123,17 @@ has, or its lack of one, unless `--due` or `--topic` is given.
 `DATE` is `YYYY-MM-DD`, `today`, `tomorrow`, a weekday name (`friday` or `fri`:
 the next one, never today) or `none`, which clears the date.
 
-`NAME` loses the `#` of a tag and the characters a marker cannot hold:
-`{ } [ ] | `, the backtick and line breaks. `C#` keeps its `#`.
+`NAME` loses the `#` of a tag, any `((uid))` and the characters a marker cannot
+hold: `{ } [ ] | `, the backtick and line breaks. `C#` keeps its `#`.
 
 A todo has a topic without being given one. It is the first of these that
 gives one:
 
 1. the `topic:` in its own marker
 2. for a todo nested under another todo, that todo's topic
-3. the line it is directly under, without its link brackets, `#` and formatting.
-   A line that is only a block reference, a code block, an image or a
-   `{{...}}` block gives none
+3. the line it is directly under, without its link brackets, `#`, formatting
+   and any `((uid))`. A line that is only block references, a code block, an
+   image or a `{{...}}` block gives none
 4. the title of its page, unless that is `TODO` or a daily note
 
 `Work`, `work`, `#Work` and `[[Work]]` are one topic, shown as the first page
@@ -158,7 +158,8 @@ The list is grouped by page, in title order, with each page's todos in the
 order the page shows them. It shows each marker as stored. After the `^uid`
 comes `(topic Home)`, for a todo that has a topic, then
 `(written 2026-12-23)`, the day the block was created, for one with no date.
-The text before the uid can be copied whole. Everything below a block starting
+The text before the uid can be copied whole. With `--json` a todo's topic is its
+`topic`, left out when it has none. Everything below a block starting
 with `[[conflict]] ` is left out: that is where a conflict saves its copies,
 but your own todos there are not listed either.
 

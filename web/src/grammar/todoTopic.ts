@@ -4,7 +4,7 @@
 // loads with the Todos page and stays out of the entry chunk.
 
 import { strip } from "./macroOptions";
-import { isDueOption } from "./scan";
+import { isDueOption, UID_TOKEN } from "./scan";
 import { optionsText, presented, render } from "./todo";
 
 function isTopicOption(segment: string): boolean {
@@ -31,11 +31,19 @@ function withoutTagMarks(name: string): string {
       && !blank(at + 1) && name[at + 1] !== "#" ? "" : mark);
 }
 
-/** `name` as a marker can hold it and without its tag marks, or null when
- * nothing is left. */
+// With the tag marks that, once taken out, would leave a reference behind.
+const BLOCK_REF_RE = new RegExp(`\\(#?\\(#?${UID_TOKEN}\\)\\)`, "g");
+
+/** `text` with a space for each `((uid))`, which names nothing to a
+ * reader. */
+export const withoutBlockRefs = (text: string): string =>
+  text.replace(BLOCK_REF_RE, " ");
+
+/** `name` as a marker can hold it, without its tag marks and block
+ * references, or null when nothing is left. */
 export function topicValue(name: string): string | null {
-  return strip(withoutTagMarks(name).replace(NOT_IN_TOPIC, " ")
-    .replace(/ {2,}/g, " ")) || null;
+  return strip(withoutTagMarks(withoutBlockRefs(name))
+    .replace(NOT_IN_TOPIC, " ").replace(/ {2,}/g, " ")) || null;
 }
 
 export function topicOf(text: string): string | null {

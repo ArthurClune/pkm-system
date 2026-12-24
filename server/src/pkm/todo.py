@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Final, Literal
 
+from pkm.contracts.ops import BLOCK_REF_TOKEN
 from pkm.echo import echo
 
 TodoState = Literal["TODO", "DOING", "WAITING", "DONE"]
@@ -65,6 +66,8 @@ _NOT_IN_TOPIC = r"{}\[\]|`\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
 _NOT_IN_TOPIC_RE = re.compile(f"[{_NOT_IN_TOPIC}]")
 # where the ref grammar lets a tag start, or would once the brackets go
 _TAG_MARK_RE = re.compile(rf"(?:^|(?<=[\s({_NOT_IN_TOPIC}]))#(?=[^\s#])")
+# with the tag marks that, once taken out, would leave a reference behind
+_BLOCK_REF_RE = re.compile(rf"\(#?\(#?{BLOCK_REF_TOKEN}\)\)")
 
 
 @dataclass(frozen=True)
@@ -112,10 +115,17 @@ def _topic_name(segment: str) -> str:
     return segment.partition(":")[2].strip()
 
 
+def without_block_refs(text: str) -> str:
+    """`text` with a space for each `((uid))`, which names nothing to a
+    reader."""
+    return _BLOCK_REF_RE.sub(" ", text)
+
+
 def topic_value(name: str) -> str | None:
-    """`name` as a marker can hold it and without its tag marks, or None
-    when nothing is left."""
-    spaced = _NOT_IN_TOPIC_RE.sub(" ", _TAG_MARK_RE.sub("", name))
+    """`name` as a marker can hold it, without its tag marks and block
+    references, or None when nothing is left."""
+    untagged = _TAG_MARK_RE.sub("", without_block_refs(name))
+    spaced = _NOT_IN_TOPIC_RE.sub(" ", untagged)
     return re.sub(" {2,}", " ", spaced).strip() or None
 
 
@@ -327,4 +337,4 @@ __all__ = ["NO_DATE", "NO_TOPIC", "Due", "DueFilter", "NoDate", "NoTopic",
            "change_todo", "due_date", "given_due", "given_topic", "marker_sql",
            "parse_due", "parse_marker", "parse_when", "settled_due",
            "status_matches", "topic_value", "with_due", "with_state",
-           "with_topic"]
+           "with_topic", "without_block_refs"]

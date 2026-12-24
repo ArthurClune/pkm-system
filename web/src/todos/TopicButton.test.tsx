@@ -103,9 +103,9 @@ describe("the picker", () => {
     field().focus();
     type("[]");
     expect(within(dialog()).getByRole("alert").textContent)
-      .toBe("A topic can't hold { } [ ] | or `.");
+      .toBe("A topic can't hold { } [ ] | ` or a reference.");
     expect(field()).toHaveAccessibleDescription(
-      "A topic can't hold { } [ ] | or `.");
+      "A topic can't hold { } [ ] | ` or a reference.");
     expect(field()).toHaveFocus();
     expect(asked).toEqual([]);
     fireEvent.change(field(), { target: { value: "[]a" } });

@@ -248,9 +248,14 @@ by topic, status, date and page itself, never through the parameters of
 `/api/todos`. The Todos page reads both statuses too, and chooses which done
 todos to show only afterwards.
 
+`pkm todos --json` prints the contract's payload with each todo's `topic` added
+(`with_topics`), from the same `topics_of` as the text. The server's response
+has no `topic`, since only a reader of every todo can work it out.
+
 `topic_value` (`todo.py`) is what every topic passes through, read or written.
-It takes out each character `str.splitlines` breaks at, because a save splits
-its text into blocks there and would split the marker.
+It drops each `((uid))`, whose text a topic cannot show. It takes out each
+character `str.splitlines` breaks at, because a save splits its text into
+blocks there and would split the marker.
 
 ## Section selection
 

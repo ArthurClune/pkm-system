@@ -403,8 +403,11 @@ def test_todos_shows_and_filters_by_topic(run, pkm_client, flags, expected):
 
     _, out, _ = run("todos", *flags, "--json")
     payload = json.loads(out)
-    assert [i["uid"] for g in payload["groups"]
-            for i in g["items"]] == [uid for uid, _ in expected]
+    # a todo with no topic has no "topic", as one with no parent no "parent"
+    assert [{"uid": i["uid"], **({"topic": i["topic"]} if "topic" in i else {})}
+            for g in payload["groups"] for i in g["items"]] == [
+        {"uid": uid, **({"topic": topic} if topic else {})}
+        for uid, topic in expected]
     assert payload["total"] == len(expected)
 
 

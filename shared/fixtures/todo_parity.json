@@ -1240,6 +1240,23 @@
       "without_due": "{{TODO | topic: Home\rGarden}} x",
       "with_topic": "{{TODO | topic: Work}} x",
       "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | topic: ((abcdef01))}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "((abcdef01))",
+      "with_state": {
+        "TODO": "{{TODO | topic: ((abcdef01))}} x",
+        "DOING": "{{DOING | topic: ((abcdef01))}} x",
+        "WAITING": "{{WAITING | topic: ((abcdef01))}} x",
+        "DONE": "{{DONE | topic: ((abcdef01))}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: ((abcdef01))}} x",
+      "without_due": "{{TODO | topic: ((abcdef01))}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
     }
   ],
   "topic_values": [
@@ -1374,6 +1391,34 @@
     {
       "name": "#\u2028b",
       "value": "# b"
+    },
+    {
+      "name": "((abcdef01))",
+      "value": null
+    },
+    {
+      "name": "about ((abcdef01)) and ((abcdef02))",
+      "value": "about and"
+    },
+    {
+      "name": "a((abcdef01))b",
+      "value": "a b"
+    },
+    {
+      "name": "((abcdef01))#b",
+      "value": "b"
+    },
+    {
+      "name": "((#abcdef01)) (#(abcdef01)) (#(#abcdef01))",
+      "value": null
+    },
+    {
+      "name": "((abc)) ((ab cdef01)) (abcdef01)",
+      "value": "((abc)) ((ab cdef01)) (abcdef01)"
+    },
+    {
+      "name": "(([abcdef01]))",
+      "value": "(( abcdef01 ))"
     }
   ]
 }

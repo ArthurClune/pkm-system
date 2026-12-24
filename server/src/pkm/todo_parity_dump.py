@@ -93,6 +93,7 @@ TEXTS = (
     "{{TODO | topic: #Work}} x",
     "{{TODO | topic: Home\u2028Garden}} x",
     "{{TODO | topic: Home\rGarden}} x",
+    "{{TODO | topic: ((abcdef01))}} x",
 )
 
 # names a caller asks for, where the two sides could clean them differently
@@ -131,6 +132,13 @@ NAMES = (
     "a\ufeff#b",
     "a #\ufeffb",
     "#\u2028b",
+    "((abcdef01))",
+    "about ((abcdef01)) and ((abcdef02))",
+    "a((abcdef01))b",
+    "((abcdef01))#b",
+    "((#abcdef01)) (#(abcdef01)) (#(#abcdef01))",
+    "((abc)) ((ab cdef01)) (abcdef01)",
+    "(([abcdef01]))",
 )
 
 

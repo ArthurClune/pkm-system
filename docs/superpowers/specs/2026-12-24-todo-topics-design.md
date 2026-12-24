@@ -62,6 +62,10 @@ The first of these that gives one:
   building: this said only that it is kept as typed.)
 - A `topic:` is read without its tag mark, as a line is, so `topic: #Work` is
   Work. (Added while building.)
+- A block reference is no part of a name, in a line or in a `topic:`: a
+  reader never sees the raw `((uid))`, and a topic is not a link. So
+  `Shed ((uid))` names Shed. A line or a `topic:` that is only references
+  gives no name, and the next rule applies. (Added while building.)
 
 ## The marker
 

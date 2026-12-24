@@ -5,8 +5,7 @@
 
 import type { BlockUid, CanonicalTitle } from "../api/brands";
 import { strip } from "../grammar/macroOptions";
-import { UID_TOKEN } from "../grammar/scan";
-import { topicOf, topicValue } from "../grammar/todoTopic";
+import { topicOf, topicValue, withoutBlockRefs } from "../grammar/todoTopic";
 import { dateForTitle, titleForDate } from "../replica/daily";
 import type { TodoEntry } from "./sections";
 import { TODO_PAGE } from "./todoWrites";
@@ -19,17 +18,17 @@ const LINK = "\\[(?!\\[)"
 const IMAGE_RE = new RegExp(`!${LINK}`, "g");
 const LINK_RE = new RegExp(LINK, "g");
 const MARKS_RE = /\[\[|\]\]|\*\*|__|~~|\^\^/g;
-const NO_TEXT_RE = new RegExp(
-  `^(?:\\{\\{|\`\`\`|!\\[|\\(\\(${UID_TOKEN}\\)\\)$)`);
+const NO_TEXT_RE = /^(?:\{\{|```|!\[)/;
 
 /** The topic a line of an outline names: its first line of text without its
- * links' brackets, tag marks and emphasis, or null when it has no text of
- * its own. */
+ * links' brackets, tag marks, emphasis and block references, or null when it
+ * has no text of its own. */
 export function lineTopic(text: string): string | null {
   const line = strip(strip(text).split("\n", 1)[0].replace(/^> /, ""));
   if (NO_TEXT_RE.test(line)) return null;
-  const plain =
-    line.replace(IMAGE_RE, "").replace(LINK_RE, "$1").replace(MARKS_RE, "");
+  const unlinked = line.replace(IMAGE_RE, "").replace(LINK_RE, "$1");
+  // Before the marks: a uid can hold the `__` of emphasis.
+  const plain = withoutBlockRefs(unlinked).replace(MARKS_RE, "");
   const name = topicValue(plain) ?? "";
   // Not `/:+$/`, which takes the square of a long run that ends too soon.
   let end = name.length;

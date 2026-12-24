@@ -36,13 +36,13 @@ function withPending(
 // wants no load ("section-load").
 const MUTANTS: Record<string, Mutant> = {
   "an answer lands with nothing replayed over it": {
-    catches: ["local-text", "section-load"],
+    catches: ["local-text", "section-load", "settled"],
     reduce: (state, event) =>
       event.type === "loaded" && event.load === state.load
         ? REAL({ ...state, pending: [] }, event) : REAL(state, event),
   },
   "a load covers undelivered batches": {
-    catches: ["local-text", "section-load"],
+    catches: ["local-text", "section-load", "settled"],
     reduce: (state, event) => {
       const next = REAL(state, event);
       return event.type !== "load-started" ? next : {
@@ -52,9 +52,10 @@ const MUTANTS: Record<string, Mutant> = {
     },
   },
   // The refused edit stays pending, so it covers the server's list, and any
-  // earlier edit of this tab's, for good.
+  // earlier edit of this tab's, for good. On a section line it also covers
+  // another device's news.
   "a dropped batch is ignored": {
-    catches: ["local-text", "settled", "converge"],
+    catches: ["local-text", "news-text", "settled", "converge"],
     reduce: (state, event) =>
       event.type === "dropped" ? state : REAL(state, event),
   },
@@ -99,8 +100,10 @@ const MUTANTS: Record<string, Mutant> = {
         state.entries);
     },
   },
+  // On a section line, once a load covers the newer edit, the older one covers
+  // another device's news.
   "a late delivery's block shows the older edit": {
-    catches: ["local-text"],
+    catches: ["local-text", "news-text"],
     reduce: (state, event) => {
       const next = REAL(state, event);
       if (event.type !== "delivered" || next === state) return next;
@@ -120,8 +123,10 @@ const MUTANTS: Record<string, Mutant> = {
       return REAL(state, { ...event, ops });
     },
   },
+  // A todo listed and edited in one batch has no page the model knows, so only
+  // "typing" sees it go, when a delivery of plain text brings it back.
   "an untitled edit takes a listed todo off": {
-    catches: ["local-text"],
+    catches: ["local-text", "typing"],
     reduce: (state, event) => {
       const next = REAL(state, event);
       if (event.type !== "local" || event.title !== null || next === state) {
@@ -157,12 +162,17 @@ const MUTANTS: Record<string, Mutant> = {
       return typing ? { ...next, wanted: state.wanted } : next;
     },
   },
+  // Spares an edit of a section line, which "section-load" would see long
+  // before "settled" sees anything.
   "a delivery wants no load": {
-    catches: ["settled", "section-load"],
+    catches: ["settled"],
     reduce: (state, event) => {
       const next = REAL(state, event);
-      return event.type === "delivered"
-        ? { ...next, wanted: state.wanted } : next;
+      if (event.type !== "delivered") return next;
+      const lines = new Set(feedEntries(state)?.map((t) => t.section?.uid));
+      const spared = state.pending.some((b) =>
+        b.id === event.id && b.edits.some((e) => lines.has(e.uid)));
+      return spared ? next : { ...next, wanted: state.wanted };
     },
   },
   "a failed load is not wanted again": {

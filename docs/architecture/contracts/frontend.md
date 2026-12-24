@@ -93,9 +93,9 @@ order they settled in, so of two delivered edits the later shows.
 | A replayed op | Outcome |
 |---|---|
 | `update_text` on a listed block | the new text, `updated_at` the batch's time; text that is no todo leaves the list |
-| `update_text` to a todo on an unlisted block | listed last on its page: the op's `page_title`, else the batch's title, else the page the block was listed on when this tab made the edit. `updated_at` is the batch's time and `created_at` is null, since the op does not say. With no page known it is not listed, and the batch sets `wanted` as it arrives. |
+| `update_text` to a todo on an unlisted block | listed last on its page: the op's `page_title`, else the batch's title, else the page the block was listed on when this tab made the edit. `updated_at` is the batch's time and `created_at` is null, since the op does not say. With no page known it is not listed, and the batch sets `wanted` as it arrives |
 | `create` of a todo | listed last on its page, `created_at` and `updated_at` the batch's time |
-| either of those two, for a block not listed before | it has no `section` or `parent` until the reload |
+| either of those two, for a block new to the list or one that an earlier edit took off it (a listed todo typed to plain text and back) | it has no `section` or `parent` until the reload, whatever it had before |
 | `update_text` or `create` of a listed todo's `section` | every todo under it has the new text in its `section`, and keeps its place and its `updated_at`. When the new text is a todo, the todos under it keep that `section` until the reload |
 | `create` of a listed block | sets its text, as an `update_text` does: the answer already had the block, or an undone delete made it again under the same uid |
 | `delete` of a listed block | leaves the list; its children stay until the reload |

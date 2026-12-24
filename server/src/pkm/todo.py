@@ -97,9 +97,11 @@ def marker_sql(column: str) -> str:
     """SQL that holds for every text `parse_marker` takes, and for few
     others: a state starts at the third character, or up to four later behind
     `> ` and `[[`. SQLite uses the index over it (schema.py) only for a query
-    that repeats it exactly."""
-    return "(" + " OR ".join(f"instr({column}, '{state}') BETWEEN 3 AND 7"
-                             for state in _STATES) + ")"
+    that repeats it exactly. The braces come first because every write to a
+    block runs this, and most texts have none."""
+    states = " OR ".join(f"instr({column}, '{state}') BETWEEN 3 AND 7"
+                         for state in _STATES)
+    return f"(instr({column}, '{{{{') BETWEEN 1 AND 3 AND ({states}))"
 
 
 def due_date(text: str) -> datetime.date | None:

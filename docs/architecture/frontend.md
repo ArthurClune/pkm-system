@@ -48,8 +48,9 @@ web/src/
 │                                    share; viewState.ts and cellEditor.ts (Core) are
 │                                    its machines (frontend-editor.md § Tables)
 ├── todos/                    Shell  The todo feed, the Todos page and the due strip;
-│                                    feed.ts, sections.ts, todoWrites.ts, addDraft.ts
-│                                    and stripHold.ts (Core) hold the rules (§ Todos)
+│                                    feed.ts, sections.ts, topics.ts, todoWrites.ts,
+│                                    addDraft.ts and stripHold.ts (Core) hold the
+│                                    rules (§ Todos)
 ├── outline/                  —      The editor engine (frontend-editor.md)
 └── sync/, replica/           —      Delivery and the offline engine
                                      (sync-and-offline.md)

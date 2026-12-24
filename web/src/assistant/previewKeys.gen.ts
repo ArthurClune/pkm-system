@@ -6,15 +6,15 @@
 export const PREVIEW_FIELDS: readonly string[] = ["ops", "summary", "writes_in_flight"];
 export const CURRENT_EXCERPT_CHARS = 200;
 export type PreviewKeys = { targets: readonly string[];
-  content: readonly string[]; current: boolean; descendants: boolean };
+  content: readonly string[]; current?: true; descendants?: true };
 export const PREVIEW_KEYS: ReadonlyMap<string, PreviewKeys> = new Map([
-  ["add outline", { targets: ["page", "parent"], content: ["items"], current: false, descendants: false }],
-  ["create TODO", { targets: ["page", "parent", "index", "as", "due", "topic"], content: ["text"], current: false, descendants: false }],
-  ["create block", { targets: ["page", "parent", "index", "as"], content: ["text"], current: false, descendants: false }],
+  ["add outline", { targets: ["page", "parent"], content: ["items"] }],
+  ["create TODO", { targets: ["page", "parent", "index", "as", "due", "topic"], content: ["text"] }],
+  ["create block", { targets: ["page", "parent", "index", "as"], content: ["text"] }],
   ["delete block", { targets: ["uid"], content: [], current: true, descendants: true }],
-  ["mark block", { targets: ["uid", "mark", "due", "topic"], content: ["becomes"], current: true, descendants: false }],
-  ["move block", { targets: ["uid", "page", "parent", "index"], content: [], current: true, descendants: false }],
-  ["rename page", { targets: ["title", "new_title", "allow_merge"], content: [], current: false, descendants: false }],
-  ["save note", { targets: ["page", "parent", "todo", "due", "topic"], content: ["text"], current: false, descendants: false }],
-  ["update block", { targets: ["uid", "mark", "due", "topic"], content: ["text", "becomes"], current: true, descendants: false }],
+  ["mark block", { targets: ["uid", "mark", "due", "topic"], content: ["becomes"], current: true }],
+  ["move block", { targets: ["uid", "page", "parent", "index"], content: [], current: true }],
+  ["rename page", { targets: ["title", "new_title", "allow_merge"], content: [] }],
+  ["save note", { targets: ["page", "parent", "todo", "due", "topic"], content: ["text"] }],
+  ["update block", { targets: ["uid", "mark", "due", "topic"], content: ["text", "becomes"], current: true }],
 ]);

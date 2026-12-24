@@ -88,7 +88,7 @@ function uniqueKeys<T extends [string, ...unknown[]]>(rows: T[] | null): T[] | n
 // of M" on the card is the clip the server made. The page title is the one
 // the server's title reader read the block's page by, so it is canonical as
 // sent.
-function parseFound(raw: Record<string, unknown>, counted: boolean
+function parseFound(raw: Record<string, unknown>, counted: true | undefined
 ): CurrentBlock | null {
   const { excerpt, text_length, descendants } = raw;
   if (typeof raw.page_title !== "string" || typeof excerpt !== "string") {

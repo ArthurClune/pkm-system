@@ -55,15 +55,17 @@ export interface OutlineHistoryHooks {
 }
 
 let state: HistoryState = emptyHistory();
-const hooks = new Map<string, Set<OutlineHistoryHooks>>();
+const hooks = new Map<CanonicalTitle, Set<OutlineHistoryHooks>>();
 // A refusal's notice for a page no outline showed when it was refused,
 // handed to the next outline that registers for that page.
 const pendingNotices = new Map<string, string>();
 let navigator: ((path: string) => void) | null = null;
 
-type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[]>;
+type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[] | null>;
 const defaultPageLoader: PageLoader =
-  (title) => loadOutlineBlocks(title, substituteMissingDaily);
+  (title) =>
+    loadOutlineBlocks(title, substituteMissingDaily, "server",
+                      () => undefined);
 let loadPage: PageLoader = defaultPageLoader;
 // Dispatches that had to wait for a page read, in keypress order.
 let chain: Promise<void> = Promise.resolve();
@@ -190,13 +192,31 @@ export function resetHistory(): void {
   queued = 0;
 }
 
+/** Whether an outline of `title` is mounted, and so keeps the page's session
+ * up to date. A session outlives its outlines while a write is undelivered,
+ * and then hears of no other device's edits. */
+export function isOutlineMounted(title: CanonicalTitle): boolean {
+  return hooks.has(title);
+}
+
+/** Saves the draft an outline of `title` holds, for a write made outside
+ * the outline: a draft saved after that write would put back the text it was
+ * typed over. False when an outline kept a draft it may not save. */
+export function flushOutlineDrafts(title: CanonicalTitle): boolean {
+  let flushed = true;
+  for (const h of [...hooks.get(title) ?? []]) {
+    flushed = h.flushPending() && flushed;
+  }
+  return flushed;
+}
+
 /** False when an outline kept a draft it may not save. */
 function flushAll(): boolean {
   // Only the focused outline can hold a pending draft; flushing the rest is
   // a no-op (pendingTextOps returns [] for unchanged text).
   let flushed = true;
-  for (const set of [...hooks.values()]) {
-    for (const h of [...set]) flushed = h.flushPending() && flushed;
+  for (const title of [...hooks.keys()]) {
+    flushed = flushOutlineDrafts(title) && flushed;
   }
   return flushed;
 }
@@ -295,14 +315,12 @@ async function dispatchUnmounted(
   title: CanonicalTitle, focus: FocusTarget | null, onRefused: () => void,
   stale: () => boolean,
 ): Promise<Dispatched> {
-  // A session disappears only when it has no handles and no undelivered
-  // writes, so with none this tab holds nothing unresolved for the page and
-  // the page as the normal read returns it is a correct tree to re-key and
-  // stamp against. If that read fails the recorded batch ships as it is
-  // (planReplay with no tree). A session that mounted during the read (an
-  // earlier step's settle() navigated here) is newer than the read and must
-  // apply the replay, so it wins over both. A reset during the read drops
-  // the dispatch whole.
+  // No session holds the page's tree, so the page as the normal read returns
+  // it is the tree to re-key and stamp against. If that read fails the
+  // recorded batch ships as it is (planReplay with no tree). A session that
+  // mounted during the read (an earlier step's settle() navigated here) is
+  // newer than the read and must apply the replay, so it wins over both. A
+  // reset during the read drops the dispatch whole.
   let live: BlockNode[] | null;
   let readError: unknown = null;
   try {

@@ -9,8 +9,8 @@ This doc covers the app shell. The outline editor is in
 [frontend-editor.md](frontend-editor.md), block text to DOM in
 [frontend-rendering.md](frontend-rendering.md), CSS in
 [styling.md](styling.md), and the sync engine and replica in
-[sync-and-offline.md](sync-and-offline.md). The cases the paged lists and
-the chat machine meet sit under the same section names in
+[sync-and-offline.md](sync-and-offline.md). The cases the paged lists,
+the todo lists and the chat machine meet sit under the same section names in
 [contracts/frontend.md](contracts/frontend.md), which their property models
 are written from.
 
@@ -47,6 +47,9 @@ web/src/
 ├── tables/                   Shell  The table UI {{table}} blocks and query results
 │                                    share; viewState.ts and cellEditor.ts (Core) are
 │                                    its machines (frontend-editor.md § Tables)
+├── todos/                    Shell  The todo feed, the Todos page and the due strip;
+│                                    feed.ts, sections.ts, todoWrites.ts, addDraft.ts
+│                                    and stripHold.ts (Core) hold the rules (§ Todos)
 ├── outline/                  —      The editor engine (frontend-editor.md)
 └── sync/, replica/           —      Delivery and the offline engine
                                      (sync-and-offline.md)
@@ -61,6 +64,8 @@ flowchart LR
         TC --> AF["apiFetch<br/>(api/client.ts)"]
         AF -->|socket up| SRV["Server"]
         AF -->|"socket down,<br/>or fetch threw"| SHIM["replica/localApi/router.ts<br/>(replica worker)"]
+        PG["page with a write waiting"] --> RF["replicaGet<br/>(replicaFetch)"]
+        RF -->|"after a pull,<br/>while connected"| SHIM
     end
     subgraph Writes
         ED["useOutline command"] --> SES["outline session<br/>applyLocal → applyOps"]
@@ -77,6 +82,11 @@ flowchart LR
   offline, so a cold start reaches the gateway through a failed fetch. The
   shim and its "online only" routes are in
   [sync-and-offline.md](sync-and-offline.md).
+- `replicaFetch` asks the replica even while connected, for a read that must
+  hold the writes still waiting
+  ([frontend-editor.md](frontend-editor.md#reading-a-page-while-a-write-to-it-waits)).
+  It pulls first, because the replica is only as fresh as its last pull, and
+  tells its caller of an answer given before the pull finished.
 - Views refetch when `resyncGeneration` bumps
   ([sync-and-offline.md](sync-and-offline.md#when-views-refetch)).
 - `OfflineIndicator`'s wording states what is true of unsent work, so it
@@ -89,13 +99,14 @@ The app uses no store library. A view holds the payload it fetched and
 refetches through `useResync(fn)`. `sync/session.ts` holds the
 queue and connectivity, which `sync/SyncProvider.tsx` publishes.
 `outline/outlineSessions.ts` holds one shared block tree per title
-([frontend-editor.md](frontend-editor.md#per-title-outline-sessions)).
+([frontend-editor.md](frontend-editor.md#per-title-outline-sessions)), and
+`todos/feedStore.ts` the app's one list of todos ([below](#the-todo-feed)).
 
 `SyncProvider` publishes one context per rate of change:
 
 | Hook | Value | New identity when |
 |---|---|---|
-| `useSyncActions()` | `enqueue`, `subscribe`, `settled`, `attachOutlineReplay`, `retryProblem`, `dismissProblem`, `discardProblem`, `resetReplica` | never: `session.actions`, one object for the session's life |
+| `useSyncActions()` | `enqueue`, `subscribe`, `subscribeLocal`, `subscribeOtherWrites`, `settled`, `attachOutlineReplay`, `retryProblem`, `dismissProblem`, `discardProblem`, `resetReplica` | never: `session.actions`, one object for the session's life |
 | `useResyncGeneration()` | `resyncGeneration` | server state may have diverged (reconnect after a gap, repair finished) |
 | `useSyncEditability()` | `canEdit`, `readOnlyReason` | editing becomes allowed or blocked; a flap with a ready replica changes neither |
 | `useSyncHealth()` | `status`, `replicaMode`, `pending`, `unsentInMemory`, `problem` | the socket flaps, or an op is queued or acknowledged |
@@ -231,7 +242,7 @@ ignores modified clicks, so a nav link is never a bare `NavLink`:
 
 | Component | For | Shift-click |
 |---|---|---|
-| `NavPageLink` | destinations that are pages (pinned entries, TODO) | opens the page in the sidebar |
+| `NavPageLink` | destinations that are pages (pinned entries) | opens the page in the sidebar |
 | `NavRouteLink` | routes with no page behind them | swallowed, leaving `onNavigate` unfired so a phone drawer stays open |
 
 The global chords ([keyboard.md](../keyboard.md#anywhere-in-the-app)) are
@@ -318,6 +329,93 @@ as fresh as the page payload.
 | `copyText` | every clipboard write | resolves `false` instead of throwing when the Clipboard API is missing or refuses. `Files`, `DroppedDraftNotice` and `EditableBlockTree`'s copies (Copy block reference, Cmd/Ctrl+C on a block selection) then show the text to copy by hand |
 | `useConfirm` (`components/ConfirmDialog.tsx`) | every confirmation, never `window.confirm` ([iOS](#ios-and-phone-behaviour)) | a hook with a confirm-backed handler takes `confirm` as an argument, and its owner renders the returned `dialog`, or `confirm()` never settles. Remote batches can land while a dialog is open, so a handler re-derives its target after the await |
 | `DismissibleNotice` | dismissible notice lines | `styles.css` and the e2e locators select on its classes and roles (`tone: "error"` is an alert, `"status"` a status) |
+
+## Todos
+
+The Todos page, the strip on a daily note (`todos/DueStrip.tsx`) and the
+overdue count in the nav show one list, the todo feed. Which section or strip
+a todo is in goes by this device's day (`useToday`), never the server's
+([why](cli-and-mcp.md#todo-dates)). Viewing changes no block, and a todo stays
+in the block where it was written.
+
+### The todo feed
+
+`TodoFeedProvider` sits above the nav and the routes. The nav needs the count
+on every route, and with one feed the count, the strip and the page cannot
+disagree. The feed is the last `/api/todos` answer with the edits made since
+replayed over it, so a change shows before any request.
+
+| The feed hears of | Through | Because |
+|---|---|---|
+| this tab's batches, as the queue accepts them | `subscribeLocal` | `subscribe` leaves a tab's own batches out |
+| other clients' batches | `subscribe` | |
+| a page renamed or deleted, and any other write that is no batch | `subscribeOtherWrites` | [only a nudge](write-path.md#post-commit-nudges) reports it, and does not say what changed, so the feed loads again |
+| a resync, every reconnect, and the first connection after a load that failed | `useResync`, `useSyncHealth` | news may have been missed. A reconnect can bring no resync, yet an answer the replica gave offline may lack a batch told just before the drop |
+
+**An answer never overwrites an edit the server has yet to get.** A change
+made from a list starts from the text the feed holds, so an older text shown
+there would be written back over the newer one.
+
+The feed loads as the app starts, when a view that shows it mounts, and when
+it is told of something the last answer may lack. It never loads because a
+load failed: a failing server would get a steady stream of requests. When
+exactly it loads, and what each batch does to the list, is in the
+[contract](contracts/frontend.md#the-todo-feed).
+
+`/api/todos` gives each page's todos in page order and sends no position, so
+every sort of them has to be stable (`sections.ts`).
+
+### Changes made from a list
+
+A list changes todos only through `useTodoWrites`, which sends them through
+the op queue and shows them at once in an open outline of the page.
+
+| Rule | Reason |
+|---|---|
+| A change transforms the block's live text, and only its marker. That is a mounted outline's text, once `flushOutlineDrafts` has saved what is being typed there, else the feed's | the text of the last render can be older than what was typed since |
+| The tree of a session with no mounted outline is not live text (`isOutlineMounted`) | it may lack other devices' edits, so the change would put their old words back |
+| An add waits on nothing, and is queued before the next key can be typed | the todo would be lost if the app closed meanwhile. Its order key is [the clock](frontend-editor.md#applying-ops) for that reason |
+| Undo belongs to the notice (`WriteNotice`), as after a query cell's edit. Cmd-Z undoes the last outline edit instead | a list's change is not in the outline's history |
+| Undo of a block changed again since puts back only the status or date, and only while it is still what this change made it | what came since is not this change's to remove |
+| The surface holds the notice, never the row | most changes take the row away |
+| `useRowFocus` gives the keyboard its place back | a row that moves to another section is mounted anew there, which drops the focus |
+
+### The add line
+
+The line empties only once its todo is queued. A refused add leaves it as it
+was. The date on the chip is always the one the todo would get now, so a
+date read from the last words shows before Enter does anything. The cases are
+in the [contract](contracts/frontend.md#the-add-line).
+
+### The due strip's rows
+
+| Where | The strip lists |
+|---|---|
+| the Journal's first day | what is open and due by today. After midnight it goes by the new day under the old title, until the days are read again |
+| today's note on its own page | the same, until midnight |
+| a later day's note on its own page | what is due that day |
+| a past day's note, any other page, a sidebar panel | no strip |
+
+The strip stands still while a block is edited or a press or drag lasts
+([contract](contracts/frontend.md#the-due-strips-rows)). It learns of an
+editor from the page's focus. **A new kind of editor must match `EDITOR` in
+`todos/useStripHold.ts` and call `editorGone` when it leaves the page**, or
+the strip moves the line being typed in it, or stays held after it.
+
+A strip that could not load says so, because a missing one reads as nothing
+due.
+
+### What loads lazily
+
+| Part | Loads | Because |
+|---|---|---|
+| the feed, the overdue count, which pages have a strip (`openTodos.ts`) | in the entry chunk | the nav shows the count on every route, and every page asks whether it has a strip |
+| when the strip is held (`stripHold.ts`, `useStripHold.ts`), and its failure line | in the entry chunk | the block editor calls it, and it must know of a press that began before the strip's rows were there |
+| the Todos page (`TodosPage.tsx`) and the strip's rows (`DueStripBox.tsx`) | as lazy chunks | [the entry chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches) |
+
+Code in the entry chunk imports only types from `sections.ts`. A value from
+it would pull the sections into that chunk, which nothing reports until the
+budget runs out.
 
 ## iOS and phone behaviour
 
@@ -445,8 +543,7 @@ Traps that make a Playwright spec (`web/e2e/`) pass vacuously or hang:
   so measure a size with the limits in `budgets.json` raised. Attribute a
   budget delta against the commit just before the merge.
 - A feature only some pages use keeps its weight out of the entry chunk
-  (`initialEntryBytes`) behind an eager shell and a lazy chunk, as query
-  results and plain tables do
+  (`initialEntryBytes`) behind an eager shell and a lazy chunk
   ([frontend-rendering.md § Lazy renderers](frontend-rendering.md#lazy-renderers-and-their-caches)).
 - `server.fs.allow` lists the repo root so `?raw` can import `docs/keyboard.md`
   from above `web/`; without it vitest fails with "Denied ID".
@@ -478,4 +575,4 @@ Versions are in `web/package.json`.
 |---|---|
 | Build | Vite with `vite-plugin-pwa` and pnpm. Overrides go in `pnpm-workspace.yaml`, since pnpm 11 ignores `package.json` overrides |
 | Offline | `@sqlite.org/sqlite-wasm` in a Web Worker on the OPFS SAHPool VFS |
-| Lazy-loaded | KaTeX, beautiful-mermaid with a stock Mermaid fallback, react-pdf/pdf.js, highlight.js, fzf, the tables chunk (query results and plain tables) |
+| Lazy-loaded | KaTeX, beautiful-mermaid with a stock Mermaid fallback, react-pdf/pdf.js, highlight.js, fzf, the tables chunk (query results and plain tables), the Todos page, the due strip's rows |

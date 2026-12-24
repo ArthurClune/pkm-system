@@ -1,10 +1,11 @@
 # pattern: Imperative Shell
 """Read the ancestors of a set of blocks: whole chains for page backlinks,
-the direct parent alone for query results."""
+the direct parent alone for query results, positions for page order."""
 from __future__ import annotations
 
 from pkm.contracts.ops import BlockUid
 from pkm.database import Db
+from pkm.server.grouping import BlockPosition
 from pkm.server.sync_core import chunk_ids
 from pkm.server.tree import Ancestors, ancestors_of
 
@@ -56,3 +57,24 @@ def fetch_parents(db: Db, uids: list[BlockUid]) -> Ancestors:
             trails[r["uid"]] = [parent]
             texts[parent] = r["text"]
     return Ancestors(trails, texts)
+
+
+def fetch_positions(db: Db,
+                    uids: list[BlockUid]) -> dict[BlockUid, BlockPosition]:
+    """The position of each uid and of every ancestor of one, without text.
+    Walks as `fetch_ancestors` does: UNION, and no per-row path string."""
+    positions: dict[BlockUid, BlockPosition] = {}
+    for chunk in chunk_ids(list(dict.fromkeys(uids))):
+        marks = ",".join("?" * len(chunk))
+        for r in db.select(
+                f"""WITH RECURSIVE anc(uid) AS (
+                      SELECT uid FROM blocks WHERE uid IN ({marks})
+                      UNION
+                      SELECT b.parent_uid FROM anc a
+                        JOIN blocks b ON b.uid = a.uid
+                       WHERE b.parent_uid IS NOT NULL
+                    )
+                    SELECT b.uid, b.parent_uid, b.order_idx
+                      FROM anc JOIN blocks b ON b.uid = anc.uid""", chunk):
+            positions[r["uid"]] = (r["parent_uid"], r["order_idx"])
+    return positions

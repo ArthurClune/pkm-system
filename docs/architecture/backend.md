@@ -203,6 +203,7 @@ before the cap reads whole.
 | One block's parent chain, for a move's cycle check and the assistant card's ancestors | `ops_apply.parent_chain` | `localOps.ts::parentChain` | path string |
 | One block's subtree, deepest first, for delete, re-paging and journalling | `ops_apply._subtree_deepest_first` | `localOps.ts::subtreeUids` | path string |
 | Every block below a `[[conflict]]` header, which `/api/todos` leaves out | `routes_search._CONFLICT_COPIES` | `localApi/todos.ts::CONFLICT_COPIES` | `UNION` |
+| Positions of the listed todos and their ancestors, for page order | `ancestors_db.fetch_positions` | `localApi/todos.ts::fetchPositions` | `UNION` |
 
 A saved conflict copy can repeat a live todo, so the todo read leaves the
 copies out. It finds them from the headers down, because walking up from each
@@ -320,7 +321,7 @@ that still matches its files, and the banner never sticks.
 | GET | `/api/query?expr&expand` | `{{[[query]]}}` evaluation; items carry their parent line (`ancestors`, plus `ancestor_texts` and `ancestor_uids` on the group: the direct parent only, never the whole trail); `expand` adds one hop through pages that reference the operand; 400 past `query.MAX_QUERY_DEPTH` nesting or `MAX_QUERY_OPERANDS` page operands |
 | GET | `/api/query/records?expr` | `/api/query`'s results as table records (`query_records.record_key`), each with its `::` cells keyed by attribute page title, and the keys ranked by how many records hold them; `total` counts records. `groups` is `/api/query`'s `groups` for the same expression, present (possibly empty) exactly when no record has a cell, the case where the web defaults to the blocks view (`queryDefaults` reads it from `groups` alone), so that view takes one request; null otherwise. The groups are built from the rows the records read, so the plan runs once. Same plan, source-block exclusion and 400s as `/api/query`, no `expand`. One [`read_txn`](write-path.md#the-write-lock) snapshot, since a delete between its reads would leave a result with no record (a 500 in `build_records`), and the groups come from the same snapshot |
 | GET | `/api/titles?q&limit` | Title completion for `[[` and `#` |
-| GET | `/api/todos?page&status` | Todos of one `StatusFilter` (default `open`: every status but done), grouped by page, each with `created_at` and `updated_at`. Everything below a `[[conflict]]` header is [left out](#breadcrumbs-and-recursive-traversal). No filter by due date: [the reader's day decides that](cli-and-mcp.md#todo-dates) |
+| GET | `/api/todos?page&status` | Todos of one `StatusFilter` (default `open`: every status but done), grouped by page in title order, each page's todos in the order the page shows them, each with `created_at` and `updated_at`. Everything below a `[[conflict]]` header is [left out](#breadcrumbs-and-recursive-traversal). No filter by due date: [the reader's day decides that](cli-and-mcp.md#todo-dates) |
 | GET | `/api/changed?since&until&page&limit` | Blocks changed in `[since, until)`, each `new` or `edited`; 400 on an empty window |
 | **Sidebar** | | |
 | GET / POST / PUT / DELETE | `/api/sidebar`… | List, pin, reorder (a permutation), unpin; a pin of a refused or over-long title is a 422 |

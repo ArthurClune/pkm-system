@@ -438,7 +438,8 @@ export interface paths {
         /**
          * Todos
          * @description Blocks whose text starts with a todo marker of the asked status,
-         *     grouped by page; `open` is every status but done. The copies a conflict
+         *     grouped by page, each page's items in the order the page shows them;
+         *     `open` is every status but done. The copies a conflict
          *     saves below a `[[conflict]]` header are left out. There is no filter by
          *     due date: what is overdue depends on the reader's day, not the
          *     server's.

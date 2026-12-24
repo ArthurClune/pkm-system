@@ -15,6 +15,7 @@ import { heightChanged, mayHaveShrunk } from "../outline/textareaHeight";
 import { useAutocomplete } from "../outline/useAutocomplete";
 import { supportsFieldSizing } from "../outline/useBlockDraft";
 import { placeUnderAnchor } from "../popoverPosition";
+import { editorGone } from "../todos/useStripHold";
 import { decideCellKey, type CellList } from "./cellKeys";
 
 export interface Suggestion { value: string; count: number }
@@ -54,6 +55,7 @@ export function CellTextarea({ label, draft, onDraft, onCommit, onCancel, onTab,
   const [scrolls, setScrolls] = useState(0);
 
   useLayoutEffect(() => { onOutsideRef.current = onOutside; });
+  useEffect(() => editorGone, []);
 
   useLayoutEffect(() => {
     const el = ref.current;

@@ -1,12 +1,12 @@
 import { expect, vi } from "vitest";
-import { acquireOutlineSession } from "./outline/outlineSessions";
+import { acquireOutlineSession, isOutlineEditorActive } from "./outline/outlineSessions";
 import { applyOps, findNode } from "./outline/tree";
 import type { Outline } from "./outline/useOutline";
 import type { BlockOp } from "./api/ops";
 import type { Backlinks, BlockNode, PagePayload } from "./api/payloads";
 import type { BatchId, BlockUid, CanonicalTitle, NormalizedTitle } from "./api/brands";
 import type { WsBatch } from "./sync/socket";
-import type { Sync, SyncStatus } from "./sync/SyncProvider";
+import type { LocalBatch, Sync, SyncStatus } from "./sync/SyncProvider";
 import type { WriteTicket } from "./sync/opQueue";
 import { batchIdOf, normalizedTitleOf, orderIdxOf, pageIdOf, ticketIdOf, uidOf } from "./test-mint";
 
@@ -25,16 +25,14 @@ export function typeProbe(probe: () => void): void {
 }
 
 /** Hold the outline editor for `title` so a test's own mount cannot win the
- * lease, and return the release. Sessions are global to the module, so the
- * handle is released before throwing on an ungranted lease:
- * leaking it would cascade into every later test in the process. */
+ * lease, and return the release. The lease is granted once that mount
+ * supplies the page's tree. */
 export function reserveOutlineEditor(title: CanonicalTitle): () => void {
-  const handle = acquireOutlineSession(title, null);
-  const lease = handle.claimEditor(Symbol(`test-reservation:${title}`));
-  if (!lease.granted) {
-    handle.release();
+  if (isOutlineEditorActive(title)) {
     throw new Error(`Could not reserve editor for ${title}`);
   }
+  const handle = acquireOutlineSession(title, null);
+  const lease = handle.claimEditor(Symbol(`test-reservation:${title}`));
   return () => {
     lease.release();
     handle.release();
@@ -290,6 +288,11 @@ export interface SyncFake extends Sync {
   sent: BlockOp[][];
   tickets: WriteTicket[];
   emit(batch: WsBatch): void;
+  /** Tells subscribeLocal's listeners of a batch without sending it, for a
+   * test that settles the ticket itself. */
+  emitLocal(batch: LocalBatch): void;
+  /** Tells subscribeOtherWrites' listeners. */
+  emitOtherWrite(): void;
 }
 
 /** A ticket already delivered, for history entries whose own write is not
@@ -305,6 +308,9 @@ export function deliveredTicket(scope: readonly string[] = []): WriteTicket {
 export function makeSync(status: SyncStatus = "connected",
                          over: Partial<Sync> = {}): SyncFake {
   const subs = new Set<(b: WsBatch) => void>();
+  const localSubs = new Set<(b: LocalBatch) => void>();
+  const emitLocal = (batch: LocalBatch) => localSubs.forEach((fn) => fn(batch));
+  const otherWriteSubs = new Set<() => void>();
   const sent: BlockOp[][] = [];
   const tickets: WriteTicket[] = [];
   let nextTicket = 1;
@@ -328,14 +334,25 @@ export function makeSync(status: SyncStatus = "connected",
         delivered: Promise.resolve({ status: "delivered" }),
       } satisfies WriteTicket;
       tickets.push(write);
+      emitLocal({ ticket: write, ops });
       return write;
     },
     attachOutlineReplay: () => undefined,
     subscribe: (fn) => { subs.add(fn); return () => { subs.delete(fn); }; },
+    subscribeLocal: (fn) => {
+      localSubs.add(fn);
+      return () => { localSubs.delete(fn); };
+    },
+    subscribeOtherWrites: (fn) => {
+      otherWriteSubs.add(fn);
+      return () => { otherWriteSubs.delete(fn); };
+    },
     settled: () => Promise.resolve(),
     sent,
     tickets,
     emit: (batch) => subs.forEach((fn) => fn(batch)),
+    emitLocal,
+    emitOtherWrite: () => otherWriteSubs.forEach((fn) => fn()),
     ...over,
   };
 }

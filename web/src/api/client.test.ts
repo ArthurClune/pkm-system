@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, OfflineError, READ_TIMEOUT_MS, apiDownload, apiFetch,
-         defaultUnauthorizedHandler, deleteRefusalBlockers,
-         setOfflineGateway, setUnauthorizedHandler } from "./client";
+         defaultUnauthorizedHandler, deleteRefusalBlockers, replicaFetch,
+         setOfflineGateway, setUnauthorizedHandler,
+         type GatewayResult } from "./client";
 import { canonicalTitleOf, uidOf } from "../test-helpers";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -109,6 +110,63 @@ it("falls back to the shim when fetch fails before the socket notices", async ()
     handle: async () => ({ handled: true, status: 200, body: { local: true } }),
   });
   await expect(apiFetch("/api/page/X")).resolves.toEqual({ local: true });
+});
+
+describe("replicaFetch", () => {
+  const caughtUp = () => { throw new Error("it had caught up"); };
+  const answering = (result: GatewayResult, offline = false) => {
+    const handle = vi.fn(async () => result);
+    setOfflineGateway({ offline: () => offline, handle });
+    return handle;
+  };
+
+  it("asks the replica while connected, once it has caught up", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const handle = answering({ handled: true, status: 200, body: { a: 1 } });
+    await expect(replicaFetch("/api/page/X", caughtUp)).resolves.toEqual({ a: 1 });
+    expect(handle).toHaveBeenCalledExactlyOnceWith(
+      "/api/page/X", undefined, { caughtUp: true });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("does not try to catch up offline", async () => {
+    const handle = answering({ handled: true, status: 200, body: {} }, true);
+    await replicaFetch("/api/page/X", caughtUp);
+    expect(handle).toHaveBeenCalledExactlyOnceWith(
+      "/api/page/X", undefined, { caughtUp: false });
+  });
+
+  it("is null when the replica cannot answer", async () => {
+    await expect(replicaFetch("/api/page/X", caughtUp)).resolves.toBeNull();
+    answering({ handled: false });
+    await expect(replicaFetch("/api/page/X", caughtUp)).resolves.toBeNull();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    setOfflineGateway({ offline: () => false,
+                        handle: () => Promise.reject(new Error("worker")) });
+    await expect(replicaFetch("/api/page/X", caughtUp)).resolves.toBeNull();
+    warn.mockRestore();
+  });
+
+  it("tells of an answer that may lack something, and gives no error then",
+     async () => {
+       const behindUntil = Promise.resolve();
+       const onBehind = vi.fn();
+       answering({ handled: true, status: 200, body: { a: 1 }, behindUntil });
+       await expect(replicaFetch("/api/page/X", onBehind))
+         .resolves.toEqual({ a: 1 });
+       expect(onBehind).toHaveBeenLastCalledWith(behindUntil);
+       answering({ handled: true, status: 404, body: {}, behindUntil });
+       await expect(replicaFetch("/api/page/X", onBehind)).resolves.toBeNull();
+       expect(onBehind).toHaveBeenCalledTimes(2);
+     });
+
+  it("throws the replica's error status", async () => {
+    answering({ handled: true, status: 404, body: { detail: "no" } });
+    await expect(replicaFetch("/api/page/X", caughtUp)).rejects.toMatchObject({
+      status: 404, detail: "no",
+    });
+  });
 });
 
 it("rethrows fetch failures when no gateway is installed", async () => {

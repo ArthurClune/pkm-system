@@ -24,6 +24,8 @@ export const STATIC_ROUTES = [
     documentTitle: "Daily Notes — pkm" },
   { id: "currentWork", path: "/current-work", label: "Current Work",
     documentTitle: "Current Work — pkm" },
+  { id: "todos", path: "/todos", label: "Todos",
+    documentTitle: "Todos — pkm" },
   { id: "help", path: "/help", label: "Help",
     documentTitle: "Keyboard shortcuts — pkm" },
   { id: "files", path: "/files", label: "Files",

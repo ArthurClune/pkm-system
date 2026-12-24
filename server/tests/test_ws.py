@@ -473,6 +473,43 @@ def test_ops_commit_emits_seq_nudge_after_batch_frame(client):
         assert frames[-1]["seq"] > 0
 
 
+def test_no_frame_comes_between_a_batch_and_its_nudge(client, monkeypatch):
+    """The web reads a seq frame with no ops frame just before it as a write
+    by another route. Here another route's nudge is ready to go out as soon as
+    post_ops yields the event loop."""
+    hub = client.app.state.hub
+    broadcast = hub.broadcast
+    others = []
+
+    async def broadcast_and_queue_another(message):
+        if message.wire().get("ops") is not None:
+            others.append(asyncio.create_task(broadcast(_frame(0))))
+        await broadcast(message)
+
+    with client.websocket_connect("/api/ws") as ws:
+        monkeypatch.setattr(hub, "broadcast", broadcast_and_queue_another)
+        r = client.post("/api/ops", json={
+            "client_id": "n1",
+            "batch_id": "ws_seq_pair1",
+            "ops": [{"op": "update_text", "uid": "uid_b1", "text": "x"}]})
+        assert r.status_code == 200
+        batch, nudge, other = (ws.receive_json() for _ in range(3))
+    assert batch["client_id"] == "n1"
+    assert nudge["type"] == "seq" and nudge["seq"] > 0
+    assert other == _wire(0)
+
+
+@pytest.mark.parametrize("write", [
+    lambda c: c.post("/api/page/AI/rename", json={"new_title": "AI Two"}),
+    lambda c: c.delete("/api/page/AI"),
+])
+def test_page_rename_and_delete_nudge_without_a_batch(client, write):
+    with client.websocket_connect("/api/ws") as ws:
+        r = write(client)
+        assert r.status_code == 200, r.text
+        assert [f.get("type") for f in _frames_until_seq(ws)] == ["seq"]
+
+
 def test_non_op_write_paths_emit_seq_nudge(client):
     # sidebar write and page create commit outside /api/ops -- the exact
     # paths the spec calls out as silent today

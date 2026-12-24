@@ -4,7 +4,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { expect, it, vi } from "vitest";
 import { SidebarContext } from "../contexts";
-import { rawTitleOf } from "../test-helpers";
+import { rawTitleOf, uidOf } from "../test-helpers";
 import { PageLink } from "./PageLink";
 
 function mount(titleText: string, tag = false) {
@@ -80,4 +80,19 @@ it("shift-click on a Paper/ link asks the sidebar panel to seed", () => {
 it("shift-click on a title without a template carries no marker", () => {
   expect(shiftClick("Machine Learning"))
     .toHaveBeenCalledWith("Machine Learning", undefined, undefined);
+});
+
+it("a link to a block names it in the hash, and in the sidebar", () => {
+  const openInSidebar = vi.fn();
+  render(
+    <MemoryRouter>
+      <SidebarContext.Provider value={{ openInSidebar }}>
+        <PageLink title={rawTitleOf("AWS/EC2")} tag={false}
+                  uid={uidOf("tuid-a")} />
+      </SidebarContext.Provider>
+    </MemoryRouter>);
+  const link = screen.getByRole("link");
+  expect(link).toHaveAttribute("href", "/page/AWS/EC2#tuid-a");
+  fireEvent.click(link, { shiftKey: true });
+  expect(openInSidebar.mock.calls).toEqual([["AWS/EC2", "tuid-a", undefined]]);
 });

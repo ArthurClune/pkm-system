@@ -16,7 +16,8 @@ import {
 } from "../test-helpers";
 import { memReplica } from "./memReplica";
 import { parseStoredIntents } from "./poisonIntents";
-import { clientId, createOpQueue, type Desync, type PoisonEvent } from "./opQueue";
+import { clientId, createOpQueue, QueueDisposedError, type Desync,
+         type PoisonEvent } from "./opQueue";
 
 const op = (rawUid: string): BlockOp => ({ op: "delete", uid: uidOf(rawUid) });
 // Every test here picks an arbitrary batch-id string, same shape as the
@@ -1105,6 +1106,55 @@ describe("barrier claims", () => {
     q.resume("recovery");
     expect(seen).toEqual([false]);
     q.dispose();
+  });
+});
+
+describe("a write the queue's disposal leaves undelivered", () => {
+  const diskFull = async (): Promise<never> => { throw new Error("disk full"); };
+  const failsAsDisposed = async (
+    write: { delivered: Promise<unknown> },
+  ): Promise<void> => {
+    const outcome = await write.delivered;
+    expect(outcome).toMatchObject({ status: "failed" });
+    expect(jsonRecord(outcome).error).toBeInstanceOf(QueueDisposedError);
+  };
+
+  test.each([
+    ["a stored row", {}],
+    ["an entry kept in memory", { enqueue: diskFull }],
+  ])("%s fails with QueueDisposedError", async (_name, over) => {
+    const q = createOpQueue(memReplica(over));
+    q.setOnline(false);
+    const write = q.enqueue([op("tuid-u1")]);
+    await write.settled;
+    q.dispose();
+    await failsAsDisposed(write);
+  });
+
+  test("so does one enqueued after the disposal", async () => {
+    const q = createOpQueue(memReplica());
+    q.dispose();
+    await failsAsDisposed(q.enqueue([op("tuid-u1")]));
+  });
+
+  test.each([
+    ["takes it", false], ["fails", true],
+  ])("so does one whose store %s after the disposal", async (_name, fails) => {
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    const q = createOpQueue(memReplica({
+      enqueue: async (_ops, batchId) => {
+        started.resolve();
+        await gate.promise;
+        if (fails) throw new Error("disk full");
+        return { pending: 1, batchId };
+      },
+    }));
+    const write = q.enqueue([op("tuid-u1")]);
+    await started.promise;
+    q.dispose();
+    gate.resolve();
+    await failsAsDisposed(write);
   });
 });
 

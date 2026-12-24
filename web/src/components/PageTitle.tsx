@@ -4,7 +4,7 @@
 // taken, so ask (same in-app confirm dialog as Delete page) and
 // retry with allow_merge=true. Daily notes are not editable (server
 // rejects them too). The server is atomic, so any failure = clean revert.
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { useNavigate } from "react-router";
 import { ApiError } from "../api/client";
 import { apiPost } from "../api/typedClient";
@@ -14,7 +14,11 @@ import { asRawTitle } from "../replica/titles";
 import { dateForTitle } from "../replica/daily";
 import { useConfirm } from "./ConfirmDialog";
 
-export function PageTitle({ title }: { title: CanonicalTitle }) {
+export function PageTitle({ title, headingRef }: {
+  title: CanonicalTitle;
+  /** For giving a daily note's title the focus. */
+  headingRef?: RefObject<HTMLHeadingElement | null>;
+}) {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cancelledRef = useRef(false);
@@ -78,7 +82,8 @@ export function PageTitle({ title }: { title: CanonicalTitle }) {
           * title containing a word like "Cancel" or "Merge" colliding with
           * an unrelated dialog's same-named button is instead handled by
           * scoping the colliding queries to their dialog. */}
-        <h1 className={`page-title${editable ? " page-title-editable" : ""}`}>
+        <h1 className={`page-title${editable ? " page-title-editable" : ""}`}
+            ref={headingRef} tabIndex={editable ? undefined : -1}>
           {editable
             ? (
               <button type="button" className="page-title-edit"

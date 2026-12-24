@@ -1,0 +1,179 @@
+// pattern: Imperative Shell
+// The todo feed property's teeth: wrong versions of the feed, each of which
+// the property must catch, by a report naming the invariant the mutant
+// breaks. A mutant that survives means the property cannot see that bug.
+import { feedEntries, type FeedState } from "../../todos/feed";
+import { expectMutantsCaught } from "../gate";
+import { captureFaultWarnings } from "../warningsCapture";
+import { exampleArb, type Example } from "./arbitraries";
+import { isTodoText } from "./model";
+import { REAL, runExample, type Reducer } from "./run";
+
+captureFaultWarnings("todos teeth");
+
+const NUM_RUNS = 100_000;
+const TIME_LIMIT_MS = 15_000;
+
+interface Mutant {
+  reduce: Reducer;
+  catches: readonly string[];
+}
+
+/** `state` with `pending` in this order and the list that gives, which is
+ * `shown` itself when they hold the same. */
+function withPending(
+  state: FeedState, pending: FeedState["pending"],
+  shown: FeedState["entries"],
+): FeedState {
+  const none = { id: "none", edits: [], reshapes: false, nowMs: 0,
+                 settled: false, coveredBy: null };
+  const next = REAL({ ...state, entries: shown, pending: [...pending, none] },
+                    { type: "dropped", id: "none" });
+  return { ...next, wanted: state.wanted };
+}
+
+const MUTANTS: Record<string, Mutant> = {
+  "an answer lands with nothing replayed over it": {
+    catches: ["local-text"],
+    reduce: (state, event) =>
+      event.type === "loaded" && event.load === state.load
+        ? REAL({ ...state, pending: [] }, event) : REAL(state, event),
+  },
+  "a load covers undelivered batches": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      return event.type !== "load-started" ? next : {
+        ...next,
+        pending: next.pending.map((b) => ({ ...b, coveredBy: event.load })),
+      };
+    },
+  },
+  // The refused edit stays pending, so it covers the server's list, and any
+  // earlier edit of this tab's, for good.
+  "a dropped batch is ignored": {
+    catches: ["local-text", "settled", "converge"],
+    reduce: (state, event) =>
+      event.type === "dropped" ? state : REAL(state, event),
+  },
+  "a superseded load's answer lands": {
+    catches: ["stale"],
+    reduce: (state, event) =>
+      (event.type === "loaded" || event.type === "load-failed")
+        && state.load !== null
+        ? REAL(state, { ...event, load: state.load }) : REAL(state, event),
+  },
+  // Another device then makes the block a todo, and the list shows theirs.
+  "a plain edit of an unlisted block is forgotten": {
+    catches: ["local-text", "settled"],
+    reduce: (state, event) => {
+      const forgotten = event.type === "local" && state.load === null
+        && event.ops.every((op) => op.op === "update_text"
+          && !isTodoText(op.text)
+          && !feedEntries(state)?.some((t) => t.uid === op.uid));
+      return forgotten ? state : REAL(state, event);
+    },
+  },
+  // A later delivery replays in the right order and so changes the list,
+  // which "typing" sees when that delivery was plain text.
+  "a remote batch replays over undelivered edits": {
+    catches: ["local-text", "typing"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (event.type !== "remote" || next === state) return next;
+      const over = REAL(state, { ...event, type: "local", id: "remote",
+                                 title: null });
+      return { ...next, entries: over.entries };
+    },
+  },
+  "a delivered batch replays under older settled ones": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (event.type !== "delivered" || next === state) return next;
+      const batch = next.pending.find((b) => b.id === event.id);
+      return batch === undefined ? next : withPending(
+        next, [batch, ...next.pending.filter((b) => b !== batch)],
+        state.entries);
+    },
+  },
+  "a late delivery's block shows the older edit": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (event.type !== "delivered" || next === state) return next;
+      return withPending(next, next.pending.map((b) => b.settled ? b
+        : state.pending.find((old) => old.id === b.id) ?? b), state.entries);
+    },
+  },
+  "a create of a listed block does nothing": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      if (event.type !== "local") return REAL(state, event);
+      const gone = new Set(event.ops.flatMap((op) =>
+        op.op === "delete" ? [op.uid] : []));
+      const ops = event.ops.filter((op) => op.op !== "create"
+        || gone.has(op.uid)
+        || !feedEntries(state)?.some((t) => t.uid === op.uid));
+      return REAL(state, { ...event, ops });
+    },
+  },
+  "an untitled edit takes a listed todo off": {
+    catches: ["local-text"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (event.type !== "local" || event.title !== null || next === state) {
+        return next;
+      }
+      const untitled = new Set(event.ops.flatMap((op) =>
+        op.op === "update_text" && op.page_title == null ? [op.uid] : []));
+      const entries = next.entries?.filter((t) => !untitled.has(t.uid)) ?? null;
+      const same = JSON.stringify(entries) === JSON.stringify(state.entries);
+      return { ...next, entries: same ? state.entries : entries };
+    },
+  },
+  "a delivery wants no load": {
+    catches: ["settled"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      return event.type === "delivered"
+        ? { ...next, wanted: state.wanted } : next;
+    },
+  },
+  "a failed load is not wanted again": {
+    catches: ["wanted", "settled"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      return event.type === "load-failed" && next !== state
+        ? { ...next, wanted: state.wanted } : next;
+    },
+  },
+  "every delivery wants a load": {
+    catches: ["typing"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      return event.type === "delivered" ? { ...next, wanted: true } : next;
+    },
+  },
+  "every batch makes a new state": {
+    catches: ["unrelated"],
+    reduce: (state, event) =>
+      event.type === "local" || event.type === "remote"
+        ? { ...REAL(state, event) } : REAL(state, event),
+  },
+  "every event gives a new array": {
+    catches: ["array", "typing"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      return next === state || next.entries === null ? next
+        : { ...next, entries: [...next.entries] };
+    },
+  },
+};
+
+expectMutantsCaught({
+  suite: "todos property", mutants: MUTANTS, arbs: [exampleArb],
+  problems: async (mutant, example: Example) =>
+    runExample(example, mutant.reduce).problems,
+  numRuns: NUM_RUNS, limitMs: TIME_LIMIT_MS,
+});

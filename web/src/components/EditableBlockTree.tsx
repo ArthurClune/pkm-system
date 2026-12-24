@@ -15,6 +15,7 @@ import type { OutlineHandlers } from "../outline/handlers";
 import { BlockEditContext, RootBlocksContext } from "../contexts";
 import { copyText } from "../copyText";
 import { isEditableTarget, isInTableIsland } from "../editableTarget";
+import { withDue } from "../grammar/todo";
 import { tokenizeBlock } from "../grammar/tokenize";
 import { BLOCK_DRAG_TYPE } from "../outline/dnd";
 import { decideSelectionKey } from "../outline/keyboardPolicy";
@@ -527,6 +528,11 @@ const EditableBlock = memo(function EditableBlock(
               : <BlockEditContext.Provider
                   value={readOnly || fallback ? null : {
                     toggleTodo: () => handlers.onToggleTodo(node.uid),
+                    setDue: (due) => handlers.onEditInBlock(node.uid, (live) => {
+                      const text = withDue(live.text, due);
+                      return text === live.text ? []
+                        : [{ op: "update_text", uid: live.uid, text }];
+                    }),
                     text: node.text,
                     setText: (next) => handlers.onSetText(node.uid, next),
                     editAsText: () =>

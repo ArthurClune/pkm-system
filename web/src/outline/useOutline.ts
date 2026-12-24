@@ -41,6 +41,7 @@ import { applyOps, findNode, hidingAncestors, insertSubtree, removeSubtree,
 import { extendSelection, needsDeleteConfirmation, pruneSelection,
          selectedUids, startSelection,
          type BlockSelection } from "./blockSelection";
+import { NO_TREE } from "./outlineState";
 import { acquireOutlineSession,
          type OutlineSessionHandle } from "./outlineSessions";
 import { dropDraft, setRefusedDraftPending } from "./droppedDrafts";
@@ -57,6 +58,12 @@ export interface Outline {
   focus: FocusTarget | null;
   selection: BlockSelection | null;
   readOnly: boolean;
+  /** Nothing has read the page yet, so `blocks` says nothing about it. */
+  unread: boolean;
+  /** Why the page could not be read, while what it shows is not up to
+   * date. */
+  readError: string | null;
+  readAgain(): void;
   handlers: OutlineHandlers;
   dnd: OutlineDndApi;
   createFirstBlock(): void;
@@ -98,6 +105,8 @@ export function useOutline(
   // A live multi-block selection (Shift+Arrow), mutually exclusive with an
   // editing focus: starting one blurs the textarea, focusing a block clears it.
   const [selection, setSelection] = useState<BlockSelection | null>(null);
+  const [unread, setUnread] = useState(initial === NO_TREE);
+  const [readError, setReadError] = useState<string | null>(null);
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   // run() needs the focus at record time (undo history's focusBefore).
@@ -150,7 +159,9 @@ export function useOutline(
     const handle = acquireOutlineSession(pageTitle, bootstrapRef.current);
     sessionRef.current = handle;
     const adoptShared = () => {
-      const shared = handle.getSnapshot().blocks;
+      const { blocks: shared, tree, readError } = handle.getSnapshot();
+      setUnread(tree === "unread");
+      setReadError(readError);
       blocksRef.current = shared;
       releaseUnshownRef.current();
       setBlocks(shared);
@@ -163,7 +174,8 @@ export function useOutline(
     // this outline still go through the shared missing-daily policy either
     // way (see outlineSessions' LOADER_PRECEDENCE).
     const removeLoader = handle.setAuthoritativeLoader(
-      "editable", () => loadOutlineBlocks(pageTitle, substituteMissingDaily),
+      "editable", (source, onBehind) => loadOutlineBlocks(
+        pageTitle, substituteMissingDaily, source, onBehind),
     );
     const lease = editorOwner ? handle.claimEditor(editorOwner) : null;
     const updateLease = () => setOwnsEditor(lease?.granted ?? false);
@@ -174,8 +186,8 @@ export function useOutline(
     return () => {
       unsubscribeLease?.();
       lease?.release();
-      removeLoader();
       unsubscribe();
+      removeLoader();
       if (sessionRef.current === handle) sessionRef.current = null;
       handle.release();
     };
@@ -387,8 +399,8 @@ export function useOutline(
     const handle = sessionRef.current;
     if (!handle) return;
     void handle
-      .requestAuthoritative(() =>
-        loadOutlineBlocks(pageTitle, substituteMissingDaily))
+      .requestAuthoritative((source, onBehind) => loadOutlineBlocks(
+        pageTitle, substituteMissingDaily, source, onBehind))
       .catch(() => undefined); // next resync will repair
   }, [pageTitle]);
 
@@ -399,14 +411,8 @@ export function useOutline(
   // the hash of the draft's base, not of the remote text now in the tree. The
   // server therefore keeps the other text as a conflict copy, whichever edit
   // arrives first.
-  useEffect(() => sync.subscribe((batch) => {
-    const remote = sessionRef.current?.applyRemote(batch);
-    if (remote?.needsAuthoritative) {
-      // we are the target of a cross-page move: the op carries no block
-      // content, so adopt the authoritative tree.
-      refetch();
-    }
-  }), [sync, refetch]);
+  useEffect(() => sync.subscribe(
+    (batch) => sessionRef.current?.applyRemote(batch)), [sync]);
 
   // A draft on another block is flushed before this block's focus or draft
   // takes over. Its textarea may have unmounted with no blur (a remote batch
@@ -737,6 +743,9 @@ export function useOutline(
     blocks,
     session,
     ownsEditor,
+    unread,
+    readError,
+    readAgain: refetch,
     focus,
     selection,
     // offline editing: the replica persists + renders edits

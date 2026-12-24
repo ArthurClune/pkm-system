@@ -8,7 +8,7 @@
 // picks (slash commands, /upload, /date, /todo), the inline date picker,
 // paste and drop, and Ctrl-O ref navigation. Every semantic mutation goes
 // out through the OutlineHandlers port; nothing here touches the block tree.
-import { useContext, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { apiPost } from "../api/typedClient";
 import type { BlockUid, IsoDate, NormalizedTitle } from "../api/brands";
@@ -34,6 +34,7 @@ import { pagePath } from "../paths";
 import { PAGE_TEMPLATES } from "../templates/load";
 import { seedTemplateState } from "../templates/pageTemplates";
 import { titleForDate } from "../replica/daily";
+import { editorGone } from "../todos/useStripHold";
 import { AutocompletePopup, buildRows, useTitleOptions,
          type AcRow } from "./AutocompletePopup";
 import { DatePickerPopup } from "./DatePickerPopup";
@@ -67,6 +68,7 @@ export function BlockInput({ node, cursor, handlers, readOnly,
   // offset can't go stale; pickLink still clamps as a backstop.
   const [picker, setPicker] =
     useState<{ kind: "link"; at: number } | { kind: "due" } | null>(null);
+  useEffect(() => editorGone, []);
   // A draft typed with the caret inside an open [[ ref / #tag token is
   // flush-held: the debounced autosave would turn the half-typed
   // title into a page. The plain two-arg call is kept when not held.

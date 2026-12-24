@@ -1,14 +1,17 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
-  block, canonicalTitleOf, makeSync, orderIdxOf, stubFetch, uidOf,
+  block, canonicalTitleOf, clientIdOf, confirmYes, makeSync, orderIdxOf,
+  servePageApplyingSent, stubFetch, uidOf, type SyncFake,
 } from "../test-helpers";
 import { BlockRefContext } from "../contexts";
 import { SyncContext } from "../sync/SyncProvider";
 import type { BlockUid } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
 import type { OutlineHandlers } from "../outline/handlers";
+import { useOutline } from "../outline/useOutline";
+import { sha256Hex } from "../replica/sha256";
 import { EditableBlockTree } from "./EditableBlockTree";
 
 function handlers(): OutlineHandlers {
@@ -1197,14 +1200,47 @@ describe("changing a due date from its chip", () => {
     expectUntouched(h);
   });
 
-  test("a pick writes the block's text once, quote prefix included", () => {
-    const h = handlers();
-    render(<Tree h={h} />);
-    fireEvent.click(chip());
-    fireEvent.click(inDialog("Tomorrow"));
-    expect(vi.mocked(h.onSetText).mock.calls)
-      .toEqual([["tuid-u1", "> {{TODO | due: 2026-12-24}} task"]]);
-    expect(h.onFocusBlock).not.toHaveBeenCalled();
+  describe("in a live outline", () => {
+    const PAGE = canonicalTitleOf("Due Page");
+    let sync: SyncFake;
+
+    function Live() {
+      const outline = useOutline(PAGE, TODOS, confirmYes);
+      return <EditableBlockTree {...outline} />;
+    }
+
+    beforeEach(() => {
+      sync = makeSync();
+      servePageApplyingSent(sync, PAGE, TODOS);
+      render(
+        <MemoryRouter>
+          <SyncContext.Provider value={sync}><Live /></SyncContext.Provider>
+        </MemoryRouter>);
+      fireEvent.click(chip());
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    test("a pick writes the date once, quote prefix kept, unfocused", () => {
+      fireEvent.click(inDialog("Tomorrow"));
+      expect(sync.sent).toMatchObject([[
+        { uid: "tuid-u1", text: "> {{TODO | due: 2026-12-24}} task" }]]);
+      expect(screen.queryByRole("textbox")).toBeNull();
+    });
+
+    test("a remote edit the chip has not rendered yet keeps its words", () => {
+      const remote = "{{DOING | due: 2026-12-28}} new words";
+      const tomorrow = inDialog("Tomorrow");
+      act(() => {
+        sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                    ops: [{ op: "update_text", uid: uidOf("tuid-u1"),
+                            text: remote }] });
+        fireEvent.click(tomorrow);
+      });
+      expect(sync.sent).toMatchObject([[{
+        uid: "tuid-u1", text: "{{DOING | due: 2026-12-24}} new words",
+        base_text_hash: sha256Hex(remote),
+      }]]);
+    });
   });
 
   test.each([

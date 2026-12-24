@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-23T10:00:05Z
-updated_at: 2026-12-23T18:34:33Z
+updated_at: 2026-12-24T01:44:38Z
 parent: pkm-1aqj
 ---
 
@@ -13,7 +13,7 @@ Agreed scope:
 
 - [x] A todo can carry a due date and a status (to do, doing, waiting, done)
 - [ ] Todos view with list, board and week, a quick-add line, and one-click dates for undated todos
-- [ ] Daily note shows overdue and due-today items at the top; each todo stays in the block where it was written
+- [x] Daily note shows overdue and due-today items at the top; each todo stays in the block where it was written
 - [ ] Weekly review: undated todos one at a time, to schedule, keep or drop
 - [x] CLI and MCP: read by due date and status, set both on save, update and batch
 - [ ] Architecture docs, docs/cli.md and the pkm skill updated
@@ -26,13 +26,21 @@ Step 1 of the spec's order of building is done: the marker's due date and status
 
 Step 2 is done: the todo read by status on the server and offline, without the copies saved under a conflict header; due filters, dates and all four statuses in the CLI and the MCP tools; the batch `mark` command; and the assistant's approval card, which settles dates and shows the text a mark leaves. The architecture docs, docs/cli.md and the pkm skill cover steps 1 and 2; each later step updates them again. The rules are in docs/architecture/cli-and-mcp.md, "Todo dates" and "Writes, uids and missing pages".
 
-A todo added without naming a page goes to the end of the `TODO` page, not to today's daily note. Today's note still shows what is due, in the strip of step 3.
+Step 3 is done: the Todos page as a list, with its add line and the overdue count in the nav, and the Due strip on today's and later days' notes. The strip can be folded, and stands still while a block is being edited. Every change made there has its own Undo. The rules are in docs/architecture/frontend.md, "Todos", and the cases in docs/architecture/contracts/frontend.md.
+
+A todo added without naming a page goes to the end of the `TODO` page, not to today's daily note.
+
+Left to build: the board, the week view and the weekly review.
 
 Notes for the later steps:
 
-- Step 3: the Todos view's add line writes to the `TODO` page too.
-- Step 3: a write from a list should transform the block's live text, as the checkbox does, not the text of the last render, as the chip does.
-- Step 3: `/api/todos` reads every block. Decide whether it needs an index once the journal calls it on every load.
-- Step 3: the todo read leaves out conflict copies with one statement, `NOT IN` over the copies. A second statement that lists the copies, dropped in Python, costs about 25k fewer VM steps when there are none. Weigh it when the journal calls the read on every load.
-- Step 3: "Today" is recomputed when the window is next looked at. Views grouped by day need a timer to the next midnight.
+- The board and the week read the todo feed and write through `useTodoWrites`, as the list does. It can tick a todo and set its date; the board needs a change that sets any status.
+- The board and the week are part of the address, and the nav link returns to the last one used on that device. The Todos route has one view now, so neither is built.
+- The week view is today and the next six days, as `pkm todos --due week` is. The list's "Next 7 days" ends a day later.
+- Cards must not change places under the pointer while one is dragged. The strip has the same need and holds its rows (`todos/stripHold.ts`).
+- The feed reads finished todos whole while the Todos page is open, and the browser cuts them to the last week. If that grows slow, `/api/todos` needs a limit by time. The same limit would save working out the page order of every finished todo, which the list does not use: it sorts them by when they changed.
+- `/api/todos` reads every block, and the app now asks for it on every load. Decide from the perf table whether it needs an index.
 - The checkbox of a doing or waiting todo is still named "TODO" to a screen reader.
+
+- The entry chunk is close to its budget (`initialEntryBytes` in `web/tooling/budgets.json`), so the next change to anything in it can fail `pnpm verify` for a reason that is not its own. Decide before the board is built: move something out of the entry, or raise the budget on purpose.
+- Follow-ups from the review of step 3: pkm-rpxk, pkm-drfy, pkm-fujh, pkm-7sv6, pkm-40nw, pkm-nm5f. pkm-fujh is best done before the board.

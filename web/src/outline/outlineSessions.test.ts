@@ -1,9 +1,11 @@
+import type { BlockNode } from "../api/payloads";
 import { expect, it, vi } from "vitest";
 import type { DeliveryOutcome, TicketId, WriteOutcome, WriteTicket } from "../sync/opQueue";
 import type { RawTitle } from "../api/brands";
 import { block, orderIdxOf, uidOf, ticketIdOf, clientIdOf, typeProbe, rawTitleOf } from "../test-helpers";
 import { acquireOutlineSession, attachActiveOutlineWriteReplay,
-         isOutlineSessionActive,
+         captureActiveOutlineReads,
+         isOutlineEditorActive, isOutlineSessionActive,
          peekOutlineSession,
          repairActiveOutlineSessions,
          trackActiveOutlineWrite } from "./outlineSessions";
@@ -313,7 +315,7 @@ it("an existing-session bootstrap cannot overwrite an unresolved local write", a
   }]);
 
   const child = acquireOutlineSession(title, [block("tuid-stale", "stale bootstrap")]);
-  const observed = child.getSnapshot().blocks.map((node) => node.text);
+  const observed = child.getSnapshot();
 
   delivered.resolve({ status: "delivered" });
   await delivered.promise;
@@ -321,7 +323,7 @@ it("an existing-session bootstrap cannot overwrite an unresolved local write", a
   child.release();
   session.release();
 
-  expect(observed).toEqual(["local write"]);
+  expect(observed).toMatchObject({ tree: "unread", blocks: [] });
   expect(isOutlineSessionActive(title)).toBe(false);
 });
 
@@ -541,11 +543,15 @@ it("asks for authority when a remote batch moves a block off the page and back",
       op: "move" as const, uid: uidOf("tuid-x1"), parent_uid: null,
       order_idx: orderIdxOf(0), page_title: pageTitle,
     });
-    const result = session.applyRemote({
-      client_id: clientIdOf("remote"), ts: 1,
-      ops: [move(rawTitleOf("Elsewhere")), move(title)],
+    const load = vi.fn(async () => [block("tuid-x1", "X")]);
+    session.setAuthoritativeLoader("editable", load);
+    const batch = (...titles: RawTitle[]) => ({
+      client_id: clientIdOf("remote"), ts: 1, ops: titles.map(move),
     });
-    expect(result).toEqual({ applied: true, needsAuthoritative: true });
+    session.applyRemote(batch(title));
+    expect(load).not.toHaveBeenCalled();
+    session.applyRemote(batch(rawTitleOf("Elsewhere"), title));
+    expect(load).toHaveBeenCalledTimes(1);
   } finally {
     session.release();
   }
@@ -600,6 +606,32 @@ it("keeps repair pending when a remote revision advances during its GET", async 
     removeLoader();
     session.release();
   }
+});
+
+it("does not read a repaired page again for a batch heard while the repair "
+   + "reads another", async () => {
+  const first = acquireOutlineSession(
+    rawTitleOf("Repaired first"), [block("tuid-u1", "old")]);
+  const second = acquireOutlineSession(
+    rawTitleOf("Repaired second"), [block("tuid-u2", "old")]);
+  const slow = deferred<ReturnType<typeof block>[]>();
+  const loadFirst = vi.fn(async () => [block("tuid-u1", "repaired")]);
+  const removeLoaders = [
+    first.setAuthoritativeLoader("editable", loadFirst),
+    second.setAuthoritativeLoader("editable", () => slow.promise),
+  ];
+  const repairing = repairActiveOutlineSessions();
+  await vi.waitFor(() =>
+    expect(first.getSnapshot().blocks[0].text).toBe("repaired"));
+  first.applyRemote({
+    client_id: clientIdOf("remote"), ts: 1, ops: [update("theirs")] });
+  slow.resolve([block("tuid-u2", "repaired")]);
+  await repairing;
+  expect(loadFirst).toHaveBeenCalledTimes(1);
+  expect(first.getSnapshot().blocks[0].text).toBe("theirs");
+  removeLoaders.forEach((remove) => { remove(); });
+  first.release();
+  second.release();
 });
 
 it("enrolls sessions acquired during a repair and ignores released newcomers", async () => {
@@ -891,6 +923,318 @@ it("repairs through the elected loader, not the last one registered", async () =
     removePage();
     session.release();
   }
+});
+
+it("lets nobody edit a page until its tree is read", () => {
+  const title = rawTitleOf("Unread lease");
+  const handle = acquireOutlineSession(title, null);
+  const first = handle.claimEditor(Symbol("first"));
+  const second = handle.claimEditor(Symbol("second"));
+  const seen: string[] = [];
+  first.subscribe(() => {
+    seen.push(handle.getSnapshot().blocks[0]?.text ?? "nothing");
+  });
+  expect(first.granted).toBe(false);
+  expect(isOutlineEditorActive(title)).toBe(false);
+
+  const token = handle.beginAuthoritativeRead();
+  handle.receiveAuthoritative(token, [block("tuid-u1", "read")]);
+
+  expect(first.granted).toBe(true);
+  expect(second.granted).toBe(false);
+  expect(seen).toEqual(["read"]);
+  handle.release();
+});
+
+it("a claim handed on before the page is read waits for it too", () => {
+  const handle = acquireOutlineSession(rawTitleOf("Unread handover"), null);
+  const first = handle.claimEditor(Symbol("first"));
+  const second = handle.claimEditor(Symbol("second"));
+  first.release();
+  expect(second.granted).toBe(false);
+  const token = handle.beginAuthoritativeRead();
+  handle.receiveAuthoritative(token, []);
+  expect(second.granted).toBe(true);
+  handle.release();
+});
+
+it("does not take an unread session's own empty snapshot for the page", () => {
+  const title = rawTitleOf("Unread snapshot");
+  const parent = acquireOutlineSession(title, null);
+  const child = acquireOutlineSession(title, parent.getSnapshot().blocks);
+  const lease = child.claimEditor(Symbol("child"));
+  expect(lease.granted).toBe(false);
+
+  const other = acquireOutlineSession(title, [block("tuid-u1", "the page")]);
+  expect(lease.granted).toBe(true);
+  expect(child.getSnapshot().blocks[0].text).toBe("the page");
+  other.release();
+  child.release();
+  parent.release();
+});
+
+/** An outline of `title` as useOutline mounts one, with an edit waiting. */
+function editedOutline(title: RawTitle, id: string) {
+  const delivery = deferred<DeliveryOutcome>();
+  const outline = acquireOutlineSession(title, [block("tuid-u1", "old")]);
+  outline.setAuthoritativeLoader("editable", () => new Promise(() => undefined));
+  outline.applyLocal({
+    id: ticketIdOf(id), scope: ["page", title],
+    settled: Promise.resolve<WriteOutcome>({ status: "persisted", pending: 1 }),
+    delivered: delivery.promise,
+  }, [update("edited")]);
+  return { outline, deliver: async () => {
+    delivery.resolve({ status: "delivered" });
+    await delivery.promise;
+  } };
+}
+
+it("reads a page left from the replica, and one whose outline is open from "
+   + "the server", async () => {
+  const title = rawTitleOf("Left page");
+  const { outline, deliver } = editedOutline(title, "left-page");
+  await Promise.resolve();
+  expect(outline.readSource()).toBe("server");
+  outline.release();
+
+  // Undo and the lists still plan from the tree as it was left.
+  const peeked = peekOutlineSession(title);
+  expect(peeked?.getSnapshot().blocks[0].text).toBe("edited");
+  peeked?.release();
+
+  const again = acquireOutlineSession(title, null);
+  expect(again.readSource()).toBe("replica");
+  const lease = again.claimEditor(Symbol("again"));
+  expect(lease.granted).toBe(false);
+  const token = again.beginAuthoritativeRead("replica");
+  again.receiveAuthoritative(token, [block("tuid-u1", "as the replica has it")]);
+  expect(again.getSnapshot()).toMatchObject({
+    tree: "current", blocks: [{ text: "as the replica has it" }],
+  });
+  expect(lease.granted).toBe(true);
+  again.release();
+  await deliver();
+});
+
+it("counts a page as left while its outline is away, though its view still "
+   + "holds it and it is read again", async () => {
+  const title = rawTitleOf("Errored page");
+  const view = acquireOutlineSession(title, null);
+  view.setAuthoritativeLoader("page", async () => [block("tuid-u1", "read")]);
+  const outline = acquireOutlineSession(title, [block("tuid-u1", "old")]);
+  outline.setAuthoritativeLoader("editable", () => new Promise(() => undefined));
+  expect(view.getSnapshot().tree).toBe("current");
+  outline.release();
+  expect(view.getSnapshot().tree).toBe("behind");
+  const published = vi.fn();
+  view.subscribe(published);
+  await view.requestAuthoritative();
+  expect(view.getSnapshot()).toMatchObject({
+    tree: "behind", blocks: [{ text: "read" }],
+  });
+  expect(published).toHaveBeenCalledTimes(1);
+  view.release();
+});
+
+it("keeps a tree up to date while another outline of it is open", () => {
+  const title = rawTitleOf("Two outlines");
+  const page = acquireOutlineSession(title, [block("tuid-u1", "old")]);
+  page.setAuthoritativeLoader("editable", () => new Promise(() => undefined));
+  const panel = acquireOutlineSession(title, null);
+  panel.setAuthoritativeLoader("editable", () => new Promise(() => undefined));
+  page.release();
+  expect(panel.getSnapshot().tree).toBe("current");
+  panel.release();
+});
+
+it("runs a read put off until the writes settle, even if they have", async () => {
+  const handle = acquireOutlineSession(rawTitleOf("Settled already"), null);
+  const read = vi.fn();
+  handle.whenAnswerable(read, null);
+  await Promise.resolve();
+  expect(read).toHaveBeenCalledTimes(1);
+  const cancelled = vi.fn();
+  handle.whenAnswerable(cancelled, null)();
+  handle.whenAnswerable(cancelled, null);
+  handle.release();
+  await Promise.resolve();
+  expect(cancelled).not.toHaveBeenCalled();
+});
+
+it("reads a page again when a batch came during a request that read it, "
+  + "though no view was left to hear it", async () => {
+  const title = rawTitleOf("Left while reading");
+  const left = acquireOutlineSession(title, null);
+  const own = deferred<BlockNode[]>();
+  left.setAuthoritativeLoader("page", () => own.promise);
+  void left.requestAuthoritative();
+  left.release();
+
+  const reads = captureActiveOutlineReads();
+  reads.hear({ client_id: clientIdOf("other"), ts: 1, ops: [{
+    op: "update_text", uid: uidOf("tuid-u1"), text: "new",
+  }] });
+  const day = acquireOutlineSession(title, null);
+  const load = vi.fn(async () => [block("tuid-u1", "new")]);
+  day.setAuthoritativeLoader("day", load);
+  reads.receive(title, [block("tuid-u1", "old")], () => day, load);
+  own.resolve([block("tuid-u1", "old")]);
+  await vi.waitFor(() => {
+    expect(day.getSnapshot().blocks[0]?.text).toBe("new");
+  });
+  reads.release();
+  day.release();
+});
+
+it("keeps a page current for the outline about to mount when a read of its "
+  + "own answers first", async () => {
+  const view = acquireOutlineSession(rawTitleOf("Read again at once"), null);
+  view.setAuthoritativeLoader("page", async () => [block("tuid-u1", "new")]);
+  const token = view.beginAuthoritativeRead();
+  view.applyRemote({ client_id: clientIdOf("other"), ts: 1, ops: [{
+    op: "update_text", uid: uidOf("tuid-u1"), text: "new",
+  }] });
+  view.receiveAuthoritative(token, [block("tuid-u1", "old")]);
+  expect(view.getSnapshot()).toMatchObject(
+    { tree: "current", blocks: [{ text: "old" }] });
+  await vi.waitFor(() => expect(view.getSnapshot()).toMatchObject(
+    { tree: "current", blocks: [{ text: "new" }] }));
+  view.release();
+});
+
+it("runs a read put off until the replica catches up once, if still wanted",
+   async () => {
+     const title = rawTitleOf("Caught up");
+     const delivered = deferred<DeliveryOutcome>();
+     const handle = acquireOutlineSession(title, null);
+     trackActiveOutlineWrite({
+       id: ticketIdOf("caught-up"), scope: ["page", title],
+       settled: Promise.resolve({ status: "persisted", pending: 1 }),
+       delivered: delivered.promise,
+     }, []);
+     const caughtUp = deferred<void>();
+     const [read, cancelled] = [vi.fn(), vi.fn()];
+     handle.whenAnswerable(read, caughtUp.promise);
+     handle.whenAnswerable(cancelled, caughtUp.promise)();
+     await Promise.resolve();
+     expect(read).not.toHaveBeenCalled();
+     caughtUp.resolve(undefined);
+     await caughtUp.promise;
+     expect(read).toHaveBeenCalledTimes(1);
+     delivered.resolve({ status: "delivered" });
+     await vi.waitFor(() =>
+       expect(handle.readSource()).toBe("server"));
+     expect(read).toHaveBeenCalledTimes(1);
+     expect(cancelled).not.toHaveBeenCalled();
+     handle.release();
+   });
+
+it("says why its own read failed until one is asked for again", async () => {
+  const handle = acquireOutlineSession(rawTitleOf("Failed own read"), null);
+  const load = vi.fn(async () => {
+    if (load.mock.calls.length === 1) throw new Error("down");
+    return [block("tuid-u1", "read")];
+  });
+  handle.setAuthoritativeLoader("editable", load);
+  await vi.waitFor(() => {
+    expect(handle.getSnapshot().readError).toBe("Error: down");
+  });
+  expect(load).toHaveBeenCalledTimes(1);
+
+  // Asked for again, it is loading, even while it has to wait for a write.
+  const settled = deferred<WriteOutcome>();
+  const delivered = deferred<DeliveryOutcome>();
+  trackActiveOutlineWrite({
+    id: ticketIdOf("failed-own-read"), scope: ["page", "Failed own read"],
+    settled: settled.promise, delivered: delivered.promise,
+  }, []);
+  await handle.requestAuthoritative();
+  expect(handle.getSnapshot()).toMatchObject({ tree: "unread", readError: null });
+  expect(load).toHaveBeenCalledTimes(1);
+
+  settled.resolve({ status: "persisted", pending: 1 });
+  await vi.waitFor(() => {
+    expect(handle.getSnapshot()).toMatchObject({
+      tree: "current", readError: null, blocks: [{ text: "read" }],
+    });
+  });
+  expect(load).toHaveBeenLastCalledWith("replica", expect.any(Function));
+  handle.release();
+  delivered.resolve({ status: "delivered" });
+  await delivered.promise;
+});
+
+it("drops the failure of its own read once another read shows the page",
+   async () => {
+     const handle = acquireOutlineSession(rawTitleOf("Failed then read"), null);
+     handle.setAuthoritativeLoader("editable", () =>
+       Promise.reject(new Error("down")));
+     await vi.waitFor(() => {
+       expect(handle.getSnapshot().readError).toBe("Error: down");
+     });
+     handle.receiveAuthoritative(handle.beginAuthoritativeRead(), []);
+     expect(handle.getSnapshot().readError).toBeNull();
+     handle.release();
+   });
+
+it("counts a page as left when its view goes before its outline mounts, and "
+   + "when a read outlives its every view", async () => {
+  const title = rawTitleOf("Closed early");
+  const { outline, deliver } = editedOutline(title, "closed-early");
+  await Promise.resolve();
+  outline.release();
+  const view = acquireOutlineSession(title, null);
+  const read = view.beginAuthoritativeRead("replica");
+  view.receiveAuthoritative(read, [block("tuid-u1", "edited")]);
+  expect(view.getSnapshot().tree).toBe("current");
+  const outlived = view.beginAuthoritativeRead("replica");
+  view.release();
+  const again = acquireOutlineSession(title, null);
+  expect(again.getSnapshot().tree).toBe("behind");
+  again.release();
+  view.receiveAuthoritative(outlived, [block("tuid-u1", "edited")]);
+  const last = acquireOutlineSession(title, null);
+  expect(last.getSnapshot().tree).toBe("behind");
+  last.release();
+  await deliver();
+});
+
+it("reads a page again when a write to it settled during a request that read "
+   + "it before it had a session", async () => {
+  const title = rawTitleOf("Settled meanwhile");
+  const delivered = deferred<DeliveryOutcome>();
+  trackActiveOutlineWrite({
+    id: ticketIdOf("settled-meanwhile"), scope: ["page", title],
+    settled: Promise.resolve({ status: "persisted", pending: 1 }),
+    delivered: delivered.promise,
+  }, [update("ticked")]);
+  const reads = captureActiveOutlineReads();
+  delivered.resolve({ status: "delivered" });
+  await delivered.promise;
+  await Promise.resolve();
+  let handle!: ReturnType<typeof acquireOutlineSession>;
+  const load = vi.fn(async () => [block("tuid-u1", "ticked")]);
+  reads.receive(title, [block("tuid-u1", "old")],
+                () => (handle = acquireOutlineSession(title, null)), load);
+  reads.release();
+  expect(handle.getSnapshot().tree).toBe("unread");
+  await vi.waitFor(() => {
+    expect(handle.getSnapshot().blocks[0]?.text).toBe("ticked");
+  });
+  expect(load).toHaveBeenCalledExactlyOnceWith("server", expect.any(Function));
+  handle.release();
+});
+
+it("peeks at a session only once it holds its page", () => {
+  const title = rawTitleOf("Unread peek");
+  const handle = acquireOutlineSession(title, null);
+  expect(peekOutlineSession(title)).toBeNull();
+  const token = handle.beginAuthoritativeRead();
+  handle.receiveAuthoritative(token, []);
+  const peeked = peekOutlineSession(title);
+  expect(peeked).not.toBeNull();
+  peeked?.release();
+  handle.release();
 });
 
 it("peekOutlineSession returns a handle only for live sessions", () => {

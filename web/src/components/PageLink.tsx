@@ -1,7 +1,7 @@
 // pattern: Imperative Shell
 // Reads SidebarContext and navigates via react-router's Link/shift-click --
 // runtime React context and navigation, not a pure rendering decision.
-import type { RawTitle } from "../api/brands";
+import type { BlockUid, RawTitle } from "../api/brands";
 import { useContext } from "react";
 import { Link } from "react-router";
 import { SidebarContext } from "../contexts";
@@ -10,11 +10,14 @@ import { PAGE_TEMPLATES } from "../templates/load";
 import { seedTemplateState } from "../templates/pageTemplates";
 import { pageNamespace } from "./pageNamespace";
 
-export function PageLink({ title, tag }: { title: RawTitle; tag: boolean }) {
+/** With `uid`, the link goes to that block on the page. */
+export function PageLink({ title, tag, uid }: {
+  title: RawTitle; tag: boolean; uid?: BlockUid;
+}) {
   const { openInSidebar } = useContext(SidebarContext);
   return (
     <Link
-      to={pagePath(title)}
+      to={uid === undefined ? pagePath(title) : `${pagePath(title)}#${uid}`}
       state={seedTemplateState(title, PAGE_TEMPLATES)}
       className={tag ? "tag" : "page-link"}
       // tags are chips with their own colour; only prose links take the
@@ -27,7 +30,7 @@ export function PageLink({ title, tag }: { title: RawTitle; tag: boolean }) {
         e.stopPropagation();
         if (e.shiftKey) {
           e.preventDefault();
-          openInSidebar(title, undefined,
+          openInSidebar(title, uid,
                         seedTemplateState(title, PAGE_TEMPLATES));
         }
       }}

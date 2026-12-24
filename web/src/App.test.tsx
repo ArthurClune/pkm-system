@@ -44,20 +44,6 @@ it("shift-click stacks sidebar panels newest-first; close removes one", async ()
   expect(screen.getByText("paper body")).toBeInTheDocument();
 });
 
-it("shift-clicking the nav's TODO link opens it in the sidebar, not a new window", async () => {
-  stubFetch([
-    ["/api/journal", { days: [] }],
-    ["/api/sidebar", { entries: [] }],
-    ["/api/page/TODO", pagePayload(canonicalTitleOf("TODO"), [block("uid_t1", "todo body")])],
-  ]);
-  render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);
-  const link = screen.getByRole("link", { name: "TODO" });
-  const event = createEvent.click(link, { shiftKey: true });
-  fireEvent(link, event);
-  expect(await screen.findByText("todo body")).toBeInTheDocument();
-  expect(event.defaultPrevented).toBe(true);
-});
-
 it("traps shift-click as a no-op on nav destinations that aren't pages", async () => {
   stubFetch([["/api/current-work", { sections: [
     { id: "last-24-hours", heading: "Last 24 hours", pages: [] },
@@ -68,7 +54,8 @@ it("traps shift-click as a no-op on nav destinations that aren't pages", async (
   // No page sits behind these routes, so a sidebar panel has nothing to show
   // and shift-click has no useful meaning — but it must still be swallowed,
   // or the browser opens the whole app in a second window.
-  for (const name of ["Daily Notes", "Current Work", "Files", "Settings"]) {
+  for (const name of ["Daily Notes", "Current Work", "Todos", "Files",
+                      "Settings"]) {
     const link = screen.getByRole("link", { name });
     const event = createEvent.click(link, { shiftKey: true });
     fireEvent(link, event);
@@ -90,6 +77,21 @@ it("a trapped shift-click leaves the phone drawer open, having done nothing", as
   // a plain click closes the drawer to reveal the route it opened; a swallowed
   // one has nothing to reveal, so the drawer stays put
   expect(container.querySelector(".left-nav")).toHaveClass("open");
+});
+
+it("reads the todos once, after the view's own request", async () => {
+  const fetched = stubFetch([
+    ["/api/journal", { days: [] }],
+    ["/api/sidebar", { entries: [] }],
+    ["/api/todos", { groups: [], total: 0 }],
+  ]);
+  render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);
+  await screen.findByText("", { selector: ".journal-status" });
+
+  const urls = fetched.mock.calls.map(([url]) => String(url));
+  expect(urls.filter((url) => url.startsWith("/api/todos"))).toHaveLength(1);
+  expect(urls.findIndex((url) => url.startsWith("/api/todos")))
+    .toBeGreaterThan(urls.findIndex((url) => url.startsWith("/api/journal")));
 });
 
 it("cmd-u focuses the top bar's search bar", async () => {
@@ -135,23 +137,33 @@ it("Daily Notes and Current Work are both primary links, whatever the route", as
   expect(screen.getByRole("link", { name: "Current Work" }).className).toContain("primary");
 });
 
-it("links to TODO under Daily Notes and Current Work", async () => {
+it("links to Todos under Daily Notes and Current Work", async () => {
   stubFetch([["/api/page/TODO", pagePayload(canonicalTitleOf("TODO"), [block("uid_t1", "todo body")])]]);
   render(<MemoryRouter initialEntries={["/page/TODO"]}><App /></MemoryRouter>);
 
   const links = screen.getAllByRole("link").map((link) => link.textContent);
-  expect(links.slice(0, 3)).toEqual(["Daily Notes", "Current Work", "TODO"]);
-  expect(screen.getByRole("link", { name: "TODO" })).toHaveAttribute("href", "/page/TODO");
+  expect(links.slice(0, 3)).toEqual(["Daily Notes", "Current Work", "Todos"]);
+  expect(screen.getByRole("link", { name: "Todos" }))
+    .toHaveAttribute("href", "/todos");
+  // the page of that name still opens
   expect(await screen.findByRole("heading", { name: "TODO" })).toBeInTheDocument();
 });
 
-it("the TODO nav link is a primary link and reflects the active route", async () => {
-  stubFetch([["/api/page/TODO", pagePayload(canonicalTitleOf("TODO"), [block("uid_t1", "todo body")])]]);
-  render(<MemoryRouter initialEntries={["/page/TODO"]}><App /></MemoryRouter>);
+it("the Todos link is primary, reflects the route and counts what is overdue",
+   async () => {
+  const todos = { total: 1, groups: [{
+    page_id: 1, page_title: "Alpha",
+    items: ["2020-01-01", "2020-01-02", "2999-01-01"].map((day, i) => ({
+      uid: `uid_t${i}`, text: `{{TODO | due: ${day}}} x`,
+      created_at: 1, updated_at: 1 })),
+  }] };
+  stubFetch([["/api/todos", todos]]);
+  render(<MemoryRouter initialEntries={["/todos"]}><App /></MemoryRouter>);
 
-  const link = screen.getByRole("link", { name: "TODO" });
-  expect(link.className).toContain("primary");
-  expect(link.className).toContain("active");
+  const link = await screen.findByRole("link", { name: "Todos, 2 overdue" });
+  expect(link).toHaveTextContent(/^Todos2$/);
+  expect(link).toHaveClass("primary", "active");
+  expect(document.title).toBe("Todos — pkm");
 });
 
 it("the top bar has a focusable search bar; the left nav has no search entry", async () => {
@@ -475,7 +487,7 @@ it("Settings nav link sits below the user-editable favourites but is styled prim
   // SidebarNav's "Edit" toggle (both <button>s) -- so this is exactly the
   // three primary destinations plus Settings, in DOM order.
   const links = within(nav as HTMLElement).getAllByRole("link").map((el) => el.textContent);
-  expect(links).toEqual(["Daily Notes", "Current Work", "TODO", "Files", "Settings"]);
+  expect(links).toEqual(["Daily Notes", "Current Work", "Todos", "Files", "Settings"]);
 
   const settingsLink = screen.getByRole("link", { name: "Settings" });
   expect(settingsLink).toHaveClass("primary");

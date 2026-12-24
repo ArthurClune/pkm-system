@@ -14,6 +14,7 @@ import { attachActiveOutlineWriteReplay, repairActiveOutlineSessions,
 import { createReplica, type Replica } from "../replica/client";
 import { toPortLike } from "../replica/rpc";
 import { clientId } from "./opQueue";
+import { catchUpReplica } from "./replicaCatchUp";
 import type { ReplicaState } from "./replicaSync";
 import { createSyncSession, type SyncActions } from "./session";
 import { computeEditability, type SyncStatus,
@@ -22,7 +23,7 @@ import { useSocketLifecycle } from "./useSocketLifecycle";
 import { useUnloadGuard } from "./unloadGuard";
 
 export type { SyncStatus, SyncProblem } from "./syncState";
-export type { SyncActions } from "./session";
+export type { LocalBatch, SyncActions } from "./session";
 
 /** Connectivity and delivery health: the half that churns. `pending` moves at
  * least twice per flushed edit, so it must not share an identity with the
@@ -74,6 +75,8 @@ const DEFAULT_ACTIONS: SyncActions = {
   },
   attachOutlineReplay: () => undefined,
   subscribe: () => () => undefined,
+  subscribeLocal: () => () => undefined,
+  subscribeOtherWrites: () => () => undefined,
   settled: () => Promise.resolve(),
 };
 const DEFAULT_HEALTH: SyncHealth = {
@@ -219,8 +222,16 @@ export function SyncProvider({ children, replica }: {
       // cold start that is truly offline is caught by apiFetch's
       // fetch-failure fallback instead.
       offline: () => session.status() === "reconnecting",
-      handle: async (path, init) => {
+      handle: async (path, init, opts) => {
         if (modeRef.current !== "ready") return { handled: false };
+        const sync = session.replicaSync;
+        const caughtUp = opts?.caughtUp && sync !== null
+          ? await catchUpReplica(sync, () => session.queue.holds("poison"))
+          : {};
+        // The mode may have changed meanwhile.
+        if (caughtUp === null || session.replicaState().mode !== "ready") {
+          return { handled: false };
+        }
         const method = init?.method ?? "GET";
         const result = await r.localApi({
           method,
@@ -234,7 +245,7 @@ export function SyncProvider({ children, replica }: {
           // to re-read it, because it is the only publisher of that count.
           void session.queue.refreshPending();
         }
-        return result;
+        return { ...result, ...caughtUp };
       },
     });
     return () => setOfflineGateway(null);

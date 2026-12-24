@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { block, canonicalTitleOf, pagePayload, requestIdOf, revisionOf, rawTitleOf } from "../test-helpers";
-import type { ReadToken } from "./outlineState";
+import { block, canonicalTitleOf, pagePayload, requestIdOf, rawTitleOf } from "../test-helpers";
+import { createOutlineState, type ReadToken } from "./outlineState";
 import {
   createParentReadElection,
   type ParentReadElection,
@@ -15,6 +15,7 @@ function createHost() {
     manualReads: new Set<number>(),
     captures: new Set<number>(),
     repairing: false,
+    putOff: false,
     blocks: [block("tuid-u1", "session tree")],
   };
   const host: ParentReadHost = {
@@ -23,6 +24,7 @@ function createHost() {
     hasActivatedCapture: (requestId) => state.captures.has(requestId),
     manualReadCount: () => state.manualReads.size,
     hasManualRead: (requestId) => state.manualReads.has(requestId),
+    readPutOff: () => state.putOff,
     repairActive: () => state.repairing,
     publishedBlocks: () => state.blocks,
   };
@@ -30,7 +32,8 @@ function createHost() {
 }
 
 const token = (readNo: number): ReadToken =>
-  ({ requestId: requestIdOf(readNo), revisionAtDispatch: revisionOf(0) });
+  ({ requestId: requestIdOf(readNo), holdsWrites: true,
+     sent: createOutlineState(rawTitleOf("Page"), null) });
 
 /** Let the scheduled election microtask run. */
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -113,6 +116,23 @@ it("elects the newest live controller and stands down once it reads", async () =
   election.publish(token(2), pagePayload(canonicalTitleOf("Elected"), []));
   await settle();
   expect(waiter.seen.value).toBeDefined();
+});
+
+it("defers while a view's read is put off, and when the elected one puts it "
+   + "off", async () => {
+  const { state, election } = createHost();
+  const controller = vi.fn(() => { state.putOff = true; });
+  election.addController(controller);
+  state.putOff = true;
+  const waiter = readyWaiter(election);
+  await settle();
+  expect(controller).not.toHaveBeenCalled();
+
+  state.putOff = false;
+  election.schedule();
+  await settle();
+  expect(controller).toHaveBeenCalledTimes(1);
+  expect(waiter.seen.error).toBeUndefined();
 });
 
 it("defers while a read, an activated capture, or a repair could still publish", async () => {

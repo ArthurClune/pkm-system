@@ -214,10 +214,15 @@ Each suite states its invariants in its module docstring or file header.
 | `sync/` | `sync/oracle.ts`, over clients that run `createSyncSession`, including each session's banner against `sync/bannerModel.ts` ([What the UI shows](contracts/sync-recovery.md#what-the-ui-shows)); `queue.prop.ts` checks `sync/queueModel.ts` ([contracts/sync-recovery.md](contracts/sync-recovery.md)) without a server |
 | `outline/` | a reading-view model and undo to the start (`checks.ts`). Commands go through `command.ts`, as `useOutline.run` and the undo dispatch do, and the commands the editor refuses are modelled too (`unguardedBatches` for the ops suite) |
 | `outline/draft.prop.ts` | `draftModel.ts` ([contracts/frontend-editor.md](contracts/frontend-editor.md)), driving the real editor in jsdom (`draftHarness.tsx`) |
+| `outline/pageRead.prop.ts` | [what a session does with a read](contracts/frontend-editor.md#per-title-outline-sessions), driving the real session, page loader and `useOutline` in jsdom against an exact server and replica (`pageReadHarness.tsx`) |
 | `ops/` | what the server stores, in the replica and the in-memory trees; `enqueueBatch` refuses a batch exactly when the server does |
 | `assistant/` | [the chat machine](contracts/frontend.md#the-chat-machine) (`assistant/run.ts`); `driver.prop.ts` runs the real `createChatDriver` on a fake client and fake timers, against the machine and that section's I/O rules (`driverRun.ts`) |
 | `journal/` | [the Journal's paging](contracts/frontend.md#the-journal) (`journalPaging`) |
 | `files/` | [the `/files` browser](contracts/frontend.md#the-files-browser)'s generation rules (`filesPaging`) |
+| `todos/feed.prop.ts` | [the todo feed](contracts/frontend.md#the-todo-feed) (`stepFeed`), beside a model server and queue (`todos/model.ts`) |
+| `todos/store.prop.ts` | that section's rows for when the feed loads, running the real `createFeedStore` on fake timers against the same server (`storeRun.ts`) |
+| `todos/addDraft.prop.ts` | [the add line](contracts/frontend.md#the-add-line)'s rows, against a model that gives each character an identity (`addDraftRun.ts`) |
+| `todos/heldRows.prop.ts` | [the due strip's rows](contracts/frontend.md#the-due-strips-rows), running the strip's rules over the real feed (`heldRowsRun.ts`) |
 | `backlinks/` | `backlinksPaging`'s epoch and walk rules (`backlinks.prop.ts`); `withStatus` against the Link lifecycle table in `unlinkedStatus.ts` (`unlinked.prop.ts`) |
 | `tables/` | [the table view](contracts/frontend-editor.md#the-table-view) (`viewState.prop.ts`, `stepView`; `queryView.prop.ts`, the query block reducer and [its fetches](contracts/frontend-editor.md#what-a-query-block-fetches)) and [the cell editor](contracts/frontend-editor.md#the-cell-editor) (`cellEditor.prop.ts`, `stepEditor`); pure, with no server or DOM |
 

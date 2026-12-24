@@ -6,6 +6,7 @@ import type { BlockOp } from "../api/ops";
 import type { OpBatch, OpsAck, SkippedOp } from "../api/payloads";
 import type { DroppedBatch, PendingBatch, Replica, ReplicaInit, SnapshotApplyResult } from "../replica/client";
 import { RECOVERY_LEASE_MS } from "../replica/client";
+import { createRecoveryGate } from "../replica/recoveryGate";
 import { LEASE_EXPIRED } from "../replica/workerHandlers";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError } from "../replica/errors";
 import {
@@ -435,6 +436,96 @@ describe("start, bootstrap and feed pulls", () => {
     sync.onSeq(seqOf(12));
     await sync.idle();
     expect(fetchJson.mock.calls.at(-1)?.[0]).toBe("/api/sync/changes?since=9");
+  });
+});
+
+describe("a pull that a page read asks for", () => {
+  test("runs after the one that is out, never beside it", async () => {
+    const answers = [defer<Changes>(), defer<Changes>()];
+    const asked: string[] = [];
+    const sync = createReplicaSync({
+      replica: fakeReplica(), onState: () => undefined,
+      fetchJson: async (path) => {
+        asked.push(path);
+        return asked.length === 1 ? feed() : answers[asked.length - 2].promise;
+      },
+    });
+    await sync.start();
+    const out = sync.start();
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    const mine = [sync.start(), sync.start()];
+    await new Promise((r) => { setTimeout(r, 0); });
+    expect(asked).toHaveLength(2);
+    answers[0].resolve(feed());
+    await out;
+    await vi.waitFor(() => expect(asked).toHaveLength(3));
+    answers[1].resolve(feed());
+    expect(await Promise.all(mine)).toEqual([true, true]);
+    expect(asked).toHaveLength(3);
+  });
+
+  test("waits out a rebuild, then pulls from where that left off", async () => {
+    let n = 0;
+    const gate = createRecoveryGate(() => `lease-${n++}`);
+    const snapshot = defer<Snapshot>();
+    const asked: string[] = [];
+    const applied: unknown[] = [];
+    const sync = createReplicaSync({
+      onState: () => undefined,
+      replica: fakeReplica({
+        pendingBatches: () => gate.run(() => []),
+        applyChanges: (f) => gate.run(() => {
+          applied.push(f.next_since);
+          return { status: "applied", cursor: f.next_since };
+        }),
+        prepareRecovery: async () =>
+          ({ token: (await gate.prepare(() => null)).token, batches: [] }),
+        commitRecovery: (token) => gate.commit(token, () => {
+          applied.push("snapshot");
+        }),
+      }),
+      fetchJson: async (path) => {
+        asked.push(path);
+        if (path.startsWith("/api/sync/snapshot")) return snapshot.promise;
+        const seq = seqOf(asked.length === 1 ? 5 : 10);
+        return feed({ next_since: seq, latest_seq: seq });
+      },
+    });
+    await sync.start();
+    const reset = sync.resetLocalData({ discardPending: true });
+    await vi.waitFor(() => expect(asked).toHaveLength(2));
+    const pull = sync.start();
+    await new Promise((r) => { setTimeout(r, 0); });
+    expect(asked).toEqual(["/api/sync/changes?since=5", "/api/sync/snapshot"]);
+    snapshot.resolve({ ...SNAP, seq: seqOf(9) });
+    await reset;
+    expect(await pull).toBe(true);
+    expect(asked.slice(2)).toEqual(["/api/sync/changes?since=9"]);
+    expect(applied).toEqual([5, "snapshot", 10]);
+  });
+
+  test("pulled() waits for a pull that works", async () => {
+    vi.useFakeTimers();
+    let down = false;
+    const sync = createReplicaSync({
+      replica: fakeReplica(), onState: () => undefined,
+      fetchJson: async () => {
+        if (down) throw new TypeError("Failed to fetch");
+        return feed();
+      },
+    });
+    await sync.start();
+    down = true;
+    const seen = vi.fn();
+    void sync.pulled().then(seen);
+    expect(await sync.start()).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).not.toHaveBeenCalled();
+    down = false;
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    expect(seen).toHaveBeenCalledTimes(1);
+    sync.stop();
+    vi.useRealTimers();
   });
 });
 

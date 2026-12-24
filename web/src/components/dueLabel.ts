@@ -2,7 +2,7 @@
 // The words and tone of a todo's due chip, given what day it is.
 
 import type { IsoDate } from "../api/brands";
-import { addDays, dateOfIso } from "../grammar/isoDate";
+import { addDays, dateOfIso, nextMonday } from "../grammar/isoDate";
 import type { TodoState } from "../grammar/scan";
 import { MONTHS } from "../outline/blockStamps";
 
@@ -16,6 +16,13 @@ export function dueLabel(due: IsoDate, today: IsoDate): string {
   return d.getFullYear() === dateOfIso(today).getFullYear()
     ? day : `${day} ${d.getFullYear()}`;
 }
+
+/** The days offered by a button of their own, by its label. */
+export const quickDays = (today: IsoDate): [string, IsoDate][] => [
+  ["Today", today],
+  ["Tomorrow", addDays(today, 1)],
+  ["Next week", nextMonday(today)],
+];
 
 /** A finished todo is never late. */
 export function dueTone(

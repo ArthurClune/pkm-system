@@ -46,11 +46,74 @@ ref-counted session, sharing a flushed tree and a monotonic revision. One view
 holds the **editor lease** and the others render read-only, so the same page in
 the main pane and the sidebar cannot double-edit.
 
-A fetched payload carries a `ReadToken` and is adopted only if it is the newest
-request, the revision is unchanged, and no relevant write ticket is unsettled.
-The pure reducer is `outlineState.ts::transitionOutline`. `repairEpochs.ts`
-runs the post-settlement repair
+A fetched payload carries a `ReadToken`, and only the newest request can be
+adopted. While an outline keeps the tree up to date, a read also waits until
+the revision is unchanged and no relevant write ticket is unsettled. The pure
+reducer is `outlineState.ts::transitionOutline`. `repairEpochs.ts` runs the
+post-settlement repair
 ([sync-recovery.md](sync-recovery.md#a-local-write-fails)).
+
+### Reading a page while a write to it waits
+
+Only a tree that a mounted outline keeps up to date is newer than a read.
+`OutlineState.tree` says whether the session has one:
+
+| `tree` | When |
+|---|---|
+| `unread` | a view acquired the session, and nothing has read the page |
+| `behind` | the last outline went while a write was unsettled, which keeps the session but stops it hearing other devices |
+| `current` | an outline keeps it up to date, or is about to mount on it |
+
+A page whose tree is not `current` has to be read while its writes wait.
+**Never work out from a tree which writes it holds.** The server may have
+committed any of them before its ack arrives, and another device's edits can
+make a tree that holds none look like one that holds them all. The replica can
+answer: it stores a write before the write is sent, and applies every stored
+one on top of the server's rows. So such a page is read from the replica, even
+while connected (`readSource`,
+[frontend.md](frontend.md#how-reads-and-writes-flow)), and shown as it came.
+The read that follows settlement goes to the server as usual
+([contract](contracts/frontend-editor.md#per-title-outline-sessions)).
+
+The replica pulls before it answers, but the page waits only
+`REFRESH_WAIT_MS` for that, because a pull can hang for as long as its
+requests may. After that, or when the pull fails, the replica answers as it is
+and the answer is marked as behind. Its blocks are shown and can be edited.
+An empty page is not: the replica may not have heard of the blocks yet, and a
+template would be written above them. `OutlineState.mayLack` marks such a tree,
+and the page is read again when a pull succeeds or the last write settles.
+That later answer never replaces an edit made since it was asked for.
+
+Every view passes other devices' batches to its sessions from when it opens
+them, before any outline is mounted. A read that was out when a batch came may
+lack it. The page shows that read and asks for another at once. Refusing it
+would keep the page loading for as long as another device writes to it.
+
+Only a batch that concerns the page counts (`concerns`), because every device
+hears the batches for all pages. The test needs the answer's blocks, since an
+op may name a block and no page. The repair epoch follows the same rule, and
+delivery waits for it, so batches send a page round once at most.
+
+A batch does not say whether a read has it, and one applied twice can put
+older text back. So one that comes before an outline has mounted on the read
+is not applied: the page is read again. Once an outline is mounted every batch
+is applied, and one that its read already had shows older text until the next
+read.
+
+A write that is in memory only, or a replica that cannot answer, leaves no
+source for the page. While connected, a replica gives no answer as long as a
+batch the server refused may be on its rows, which is until the poison repair
+succeeds; one that fails is tried again only on a reconnect, Retry or a
+reload. Offline it answers all the same, refused batch included, because
+there is nothing else to read. A page with no source shows as loading until
+the writes settle, which offline means until reconnect. A journal day left
+`behind` shows its old blocks read-only meanwhile.
+
+Nothing may edit a tree that is not the page's, so the editor lease is granted
+only while it is `current`. `peekOutlineSession` answers null for an `unread`
+page, as for one that is not open, but still answers a `behind` one. That tree
+holds this tab's unsettled writes, and an undo hashed against a server copy
+that lacks them would come back as a conflict.
 
 ### Driving a session from a view
 
@@ -58,7 +121,9 @@ runs the post-settlement repair
 surfaces, `PageView` and `EditableSidebarPanel`. Both wrap their content in
 `BlockRefProvider`, which fetches refs typed after load, not the bare
 `BlockRefContext.Provider`. `PageView` answers a `resyncGeneration` bump with
-`reload("resync")`; the sidebar does not.
+`reload("resync")`; the sidebar does not. A view that shows nothing yet must
+hear of every read of its page, not only its own, or it can say "Loading…"
+for good.
 
 The hook keys its session by the page's canonical title, which the main
 thread cannot compute. A first read that reports a different
@@ -66,7 +131,9 @@ thread cannot compute. A first read that reports a different
 that page uses (the hook's header walks it).
 
 The Journal bypasses the hook. It loads many days in one `/api/journal`
-request and delivers each day's blocks through its own capture-ticket path.
+request and hands each day's blocks to `captureActiveOutlineReads`, which knows
+the days that changed while the request was out. Such a day is read again on
+its own, and so is one with a write waiting.
 
 ### Loader election
 
@@ -105,6 +172,11 @@ replica and the server. `order_idx` is a sparse `OrderIdx` sibling key, not a
 position. A dense position converts to one only in
 `edits.ts::orderIdxAfterPosition`, and in `orderIdx.ts::freshChildOrderIdx`
 for a block the same plan created.
+
+A todo added from a list takes its key from the clock (`nextAddKey` in
+`todos/todoWrites.ts`), so keys on the TODO page can be as large as a time in
+milliseconds. Never make that add read the page for its last key: a todo is
+lost if the app closes while a slow read is out.
 
 `applyOpsWithChange` reports `changed: false` when the result is `blocksEqual`
 to the input, and only a changed batch advances `transitionOutline`'s

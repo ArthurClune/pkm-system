@@ -8,7 +8,7 @@ import { READ_INIT, sidebarEntryIdOf, canonicalTitleOf, typeProbe, rawTitleOf } 
 import type { CurrentWorkPayload, JournalPayload, PageMeta,
               PagePayload } from "./payloads";
 import { setOfflineGateway } from "./client";
-import { apiDelete, apiGet, apiPost, apiPut } from "./typedClient";
+import { apiDelete, apiGet, apiPost, apiPut, replicaGet } from "./typedClient";
 import type { paths } from "./types";
 
 // --- rename's concrete response model (was `{[key: string]: unknown}`) ---
@@ -187,6 +187,16 @@ it("passes extra init through and lets the caller's headers win", async () => {
     headers: { "Content-Type": "application/json", "X-Test": "1" },
     body: JSON.stringify({ title: "T" }),
   });
+});
+
+it("reads a path from the replica as apiGet builds it", async () => {
+  setOfflineGateway({
+    offline: () => false,
+    handle: async (path) => ({ handled: true, status: 200, body: { path } }),
+  });
+  await expect(replicaGet(() => undefined, "/api/page/{title}",
+                          { path: { title: rawTitleOf("A/B c") } }))
+    .resolves.toEqual({ path: "/api/page/A/B%20c" });
 });
 
 it("still routes through the offline gateway", async () => {

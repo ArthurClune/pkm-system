@@ -3,18 +3,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import type { CanonicalTitle } from "../api/brands";
 import { apiGet, apiPost } from "../api/typedClient";
-import type { BlockRefText, JournalDay, PagePayload } from "../api/payloads";
+import type { BlockRefText, JournalDay } from "../api/payloads";
 import { BlockRefProvider } from "../components/BlockRefProvider";
 import { JournalDayReferences } from "../components/JournalDayReferences";
 import { loadOutlineBlocks } from "../outline/loadOutlineBlocks";
 import { substituteMissingDay } from "../outline/missingPage";
 import { acquireOutlineSession,
          captureActiveOutlineReads,
-         isOutlineSessionActive,
-         type CapturedOutlineRead,
+         type CapturedOutlineReads,
+         type OutlineLoader,
          type OutlineSessionHandle } from "../outline/outlineSessions";
 import { pagePath } from "../paths";
-import { useResync } from "../sync/SyncProvider";
+import { useResync, useSyncActions } from "../sync/SyncProvider";
+import { DueStrip } from "../todos/DueStrip";
+import { useTodoFeedRefresh } from "../todos/TodoFeedProvider";
 import { EditablePage } from "./EditablePage";
 import { useReducerRef } from "../useReducerRef";
 import { initialJournalPaging, journalPager, journalPaging, loadInFlight,
@@ -26,8 +28,9 @@ import { initialJournalPaging, journalPager, journalPaging, loadInFlight,
 // created) underneath us — an empty-daily prune, or the server's
 // today-only auto-create declining a non-today title. Either
 // way that's an empty day, not a failed load (substituteMissingDay).
-const fetchDayBlocks = (title: CanonicalTitle): Promise<PagePayload["blocks"]> =>
-  loadOutlineBlocks(title, substituteMissingDay);
+const dayLoader = (title: CanonicalTitle): OutlineLoader =>
+  (source, onBehind) =>
+    loadOutlineBlocks(title, substituteMissingDay, source, onBehind);
 
 export function Journal() {
   // The IntersectionObserver callback and the fetches read current(), never
@@ -38,9 +41,8 @@ export function Journal() {
   const [refTexts, setRefTexts] = useState<Record<string, BlockRefText>>({});
   const [refCounts, setRefCounts] = useState<Record<string, number>>({});
   const mountedRef = useRef(false);
-  const activeReadsRef = useRef(
-    new Set<Map<string, CapturedOutlineRead>>(),
-  );
+  const activeReadsRef = useRef(new Set<CapturedOutlineReads>());
+  const firstTitleRef = useRef<HTMLHeadingElement>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const sessionsRef = useRef(new Map<string, OutlineSessionHandle>());
   const sessionLoaderCleanupRef = useRef(new Map<string, () => void>());
@@ -51,16 +53,21 @@ export function Journal() {
       session = acquireOutlineSession(title, null);
       sessionsRef.current.set(title, session);
       sessionLoaderCleanupRef.current.set(title,
-        session.setAuthoritativeLoader("day", () => fetchDayBlocks(title)));
+        session.setAuthoritativeLoader("day", dayLoader(title)));
     }
     return session;
   }, []);
 
-  const releaseReads = useCallback((
-    reads: Map<string, CapturedOutlineRead>,
-  ) => {
-    if (!activeReadsRef.current.delete(reads)) return;
-    for (const read of reads.values()) read.release();
+  const sync = useSyncActions();
+  useEffect(() => sync.subscribe((batch) => {
+    for (const session of sessionsRef.current.values()) {
+      session.applyRemote(batch);
+    }
+    for (const reads of activeReadsRef.current) reads.hear(batch);
+  }), [sync]);
+
+  const releaseReads = useCallback((reads: CapturedOutlineReads) => {
+    if (activeReadsRef.current.delete(reads)) reads.release();
   }, []);
 
   const releaseAllReads = useCallback(() => {
@@ -78,19 +85,10 @@ export function Journal() {
       });
       if (!live()) return;
       const received = p.days.map((day) => {
-        const activeAtResponse = isOutlineSessionActive(day.title);
-        const session = sessionFor(day.title);
-        const captured = reads.get(day.title);
-        if (captured) {
-          captured.receive(day.blocks);
-        } else if (activeAtResponse) {
-          void session.requestAuthoritative(() => fetchDayBlocks(day.title))
-            .catch(() => undefined);
-        } else {
-          const token = session.beginAuthoritativeRead();
-          session.receiveAuthoritative(token, day.blocks);
-        }
-        return { ...day, blocks: session.getSnapshot().blocks };
+        // The outline shows a read of its own that fails.
+        reads.receive(day.title, day.blocks, () => sessionFor(day.title),
+                      dayLoader(day.title));
+        return { ...day, blocks: sessionFor(day.title).getSnapshot().blocks };
       });
       // A head load replaces the ref-text map so stale resolutions can't
       // linger; older batches merge.
@@ -135,6 +133,9 @@ export function Journal() {
     };
   }, [dispatch, releaseAllReads]);
   useEffect(() => { loadOlder(); }, [loadOlder]);
+  // For the due strip. After the effect above, so the days are asked for
+  // first.
+  useTodoFeedRefresh({ done: false });
 
   // Fire-and-forget: prune empty daily pages from the past week.
   // Failures are silent; the next Journal load retries. This effect runs
@@ -177,11 +178,14 @@ export function Journal() {
         {/* the first loaded day is today by construction */}
         {paging.days.map((day, i) => ({ day, i }))
           .filter(({ day, i }) => day.exists || i === 0)
-          .map(({ day }) => (
+          .map(({ day, i }) => (
             <section className="journal-day" key={day.date}>
-              <h1 className="page-title">
+              <h1 className="page-title" tabIndex={-1}
+                  ref={i === 0 ? firstTitleRef : undefined}>
                 <Link to={pagePath(day.title)}>{day.title}</Link>
               </h1>
+              {/* also once its date is over, until the days are read again */}
+              {i === 0 && <DueStrip note="today" titleRef={firstTitleRef} />}
               <EditablePage title={day.title} initial={day.blocks}
                             refCounts={refCounts} />
               <JournalDayReferences title={day.title}

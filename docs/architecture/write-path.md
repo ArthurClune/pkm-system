@@ -293,7 +293,13 @@ first ([frontend-editor.md](frontend-editor.md#rules-an-edit-must-not-break)).
 commit.** `seq` is the real journal maximum. A metadata or generation change
 that may not advance `changes.seq` adds `force:true` and the new
 `generation`, which makes a client pull at its own cursor without advancing
-it. `POST /api/ops` also echoes the applied ops.
+it.
+
+`POST /api/ops` also echoes the applied ops, in a frame sent just before its
+nudge. No other frame comes between the two, because `post_ops` does not yield
+the event loop there. The web relies on that: a nudge with no echo just before
+it is a write by another route, such as a page rename or delete, which only
+the nudge reports (`subscribeOtherWrites` in `sync/session.ts`).
 
 A route under [`write_txn`](#the-write-lock) nudges after its `with` block:
 `notify.nudge_threadpool` from a sync-def route, `await nudge(request, db)`

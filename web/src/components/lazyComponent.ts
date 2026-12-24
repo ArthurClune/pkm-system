@@ -23,7 +23,7 @@ export function lazyLoader<T>(load: () => Promise<T>): Loader<T> {
 export type Lazy<T> =
   | { status: "loading" }
   | { status: "ok"; value: T }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; retry: () => void };
 
 /** What `load` gave; nothing loads while `skip`. A mount after the load
  * has resolved starts with the value, so it renders the loaded component on
@@ -33,13 +33,20 @@ export function useLazy<T>(load: Loader<T>, skip = false): Lazy<T> {
     const value = load.peek();
     return value === undefined ? { status: "loading" } : { status: "ok", value };
   });
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (skip) return;
     let live = true;
     load().then(
       (value) => { if (live) setState({ status: "ok", value }); },
-      (e: unknown) => { if (live) setState({ status: "error", message: String(e) }); });
+      (e: unknown) => {
+        if (!live) return;
+        setState({ status: "error", message: String(e), retry: () => {
+          setState({ status: "loading" });
+          setAttempt(attempt + 1);
+        } });
+      });
     return () => { live = false; };
-  }, [load, skip]);
+  }, [load, skip, attempt]);
   return state;
 }

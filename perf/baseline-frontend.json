@@ -1,5 +1,5 @@
 {
-  "commit": "e4155ead",
+  "commit": "721622ea+dirty",
   "env": {
     "chromium": "161.0.8219.4"
   },
@@ -65,7 +65,7 @@
     "H/cold": {
       "api_bytes": {
         "class": "exact",
-        "value": 1800093
+        "value": 2133883
       },
       "changes_requests": {
         "class": "exact",
@@ -73,11 +73,11 @@
       },
       "replica_ready_ms": {
         "class": "timing",
-        "value": 3491
+        "value": 3611
       },
       "requests": {
         "class": "exact",
-        "value": 14
+        "value": 18
       },
       "snapshot_requests": {
         "class": "exact",
@@ -110,8 +110,8 @@
       },
       "rendered_fibers": {
         "class": "band",
-        "max": 172,
-        "min": 172
+        "max": 174,
+        "min": 174
       }
     },
     "K/drag-bottom": {
@@ -122,7 +122,7 @@
       },
       "handler_ms": {
         "class": "timing",
-        "value": 52.8
+        "value": 60.6
       },
       "not_prevented": {
         "class": "exact",
@@ -142,7 +142,7 @@
       },
       "handler_ms": {
         "class": "timing",
-        "value": 15.1
+        "value": 22.4
       },
       "not_prevented": {
         "class": "exact",
@@ -221,12 +221,12 @@
       },
       "react_commits": {
         "class": "band",
-        "max": 22,
-        "min": 22
+        "max": 24,
+        "min": 24
       },
       "results_ms": {
         "class": "timing",
-        "value": 252
+        "value": 258
       },
       "search_requests": {
         "class": "exact",
@@ -240,12 +240,12 @@
       },
       "react_commits": {
         "class": "band",
-        "max": 24,
-        "min": 24
+        "max": 26,
+        "min": 26
       },
       "results_ms": {
         "class": "timing",
-        "value": 171
+        "value": 170
       },
       "search_requests": {
         "class": "exact",
@@ -259,11 +259,11 @@
       },
       "first_outline_ms": {
         "class": "timing",
-        "value": 212
+        "value": 221
       },
       "requests": {
         "class": "exact",
-        "value": 17
+        "value": 18
       },
       "snapshot_requests": {
         "class": "exact",

@@ -131,12 +131,18 @@ export interface GatewayResult {
   handled: boolean;
   status?: number;
   body?: unknown;
+  /** Set when the replica was asked to catch up and had not in time, so the
+   * answer may lack what the server has: resolves once it has. */
+  behindUntil?: Promise<void>;
 }
 
 export interface OfflineGateway {
   /** True when requests should be served locally (socket not connected). */
   offline(): boolean;
-  handle(path: string, init?: RequestInit): Promise<GatewayResult>;
+  /** With `caughtUp`, first pulls what the server has and the replica lacks,
+   * but waits only so long for it (GatewayResult.behindUntil). */
+  handle(path: string, init?: RequestInit,
+         opts?: { caughtUp: boolean }): Promise<GatewayResult>;
 }
 
 let gateway: OfflineGateway | null = null;
@@ -149,11 +155,42 @@ export function setOfflineGateway(gw: OfflineGateway | null): void {
 async function localFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await gateway!.handle(path, init);
   if (!res.handled) throw new OfflineError(path);
+  return localBody<T>(res, path);
+}
+
+function localBody<T>(res: GatewayResult, path: string): T {
   if (res.status !== undefined && res.status >= 400) {
     throw new ApiError(res.status, path, detailFromBody(res.body), res.body);
   }
   // brand: untrusted -- a local gateway body, typed by the caller's route
   return res.body as T;
+}
+
+/** A GET answered by this device's replica even while connected, for a read
+ * that must hold the writes still waiting to be delivered: the replica stores
+ * each one before it is sent, and no other source can say which it holds.
+ * Null when the replica cannot answer. An answer that is an error throws
+ * ApiError, as apiFetch does. `onBehind` is told of an answer that may lack
+ * what the server has, before it is given; an error is null then, since the
+ * replica may not have heard yet of what was asked for. */
+export async function replicaFetch<T>(
+  path: string, onBehind: (until: Promise<void>) => void,
+): Promise<T | null> {
+  if (gateway === null) return null;
+  let res: GatewayResult;
+  try {
+    res = await gateway.handle(path, undefined,
+                               { caughtUp: !gateway.offline() });
+  } catch (e: unknown) {
+    console.warn("the replica could not answer", path, e);
+    return null;
+  }
+  if (!res.handled) return null;
+  if (res.behindUntil !== undefined) {
+    onBehind(res.behindUntil);
+    if ((res.status ?? 200) >= 400) return null;
+  }
+  return localBody<T>(res, path);
 }
 
 /** How long a read may hang before it is abandoned. A slow-not-
@@ -164,6 +201,11 @@ async function localFetch<T>(path: string, init?: RequestInit): Promise<T> {
  * fails while the socket status still says "connected" falls back to the
  * replica shim exactly as a dropped connection does. */
 export const READ_TIMEOUT_MS = 15_000;
+
+/** How long a view waits for fresher data before it takes what there is: a
+ * query's Refresh for the writes still going out, a page for the replica's
+ * pull. */
+export const REFRESH_WAIT_MS = 2000;
 
 export interface ApiFetchOptions {
   /** How long this read may hang, overriding READ_TIMEOUT_MS. `null` means

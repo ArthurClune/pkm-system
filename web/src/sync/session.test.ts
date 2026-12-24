@@ -14,8 +14,8 @@ import { memReplica } from "./memReplica";
 import type { PoisonEvent } from "./opQueue";
 import { ResetBlockedError, STALL_AFTER_FAILURES,
          type ReplicaState } from "./replicaSync";
-import { createSyncSession, type OutlineHooks, type SyncSession,
-         type SyncSessionDeps } from "./session";
+import { createSyncSession, type LocalBatch, type OutlineHooks,
+         type SyncSession, type SyncSessionDeps } from "./session";
 import type { WsBatch } from "./socket";
 import type { SyncEvent, SyncProblem, SyncStatus } from "./syncState";
 
@@ -818,6 +818,80 @@ describe("the actions", () => {
     expect(outlines.attachReplay)
       .toHaveBeenCalledWith(ticket, rawTitleOf("Inbox"), []);
     await session.actions.settled();
+  });
+
+  test("subscribeLocal hears each own batch once, after the outlines track it",
+  async () => {
+    const { session, outlines } = rig();
+    const seen: { batch: LocalBatch; tracked: number }[] = [];
+    const off = session.actions.subscribeLocal((batch) => {
+      seen.push({ batch, tracked: vi.mocked(outlines.track).mock.calls.length });
+    });
+    const ops = [op("dddddddd")];
+
+    const ticket = session.actions.enqueue(ops, ["page", "Inbox"]);
+
+    expect(seen).toEqual([{ batch: { ticket, ops }, tracked: 1 }]);
+    session.onBatch({ client_id: clientIdOf("other-tab"), ts: 1, ops });
+    off();
+    session.actions.enqueue(ops);
+    expect(seen).toHaveLength(1);
+    await session.actions.settled();
+  });
+
+  test("a throwing local listener stops neither the write nor the others",
+  async () => {
+    const { session } = rig();
+    const heard = vi.fn();
+    session.actions.subscribeLocal(() => { throw new Error("boom"); });
+    session.actions.subscribeLocal(heard);
+
+    const ticket = session.actions.enqueue([op("dddddddd")]);
+
+    expect(heard).toHaveBeenCalledTimes(1);
+    await expect(ticket.settled).resolves
+      .toMatchObject({ status: "persisted" });
+  });
+
+  describe("subscribeOtherWrites", () => {
+    const own = { client_id: SESSION_CLIENT, ts: 1, ops: [] };
+    const remote = { client_id: clientIdOf("other-tab"), ts: 1, ops: [] };
+    const seq = { type: "seq", seq: seqOf(9) } as const;
+
+    test.each(["with", "without"])(
+      "%s a replica, hears a seq frame no batch came just before", (replica) => {
+      const { session } =
+        rig(replica === "with" ? {} : { replica: null });
+      const heard = vi.fn();
+      const off = session.actions.subscribeOtherWrites(heard);
+
+      session.onSeq(seq);
+      expect(heard).toHaveBeenCalledTimes(1);
+      for (const batch of [own, remote]) {
+        session.onBatch(batch);
+        session.onSeq(seq);
+      }
+      expect(heard).toHaveBeenCalledTimes(1);
+      session.onSeq(seq);
+      expect(heard).toHaveBeenCalledTimes(2);
+      off();
+      session.onSeq(seq);
+      expect(heard).toHaveBeenCalledTimes(2);
+    });
+
+    test("a batch whose own seq frame was lost hides none after a reconnect",
+    async () => {
+      const { session } = rig({ replica: null });
+      const heard = vi.fn();
+      session.actions.subscribeOtherWrites(heard);
+      await session.startup();
+      await session.onSocketStatus(true);
+      session.onBatch(remote);
+      await session.onSocketStatus(false);
+      await session.onSocketStatus(true);
+      session.onSeq(seq);
+      expect(heard).toHaveBeenCalledTimes(1);
+    });
   });
 
   test("retryProblem reruns a failed outline repair, and dismiss clears it once repaired",

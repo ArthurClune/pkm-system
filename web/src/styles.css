@@ -383,6 +383,10 @@ button { font: inherit; }
 /* primary destinations (Daily Notes, Current Work) stay highlighted on every
  * route; active-state colouring only differentiates the pinned pages */
 .nav-link.primary { color: var(--color-accent); }
+.nav-count { float: right; margin-top: 2px; padding: 0 7px; font-size: 12px;
+  line-height: 18px;
+  border-radius: var(--radius-pill); color: var(--color-error);
+  background: var(--color-bg-surface); }
 /* Closes the pinned-pages block the way .nav-sidebar-entries opens it, so the
  * user's own entries are fenced top and bottom rather than running straight on
  * into the links below. The 8px above the rule comes free from
@@ -1225,6 +1229,93 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
 .journal-sentinel { height: 1px; }
 .journal-status { min-height: 1.5em; color: var(--color-text-muted); margin: 4px 0; }
 
+/* == Todos == */
+/* One field made of an input and its date chip: the box has the field's look
+ * and, while the input is focused, its ring. */
+.add-todo { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-field); background: var(--color-bg-subtle); }
+.add-todo:focus-within { background: var(--color-bg-surface); }
+.add-todo:has(input:focus-visible) { outline: 2px solid var(--color-link);
+  outline-offset: 1px; }
+.add-todo input { flex: 1; min-width: 0; padding: 2px 0; font: inherit;
+  color: var(--color-text); background: none; border: none; outline: none;
+  text-overflow: ellipsis; }
+.add-todo input::placeholder { color: var(--color-text-secondary); }
+.add-todo .todo-due, .todo-row .todo-due { font-size: 13px; padding: 1px 8px;
+  white-space: nowrap; }
+.add-todo-keep { flex: none; width: 24px; height: 24px; margin: 0 -6px 0 -4px;
+  padding: 0; line-height: 1; background: none; border: none; cursor: pointer;
+  border-radius: var(--radius-pill); color: var(--color-text-secondary); }
+.add-todo-keep:hover { background: var(--color-selected-bg);
+  color: var(--color-text); }
+.add-todo-keep:focus-visible, h1.page-title:focus-visible,
+.due-strip h2:focus-visible {
+  outline: 2px solid var(--color-link); outline-offset: 1px; }
+.todo-section { margin-top: 26px; }
+.todo-section-header { display: flex; align-items: center;
+  justify-content: space-between; gap: 12px; padding-bottom: 4px; }
+.todo-section h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.todo-section-count { margin-left: 6px; font-size: 13px; font-weight: 400;
+  color: var(--color-text-secondary); }
+.todo-section ul { list-style: none; margin: 0; padding: 0; }
+.todo-row { display: flex; align-items: baseline; gap: 12px; padding: 6px 4px;
+  border-bottom: 1px solid var(--color-border-subtle); }
+.todo-row:hover { background: var(--color-row-hover); }
+.todo-row .todo-checkbox { flex: none; margin: 0; position: relative; top: 1px; }
+/* The page and date go under the text as one where the two do not fit beside
+ * it, which depends on the pane, not on the window. The text's grow factor
+ * takes all the spare room while they share a line. */
+.todo-row-body { flex: 1; min-width: 0; display: flex; flex-wrap: wrap;
+  align-items: baseline; gap: 4px 12px; }
+.todo-row-text { flex: 999 1 280px; min-width: 0; overflow-wrap: anywhere; }
+.todo-row.done .todo-row-text { text-decoration: line-through;
+  color: var(--color-text-secondary); }
+/* One width for every row of a section, so that the pages line up whatever
+ * stands after them. */
+.todo-row-side { flex: 1 1 372px; min-width: 0; display: flex; flex-wrap: wrap;
+  align-items: baseline; gap: 4px 12px; }
+/* room for a list's own buttons */
+.todo-row-side:has(.todo-row-when > button) { flex-basis: 430px; }
+/* The basis is how narrow it goes before the date moves to its own line. */
+.todo-row-page { flex: 1 1 120px; min-width: 0; font-size: 13px; }
+.todo-row-page:has(span) { flex-basis: 170px; display: flex; gap: 0.3em; }
+.todo-row-page span { flex: none; color: var(--color-text-secondary); }
+/* cut here, not on the parent, which would clip the link's focus ring */
+.todo-row-page a { display: block; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.todo-row-when { min-width: 0; display: flex; flex-wrap: wrap;
+  align-items: baseline; gap: 6px; }
+/* Stays in view, since the row that made it may be far down a long list.
+ * After the rows in the document, so it paints over their chips. */
+.todos-notice { position: sticky; margin-top: 20px; padding: 0 12px;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-panel);
+  box-shadow: 0 4px 14px rgba(var(--shadow-rgb), 0.15);
+  /* a todo that was refused is quoted whole */
+  max-height: 40vh; overflow-y: auto; }
+:is(.todos-notice, .due-strip-notice) .editor-notice { margin: 8px 0;
+  overflow-wrap: anywhere; }
+:is(.todos-notice, .due-strip-notice) button { flex: none;
+  overflow-wrap: normal; }
+/* clear of the notice when the keyboard goes to a row behind it */
+.todo-row :is(input, a, button) { scroll-margin-bottom: 80px; }
+/* On a daily note, between the title and the outline. */
+.due-strip { margin: 0 0 22px; padding: 10px 16px;
+  border: 1px solid var(--color-border); border-radius: var(--radius-panel); }
+.due-strip-header { display: flex; align-items: center; gap: 12px; }
+.due-strip h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.due-strip-summary { font-size: 13px; color: var(--color-text-secondary); }
+.due-strip-header button { margin-left: auto; }
+.due-strip ul { list-style: none; margin: 8px 0 0; padding: 0; }
+/* the box ends the list, and the header needs a line under it instead */
+.due-strip .todo-row { border-bottom: none;
+  border-top: 1px solid var(--color-border-subtle); }
+.due-strip-failed { display: flex; align-items: center; gap: 8px;
+  margin: 0 0 16px; font-size: 14px; color: var(--color-text-secondary); }
+
 /* == Help and settings pages == */
 /* renders docs/keyboard.md (help/parseHelpMarkdown.ts); prose lines are
  * capped for readability, tables stay full width to fit their columns */
@@ -1499,4 +1590,6 @@ button.file-badge.status-failed:hover { color: var(--color-error); }
   /* A ~68px gutter is too much of a phone line, and the page-menu toggle is
    * a desktop affordance. */
   .block-stamp { display: none; }
+  /* The typed words beside it say the day, and the line needs the room. */
+  .todo-due-day { display: none; }
 }

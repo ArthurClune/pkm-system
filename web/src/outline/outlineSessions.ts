@@ -18,15 +18,20 @@ import {
   beginAuthoritativeRead as beginRead,
   activateAuthoritativeRead,
   createOutlineState,
+  NO_TREE,
+  judgeAnswer,
+  readSource,
   reserveAuthoritativeRead,
   scopeContainsTitle,
   transitionOutline,
   type OutlineEffect,
   type OutlineReplayAction,
   type OutlineState,
+  type ReadSource,
   type ReadToken,
   type RequestId,
   type Revision,
+  type TreeStanding,
 } from "./outlineState";
 import {
   createParentReadElection,
@@ -36,13 +41,13 @@ import {
 import {
   activeRepairCompletion,
   isRepairActive,
+  keepRepaired,
   runRepair,
   type RepairCohort,
   type RepairTarget,
 } from "./repairEpochs";
-import { needsAuthoritativeReload } from "./tree";
 
-export type { ReadToken } from "./outlineState";
+export type { ReadSource, ReadToken } from "./outlineState";
 export type { ParentReadiness } from "./parentReadElection";
 /** Which surface registered a blocks-only loader:
  *  * `page` — the page-load controller (`useOutlinePageLoad`), the surface
@@ -66,9 +71,19 @@ export type OutlineLoaderKind = "page" | "day" | "editable";
 const LOADER_PRECEDENCE: readonly OutlineLoaderKind[] =
   ["page", "day", "editable"];
 
+/** Reads a page's blocks from `source`; null when the replica was asked and
+ * cannot answer. `onBehind` as for client.ts's replicaFetch. */
+export type OutlineLoader = (
+  source: ReadSource, onBehind: (until: Promise<void>) => void,
+) => Promise<BlockNode[] | null>;
+
 export interface SharedOutlineSnapshot {
   blocks: BlockNode[];
   revision: Revision;
+  tree: TreeStanding;
+  /** Why the session's last read of its own failed, while its tree is not
+   * current. */
+  readError: string | null;
 }
 
 export interface EditorLease {
@@ -81,27 +96,55 @@ export interface OutlineSessionHandle {
   getSnapshot(): SharedOutlineSnapshot;
   subscribe(listener: () => void): () => void;
   claimEditor(owner: symbol): EditorLease;
-  beginAuthoritativeRead(): ReadToken;
+  /** Where to read the page from now; null while the writes that wait are
+   * in neither source (whenReadable). */
+  readSource(): ReadSource | null;
+  /** Runs `read` once, when readSource answers again. */
+  whenReadable(read: () => void): () => void;
+  /** Runs `read` once, when no write waits or the replica has caught up: for
+   * a replica that could not answer. */
+  whenAnswerable(read: () => void, behindUntil: Promise<void> | null,
+  ): () => void;
+  beginAuthoritativeRead(source?: ReadSource): ReadToken;
+  /** What to do with the answer to `token` (outlineState's judgeAnswer). One
+   * that a newer read has superseded is shown, which receiving it refuses. */
+  judgeAnswer(token: ReadToken, blocks: BlockNode[],
+              behindUntil: Promise<void> | null): "show" | "again" | "wait";
   receiveAuthoritative(token: ReadToken, blocks: BlockNode[]): boolean;
-  receiveParentAuthoritative(token: ReadToken, payload: PagePayload): boolean;
+  /** `behindUntil`: as in client.ts's GatewayResult. */
+  receiveParentAuthoritative(token: ReadToken, payload: PagePayload,
+                             behindUntil: Promise<void> | null): boolean;
   failAuthoritativeRead(token: ReadToken, error: unknown): boolean;
   cancelAuthoritativeRead(token: ReadToken): boolean;
   registerParentReadiness(token: ReadToken): ParentReadiness;
   setParentReadController(start: () => void): () => void;
   setAuthoritativeLoader(
-    kind: OutlineLoaderKind, load: () => Promise<BlockNode[]>,
+    kind: OutlineLoaderKind, load: OutlineLoader,
   ): () => void;
   applyLocal(ticket: WriteTicket, ops: readonly BlockOp[]): void;
   applyOptimistic(blocks: BlockNode[]): void;
-  applyRemote(batch: WsBatch): {
-    applied: boolean;
-    needsAuthoritative: boolean;
-  };
-  requestAuthoritative(load: () => Promise<BlockNode[]>): Promise<void>;
+  /** Hears another device's batch. Every view that holds a session passes
+   * them on from when it opens it, so a page hears them before its outline
+   * is mounted; a batch counts once however many do. */
+  applyRemote(batch: WsBatch): void;
+  /** Reads the page again, through `load` or the elected loader. */
+  requestAuthoritative(load?: OutlineLoader): Promise<void>;
   release(): void;
 }
 
-export interface CapturedOutlineRead {
+/** One request that reads several pages. */
+export interface CapturedOutlineReads {
+  /** Takes one page's blocks. `open` gives the page's session, and is called
+   * before the blocks reach it. When nothing kept account of the page while
+   * the request was out, `load` reads it again. */
+  receive(title: RawTitle, blocks: BlockNode[],
+          open: () => OutlineSessionHandle, load: OutlineLoader): void;
+  /** A batch from another device that came while the request was out. */
+  hear(batch: WsBatch): void;
+  release(): void;
+}
+
+interface CapturedOutlineRead {
   receive(blocks: BlockNode[]): void;
   release(): void;
 }
@@ -115,14 +158,19 @@ interface LeaseRecord {
 
 interface RegisteredLoader {
   kind: OutlineLoaderKind;
-  load: () => Promise<BlockNode[]>;
+  load: OutlineLoader;
+}
+
+/** A view's read, put off until the page can be read from somewhere. */
+interface WaitingReader {
+  until: "readable" | "settled";
+  read: () => void;
 }
 
 interface Session {
   title: RawTitle;
   state: OutlineState;
   snapshot: SharedOutlineSnapshot;
-  bootstrapped: boolean;
   handles: number;
   listeners: Set<() => void>;
   editor: LeaseRecord | null;
@@ -135,6 +183,10 @@ interface Session {
   loaders: Map<symbol, RegisteredLoader>;
   trackedWrites: Set<TicketId>;
   manualReads: Set<RequestId>;
+  readers: Set<WaitingReader>;
+  /** A read of the session's own is put off until the page is readable. */
+  ownReadPutOff: boolean;
+  readError: string | null;
   /** Who starts this title's next full-payload parent read. */
   election: ParentReadElection;
   /** This session as a repair epoch sees it; identity is stable for the
@@ -174,23 +226,84 @@ function maybeDeleteSession(session: Session): void {
   }
 }
 
+const snapshotOf = (session: Session): SharedOutlineSnapshot => ({
+  blocks: session.state.blocks,
+  revision: session.state.revision,
+  tree: session.state.tree,
+  readError: session.readError,
+});
+
 function publish(session: Session): void {
-  session.snapshot = {
-    blocks: session.state.blocks,
-    revision: session.state.revision,
-  };
+  session.snapshot = snapshotOf(session);
   for (const listener of session.listeners) listener();
 }
 
+const hasOutline = (session: Session): boolean =>
+  [...session.loaders.values()].some((entry) => entry.kind === "editable");
+
+/** With no outline mounted, nothing puts other devices' edits on the tree. */
+const leftBehind = (session: Session, state: OutlineState): OutlineState =>
+  hasOutline(session)
+    ? state : transitionOutline(state, { type: "outline-left" }).state;
+
+function noteOutlineLeft(session: Session): void {
+  const prior = session.state;
+  session.state = leftBehind(session, prior);
+  if (session.state !== prior) publish(session);
+}
+
+function setReadError(session: Session, error: string | null): void {
+  if (session.readError === error) return;
+  session.readError = error;
+  publish(session);
+}
+
+function awaitRead(session: Session, reader: WaitingReader): () => void {
+  session.readers.add(reader);
+  // The writes may have settled while the replica was being asked, and then
+  // no transition is left to end the wait.
+  queueMicrotask(() => { for (const { read } of takeReaders(session)) read(); });
+  return () => { session.readers.delete(reader); };
+}
+
+/** The readers whose wait is over, taken off the session. */
+function takeReaders(session: Session): WaitingReader[] {
+  const settled = session.state.relevantWrites.size === 0;
+  if (!settled && readSource(session.state) === null) return [];
+  const due = [...session.readers].filter(
+    (reader) => settled || reader.until === "readable");
+  for (const reader of due) session.readers.delete(reader);
+  return due;
+}
+
+/** `ownRead`: the transition is the answer to a read the session started
+ * itself. A tree a view's read made current is for the outline it is about to
+ * mount; no outline follows this one. */
 function applyTransition(
   session: Session,
   result: ReturnType<typeof transitionOutline>,
+  ownRead = false,
 ): void {
   const prior = session.state;
-  session.state = result.state;
-  if (prior.blocks !== result.state.blocks ||
-      prior.revision !== result.state.revision) publish(session);
+  session.state = (ownRead && prior.tree !== "current") ||
+      session.handles === 0
+    ? leftBehind(session, result.state) : result.state;
+  const arrived = prior.tree !== "current" && session.state.tree === "current";
+  if (arrived) session.readError = null;
+  if (prior.blocks !== session.state.blocks ||
+      prior.tree !== session.state.tree ||
+      prior.revision !== session.state.revision) publish(session);
+  if (arrived) grantEditor(session);
+  // A view that was waiting reads the page, so the session need not.
+  const due = takeReaders(session);
+  if (due.length > 0) {
+    for (const { read } of due) read();
+    return;
+  }
   runEffects(session, result.effects);
+  if (session.ownReadPutOff && readSource(session.state) !== null) {
+    void requestAuthoritative(session).catch(() => undefined);
+  }
 }
 
 function expireManualReadsBefore(session: Session, requestId: RequestId): void {
@@ -204,9 +317,12 @@ function expireManualReadsBefore(session: Session, requestId: RequestId): void {
   session.reservations -= expired;
 }
 
-function startAuthoritativeRead(session: Session): ReadToken {
-  const started = beginRead(session.state);
+function startAuthoritativeRead(
+  session: Session, source: ReadSource = "server",
+): ReadToken {
+  const started = beginRead(session.state, source);
   session.state = started.state;
+  session.ownReadPutOff = false;
   expireManualReadsBefore(session, started.token.requestId);
   return started.token;
 }
@@ -215,27 +331,36 @@ function receiveAuthoritative(
   session: Session,
   token: ReadToken,
   blocks: BlockNode[],
+  behindUntil: Promise<void> | null = null,
+  ownRead = false,
 ): boolean {
   if (token.requestId !== session.state.latestRequestId) return false;
-  session.bootstrapped = true;
   const result = transitionOutline(session.state, {
-    type: "authoritative", token, blocks,
+    type: "authoritative", token, blocks, behind: behindUntil !== null,
   });
-  applyTransition(session, result);
+  applyTransition(session, result, ownRead);
+  if (behindUntil) readOnceCaughtUp(session, behindUntil);
   return true;
+}
+
+function readOnceCaughtUp(session: Session, until: Promise<void>): void {
+  void until.then(() => {
+    applyTransition(session, transitionOutline(session.state,
+                                               { type: "caught-up" }));
+  });
 }
 
 function receiveAuthoritativeRepair(
   session: Session,
   token: ReadToken,
   blocks: BlockNode[],
+  overtaken: boolean,
 ): boolean {
-  if (token.requestId !== session.state.latestRequestId ||
-      token.revisionAtDispatch !== session.state.revision) return false;
-  session.bootstrapped = true;
-  applyTransition(session, transitionOutline(session.state, {
-    type: "authoritative-repair", token, blocks,
-  }));
+  const result = transitionOutline(session.state, {
+    type: "authoritative-repair", token, blocks, overtaken,
+  });
+  if (result.state === session.state) return false;
+  applyTransition(session, result, true);
   return true;
 }
 
@@ -243,11 +368,12 @@ function finishManualRead(
   session: Session,
   token: ReadToken,
   blocks?: BlockNode[],
+  behindUntil: Promise<void> | null = null,
 ): boolean {
   if (!session.manualReads.delete(token.requestId)) return false;
   try {
     return blocks !== undefined
-      ? receiveAuthoritative(session, token, blocks)
+      ? receiveAuthoritative(session, token, blocks, behindUntil)
       : false;
   } finally {
     session.reservations -= 1;
@@ -270,7 +396,7 @@ function abandonManualRead(
 
 /** The registered loader a session-started read uses: highest-precedence kind
  * present, newest registration within it. */
-function electLoader(session: Session): (() => Promise<BlockNode[]>) | null {
+function electLoader(session: Session): OutlineLoader | null {
   const registered = [...session.loaders.values()];
   for (const kind of LOADER_PRECEDENCE) {
     const elected = registered.filter((entry) => entry.kind === kind).at(-1);
@@ -281,17 +407,35 @@ function electLoader(session: Session): (() => Promise<BlockNode[]>) | null {
 
 function requestAuthoritative(
   session: Session,
-  load?: () => Promise<BlockNode[]>,
+  load?: OutlineLoader,
 ): Promise<void> {
   const repairing = activeRepairCompletion();
   if (repairing) return repairing;
   if (session.authoritativeRead) return session.authoritativeRead;
   const loader = load ?? electLoader(session);
   if (!loader) return Promise.resolve();
-  const token = startAuthoritativeRead(session);
+  setReadError(session, null);
+  const source = readSource(session.state);
+  if (source === null) {
+    session.ownReadPutOff = true;
+    return Promise.resolve();
+  }
+  const token = startAuthoritativeRead(session, source);
+  const isNewest = () => token.requestId === session.state.latestRequestId;
+  let behindUntil: Promise<void> | null = null;
   let request!: Promise<void>;
-  request = loader()
-    .then((blocks) => { receiveAuthoritative(session, token, blocks); })
+  request = loader(source, (until) => { behindUntil = until; })
+    .then((blocks) => {
+      if (blocks !== null) {
+        receiveAuthoritative(session, token, blocks, behindUntil, true);
+      } else if (behindUntil) readOnceCaughtUp(session, behindUntil);
+      // Else the replica cannot answer: the last write to settle reads again.
+    }, (error: unknown) => {
+      if (isNewest() && session.state.tree !== "current") {
+        setReadError(session, String(error));
+      }
+      throw error;
+    })
     .finally(() => {
       if (session.authoritativeRead === request) {
         session.authoritativeRead = null;
@@ -317,7 +461,7 @@ function repairTargetFor(sessionOf: () => Session): RepairTarget {
     currentState: () => sessionOf().state,
     isActive: () => sessionOf().handles > 0,
     settle: () => { maybeDeleteSession(sessionOf()); },
-    repairRead: () => {
+    repairRead: (overtaken) => {
       const session = sessionOf();
       const previous = session.authoritativeRead;
       session.authoritativeAgain = false;
@@ -333,8 +477,10 @@ function repairTargetFor(sessionOf: () => Session): RepairTarget {
         }
         const token = startAuthoritativeRead(session);
         let adopted = false;
-        const request = loader().then((blocks) => {
-          adopted = receiveAuthoritativeRepair(session, token, blocks);
+        const request = loader("server", () => undefined).then((blocks) => {
+          if (blocks === null) return;
+          adopted =
+            receiveAuthoritativeRepair(session, token, blocks, overtaken);
         });
         session.authoritativeRead = request;
         try {
@@ -356,6 +502,10 @@ const repairCohort: RepairCohort = {
   epochEnded: () => {
     for (const session of sessions.values()) {
       session.election.schedule();
+      // What asked for a read during the epoch was put off until now.
+      if (session.state.mayLack) {
+        void requestAuthoritative(session).catch(() => undefined);
+      }
       maybeDeleteSession(session);
     }
   },
@@ -390,10 +540,17 @@ function trackWrite(
   applyTransition(session, transitionOutline(session.state, {
     type: "write-started", ticketId: ticket.id, scope: ticket.scope, replay,
   }));
-  void ticket.delivered.finally(() => {
+  void ticket.settled.then((outcome) => {
+    if (outcome.status !== "persisted") return;
+    applyTransition(session, transitionOutline(session.state, {
+      type: "write-stored", ticketId: ticket.id,
+    }));
+  });
+  void ticket.delivered.then((outcome) => {
     session.trackedWrites.delete(ticket.id);
     applyTransition(session, transitionOutline(session.state, {
       type: "write-settled", ticketId: ticket.id,
+      refused: outcome.status === "failed",
     }));
     maybeDeleteSession(session);
   });
@@ -403,14 +560,19 @@ function notifyLease(lease: LeaseRecord): void {
   for (const listener of lease.listeners) listener();
 }
 
+/** Let the elected view edit, once the tree it shows is the page. */
+function grantEditor(session: Session): void {
+  const lease = session.editor;
+  if (!lease || lease.granted || session.state.tree !== "current") return;
+  lease.granted = true;
+  notifyLease(lease);
+}
+
 function promoteNext(session: Session): void {
   let next = session.waiters.shift() ?? null;
   while (next?.released) next = session.waiters.shift() ?? null;
   session.editor = next;
-  if (next) {
-    next.granted = true;
-    notifyLease(next);
-  }
+  grantEditor(session);
 }
 
 function releaseLease(session: Session, lease: LeaseRecord): void {
@@ -427,9 +589,9 @@ function releaseLease(session: Session, lease: LeaseRecord): void {
 }
 
 function canBootstrapExistingSession(session: Session): boolean {
-  return session.state.revision === 0 &&
+  return session.state.tree === "unread" &&
+    session.state.revision === 0 &&
     session.state.relevantWrites.size === 0 &&
-    session.state.deferredAuthoritative === null &&
     session.manualReads.size === 0 &&
     session.reservations === 0 &&
     session.trackedWrites.size === 0 &&
@@ -441,14 +603,14 @@ function createSession(
   title: RawTitle,
   bootstrap: BlockNode[] | null,
 ): Session {
-  const state = createOutlineState(title, bootstrap ?? []);
+  const state = createOutlineState(title, bootstrap);
   // Both attached machines query the session they belong to, so each reads
   // it through a closure: nothing touches `session` before this returns.
   const session: Session = {
     title,
     state,
-    snapshot: { blocks: state.blocks, revision: state.revision },
-    bootstrapped: bootstrap !== null,
+    snapshot: { blocks: state.blocks, revision: state.revision,
+                tree: state.tree, readError: null },
     handles: 0,
     listeners: new Set(),
     editor: null,
@@ -461,6 +623,9 @@ function createSession(
     loaders: new Map(),
     trackedWrites: new Set(),
     manualReads: new Set(),
+    readers: new Set(),
+    ownReadPutOff: false,
+    readError: null,
     election: createParentReadElection({
       title,
       latestRequestId: () => session.state.latestRequestId,
@@ -469,6 +634,7 @@ function createSession(
       manualReadCount: () => session.manualReads.size,
       hasManualRead: (requestId) => session.manualReads.has(requestId),
       repairActive: isRepairActive,
+      readPutOff: () => session.readers.size > 0,
       publishedBlocks: () => session.snapshot.blocks,
     }),
     repairTarget: repairTargetFor(() => session),
@@ -478,23 +644,21 @@ function createSession(
 
 /** Acquire a title session from an effect. The first real bootstrap wins;
  * later mounts observe that established tree instead of replacing it. `null`
- * reserves editor ownership without supplying a page snapshot. */
+ * reserves editor ownership without supplying a page snapshot, and so does
+ * NO_TREE, which is what an unread session's own snapshot holds. */
 export function acquireOutlineSession(
   title: RawTitle,
   bootstrap: BlockNode[] | null,
 ): OutlineSessionHandle {
+  const page = bootstrap === NO_TREE ? null : bootstrap;
   let session = sessions.get(title);
   if (!session) {
-    session = createSession(title, bootstrap);
+    session = createSession(title, page);
     sessions.set(title, session);
-  } else if (!session.bootstrapped && bootstrap !== null &&
-             canBootstrapExistingSession(session)) {
-    session.state = { ...session.state, blocks: bootstrap };
-    session.snapshot = {
-      blocks: session.state.blocks,
-      revision: session.state.revision,
-    };
-    session.bootstrapped = true;
+  } else if (page !== null && canBootstrapExistingSession(session)) {
+    session.state = { ...session.state, blocks: page, tree: "current" };
+    publish(session);
+    grantEditor(session);
   }
   session.handles += 1;
   for (const unresolved of unresolvedWrites.values()) {
@@ -504,9 +668,19 @@ export function acquireOutlineSession(
   let released = false;
   const subscriptions = new Set<() => void>();
   const leases = new Set<LeaseRecord>();
-  const loaders = new Set<symbol>();
+  const removeLoaders = new Set<() => void>();
+  const readers = new Set<() => void>();
   const parentControllers = new Set<() => void>();
   const handleId = Symbol(`outline-handle:${title}`);
+  const putOff = (reader: WaitingReader): (() => void) => {
+    if (released) return () => undefined;
+    const cancel = awaitRead(session, reader);
+    readers.add(cancel);
+    return () => {
+      cancel();
+      readers.delete(cancel);
+    };
+  };
 
   const handle: OutlineSessionHandle = {
     getSnapshot: () => session.snapshot,
@@ -534,7 +708,7 @@ export function acquireOutlineSession(
         leases.add(lease);
         if (session.editor === null) {
           session.editor = lease;
-          lease.granted = true;
+          grantEditor(session);
         } else {
           session.waiters.push(lease);
         }
@@ -557,17 +731,32 @@ export function acquireOutlineSession(
         },
       };
     },
-    beginAuthoritativeRead: () => {
+    readSource: () => readSource(session.state),
+    whenReadable: (read) => putOff({ until: "readable", read }),
+    whenAnswerable: (read, behindUntil) => {
+      const reader: WaitingReader = { until: "settled", read };
+      const cancel = putOff(reader);
+      void behindUntil?.then(() => {
+        if (session.readers.delete(reader)) read();
+      });
+      return cancel;
+    },
+    judgeAnswer: (token, blocks, behindUntil) =>
+      token.requestId === session.state.latestRequestId
+        ? judgeAnswer(session.state, token, blocks, behindUntil !== null)
+        : "show",
+    beginAuthoritativeRead: (source) => {
       session.election.noteReadBeginning();
-      const token = startAuthoritativeRead(session);
+      const token = startAuthoritativeRead(session, source);
       session.manualReads.add(token.requestId);
       session.reservations += 1;
       return token;
     },
     receiveAuthoritative: (token, blocks) =>
       finishManualRead(session, token, blocks),
-    receiveParentAuthoritative: (token, payload) => {
-      const accepted = finishManualRead(session, token, payload.blocks);
+    receiveParentAuthoritative: (token, payload, behindUntil) => {
+      const accepted =
+        finishManualRead(session, token, payload.blocks, behindUntil);
       if (accepted) session.election.publish(token, payload);
       return accepted;
     },
@@ -604,14 +793,18 @@ export function acquireOutlineSession(
       if (released) return () => undefined;
       const token = Symbol(`authoritative:${kind}:${title}`);
       session.loaders.set(token, { kind, load });
-      loaders.add(token);
-      let active = true;
-      return () => {
-        if (!active) return;
-        active = false;
+      const remove = () => {
+        if (!removeLoaders.delete(remove)) return;
         session.loaders.delete(token);
-        loaders.delete(token);
+        if (kind === "editable") noteOutlineLeft(session);
       };
+      removeLoaders.add(remove);
+      // An outline can mount on a tree that a read of the session's own left
+      // behind, and would never get to edit it.
+      if (kind === "editable" && session.state.tree !== "current") {
+        void requestAuthoritative(session).catch(() => undefined);
+      }
+      return remove;
     },
     applyLocal: (ticket, ops) => {
       if (released) return;
@@ -630,16 +823,7 @@ export function acquireOutlineSession(
       }));
     },
     applyRemote: (batch) => {
-      if (released || session.seenRemote.has(batch)) {
-        return { applied: false, needsAuthoritative: false };
-      }
-      session.seenRemote.add(batch);
-      const needsAuthoritative = needsAuthoritativeReload(
-        session.snapshot.blocks, batch.ops, session.title);
-      applyTransition(session, transitionOutline(session.state, {
-        type: "remote-ops", ops: batch.ops, nowMs: Date.now(),
-      }));
-      return { applied: true, needsAuthoritative };
+      if (!released) hearRemote(session, batch);
     },
     requestAuthoritative: (load) => requestAuthoritative(session, load),
     release: () => {
@@ -648,12 +832,14 @@ export function acquireOutlineSession(
       for (const unsubscribe of [...subscriptions]) unsubscribe();
       for (const lease of [...leases]) releaseLease(session, lease);
       leases.clear();
-      for (const token of loaders) session.loaders.delete(token);
-      loaders.clear();
+      for (const remove of [...removeLoaders]) remove();
+      for (const cancel of readers) cancel();
+      readers.clear();
       for (const remove of [...parentControllers]) remove();
       parentControllers.clear();
       session.election.releaseWaiters(handleId);
       session.handles -= 1;
+      if (session.handles === 0) noteOutlineLeft(session);
       session.election.schedule();
       maybeDeleteSession(session);
     },
@@ -661,18 +847,36 @@ export function acquireOutlineSession(
   return handle;
 }
 
-/** A refcounted handle to an EXISTING session, or null. Unlike acquire this
- * never creates one — the undo manager uses it to apply history batches
- * instantly to mounted outlines without leaving behind an un-bootstrapped
- * session for pages that aren't rendered. Callers must release(). */
+/** A refcounted handle to an existing session that has read its page, or
+ * null. Unlike acquire this never creates one: a write made outside the
+ * outline shows at once in an open page, and one made before the page is
+ * read is in that read. Callers must release(). */
 export function peekOutlineSession(title: RawTitle): OutlineSessionHandle | null {
-  if (!sessions.has(title)) return null;
+  const tree = sessions.get(title)?.state.tree ?? "unread";
+  if (tree === "unread") return null;
   return acquireOutlineSession(title, null);
 }
 
 export function isOutlineEditorActive(title: RawTitle): boolean {
   return sessions.get(title)?.editor?.granted ?? false;
 }
+
+function hearRemote(session: Session, batch: WsBatch): void {
+  if (session.seenRemote.has(batch)) return;
+  session.seenRemote.add(batch);
+  const prior = session.state;
+  applyTransition(session, transitionOutline(prior, {
+    type: "remote-ops", ops: batch.ops, nowMs: Date.now(),
+    unmounted: !hasOutline(session),
+  }));
+  keepRepaired(session.repairTarget, prior, session.state);
+}
+
+/** Counts settled writes. A page with no session keeps no other record that
+ * one settled while a request that reads it was out, and that the answer may
+ * lack it. */
+let settlements = 0;
+const lastSettlement = new Map<string, number>();
 
 /** Retain a page-scoped ticket centrally until delivery and route it to every
  * matching session. A matching session opened later attaches the same ticket
@@ -687,8 +891,11 @@ export function trackActiveOutlineWrite(
       ticket, ops: [...ops], capturedByTitle: new Map(),
     });
     void ticket.delivered.finally(() => {
-      if (unresolvedWrites.get(ticket.id)?.ticket === ticket) {
-        unresolvedWrites.delete(ticket.id);
+      if (unresolvedWrites.get(ticket.id)?.ticket !== ticket) return;
+      unresolvedWrites.delete(ticket.id);
+      settlements += 1;
+      for (const title of ticket.scope.slice(1)) {
+        lastSettlement.set(title, settlements);
       }
     });
   }
@@ -725,7 +932,9 @@ export function attachActiveOutlineWriteReplay(
 /** Capture causality for every currently active title before a multi-title
  * request dispatches. Reservations pin their session but do not supersede an
  * unrelated read unless the response actually contains that title. */
-export function captureActiveOutlineReads(): Map<string, CapturedOutlineRead> {
+export function captureActiveOutlineReads(): CapturedOutlineReads {
+  const sent = settlements;
+  const heard: WsBatch[] = [];
   const captures = new Map<string, CapturedOutlineRead>();
   for (const [title, session] of sessions) {
     const reserved = reserveAuthoritativeRead(session.state);
@@ -760,7 +969,31 @@ export function captureActiveOutlineReads(): Map<string, CapturedOutlineRead> {
       },
     });
   }
-  return captures;
+  return {
+    receive: (title, blocks, open, load) => {
+      const captured = captures.get(title);
+      const unaccounted = captured === undefined &&
+        (sessions.has(title) || (lastSettlement.get(title) ?? 0) > sent);
+      const handle = open();
+      if (captured) captured.receive(blocks);
+      else if (unaccounted) {
+        void handle.requestAuthoritative(load).catch(() => undefined);
+      } else {
+        const token = handle.beginAuthoritativeRead();
+        for (const batch of heard) handle.applyRemote(batch);
+        handle.receiveAuthoritative(token, blocks);
+      }
+    },
+    hear: (batch) => {
+      heard.push(batch);
+      // One may have no view to tell it, kept only by a read still out.
+      for (const title of captures.keys()) {
+        const session = sessions.get(title);
+        if (session) hearRemote(session, batch);
+      }
+    },
+    release: () => { for (const read of captures.values()) read.release(); },
+  };
 }
 
 export function isOutlineSessionActive(title: RawTitle): boolean {

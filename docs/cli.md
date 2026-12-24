@@ -131,7 +131,8 @@ in a period:
 | `none` | with no due date |
 | `YYYY-MM-DD` | due that day |
 
-The list shows each marker as stored. A todo with no date has
+The list is grouped by page, in title order, with each page's todos in the
+order the page shows them. It shows each marker as stored. A todo with no date has
 `(written 2026-12-23)`, the day the block was created, after its `^uid`, so
 the text before the uid can be copied whole. Everything below a block starting
 with `[[conflict]] ` is left out: that is where a conflict saves its copies,

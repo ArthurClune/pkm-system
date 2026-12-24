@@ -18,11 +18,12 @@ import {
   batchIdOf,
   seqOf,
   pendingRowIdOf,
+  defer,
   sentBatchId,
   sentOps,
   stringContaining,
 } from "../test-helpers";
-import { apiFetch } from "../api/client";
+import { apiFetch, REFRESH_WAIT_MS, replicaFetch } from "../api/client";
 import type { WsBatch } from "./socket";
 import { clientId, createOpQueue } from "./opQueue";
 import { RETRY_BASE_MS } from "./replicaSync";
@@ -2102,6 +2103,144 @@ describe("offline and cold start", () => {
     await act(async () => { lastWs().drop(); });
     await expect(apiFetch("/api/x")).resolves.toEqual({ local: true });
     unmount(); // deregisters the gateway for later tests
+  });
+
+  test("a replica read while connected pulls what the server has first", async () => {
+    const fetchMock = stubFetch([
+      ["/api/sync/snapshot", SNAPSHOT],
+      ["/api/sync/changes", EMPTY_FEED],
+      ["/api/ops", { ok: true }],
+    ]);
+    const pulls = () => fetchMock.mock.calls.filter(
+      ([url]) => String(url).startsWith("/api/sync/changes")).length;
+    const replica = fakeReplicaForProvider();
+    const pullsAtAsk: number[] = [];
+    replica.localApi = async () => {
+      pullsAtAsk.push(pulls());
+      return { handled: true, status: 200, body: { local: true } };
+    };
+    const { unmount } = render(<SyncProvider replica={replica}><div /></SyncProvider>);
+    await act(async () => { lastWs().open(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const before = pulls();
+    const onBehind = vi.fn();
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({ local: true });
+    expect(pullsAtAsk).toEqual([before + 1]);
+    expect(onBehind).not.toHaveBeenCalled();
+
+    // a pull that fails leaves an answer that may lack something
+    fetchMock.mockImplementationOnce(async () => new Response("{}", { status: 500 }));
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({ local: true });
+
+    expect(onBehind).toHaveBeenCalledTimes(1);
+
+    // offline there is nothing to pull from, and the reconnect resyncs
+    await act(async () => { lastWs().drop(); });
+    const dropped = pulls();
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({ local: true });
+    expect(pullsAtAsk[2]).toBe(dropped);
+    expect(onBehind).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  test("a replica read waits only so long for a pull that hangs", async () => {
+    const fetchMock = stubFetch([
+      ["/api/sync/snapshot", SNAPSHOT],
+      ["/api/sync/changes", EMPTY_FEED],
+      ["/api/ops", { ok: true }],
+    ]);
+    const replica = fakeReplicaForProvider();
+    replica.localApi = async () =>
+      ({ handled: true, status: 200, body: { local: true } });
+    const { unmount } = render(<SyncProvider replica={replica}><div /></SyncProvider>);
+    await act(async () => { lastWs().open(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    vi.useFakeTimers();
+    const pull = defer<Response>();
+    fetchMock.mockImplementationOnce(() => pull.promise);
+    const answered = vi.fn();
+    const caughtUp = vi.fn();
+    void replicaFetch("/api/page/X", (until) => { void until.then(caughtUp); })
+      .then(answered);
+    await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS - 1);
+    expect(answered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answered).toHaveBeenCalledExactlyOnceWith({ local: true });
+    expect(caughtUp).not.toHaveBeenCalled();
+
+    // that pull fails, and the one the backoff sends finishes
+    pull.resolve(new Response("{}", { status: 500 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(caughtUp).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(RETRY_BASE_MS);
+    expect(caughtUp).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    unmount();
+  });
+
+  test("a replica that the pull shows to be stalled answers no read", async () => {
+    const fetchMock = stubFetch([
+      ["/api/sync/snapshot", SNAPSHOT],
+      ["/api/sync/changes", EMPTY_FEED],
+      ["/api/ops", { ok: true }],
+    ]);
+    const replica = fakeReplicaForProvider();
+    replica.localApi = async () => ({ handled: true, status: 200, body: {} });
+    const { unmount } = render(<SyncProvider replica={replica}><div /></SyncProvider>);
+    await act(async () => { lastWs().open(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fetchMock.mockImplementation(async () => new Response("{}", { status: 500 }));
+    const answers: unknown[] = [];
+    const onBehind = () => undefined;
+    for (let i = 0; i < 3; i++) {
+      await act(async () => { answers.push(await replicaFetch("/api/page/X", onBehind)); });
+    }
+    expect(answers).toEqual([{}, {}, null]);
+    unmount();
+  });
+
+  test("a replica that may still show a refused batch answers no read", async () => {
+    let repairable = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/ops") return jsonResponse({ detail: "refused" }, 400);
+      if (url.startsWith("/api/sync/changes")) return jsonResponse(EMPTY_FEED);
+      return jsonResponse(SNAPSHOT, repairable ? 200 : 500);
+    }));
+    const replica = fakeReplicaForProvider();
+    replica.localApi = async () => ({ handled: true, status: 200, body: {} });
+    const batchId = bid("refused");
+    let queued = false;
+    replica.enqueue = async (ops) => {
+      queued = true;
+      replica.nextBatch = async () => queued
+        ? { id: pendingRowIdOf(1), batch_id: batchId, ops, poisoned: false }
+        : null;
+      return { pending: 1, batchId };
+    };
+    replica.markPoisoned = async () => {
+      queued = false;
+      return { pending: 0, matched: true };
+    };
+    let sync!: Sync;
+    function Grab() { sync = useSyncWhole(); return null; }
+    const { unmount } = render(<SyncProvider replica={replica}><Grab /></SyncProvider>);
+    await act(async () => { lastWs().open(); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    const onBehind = () => undefined;
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({});
+
+    // its repair cannot reach the server, though a pull still ends well
+    repairable = false;
+    await act(async () => {
+      await sync.enqueue([{ op: "delete", uid: uidOf("tuid-u1") }]).settled;
+    });
+    await vi.waitFor(() => { expect(sync.problem).toMatchObject({
+      kind: "rejected-batch", repair: "failed",
+    }); });
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toBeNull();
+    unmount();
   });
 
   test("offline with a ready replica keeps editing enabled and counts pending", async () => {

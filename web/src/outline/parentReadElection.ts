@@ -32,6 +32,8 @@ export interface ParentReadHost {
   hasManualRead(requestId: RequestId): boolean;
   /** A repair epoch owns every session's reads while it runs. */
   repairActive(): boolean;
+  /** Some surface waits for the page to be readable, and will read it. */
+  readPutOff(): boolean;
   /** The blocks an accepted payload is published with — the session's tree,
    * never the response's, which the session may have rebased. */
   publishedBlocks(): BlockNode[];
@@ -104,7 +106,7 @@ export function createParentReadElection(
     if (waiters.size === 0 ||
         host.hasActivatedCapture(host.latestRequestId()) ||
         host.manualReadCount() > 0 ||
-        host.repairActive()) return;
+        host.readPutOff() || host.repairActive()) return;
     const controller = [...controllers.values()].at(-1);
     if (!controller || recoveryAttempted) {
       rejectWaiters(failure ?? new Error(
@@ -128,7 +130,8 @@ export function createParentReadElection(
     } finally {
       electing = false;
     }
-    if (host.manualReadCount() === 0 && waiters.size > 0) {
+    if (host.manualReadCount() === 0 && !host.readPutOff() &&
+        waiters.size > 0) {
       rejectWaiters(failure ?? new Error(
         `Parent read controller did not start for ${host.title}`,
       ));

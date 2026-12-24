@@ -19,7 +19,7 @@ import type { DeliveryOutcome } from "../sync/opQueue";
 import { SyncContext } from "../sync/SyncProvider";
 import { InlineSegments } from "./InlineSegments";
 import { QueryBlock } from "./QueryBlock";
-import { REFRESH_WAIT_MS } from "./QueryResults";
+import { REFRESH_WAIT_MS } from "../api/client";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -293,7 +293,8 @@ function stubBooks(records: QueryRecordsPayload = BOOKS) {
 }
 
 function editApi(text: string): BlockEditApi {
-  return { toggleTodo: vi.fn(), text, setText: vi.fn(() => true), editAsText: vi.fn() };
+  return { toggleTodo: vi.fn(), setDue: vi.fn(), text,
+           setText: vi.fn(() => true), editAsText: vi.fn() };
 }
 
 /** The query as a block's text renders it, inside an editable block unless

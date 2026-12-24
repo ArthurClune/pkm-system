@@ -1,7 +1,8 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CurrentWorkPayload } from "../api/payloads";
+import { SidebarContext } from "../contexts";
 import { SyncContext } from "../sync/SyncProvider";
 import { canonicalTitleOf, defer, jsonResponse, makeSync, pageIdOf, stubFetch }
   from "../test-helpers";
@@ -78,4 +79,27 @@ it("a slow first load answered after a resync's load does not overwrite it",
   await act(async () => { first.resolve(jsonResponse(titled("Stale"))); });
   expect(screen.queryByRole("link", { name: "Stale" })).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "After resync" })).toBeInTheDocument();
+});
+
+it("shift-click opens the page in the sidebar; the link stays unstyled",
+   async () => {
+  stubFetch([["/api/current-work", { sections: [
+    { id: "last-24-hours", heading: "Last 24 hours", pages: [
+      { id: 1, title: "AWS/Recent", updated_at: 1800000000000 },
+    ] },
+  ] }]]);
+  const openInSidebar = vi.fn();
+  render(
+    <MemoryRouter>
+      <SidebarContext.Provider value={{ openInSidebar }}>
+        <CurrentWork />
+      </SidebarContext.Provider>
+    </MemoryRouter>,
+  );
+  const link = await screen.findByRole("link", { name: "AWS/Recent" });
+  // false: the browser's own shift-click (a second window) is called off
+  expect(fireEvent.click(link, { shiftKey: true })).toBe(false);
+  expect(openInSidebar.mock.calls[0]?.[0]).toBe("AWS/Recent");
+  expect(link).not.toHaveAttribute("class");
+  expect(link).not.toHaveAttribute("data-ns");
 });

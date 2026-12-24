@@ -1,11 +1,11 @@
 // pattern: Imperative Shell
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
 import type { CanonicalTitle } from "../api/brands";
 import { apiGet, apiPost } from "../api/typedClient";
 import type { BlockRefText, JournalDay } from "../api/payloads";
 import { BlockRefProvider } from "../components/BlockRefProvider";
 import { JournalDayReferences } from "../components/JournalDayReferences";
+import { PageLink } from "../components/PageLink";
 import { loadOutlineBlocks } from "../outline/loadOutlineBlocks";
 import { substituteMissingDay } from "../outline/missingPage";
 import { acquireOutlineSession,
@@ -13,7 +13,6 @@ import { acquireOutlineSession,
          type CapturedOutlineReads,
          type OutlineLoader,
          type OutlineSessionHandle } from "../outline/outlineSessions";
-import { pagePath } from "../paths";
 import { useResync, useSyncActions } from "../sync/SyncProvider";
 import { DueStrip } from "../todos/DueStrip";
 import { useTodoFeedRefresh } from "../todos/TodoFeedProvider";
@@ -182,7 +181,7 @@ export function Journal() {
             <section className="journal-day" key={day.date}>
               <h1 className="page-title" tabIndex={-1}
                   ref={i === 0 ? firstTitleRef : undefined}>
-                <Link to={pagePath(day.title)}>{day.title}</Link>
+                <PageLink title={day.title} tag={false} plain />
               </h1>
               {/* also once its date is over, until the days are read again */}
               {i === 0 && <DueStrip note="today" titleRef={firstTitleRef} />}

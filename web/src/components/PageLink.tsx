@@ -11,18 +11,22 @@ import { seedTemplateState } from "../templates/pageTemplates";
 import { pageNamespace } from "./pageNamespace";
 
 /** With `uid`, the link goes to that block on the page. */
-export function PageLink({ title, tag, uid }: {
+export function PageLink({ title, tag, uid, plain, onFollow }: {
   title: RawTitle; tag: boolean; uid?: BlockUid;
+  /** No class or tree colour: the link is styled by what holds it. */
+  plain?: boolean;
+  /** Runs on every click, the sidebar's shift-click included. */
+  onFollow?: () => void;
 }) {
   const { openInSidebar } = useContext(SidebarContext);
   return (
     <Link
       to={uid === undefined ? pagePath(title) : `${pagePath(title)}#${uid}`}
       state={seedTemplateState(title, PAGE_TEMPLATES)}
-      className={tag ? "tag" : "page-link"}
+      className={plain ? undefined : tag ? "tag" : "page-link"}
       // tags are chips with their own colour; only prose links take the
       // per-tree colour (see the data-ns rules in styles.css)
-      data-ns={tag ? undefined : pageNamespace(title)}
+      data-ns={tag || plain ? undefined : pageNamespace(title)}
       onClick={(e) => {
         // Stop the click from bubbling to the enclosing block's
         // click-to-edit handler (EditableBlockTree) — a link click should
@@ -33,6 +37,7 @@ export function PageLink({ title, tag, uid }: {
           openInSidebar(title, uid,
                         seedTemplateState(title, PAGE_TEMPLATES));
         }
+        onFollow?.();
       }}
     >
       {tag ? `#${title}` : title}

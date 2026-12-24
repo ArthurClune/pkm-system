@@ -2,10 +2,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiGet } from "../api/typedClient";
 import type { CurrentWorkPayload } from "../api/payloads";
-import { pagePath } from "../paths";
+import { PageLink } from "../components/PageLink";
 import { useResync } from "../sync/SyncProvider";
 import { useStaleGuard } from "../useStaleGuard";
-import { Link } from "react-router";
 
 export function CurrentWork() {
   const [payload, setPayload] = useState<CurrentWorkPayload | null>(null);
@@ -41,7 +40,7 @@ export function CurrentWork() {
             <ul>
               {section.pages.map((page) => (
                 <li key={page.id}>
-                  <Link to={pagePath(page.title)}>{page.title}</Link>
+                  <PageLink title={page.title} tag={false} plain />
                 </li>
               ))}
             </ul>

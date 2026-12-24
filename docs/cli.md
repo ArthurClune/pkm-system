@@ -32,11 +32,11 @@ the defaults:
     pkm get "Page" --resolve-refs            # inline ((uid)) refs, cycle-safe
     pkm get "Page" --section "## H" [--depth N]   # subtree only (pages only)
     pkm get "Page" --section "H"             # ...first block with that text
-    pkm todos [-p "Page"] [--due WHEN] [--status S]   # open todos by default
+    pkm todos [-p "Page"] [--due WHEN] [--topic NAME] [--status S]   # open todos by default
     pkm changed [today|yesterday|YYYY-MM-DD] [--since X] [--until Y] [-p "Page"] [--limit N]
-    pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo [--due DATE]] "text" | -
+    pkm save [-p "Page"] [--parent "## H"|"((uid))"] [--todo [--due DATE] [--topic NAME]] "text" | -
     pkm update <uid> "new text" | -
-    pkm update <uid> [-D | -T | --doing | --waiting] [--due DATE]   # status, date or both
+    pkm update <uid> [-D | -T | --doing | --waiting] [--due DATE] [--topic NAME]   # any of status, date and topic
     pkm search "term" [--limit N] [--exact] [--compact]
     pkm refs "Page" / pkm query "{and: [[A]] [[B]]}" [--expand]
     pkm upload file.png [-p "Page"] [--parent "## H"|"((uid))"] [--no-block]
@@ -100,24 +100,44 @@ is.
 ### Todos
 
 A todo is a block that starts with a marker: `{{TODO}}`, `{{DOING}}`,
-`{{WAITING}}` or `{{DONE}}`. Its due date is inside the marker:
-`{{TODO | due: 2026-12-25}} ring the plumber`.
+`{{WAITING}}` or `{{DONE}}`. Its due date, and a topic of its own if it has
+one, are inside the marker:
+`{{TODO | due: 2026-12-25 | topic: Home}} ring the plumber`.
 
 | Command | Effect |
 |---|---|
 | `pkm save --todo "text"` | each top-level item becomes a `{{TODO}}` due today, on the page `TODO` unless `-p` names another |
 | `pkm save --todo --due DATE "text"` | the same, due on `DATE` |
-| `pkm update <uid> -D`, `-T`, `--doing`, `--waiting` | sets the status to `{{DONE}}`, `{{TODO}}`, `{{DOING}}` or `{{WAITING}}`, and keeps the date |
-| `pkm update <uid> --due DATE` | sets the date and keeps the status |
+| `pkm save --todo --topic NAME "text"` | the same, with that topic in the marker |
+| `pkm update <uid> -D`, `-T`, `--doing`, `--waiting` | sets the status to `{{DONE}}`, `{{TODO}}`, `{{DOING}}` or `{{WAITING}}` |
+| `pkm update <uid> --due DATE` | sets the date |
+| `pkm update <uid> --topic NAME` | sets the topic in the marker; `none` clears it |
 
-Give the uid without the `^` it is printed with. A status and `--due` can be
-given together, but not with new text. A block that is not a todo becomes one,
-due today unless `--due` says otherwise or it is marked done. `save --todo`
-turns an item that starts with any marker into `{{TODO}}`. It keeps the date
-that item has, or its lack of one, unless `--due` is given.
+Give the uid without the `^` it is printed with. A status, `--due` and
+`--topic` can be given together, but not with new text, and what is not given
+stays as it is. A block that is not a todo becomes one, due today unless
+`--due` says otherwise or it is marked done. `save --todo` turns an item that
+starts with any marker into `{{TODO}}`. It keeps the date and topic that item
+has, or its lack of one, unless `--due` or `--topic` is given.
 
 `DATE` is `YYYY-MM-DD`, `today`, `tomorrow`, a weekday name (`friday` or `fri`:
 the next one, never today) or `none`, which clears the date.
+
+`NAME` loses the `#` of a tag, any `((uid))` and the characters a marker cannot
+hold: `{ } [ ] | `, the backtick and line breaks. `C#` keeps its `#`.
+
+A todo has a topic without being given one. It is the first of these that
+gives one:
+
+1. the `topic:` in its own marker
+2. for a todo nested under another todo, that todo's topic
+3. the line it is directly under, without its link brackets, `#`, formatting
+   and any `((uid))`. A line that is only block references, a code block, an
+   image or a `{{...}}` block gives none
+4. the title of its page, unless that is `TODO` or a daily note
+
+`Work`, `work`, `#Work` and `[[Work]]` are one topic, shown as the first page
+in title order spells it.
 
 `pkm todos` lists every todo that is not done. `--status` takes `todo`,
 `doing`, `waiting`, `done` or `open`, the default. `--due` keeps the todos due
@@ -131,10 +151,15 @@ in a period:
 | `none` | with no due date |
 | `YYYY-MM-DD` | due that day |
 
+`--topic NAME` keeps the todos of one topic, in any case, and `--topic none`
+those with no topic. No filter changes the topic a todo has.
+
 The list is grouped by page, in title order, with each page's todos in the
-order the page shows them. It shows each marker as stored. A todo with no date has
-`(written 2026-12-23)`, the day the block was created, after its `^uid`, so
-the text before the uid can be copied whole. Everything below a block starting
+order the page shows them. It shows each marker as stored. After the `^uid`
+comes `(topic Home)`, for a todo that has a topic, then
+`(written 2026-12-23)`, the day the block was created, for one with no date.
+The text before the uid can be copied whole. With `--json` a todo's topic is its
+`topic`, left out when it has none. Everything below a block starting
 with `[[conflict]] ` is left out: that is where a conflict saves its copies,
 but your own todos there are not listed either.
 
@@ -199,9 +224,9 @@ applies it in one transaction:
 | Command | Params |
 |---|---|
 | `create` | page, text, parent?, index?, as? |
-| `todo` | as `create`, plus due?: stored as a [todo](#todos), due today unless `due` is given |
+| `todo` | as `create`, plus due? and topic?: stored as a [todo](#todos), due today unless `due` is given |
 | `update` | uid, text |
-| `mark` | uid, mark? (`TODO`, `DOING`, `WAITING` or `DONE`), due?: at least one of the two |
+| `mark` | uid, mark? (`TODO`, `DOING`, `WAITING` or `DONE`), due?, topic?: at least one of the three |
 | `move` | uid, page, parent?, index? |
 | `delete` | uid |
 | `outline` | page, parent?, items (nested string arrays) |
@@ -223,7 +248,7 @@ Some bad ops are skipped and some fail the whole batch:
 | `update`, `move` or `delete` whose uid no longer exists | skipped |
 | `mark` of a block an earlier command deleted | skipped |
 | `mark` whose uid names no block | batch fails |
-| `due` that is not a date word | batch fails |
+| `due` that is not a date word, or `topic` that leaves no name | batch fails |
 | `create` or `move` whose parent no longer exists | skipped |
 | `move` under the block itself or one of its descendants | skipped |
 | `((uid))` parent that is not on the named page | batch fails |

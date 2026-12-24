@@ -123,6 +123,18 @@ SEED = {
          1000, 2000],
         ["uid_l3", 9, None, 2, "{{TODO}} close the hole", None, 0,
          1000, 2000],
+        # what a todo is under: a note under a finished todo, a line under
+        # another line, and a todo with no line above it
+        ["uid_l8", 9, "uid_l2", 2, "{{DONE}} sweep the gutter", None, 0,
+         1000, 2000],
+        ["uid_l9", 9, "uid_l8", 0, "once it is dry", None, 0, 1000, 2000],
+        ["uid_l10", 9, "uid_l9", 0, "{{TODO}} rinse the gutter", None, 0,
+         1000, 2000],
+        ["uid_l11", 9, "uid_l2", 3, "Tools", None, 0, 1000, 2000],
+        ["uid_l12", 9, "uid_l11", 0, "{{TODO}} return the ladder", None, 0,
+         1000, 2000],
+        ["uid_l13", 9, "uid_l3", 0, "{{TODO}} buy filler", None, 0,
+         1000, 2000],
     ],
     "refs": [
         ["uid_b1", 2, "attribute"],

@@ -1,32 +1,29 @@
 // The Todos page: what a todo written on a page does there, by mouse and by
-// keyboard, and the line that adds one. Other specs' todos are listed too, so
-// rows are found by this test's own words and the overdue count is compared
-// with what it was.
+// keyboard. Other specs' todos are listed too, so rows are found by this
+// test's own words and the overdue count is compared with what it was.
 import type { Page } from "@playwright/test";
-import type { BlockUid } from "../src/api/brands";
-import type { PagePayload } from "../src/api/payloads";
-import { addDays, dateOfIso, isoDate } from "../src/grammar/isoDate";
-import { rawTitleOf } from "../src/test-mint";
+import type { BlockUid, RawTitle } from "../src/api/brands";
+import { addDays, isoDate } from "../src/grammar/isoDate";
+import { uidOf } from "../src/test-mint";
 import { expect, test } from "./ownPage";
 import { waitForServerText } from "./server-state";
-import { serverJson } from "./wireJson";
 
-const TODO = rawTitleOf("TODO");
 const today = () => isoDate(new Date());
 
 const nav = (page: Page) => page.locator("#left-nav");
 const row = (page: Page, words: string) =>
-  page.locator(".todo-row", { hasText: words });
+  page.locator(".todo-item", { hasText: words });
+/** A group of the table, by its name. */
 const section = (page: Page, name: string) =>
-  page.getByRole("region", { name, exact: true });
+  page.getByRole("rowgroup", { name, exact: true });
+const sortBy = (page: Page, column: "Topic" | "Due") =>
+  page.locator(".todo-table thead").getByRole("button", { name: column })
+    .click();
+const duePicker = (page: Page) =>
+  page.getByRole("dialog", { name: "due date" });
+const topicPicker = (page: Page) =>
+  page.getByRole("dialog", { name: "topic", exact: true });
 const notice = (page: Page) => page.locator(".todos-notice");
-const addLine = (page: Page) =>
-  page.getByRole("textbox", { name: "Add a todo" });
-
-async function todoPage(page: Page): Promise<PagePayload | null> {
-  const res = await page.request.get("/api/page/TODO");
-  return res.ok() ? await serverJson<PagePayload>(res) : null;
-}
 
 /** The badge's count; none also while the feed has yet to load. */
 async function overdue(page: Page): Promise<number> {
@@ -36,27 +33,8 @@ async function overdue(page: Page): Promise<number> {
 
 /** Words no other test uses. */
 let mine: string;
-/** Whether the TODO page was there before the test. */
-let hadTodoPage: boolean;
 
-test.beforeEach(async ({ page, ownPage: _ }) => {
-  mine = `tv${Date.now()}`;
-  hadTodoPage = await todoPage(page) !== null;
-});
-
-test.afterEach(async ({ page }) => {
-  const added = ((await todoPage(page))?.blocks ?? [])
-    .filter((b) => b.text.includes(mine));
-  if (added.length === 0) return;
-  const res = hadTodoPage
-    ? await page.request.post("/api/ops", { data: {
-      client_id: "todos-view-cleanup", batch_id: `cleanup-${mine}`,
-      ops: added.map((b): { op: "delete"; uid: BlockUid } =>
-        ({ op: "delete", uid: b.uid })),
-    } })
-    : await page.request.delete("/api/page/TODO");
-  expect(res.ok()).toBeTruthy();
-});
+test.beforeEach(({ ownPage: _ }) => { mine = `tv${Date.now()}`; });
 
 /** Types `lines` into the empty scratch page, a block each. */
 async function write(page: Page, lines: string[]) {
@@ -74,7 +52,7 @@ test("tick, undo and date a page's todos from the list",
   async ({ page, ownPage }) => {
     // The page's list and the badge come from one feed, in one commit.
     await nav(page).getByRole("link", { name: /^Todos/ }).click();
-    await expect(addLine(page)).toBeVisible();
+    await expect(page.locator(".todos-page")).toBeVisible();
     await expect(page.locator(".todos-page .loading")).toHaveCount(0);
     const before = await overdue(page);
     await page.goBack();
@@ -86,7 +64,8 @@ test("tick, undo and date a page's todos from the list",
 
     await nav(page).getByRole("link", { name: /^Todos/ }).click();
     await expect(page).toHaveURL(/\/todos$/);
-    await expect(section(page, "Overdue").locator(".todo-row", { hasText: mine }))
+    await sortBy(page, "Due");
+    await expect(section(page, "Overdue").locator(".todo-item", { hasText: mine }))
       .toHaveCount(1);
 
     await row(page, `late ${mine}`).getByRole("checkbox").click();
@@ -101,7 +80,8 @@ test("tick, undo and date a page's todos from the list",
     await expect.poll(() => overdue(page)).toBe(before + 1);
 
     await row(page, `someday ${mine}`)
-      .getByRole("button", { name: "Tomorrow" }).click();
+      .getByRole("button", { name: "Set date" }).click();
+    await duePicker(page).getByRole("button", { name: "Tomorrow" }).click();
     await expect(section(page, "Next 7 days")).toContainText(`someday ${mine}`);
     await waitForServerText(page, ownPage.title,
       `{{TODO | due: ${addDays(today(), 1)}}} someday ${mine}`);
@@ -115,19 +95,23 @@ test("by keyboard, the focus goes with the row", async ({ page, ownPage }) => {
   await write(page, [`{{TODO}} someday ${mine}`]);
   await waitForServerText(page, ownPage.title, `{{TODO}} someday ${mine}`);
   await page.goto("/todos");
+  await sortBy(page, "Due");
   const mineRow = row(page, mine);
-  await mineRow.getByRole("button", { name: "Today" }).focus();
+  await mineRow.getByRole("button", { name: "Set date" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(duePicker(page).getByRole("button", { name: "Today" }))
+    .toBeFocused();
   await page.keyboard.press("Enter");
   await expect(section(page, "Today")).toContainText(mine);
   const chip = mineRow.getByRole("button", { name: "Due Today, change date" });
   await expect(chip).toBeFocused();
 
   await page.keyboard.press("Enter");
-  await page.getByRole("dialog", { name: "due date" })
-    .getByRole("button", { name: "No date" }).focus();
+  await duePicker(page).getByRole("button", { name: "No date" }).focus();
   await page.keyboard.press("Enter");
   await expect(section(page, "No date")).toContainText(mine);
-  await expect(mineRow.getByRole("button", { name: "Today" })).toBeFocused();
+  await expect(mineRow.getByRole("button", { name: "Set date" }))
+    .toBeFocused();
 
   await mineRow.getByRole("checkbox").focus();
   await page.keyboard.press("Space");
@@ -141,11 +125,12 @@ test("by keyboard, the focus goes with the row", async ({ page, ownPage }) => {
   await expect(mineRow.getByRole("checkbox")).toBeFocused();
 });
 
-test("Cmd-Z undoes the list's own changes, and an add from its line",
+test("Cmd-Z undoes the list's own changes, there and from another page",
   async ({ page, ownPage }) => {
     await write(page, [`{{TODO}} someday ${mine}`]);
     await waitForServerText(page, ownPage.title, `{{TODO}} someday ${mine}`);
     await nav(page).getByRole("link", { name: "Todos" }).click();
+    await sortBy(page, "Due");
     await row(page, mine).getByRole("checkbox").click();
     await expect(section(page, "Done this week")).toContainText(mine);
     await page.keyboard.press("ControlOrMeta+z");
@@ -153,23 +138,6 @@ test("Cmd-Z undoes the list's own changes, and an add from its line",
     await waitForServerText(page, ownPage.title, `{{TODO}} someday ${mine}`);
     await expect(page).toHaveURL(/\/todos$/);
     await page.keyboard.press("ControlOrMeta+Shift+z");
-    await expect(section(page, "Done this week")).toContainText(mine);
-
-    await addLine(page).click();
-    await page.keyboard.type(`ring ${mine}`);
-    await page.keyboard.press("Enter");
-    await expect(row(page, `ring ${mine}`)).toHaveCount(1);
-    await page.keyboard.press("ControlOrMeta+z");
-    await expect(row(page, `ring ${mine}`)).toHaveCount(0);
-    await expect(addLine(page)).toHaveValue("");
-
-    // In a line that was cleared, the browser brings the words back.
-    await page.keyboard.type("precious words");
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.press("Backspace");
-    await expect(addLine(page)).toHaveValue("");
-    await page.keyboard.press("ControlOrMeta+z");
-    await expect(addLine(page)).toHaveValue("precious words");
     await expect(section(page, "Done this week")).toContainText(mine);
 
     // With the list left, the undo is shown on the Todos page.
@@ -181,35 +149,113 @@ test("Cmd-Z undoes the list's own changes, and an add from its line",
     await expect(section(page, "No date")).toContainText(mine);
   });
 
-test("added todos go to the end of TODO in the order typed",
-  async ({ page }) => {
-    await page.goto("/todos");
-    await addLine(page).click();
-    // Real keys, the second line begun before the first can have landed.
-    await page.keyboard.type(`ring ${mine} friday`);
-    await expect(page.locator(".add-todo .todo-due")).not.toHaveText("Today");
-    await page.keyboard.press("Enter");
-    await page.keyboard.type(`enjoy ${mine} in the sun`);
-    await page.getByRole("button", { name: 'Keep "sun" as text' }).click();
-    await page.keyboard.press("Enter");
-    await expect(addLine(page)).toHaveValue("");
-    await expect(addLine(page)).toBeFocused();
-    await expect(notice(page)).toContainText(`enjoy ${mine} in the sun`);
-    await expect(row(page, mine)).toHaveCount(2);
+/** Another client's batch. */
+async function elsewhere(page: Page, id: string, ops: object[]) {
+  const res = await page.request.post("/api/ops", { data: {
+    client_id: "e2e-todos-view", batch_id: `${mine}-batch-${id}`, ops,
+  } });
+  expect(res.ok()).toBeTruthy();
+}
 
-    // The next Friday, never today.
-    const days = [1, 2, 3, 4, 5, 6, 7].map((n) => addDays(today(), n));
-    const friday = days.find((day) => dateOfIso(day).getDay() === 5);
-    const enjoy = `{{TODO | due: ${today()}}} enjoy ${mine} in the sun`;
-    await waitForServerText(page, TODO, enjoy);
-    const texts = (await todoPage(page))?.blocks.map((b) => b.text) ?? [];
-    expect(texts.slice(-2)).toEqual(
-      [`{{TODO | due: ${friday}}} ring ${mine}`, enjoy]);
+const lineUid = (at: number) => uidOf(`e2e${mine}l${at}`);
 
-    // The page itself opens as any other does.
-    await row(page, `ring ${mine}`)
-      .getByRole("link", { name: "TODO", exact: true }).click();
-    await expect(page).toHaveURL(/\/page\/TODO/);
-    await expect(page.locator(".block-row", { hasText: `ring ${mine}` }))
-      .toBeVisible();
+/** Writes a line on the scratch page with todos under it. */
+async function writeUnder(page: Page, title: RawTitle, line: string,
+                          todos: string[], at: number) {
+  const parent = lineUid(at);
+  const block = (uid: BlockUid, text: string, order: number,
+                 under: BlockUid | null = null) => ({
+    op: "create", uid, page_title: title, parent_uid: under,
+    order_idx: order, text,
   });
+  await elsewhere(page, String(at), [
+    block(parent, line, at),
+    ...todos.map((t, i) => block(uidOf(`${parent}t${i}`), t, i, parent))]);
+}
+
+test("todos show by the line they are under, and a topic can be picked",
+  async ({ page, ownPage }) => {
+    const [work, home] = [`Work ${mine}`, `Home ${mine}`];
+    await writeUnder(page, ownPage.title, work,
+                     [`{{TODO}} slides ${mine}`, `{{TODO}} budget ${mine}`], 1);
+    await writeUnder(page, ownPage.title, `[[${home}]]`,
+                     [`{{TODO}} radiators ${mine}`], 2);
+    await page.goto("/todos");
+    await expect(section(page, work).locator(".todo-item")).toHaveCount(2);
+    await expect(section(page, home)).toContainText(`radiators ${mine}`);
+
+    const slides = row(page, `slides ${mine}`);
+    const pickHome = async () => {
+      await slides.getByRole("button", { name: /change topic$/ }).click();
+      await topicPicker(page).getByRole("button", { name: home, exact: true })
+        .click();
+      await expect(section(page, home)).toContainText(`slides ${mine}`);
+      await waitForServerText(page, ownPage.title,
+                              `{{TODO | topic: ${home}}} slides ${mine}`);
+    };
+    await pickHome();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(section(page, work)).toContainText(`slides ${mine}`);
+    await waitForServerText(page, ownPage.title, `{{TODO}} slides ${mine}`);
+
+    await pickHome();
+    await page.reload();
+    await expect(section(page, home)).toContainText(`slides ${mine}`);
+  });
+
+for (const by of ["keyboard", "mouse"]) {
+  test(`a topic being typed survives its line renamed elsewhere, by ${by}`,
+    async ({ page, ownPage }) => {
+      const [work, attic] = [`Work ${mine}`, `Attic ${mine}`];
+      const [slides, big] = [`slides ${mine}`, `Big move ${mine}`];
+      await writeUnder(page, ownPage.title, work,
+                       [`{{TODO}} ${slides}`, `{{TODO}} budget ${mine}`], 1);
+      await page.goto("/todos");
+      const cell = row(page, slides).getByRole("button", { name: /topic$/ });
+      if (by === "mouse") await cell.click();
+      else {
+        await cell.focus();
+        await page.keyboard.press("Enter");
+      }
+      const field = topicPicker(page).getByRole("textbox");
+      if (by === "mouse") await field.click();
+      await page.keyboard.type("Big");
+      await expect(field).toHaveValue("Big");
+
+      await elsewhere(page, "rename",
+                      [{ op: "update_text", uid: lineUid(1), text: attic }]);
+      await expect(cell).toHaveText(attic);
+      await expect(field).toBeFocused();
+      // Its row has not gone to a group of the new name yet.
+      await expect(section(page, work)).toContainText(slides);
+
+      await page.keyboard.type(` move ${mine}`);
+      await page.keyboard.press("Enter");
+      await expect(section(page, big)).toContainText(slides);
+      await expect(section(page, attic)).toContainText(`budget ${mine}`);
+      await expect(row(page, slides).getByRole("checkbox")).not.toBeChecked();
+      await expect(cell).toBeFocused();
+      await waitForServerText(page, ownPage.title,
+                              `{{TODO | topic: ${big}}} ${slides}`);
+    });
+}
+
+for (const width of [1200, 390]) {
+  test(`a long topic is cut and widens nothing at ${width}px`,
+    async ({ page, ownPage }) => {
+      await page.setViewportSize({ width, height: 800 });
+      const long = `Notes ${mine} from a meeting ${"with many words ".repeat(12)}`
+        + "x".repeat(200);
+      await writeUnder(page, ownPage.title, long, [`{{TODO}} notes ${mine}`], 1);
+      await page.goto("/todos");
+      const cell = row(page, `notes ${mine}`)
+        .getByRole("button", { name: /change topic$/ });
+      await expect(cell).toHaveAttribute("title", long);
+      const { cut, over } = await cell.evaluate((el) => ({
+        cut: el.scrollWidth > el.clientWidth,
+        over: document.documentElement.scrollWidth - window.innerWidth,
+      }));
+      expect(cut).toBe(true);
+      expect(over).toBeLessThanOrEqual(0);
+    });
+}

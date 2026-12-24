@@ -249,6 +249,17 @@ A replay starts once the one before it is over, in the order of the presses.
 The Undo of a notice that says the server refused an undo is not a press: it
 sends that undo again at once and moves no entry.
 
+What a list's change does to its todo:
+
+| Case | Outcome |
+|---|---|
+| The change would leave the text as it is | nothing is sent or said, and there is no entry |
+| An undo, and the block reads as the change left it | the text from before the change |
+| An undo, and the block was edited since | each of the status, date and topic that the change altered goes back, if it is still what the change made it. All else stays |
+| The same, and none of them is still that | nothing left to undo |
+| An undo, and the block has no marker now, or is gone | nothing left to undo |
+| A redo | as an undo, with before and after exchanged |
+
 ## When a draft flushes
 
 | When | Rule |

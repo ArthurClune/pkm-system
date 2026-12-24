@@ -21,8 +21,7 @@ from pkm.server.conflict_notes import CONFLICT_PAGE, HEADER_START
 from pkm.server.db import get_db, read_txn
 from pkm.server.fts import escape_fts_query, like_escape
 from pkm.server.grouping import (ChangedRow, group_changed,
-                                    group_query_results, group_todos,
-                                    uids_to_order)
+                                    group_query_results, group_todos)
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
 from pkm.server.query import (
@@ -178,7 +177,8 @@ def todos(page: str | None = None, status: StatusFilter = "open",
           db: Db = Depends(get_db)) -> TodosPayload:
     """Blocks whose text starts with a todo marker of the asked status,
     grouped by page, each page's items in the order the page shows them;
-    `open` is every status but done. The copies a conflict
+    `open` is every status but done. Each says which todo it is under, and
+    which line the outermost of those is under. The copies a conflict
     saves below a `[[conflict]]` header are left out. There is no filter by
     due date: what is overdue depends on the reader's day, not the
     server's.
@@ -200,7 +200,7 @@ def todos(page: str | None = None, status: StatusFilter = "open",
             params.append(bound)
         rows = [r for r in db.select(sql + " ORDER BY p.title", params)
                 if r["uid"] not in copies and status_matches(r["text"], status)]
-        tree = fetch_positions(db, uids_to_order(rows))
+        tree = fetch_positions(db, [r["uid"] for r in rows])
     return TodosPayload(groups=group_todos(rows, tree), total=len(rows))
 
 

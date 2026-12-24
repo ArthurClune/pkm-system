@@ -839,7 +839,7 @@
     "/api/todos": {
       "get": {
         "summary": "Todos",
-        "description": "Blocks whose text starts with a todo marker of the asked status,\ngrouped by page, each page's items in the order the page shows them;\n`open` is every status but done. The copies a conflict\nsaves below a `[[conflict]]` header are left out. There is no filter by\ndue date: what is overdue depends on the reader's day, not the\nserver's.\nSQL narrows to the blocks `marker_sql` takes, which have an index; the\nshared pkm.todo matcher (the grammar's block-start rule, both bracket\nvariants, '> ' quote prefix) decides.\nMarker-based rather than refs-based: the editor emits the bracket-less\n{{TODO}}, which creates no ref row to query.",
+        "description": "Blocks whose text starts with a todo marker of the asked status,\ngrouped by page, each page's items in the order the page shows them;\n`open` is every status but done. Each says which todo it is under, and\nwhich line the outermost of those is under. The copies a conflict\nsaves below a `[[conflict]]` header are left out. There is no filter by\ndue date: what is overdue depends on the reader's day, not the\nserver's.\nSQL narrows to the blocks `marker_sql` takes, which have an index; the\nshared pkm.todo matcher (the grammar's block-start rule, both bracket\nvariants, '> ' quote prefix) decides.\nMarker-based rather than refs-based: the editor emits the bracket-less\n{{TODO}}, which creates no ref row to query.",
         "operationId": "todos_api_todos_get",
         "parameters": [
           {
@@ -5560,6 +5560,15 @@
               }
             ],
             "title": "Updated At"
+          },
+          "section": {
+            "$ref": "#/components/schemas/TodoSection",
+            "title": "Section"
+          },
+          "parent": {
+            "type": "string",
+            "title": "Parent",
+            "x-brand": "BlockUid"
           }
         },
         "type": "object",
@@ -5569,7 +5578,28 @@
           "created_at",
           "updated_at"
         ],
-        "title": "TodoItem"
+        "title": "TodoItem",
+        "description": "`parent` is the nearest todo above it, of any status. `section` is\nthe block directly above the outermost todo of its ancestors, itself\nincluded. Each is left out when there is none, never null, so the\nschema has no null."
+      },
+      "TodoSection": {
+        "properties": {
+          "uid": {
+            "type": "string",
+            "title": "Uid",
+            "x-brand": "BlockUid"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uid",
+          "text"
+        ],
+        "title": "TodoSection",
+        "description": "The line a todo is under, as written."
       },
       "TodosPayload": {
         "properties": {

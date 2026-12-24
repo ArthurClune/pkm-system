@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useRef } from "react";
+import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { uidOf } from "../test-helpers";
 import { useRowFocus } from "./useRowFocus";
@@ -14,8 +15,10 @@ beforeEach(() => {
 afterEach(() => { outside.remove(); });
 
 /** `moved` rows are in a list of their own. */
-function List({ gone = [], moved = [] }: {
+function List({ gone = [], moved = [], popover = false }: {
   gone?: readonly string[]; moved?: readonly string[];
+  /** The first row's, which is elsewhere in the document. */
+  popover?: boolean;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const { pageProps, rowProps } = useRowFocus(heading);
@@ -25,7 +28,12 @@ function List({ gone = [], moved = [] }: {
       {some.map((uid) => (
         <li key={uid} {...rowProps(uid, uids)}>
           <input type="checkbox" className="todo-checkbox" aria-label={uid} />
+          <span className="todo-topic">
+            <button type="button">{`topic of ${uid}`}</button>
+          </span>
           <span className="todo-row-page"><a href="#x">{`page of ${uid}`}</a></span>
+          {popover && uid === UIDS[0]
+            && createPortal(<input aria-label="typed" />, document.body)}
         </li>
       ))}
     </ul>
@@ -42,13 +50,15 @@ function List({ gone = [], moved = [] }: {
 const box = (name: string) => screen.getByRole("checkbox", { name });
 const focus = (el: HTMLElement) => act(() => { el.focus(); });
 
-it("goes with a row that moved, to the same control", () => {
+it.each([
+  ["link", "page of tuid-a"], ["button", "topic of tuid-a"],
+])("goes with a row that moved, to the same %s", (role, name) => {
   const { rerender } = render(<List />);
-  focus(screen.getByRole("link", { name: "page of tuid-a" }));
+  focus(screen.getByRole(role, { name }));
   rerender(<List moved={["tuid-a"]} />);
-  expect(screen.getByRole("link", { name: "page of tuid-a" })).toHaveFocus();
+  expect(screen.getByRole(role, { name })).toHaveFocus();
   rerender(<List />);
-  expect(screen.getByRole("link", { name: "page of tuid-a" })).toHaveFocus();
+  expect(screen.getByRole(role, { name })).toHaveFocus();
 });
 
 it("goes to the next row still listed when the row left", () => {
@@ -88,4 +98,15 @@ it("is for the keyboard, also on a control that was clicked", () => {
   fireEvent.keyDown(box("tuid-b"), { key: " " });
   rerender(<List moved={["tuid-a", "tuid-b"]} />);
   expect(box("tuid-b")).toHaveFocus();
+});
+
+it("goes from a popover that closed to no control, or a key typed there "
+  + "would act on it", () => {
+  const { rerender } = render(<List popover />);
+  const field = screen.getByRole("textbox");
+  fireEvent.pointerDown(field);
+  focus(field);
+  fireEvent.keyDown(field, { key: "B" });
+  rerender(<List moved={["tuid-a"]} />);
+  expect(screen.getByRole("heading")).toHaveFocus();
 });

@@ -8,7 +8,7 @@
 // Keys from a portal (the column menu) go on as well: React bubbles them
 // through here, but the menu reads them on document. The click stop stays,
 // so a click in the menu does not open the host block. A todo's checkbox and
-// due chip (TodoCheckbox, TodoMeta) are islands for the same reasons.
+// due chip (TodoCheckbox, PopoverButton) are islands for the same reasons.
 import type { KeyboardEvent, MouseEvent } from "react";
 import { TABLE_ISLAND_ATTR } from "../editableTarget";
 

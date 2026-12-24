@@ -52,19 +52,24 @@ not hold (`pending`). `wanted` says a reload is needed; `todos/feedStore.ts`
 decides when it runs (the last table below). These hold throughout:
 
 - A block whose latest edit is this tab's shows that edit: it is listed with
-  the text when that is a todo, and not listed when it is not. Until the edit
+  the text when that is a todo, and not listed when it is not. A todo whose
+  `section` it is shows the new text there, todo or not. Until the edit
   is delivered, nothing replaces it. After that, an answer that covers it does,
   or news of another device's edit. Two edits are not held to this: one to a todo whose page is not
   known, and a `create` of a plain block, which is not kept.
 - With `wanted` false, no load in flight and nothing pending, the list is the
-  server's.
+  server's. One thing can be old: an answer read without the finished todos
+  does not name every finished todo above a listed one. Plain text typed over
+  such a one is quiet, so the listed todo's `section` and `parent` stay as they
+  were until the next load. A view that needs finished todos asks for one as it
+  mounts.
 - `feedEntries` gives the same array until the list changes, because React
   reads it as a snapshot.
 
 A batch is **settled** once the server has it: a remote batch when it is told
 of, a local one when it is delivered. A settled batch is **quiet** when it
 only typed plain text, into blocks that neither `base` nor a pending edit
-makes a todo.
+makes a todo, and that are the `section` of no todo in `base`.
 
 | A batch | Outcome | Reason |
 |---|---|---|
@@ -90,8 +95,11 @@ order they settled in, so of two delivered edits the later shows.
 | `update_text` on a listed block | the new text, `updated_at` the batch's time; text that is no todo leaves the list |
 | `update_text` to a todo on an unlisted block | listed last on its page: the op's `page_title`, else the batch's title, else the page the block was listed on when this tab made the edit. `updated_at` is the batch's time and `created_at` is null, since the op does not say. With no page known it is not listed, and the batch sets `wanted` as it arrives |
 | `create` of a todo | listed last on its page, `created_at` and `updated_at` the batch's time |
+| either of those two, for a block new to the list or one that an earlier edit took off it (a listed todo typed to plain text and back) | it has no `section` or `parent` until the reload, whatever it had before |
+| `update_text` or `create` of a listed todo's `section` | every todo under it has the new text in its `section`, and keeps its place and its `updated_at`. When the new text is a todo, the todos under it keep that `section` until the reload |
 | `create` of a listed block | sets its text, as an `update_text` does: the answer already had the block, or an undone delete made it again under the same uid |
 | `delete` of a listed block | leaves the list; its children stay until the reload |
+| `delete` of a listed todo's `section` | nothing until the reload |
 | `move` | nothing until the reload |
 
 | A load | Outcome |
@@ -132,39 +140,6 @@ load is **live** from its start until it lands, fails or is superseded.
 `holdsDone` is whether the last load to land read the finished todos. A view
 says there are none only then: opened from another page, it starts with a list
 that leaves them out.
-
-## The add line
-
-The Todos page's add line (`todos/addDraft.ts`) holds what is typed, the day
-picked, and the date words put back as text with the ×. These hold throughout:
-
-- No word typed is lost: each is in the todo's text or in the date words.
-- No word but a date goes unseen: when `by` or `on` goes with the date, the
-  chip shows the words as typed.
-- The date on the chip, or the words it shows for one, is what the todo gets if
-  it is added now.
-- `due` is left out, never null, when nothing was typed or picked. Null is No
-  date.
-- A line that is already a todo takes a typed or picked date in its marker,
-  and otherwise keeps the one it has.
-
-| Case | Rule | Reason |
-|---|---|---|
-| The line ends in a date with text before it | It is the date, and leaves the text | |
-| `by` before the date | It goes with the date | "call the bank by" is no todo |
-| `on` before the date | The same | |
-| `on` before `today` or `tomorrow`, in any case | It stays in the text | nobody says "on tomorrow" of a day, so it belongs to the verb: "log on today" |
-| `by` or `on` went with the date | The chip shows the words as typed, then the day they stand for | the `on` of "check on monday" may have been meant as text, and the × puts it back |
-| The same, and the words name the day as the chip would ("by today") | The chip shows the words alone | |
-| The same, at a phone's width | The chip shows the words alone | the line needs the room |
-| × on date words | They stay text while they stand whole in the line, whatever is typed before or after them | "enjoy the sun" ends in a weekday |
-| The same words typed again: at another place, after a change to the kept ones, or in a new line once this one is emptied or pasted over | They are a date again | what was kept is that place in the line, not the word |
-| × twice in one line | Both are kept | the end of the line can come back to the first |
-| Different date words around kept ones ("the sun" to "the sunday", "jan" to "3 jan") | They are a date | |
-| Enter, and the todo is queued | The line, the picked day and the kept words go, in the same task | the next key typed starts the next line |
-| Enter, and the add is refused on the spot | All three stay as they are | |
-| The server refuses the todo later | The notice quotes its whole text and its date; the line is left alone | another todo may be in it by then |
-| A day picked, or No date | It wins until the todo is added or another is picked, and date words stay in the text | |
 
 ## The due strip's rows
 

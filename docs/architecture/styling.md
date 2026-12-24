@@ -142,11 +142,8 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   `outline-offset: -2px`. The table's scroll box clips a ring drawn outside
   an edge column, and a cell's ring outside its collapsed border would sit
   under the neighbouring cells.
-- `.due-popover` sets `outline: none`. It takes focus only from a press
+- `.popover-content` sets `outline: none`. It takes focus only from a press
   inside it, never by Tab.
-- `.add-todo input` sets `outline: none`, and the `.add-todo` box around it
-  shows the ring instead (`:has(input:focus-visible)`), because the input and
-  its date chip read as one field.
 - `.cell-editor` sets `outline: none`. It exists only while focused, so its
   border is the focus signal.
 - `.bullet` uses the standard ring inside a `4px solid transparent` border
@@ -160,8 +157,8 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   so reading `styles.css` alone will not find every focusable control.
 - **Headings focused from code.** The Todos page's `h1`, a daily note's title
   and the due strip's `h2` carry `tabIndex={-1}`. They take the focus when the
-  row or notice that had it goes and leaves no other control for it
-  (`useRowFocus`). They show the standard ring, or the keyboard's place would
+  row or notice that had it goes and leaves no other control for it, or when
+  a row's popover that had it goes (`useRowFocus`). They show the standard ring, or the keyboard's place would
   be lost from sight.
 - **Content anchors.** `a.page-link`, external links and the
   `.page-title > a` heading link keep the UA ring; at the block line-height an
@@ -198,6 +195,15 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   react-pdf's `.react-pdf__Document` div, so that div is made the filling
   flex column too; otherwise it grows to the whole document and nothing
   scrolls. `e2e/cell-media.spec.ts` wheels the frame to pin it.
+- **The Todos table.** `.todo-table` has a fixed layout, so a long topic, page
+  name or word is cut or wrapped and never widens it. The column widths sit on
+  the head cells (`.todo-col-*`), and the date's and page's are sized to the
+  longest date and daily note's name, so a longer label needs a wider column.
+  `.todo-table-box` is a size container. Under its breakpoint the topic, date
+  and page go on a line below the text, by the pane's width and not the
+  window's, because a sidebar narrows the pane alone. The sticky
+  `.todos-notice` stays outside that box. `useRowFocus` finds a row's controls
+  by class (`CONTROLS`), so renaming a cell's class loses the keyboard's place.
 - **Embedded image caps.** `.asset-image` (an external `<img>`) and
   `.asset-image-trigger` (an uploaded image's wrapper) share one
   `max-width` cap. The inner image resets to `max-width: 100%` so the caps do

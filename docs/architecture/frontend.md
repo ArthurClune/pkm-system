@@ -41,15 +41,16 @@ web/src/
 │                                    sits beside its component (pdfViewerCore …)
 ├── assistant/                Shell  The chat panel; chatMachine.ts (Core) is its
 │                                    state, sse.ts (Core) parses frames
-├── help/                     Core   parseHelpMarkdown.ts, the /help renderer
+├── help/                     Shell  The Help page; parseHelpMarkdown.ts (Core)
 ├── dnd/                      Shell  Drag context and drop zones; dropGeometry.ts (Core)
 ├── grammar/                  Core   Block grammar (frontend-rendering.md)
 ├── tables/                   Shell  The table UI {{table}} blocks and query results
 │                                    share; viewState.ts and cellEditor.ts (Core) are
 │                                    its machines (frontend-editor.md § Tables)
 ├── todos/                    Shell  The todo feed, the Todos page and the due strip;
-│                                    feed.ts, sections.ts, todoWrites.ts, addDraft.ts
-│                                    and stripHold.ts (Core) hold the rules (§ Todos)
+│                                    feed.ts, sections.ts, topics.ts, todoTable.ts,
+│                                    todoWrites.ts and stripHold.ts (Core) hold the rules
+│                                    (§ Todos)
 ├── outline/                  —      The editor engine (frontend-editor.md)
 └── sync/, replica/           —      Delivery and the offline engine
                                      (sync-and-offline.md)
@@ -191,8 +192,13 @@ on is a `RawTitle`; `brands.ts` documents the title hierarchy above it.
 The routes are `STATIC_ROUTES` (`routeMeta.ts`) plus `/page/*`; any other path
 renders `NotFound`. `App.tsx` maps each route id to its view through `VIEWS`,
 which the compiler checks for completeness. TopBar and `useRouteTitle.ts`
-read the same array, so a route is labelled everywhere or nowhere. `/help`
-renders `docs/keyboard.md` through
+read the same array, so a route is labelled everywhere or nowhere.
+
+`/todos` and `/help` load on the first visit (`views/LazyPage.tsx`). Help
+(`help/HelpPage.tsx`) carries the whole of `docs/keyboard.md`, so in the entry
+chunk every word added there would count against
+[that chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches).
+No other code in the app may import that file or `help/`. The page renders it through
 `help/parseHelpMarkdown.ts`, which knows a narrow subset: a list or link there
 renders literally.
 
@@ -294,9 +300,13 @@ files outside the new one ([contract](contracts/frontend.md#the-files-browser)).
 Every anchored popover renders through `Popover.tsx`, `position: fixed` at its
 anchor. It measures after layout and clamps into the viewport
 (`clampPopoverPosition`), since an overflowing fixed element grows no
-scrollbar. A popover that must not cover its anchor passes `above`: it is then
-placed by `placeUnderAnchor`, which flips it above the anchor where only that
-fits. The `remeasure` prop names values whose change resizes the content.
+scrollbar. While a keyboard or a pinch zoom hides part of the window
+(`windowIsCut`), it is placed in `visibleArea` instead, limited to that height
+with its focused field scrolled into sight. A resize of the visual viewport
+places it again. A pan does only when it hides the text field being typed in,
+or the popover would drift under the pointer. A popover that must not cover its
+anchor passes `above`: it is then placed by `placeUnderAnchor`, which flips it
+above the anchor where only that fits. The `remeasure` prop names values whose change resizes the content.
 `Popover` and `BlockMenu` portal into `document.body`
 ([styling.md](styling.md#layout-invariants) says why). A portal moves the DOM
 node, not the React node, so a portalled surface stops its own clicks.
@@ -304,7 +314,7 @@ node, not the React node, so a portalled surface stops its own clicks.
 | Surface | Dismissal |
 |---|---|
 | `BlockRefBacklinksPopover`, `FileCardPopovers` | `Popover`'s own `useDismiss` (outside `mousedown` or Escape) |
-| `TodoMeta`'s date popover | the same, plus its own Escape handlers, since its `island` keeps the key from `document`. It takes focus on opening and gives it back to the chip |
+| `PopoverButton`'s, for a todo's date and topic | the same, plus its own Escape handlers, since its `island` keeps the key from `document`. It takes focus on opening and gives it back to its button |
 | `BlockMenu` | `useDismiss`; roving focus and Tab stay in the component |
 | `TopBar`'s page menu, `SearchBar` | `useDismiss` with `enabled` |
 | `ConfirmDialog` (Enter on a focused dialog button is left to that button), `DeleteBlockedDialog`, `PdfViewer`'s overlay | `useModal`, `trap: "cycle"` |
@@ -368,6 +378,26 @@ exactly it loads, and what each batch does to the list, is in the
 `/api/todos` gives each page's todos in page order and sends no position, so
 every sort of them has to be stable (`sections.ts`).
 
+### The Todos table
+
+`todoGroups` (`todoTable.ts`) makes the page's groups and rows from every
+entry of the feed, the finished ones it does not list included, because
+[a topic can come from any of them](cli-and-mcp.md#todo-topics). Each entry
+carries the text of the line it is under (`section`), so an edit of that line
+changes the topic of its todos with no request.
+
+**A listed todo stands in the table once, whatever the parents say.** They
+can be missing, in another topic or, in a corrupt page, in a loop
+(`todoTable.props.test.ts`).
+
+**While a row's topic picker or date popover is open, no row changes its
+place.** The groups and rows stay as they were when it opened (`heldGroups`),
+and only the rows' texts, topics and dates go on updating. A todo added or
+deleted meanwhile comes or goes when the popover closes and the table regroups.
+A row that moves to another group is mounted anew. That would close the picker,
+lose what was typed in it and send the next key to another control. A popover
+says that it is open through `PopoverOpenContext`.
+
 ### Changes made from a list
 
 A list changes todos only through `useTodoWrites`, which sends them through
@@ -377,20 +407,13 @@ the op queue and shows them at once in an open outline of the page.
 |---|---|
 | A change transforms the block's live text, and only its marker. That is a mounted outline's text, once `flushOutlineDrafts` has saved what is being typed there, else the feed's | the text of the last render can be older than what was typed since |
 | The tree of a session with no mounted outline is not live text (`isOutlineMounted`) | it may lack other devices' edits, so the change would put their old words back |
-| An add waits on nothing, and is queued before the next key can be typed | the todo would be lost if the app closed meanwhile. Its order key is [the clock](frontend-editor.md#applying-ops) for that reason |
 | Each change is an entry of [the undo history](frontend-editor.md#the-undo-history), and the notice's Undo undoes that entry | Cmd-Z would undo an edit made before it, on another page, and could write back the text from before the change |
 | A replay speaks on the list that is on the screen, whichever made the change. With none it goes to the Todos page, unless the user left the list while it was reading | the strip lists only what is due, and an undo nobody sees looks like none |
 | What the server says later never navigates; it waits for the next list | the user is doing something else by then |
-| Undo of a block changed again since puts back only the status or date, and only while it is still what this change made it | what came since is not this change's to remove |
+| Undo of a block changed again since puts back only the status, date or topic, and only while it is still what this change made it ([cases](contracts/frontend-editor.md#the-undo-history)) | what came since is not this change's to remove |
 | The surface holds the notice, never the row | most changes take the row away |
 | `useRowFocus` gives the keyboard its place back | a row that moves to another section is mounted anew there, which drops the focus |
-
-### The add line
-
-The line empties only once its todo is queued. A refused add leaves it as it
-was. The date on the chip is always the one the todo would get now, so a
-date read from the last words shows before Enter does anything. The cases are
-in the [contract](contracts/frontend.md#the-add-line).
+| Focus lost from inside a row's popover goes to the heading, never to a control | what is typed there would go on to act on that control |
 
 ### The due strip's rows
 
@@ -416,11 +439,13 @@ due.
 |---|---|---|
 | the feed, the overdue count, which pages have a strip (`openTodos.ts`) | in the entry chunk | the nav shows the count on every route, and every page asks whether it has a strip |
 | when the strip is held (`stripHold.ts`, `useStripHold.ts`), and its failure line | in the entry chunk | the block editor calls it, and it must know of a press that began before the strip's rows were there |
-| the Todos page (`TodosPage.tsx`) and the strip's rows (`DueStripBox.tsx`) | as lazy chunks | [the entry chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches) |
+| the Todos page (`TodosPage.tsx`), with its table and topics, and the strip's rows (`DueStripBox.tsx`) | as lazy chunks | [the entry chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches) |
 
-Code in the entry chunk imports only types from `sections.ts`. A value from
-it would pull the sections into that chunk, which nothing reports until the
-budget runs out.
+Code in the entry chunk imports only types from `sections.ts`, and nothing of
+topics: `topics.ts`, `todoTable.ts`, `todoWrites.ts` and
+`grammar/todoTopic.ts`, which is apart from `grammar/todo.ts` for this reason.
+A value from any of them would pull it into that chunk, which nothing reports
+until the budget runs out.
 
 ## iOS and phone behaviour
 
@@ -433,7 +458,7 @@ budget runs out.
 | Standalone ignores `beforeunload` | the in-memory lane's unload guard cannot hold ([sync-recovery.md](sync-recovery.md#the-in-memory-fallback-lane)) | `sync/unloadGuard.ts` |
 | The installed app has no browser find | `FindBar` binds Cmd-F/Cmd-G only under `display-mode: standalone`, painting with the CSS Custom Highlight API so the DOM React owns is never wrapped | `find/FindBar.tsx` |
 | The iPhone keyboard has no Tab key | `BlockInput` renders `KeyboardBar`. `isPhoneUserAgent` decides, not width, so an iPad or narrow desktop never gets it | `outline/keyboardBar.ts` |
-| iOS Safari does not shrink the layout viewport for the keyboard | the bar sits `keyboardInset` above its bottom, tracked from `visualViewport` | `KeyboardBar.tsx` |
+| iOS Safari does not shrink the layout viewport for the keyboard | the bar sits `keyboardInset` above its bottom, tracked from `visualViewport`; popovers and the date picker are placed in what is left | `KeyboardBar.tsx`, `visibleArea.ts` |
 | Safari zooms into a focused field under 16px; `.block-input` is 15px | on an iPhone `main.tsx` adds `maximum-scale=1`, or the zoom pans the bar off screen | `phoneViewportContent` |
 | The iOS 26 Safari tab's floating address pill is outside the visual viewport | the bar sits one pill higher, the lowest position where every key can be tapped | `keyboardInset` |
 | Cancelling `pointerdown` keeps the keyboard open, but WebKit then sends no click | a bar key acts on `pointerdown`; only a `detail === 0` click (VoiceOver) acts on its own | `KeyboardBar.tsx` |

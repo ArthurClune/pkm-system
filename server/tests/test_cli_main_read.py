@@ -340,14 +340,88 @@ def test_todos_filters_by_date_and_status(run, pkm_client, flags, expected):
 def test_todos_shows_the_day_an_undated_todo_was_written(run, pkm_client):
     _seed_dated_todos(pkm_client)
     _, out, _ = run("todos", "--due", "none")
-    assert (f"- {{{{TODO}}}} whenever  ^clitodonone"
+    assert (f"- {{{{TODO}}}} whenever  ^clitodonone  (topic AI)"
             f"  (written {date.today()})") in out
+
+
+def _seed_topics(pkm_client) -> None:
+    """Three pages of todos under lines and under each other. `wait` is
+    under `lead`, `loose` under a done one, `ends` and `loose` in Work only
+    by the line above."""
+    late = date.today() - timedelta(days=1)
+    rows = [
+        ("TODO", "clitopline1", None, "[[work]]"),
+        ("TODO", "clitoplead1", "clitopline1", "{{TODO | topic: Home}} lead"),
+        ("TODO", "clitopwait1", "clitoplead1",
+         f"{{{{WAITING | due: {late}}}}} wait"),
+        ("TODO", "clitopdone1", "clitopline1", "{{DONE}} did"),
+        ("TODO", "clitoploose", "clitopdone1", "{{TODO}} loose"),
+        ("TODO", "clitopends1", "clitopdone1", "{{DONE}} ends"),
+        ("TODO", "clitopbare1", None, "{{TODO}} bare"),
+        ("Errands", "clitopowned", None, "{{TODO | topic: Work}} owned"),
+        ("Errands", "clitoppaged", None, "{{TODO}} paged"),
+    ]
+    pkm_client.post_ops(
+        [{"op": "create", "uid": uid, "page_title": page, "parent_uid": parent,
+          "order_idx": i, "text": text}
+         for i, (page, uid, parent, text) in enumerate(rows)],
+        batch_id="cli-todo-topics-1")
+
+
+@pytest.mark.parametrize("flags, expected", [
+    ((), [("clitopowned", "Work"), ("clitoppaged", "Errands"),
+          ("clitoplead1", "Home"), ("clitopwait1", "Home"),
+          ("clitoploose", "Work"), ("clitopbare1", None)]),
+    (("--topic", "WORK"), [("clitopowned", "Work"), ("clitoploose", "Work")]),
+    (("--topic", "[[Home]]"), [("clitoplead1", "Home"),
+                               ("clitopwait1", "Home")]),
+    (("--topic", "None"), [("clitopbare1", None)]),
+    (("--topic", "Garden"), []),
+    # no filter changes a topic: not that of a parent it drops, nor the
+    # spelling of one first met on a page it drops
+    (("--status", "waiting"), [("clitopwait1", "Home")]),
+    (("--status", "waiting", "--topic", "home"), [("clitopwait1", "Home")]),
+    (("--due", "overdue"), [("clitopwait1", "Home")]),
+    (("-p", "TODO", "--topic", "work"), [("clitoploose", "Work")]),
+    (("-p", " \tTODO\n", "--due", "none", "--topic", "home"),
+     [("clitoplead1", "Home")]),
+    (("-p", "Nowhere"), []),
+    (("--status", "done"), [("clitopdone1", "Work"), ("clitopends1", "Work")]),
+    (("--status", "done", "--topic", "none"), []),
+])
+def test_todos_shows_and_filters_by_topic(run, pkm_client, flags, expected):
+    _seed_topics(pkm_client)
+    code, out, _ = run("todos", *flags)
+    assert code == 0
+    listed = [line.rpartition("  ^")[2] for line in out.splitlines()
+              if line.startswith("- ")]
+    assert [tail.removesuffix(f"  (written {date.today()})")
+            for tail in listed] == [
+        uid + (f"  (topic {topic})" if topic else "")
+        for uid, topic in expected]
+    assert out.endswith(f"({len(expected)} total)\n")
+
+    _, out, _ = run("todos", *flags, "--json")
+    payload = json.loads(out)
+    # a todo with no topic has no "topic", as one with no parent no "parent"
+    assert [{"uid": i["uid"], **({"topic": i["topic"]} if "topic" in i else {})}
+            for g in payload["groups"] for i in g["items"]] == [
+        {"uid": uid, **({"topic": topic} if topic else {})}
+        for uid, topic in expected]
+    assert payload["total"] == len(expected)
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_todos_refuses_an_empty_topic_before_any_request(run):
+    code, out, err = run("todos", "--topic", " | ")
+    assert (code, out) == (1, "")
+    assert err == '" | " is not a topic: use a name or none\n'
 
 
 @pytest.mark.usefixtures("summer_todo_read_in_winter")
 def test_todos_written_day_follows_the_clock_change(run):
     _, out, _ = run("todos")
-    assert ("- {{TODO}} swim  ^summertodo01  (written 2026-07-10)"
+    assert ("- {{TODO}} swim  ^summertodo01  (topic AI)  (written 2026-07-10)"
             in out.splitlines())
 
 

@@ -46,7 +46,7 @@ HEADER = (
     "export const PREVIEW_FIELDS: readonly string[] = {preview_fields};\n"
     "export const CURRENT_EXCERPT_CHARS = {excerpt_chars};\n"
     "export type PreviewKeys = { targets: readonly string[];\n"
-    "  content: readonly string[]; current: boolean; descendants: boolean };\n"
+    "  content: readonly string[]; current?: true; descendants?: true };\n"
     "export const PREVIEW_KEYS: ReadonlyMap<string, PreviewKeys> = new Map([\n")
 
 
@@ -60,10 +60,11 @@ def ts_module(fields: Mapping[str, tuple[str, tuple[str, ...],
               subtree_entries: frozenset[str], excerpt_chars: int,
               preview_fields: Sequence[str]) -> str:
     """The preview's fields, then one entry per label, with the union of
-    its entries' keys. Entries
-    sharing a label must agree on whether the card shows the current block
-    and counts the blocks under it: the web can tell them apart only by
-    label, so a disagreement raises ValueError."""
+    its entries' keys. A false flag is left out: the table is in the web's
+    entry chunk, whose size is capped. Entries sharing a label must agree
+    on whether the card shows the current block and counts the blocks under
+    it: the web can tell them apart only by label, so a disagreement raises
+    ValueError."""
     merged: dict[str, tuple[dict[str, None], dict[str, None],
                             tuple[bool, bool]]] = {}
     for entry, (label, targets, content) in fields.items():
@@ -77,9 +78,9 @@ def ts_module(fields: Mapping[str, tuple[str, tuple[str, ...],
         seen[1].update(dict.fromkeys(content))
     rows = "".join(
         f"  [{json.dumps(label)}, {{ targets: {_strings(list(t))}, "
-        f"content: {_strings(list(c))}, "
-        f"current: {json.dumps(current)}, "
-        f"descendants: {json.dumps(descendants)} }}],\n"
+        f"content: {_strings(list(c))}"
+        f"{', current: true' if current else ''}"
+        f"{', descendants: true' if descendants else ''} }}],\n"
         for label, (t, c, (current, descendants)) in sorted(merged.items()))
     header = HEADER.replace("{excerpt_chars}", str(excerpt_chars)).replace(
         "{preview_fields}", _strings(list(preview_fields)))

@@ -166,7 +166,7 @@ export function TopBar({ sidebarCollapsed, onToggleSidebar }: {
         <span className="top-bar-title">{barLabel}</span>
         <SearchBar />
         <button type="button" className="help-button" aria-label="help"
-                title="Keyboard shortcuts" onClick={() => void navigate(ROUTES.help)}>
+                title="Help" onClick={() => void navigate(ROUTES.help)}>
           <HelpCircleIcon />
         </button>
         {title !== null && (

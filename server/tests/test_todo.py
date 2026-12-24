@@ -1,3 +1,5 @@
+import re
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -8,9 +10,9 @@ from hostile import count, event, with_floors
 from rawread import read
 from pkm.database import connect
 from pkm.todo import (
-    NO_DATE, StatusFilter, TodoMarker, TodoState, TodoWordError, change_todo,
-    marker_sql, parse_due, parse_marker, parse_when, status_matches, with_due,
-    with_state)
+    NO_DATE, NO_TOPIC, StatusFilter, TodoMarker, TodoState, TodoWordError,
+    change_todo, given_topic, marker_sql, parse_due, parse_marker, parse_when,
+    status_matches, topic_value, with_due, with_state, with_topic)
 
 XMAS = date(2026, 12, 25)
 THU = date(2026, 12, 24)  # a Thursday
@@ -121,6 +123,120 @@ def test_with_due_never_writes_brackets_on_doing_or_waiting():
             == "{{DOING | due: 2026-12-25}} x")
 
 
+@pytest.mark.parametrize("text, topic", [
+    ("{{TODO | topic: Work}} x", "Work"),
+    ("> {{[[TODO]] | due: 2026-12-25 | TOPIC :  Two words  }} x",
+     "Two words"),
+    ("{{TODO | topic: a: b}} x", "a: b"),
+    ("{{TODO | topic: A | topic: B}} x", "B"),
+    ("{{TODO | topic: A | topic: }} x", "A"),
+    ("{{TODO | topic: }} x", None),
+    ("{{TODO | topic}} x", None),
+    ("{{TODO}} x", None),
+])
+def test_parse_marker_reads_the_topic(text, topic):
+    marker = parse_marker(text)
+    assert marker is not None
+    assert marker.topic == topic
+
+
+@pytest.mark.parametrize("name, value", [
+    ("Work", "Work"),
+    ("  Two   words ", "Two words"),
+    ("R&D [core] | ops", "R&D core ops"),
+    ("[[Some Project]]", "Some Project"),
+    ("a{b}c`d`e\nf|g", "a b c d e f g"),
+    ("", None),
+    (" [|] ", None),
+    ("#Work", "Work"),
+    ("#[[Some Project]]", "Some Project"),
+    ("Chores #home (#garden) [#shed]", "Chores home (garden) shed"),
+    ("Learn C# and F#", "Learn C# and F#"),
+    ("# x", "# x"),
+    ("##Work", "##Work"),
+    ("#", "#"),
+])
+def test_topic_value(name, value):
+    assert topic_value(name) == value
+    assert value is None or topic_value(value) == value
+
+
+def test_a_topic_holds_no_character_a_text_is_split_at():
+    breaks = [ch for ch in map(chr, range(0x110000))
+              if len(f"a{ch}b".splitlines()) > 1]
+    assert len(breaks) > 5
+    for ch in breaks:
+        assert topic_value(f"a{ch}b") == "a b", repr(ch)
+        # a marker typed by hand can hold it (all but the newline)
+        marker = parse_marker(f"{{{{TODO | topic: a{ch}b}}}} x")
+        assert (marker is None) == (ch == "\n"), repr(ch)
+
+
+@pytest.mark.parametrize("text, topic, after", [
+    ("{{TODO}} x", "Work", "{{TODO | topic: Work}} x"),
+    ("{{TODO | due: 2026-12-25}} x", "Work",
+     "{{TODO | due: 2026-12-25 | topic: Work}} x"),
+    ("> {{[[TODO]] | topic: A | x: 1}} y", "B",
+     "> {{[[TODO]] | topic: B | x: 1}} y"),
+    ("{{TODO | a: b | due: 2026-12-25 | c}} x", "W",
+     "{{TODO | a: b | due: 2026-12-25 | topic: W | c}} x"),
+    ("{{TODO | a: b}} x", "W", "{{TODO | a: b | topic: W}} x"),
+    ("{{TODO | x |}} y", "W", "{{TODO | topic: W | x |}} y"),
+    ("{{TODO | due: 2026-12-25 |}} y", "W",
+     "{{TODO | topic: W | due: 2026-12-25 |}} y"),
+    ("{{TODO | topic: A | a: b | topic: B}} x", "C",
+     "{{TODO | topic: C | a: b}} x"),
+    ("{{TODO | topic: }} x", "Work", "{{TODO | topic: Work}} x"),
+    ("{{TODO | topic: | topic: A}} x", "B", "{{TODO | topic: B}} x"),
+    ("{{TODO | a: b | topic: | c | topic: A}} x", "B",
+     "{{TODO | a: b | topic: B | c}} x"),
+    ("{{TODO}} x", "R&D [core] | ops", "{{TODO | topic: R&D core ops}} x"),
+    ("{{[[DOING]]}} x", "W", "{{DOING | topic: W}} x"),
+    ("plain", "W", "plain"),
+])
+def test_with_topic_sets(text, topic, after):
+    assert with_topic(text, topic) == after
+
+
+@pytest.mark.parametrize("text, after", [
+    ("{{TODO | topic: W}} x", "{{TODO}} x"),
+    ("{{TODO | due: 2026-12-25 | topic: W}} x",
+     "{{TODO | due: 2026-12-25}} x"),
+    ("{{TODO | topic: A | a: b | topic: B}} x", "{{TODO | a: b}} x"),
+    ("{{TODO | topic: }} x", "{{TODO}} x"),
+    ("{{TODO | topic: | topic: A}} x", "{{TODO}} x"),
+    ("{{TODO | topic}} x", "{{TODO | topic}} x"),
+    ("{{TODO}} x", "{{TODO}} x"),
+    ("plain", "plain"),
+])
+def test_with_topic_clears(text, after):
+    assert with_topic(text, None) == after
+
+
+def test_the_other_writes_keep_a_topic():
+    text = "{{TODO | topic: W}} x"
+    assert with_due(text, XMAS) == "{{TODO | due: 2026-12-25 | topic: W}} x"
+    assert with_due(with_due(text, XMAS), None) == text
+    assert with_state(text, "DONE") == "{{DONE | topic: W}} x"
+    empty = "{{TODO | topic: }} x"
+    assert with_due(empty, XMAS) == "{{TODO | due: 2026-12-25 | topic: }} x"
+    assert with_state(empty, "DONE") == "{{DONE | topic: }} x"
+
+
+@pytest.mark.parametrize("word, topic", [
+    (None, None), ("Work", "Work"), (" [[Some Project]] ", "Some Project"),
+    ("#Work", "Work"), ("Work ((abcdef01))", "Work"),
+    ("none", NO_TOPIC), ("NoNe", NO_TOPIC)])
+def test_given_topic(word, topic):
+    assert given_topic(word) == topic
+
+
+@pytest.mark.parametrize("word", ["", "  ", "[]", "|", "((abcdef01))"])
+def test_given_topic_refuses_a_word_with_nothing_left(word):
+    with pytest.raises(TodoWordError, match="is not a topic"):
+        given_topic(word)
+
+
 # (marker prefix up to the options, tail): texts where the state and due
 # rules are independent of how the marker was spelled.
 _QUOTES = st.sampled_from(["", "> "])
@@ -134,6 +250,13 @@ _DUE = ["due: 2026-12-25", "DUE:2026-01-31  ", *_BAD_DUE]
 _TAILS = st.sampled_from(["", " x", "x", "  two  spaces", " {{TODO}} later",
                           " a | b }}", "\nsecond line"])
 _DATES = st.dates(min_value=date(1000, 1, 1))
+# these read as no topic, but a write of the topic replaces or drops them
+_EMPTY_TOPIC = ["topic:", "topic:  "]
+_TOPIC = ["topic: A", "TOPIC : b c  ", "topic: x |"]
+# twice, so that runs reach them often enough for a floor
+_ANY_TOPIC = [*_TOPIC, *_EMPTY_TOPIC] * 2
+# what a caller may ask for; the last has nothing left, which clears
+_NAMES = st.sampled_from(["W", "Two words", "R&D [core] | ops", "a |", "[]"])
 
 
 def _texts(segments: list[str]) -> st.SearchStrategy[tuple[str, str]]:
@@ -150,36 +273,98 @@ def _texts(segments: list[str]) -> st.SearchStrategy[tuple[str, str]]:
     return st.builds(build, _QUOTES, _BRACKETS, _STATES, options, _TAILS)
 
 
-@given(_texts(_NOT_DUE + _DUE), _STATES)
+def _reached_topic(text: str, before: TodoMarker) -> None:
+    count("case")
+    if before.topic is not None:
+        event("had a topic")
+    elif _topic_apart(text)[0]:
+        event("had only an empty topic")
+
+
+@with_floors({"had a topic": 0.036, "had only an empty topic": 0.027}, per="case")
+@given(_texts(_NOT_DUE + _DUE + _ANY_TOPIC), _STATES)
+@settings(max_examples=400)
 def test_with_state_changes_only_the_state(drawn, state):
     text, tail = drawn
     before = parse_marker(text)
     assert before is not None
+    _reached_topic(text, before)
     after = with_state(text, state)
-    assert parse_marker(after) == TodoMarker(state, before.due)
+    assert parse_marker(after) == replace(before, state=state)
+    assert _topic_apart(after) == _topic_apart(text)
     assert after.startswith("> ") == text.startswith("> ")
     assert after.endswith("}}" + tail)
 
 
-@given(_texts(_NOT_DUE + _DUE), st.none() | _DATES)
+@with_floors({"had a topic": 0.056, "had only an empty topic": 0.025}, per="case")
+@given(_texts(_NOT_DUE + _DUE + _ANY_TOPIC), st.none() | _DATES)
+@settings(max_examples=400)
 def test_with_due_changes_only_the_date(drawn, due):
     text, tail = drawn
     before = parse_marker(text)
     assert before is not None
+    _reached_topic(text, before)
     after = with_due(text, due)
-    assert parse_marker(after) == TodoMarker(before.state, due)
+    assert parse_marker(after) == replace(before, due=due)
+    assert _topic_apart(after)[0] == _topic_apart(text)[0]
     assert after.startswith("> ") == text.startswith("> ")
     assert after.endswith("}}" + tail)
 
 
-@given(_texts(_NOT_DUE), _DATES)
+@with_floors({"had a topic": 0.072, "had only an empty topic": 0.021}, per="case")
+@given(_texts(_NOT_DUE + _ANY_TOPIC), _DATES)
+@settings(max_examples=400)
 def test_setting_then_clearing_a_date_gives_the_text_back(drawn, due):
     text, _ = drawn
     marker = parse_marker(text)
     assert marker is not None
+    _reached_topic(text, marker)
     back = with_due(with_due(text, due), None)
     if marker.state in ("DOING", "WAITING"):
         # the one exception: these are rewritten without inner brackets
+        assert back == text.replace("[[", "", 1).replace("]]", "", 1)
+    else:
+        assert back == text
+
+
+def _outside_marker(text: str) -> tuple[str, str]:
+    """The quote prefix, and all that follows the marker."""
+    return text[:text.index("{{")], text[text.index("}}"):]
+
+
+def _topic_apart(text: str) -> tuple[list[str], list[str]]:
+    """The `topic` segments of a marked text, and its other segments."""
+    head = text[:text.index("}}")]
+    segments = (head[head.index("| ") + 2:].split(" | ")
+                if "| " in head else [])
+    named = [s for s in segments
+             if ":" in s and s.partition(":")[0].strip().lower() == "topic"]
+    return named, [s for s in segments if s not in named]
+
+
+@given(_texts(_NOT_DUE + _DUE + _TOPIC + _EMPTY_TOPIC), st.none() | _NAMES)
+@settings(max_examples=400)
+def test_with_topic_changes_only_the_topic(drawn, name):
+    text, _ = drawn
+    before = parse_marker(text)
+    assert before is not None
+    after = with_topic(text, name)
+    wanted = None if name is None else topic_value(name)
+    assert parse_marker(after) == TodoMarker(before.state, before.due, wanted)
+    assert _outside_marker(after) == _outside_marker(text)
+    named, others = _topic_apart(after)
+    assert named == ([] if wanted is None else [f"topic: {wanted}"])
+    assert others == _topic_apart(text)[1]
+
+
+@given(_texts(_NOT_DUE + _DUE), _NAMES)
+@settings(max_examples=400)
+def test_setting_then_clearing_a_topic_gives_the_text_back(drawn, name):
+    text, _ = drawn
+    marker = parse_marker(text)
+    assert marker is not None and marker.topic is None
+    back = with_topic(with_topic(text, name), None)
+    if marker.state in ("DOING", "WAITING"):
         assert back == text.replace("[[", "", 1).replace("]]", "", 1)
     else:
         assert back == text
@@ -267,8 +452,21 @@ def test_change_todo(text, state, due, after):
     assert change_todo(text, state, due, THU) == after
 
 
+@pytest.mark.parametrize("text, state, due, topic, after", [
+    ("x", None, None, "W", "{{TODO | due: 2026-12-24 | topic: W}} x"),
+    ("x", "DONE", None, "W", "{{DONE | topic: W}} x"),
+    ("x", None, None, NO_TOPIC, "{{TODO | due: 2026-12-24}} x"),
+    ("{{DOING}} x", None, None, "W", "{{DOING | topic: W}} x"),
+    ("{{TODO | topic: W}} x", None, None, NO_TOPIC, "{{TODO}} x"),
+    ("{{TODO | topic: W}} x", "DONE", _dec(28), None,
+     "{{DONE | due: 2026-12-28 | topic: W}} x"),
+])
+def test_change_todo_with_a_topic(text, state, due, topic, after):
+    assert change_todo(text, state, due, THU, topic) == after
+
+
 def test_change_todo_refuses_to_change_nothing():
-    with pytest.raises(ValueError, match="state or a due"):
+    with pytest.raises(ValueError, match="a state, a due date or a topic"):
         change_todo("x", None, None, THU)
 
 
@@ -280,26 +478,28 @@ def _plain_texts() -> st.SearchStrategy[tuple[str, str]]:
 
 
 @st.composite
-def _marked(draw: st.DrawFn, state: TodoState,
-            day: date | None) -> tuple[str, str]:
-    """(text, tail) of a marker with `state` and the date `day`; only its
-    spelling and other options are drawn."""
+def _marked(draw: st.DrawFn, marker: TodoMarker) -> tuple[str, str]:
+    """(text, tail) of `marker`; only its spelling and other options are
+    drawn."""
     segments = draw(st.lists(st.sampled_from(_NOT_DUE + _BAD_DUE),
                              max_size=3))
-    if day is not None:
+    for value, spellings in ((marker.topic, ["topic: {}", "TOPIC:{}  "]),
+                             (marker.due, ["due: {}", "DUE:{}  "])):
+        if value is None:
+            continue
         # after a segment ending in "|" the separator is read one
-        # character early and the date lost
+        # character early and the option lost
         place = draw(st.sampled_from(
             [i for i in range(len(segments) + 1)
              if i == 0 or not segments[i - 1].endswith("|")]))
-        spelling = draw(st.sampled_from(["due: {}", "DUE:{}  "]))
-        segments.insert(place, spelling.format(day.isoformat()))
+        spelling = draw(st.sampled_from(spellings))
+        segments.insert(place, spelling.format(value))
     lead = draw(st.sampled_from([" | ", "   |   "]))
     options = lead + " | ".join(segments) if segments else ""
     opening, closing = draw(_BRACKETS)
     tail = draw(_TAILS)
-    marker = f"{{{{{opening}{state}{closing}{options}}}}}"
-    return draw(_QUOTES) + marker + tail, tail
+    marked = f"{{{{{opening}{marker.state}{closing}{options}}}}}"
+    return draw(_QUOTES) + marked + tail, tail
 
 
 def _other_options(text: str) -> list[str]:
@@ -312,10 +512,12 @@ def _other_options(text: str) -> list[str]:
                     and segment.partition(":")[0].strip().lower() == "due")]
 
 
-# what a change can start from: no marker, or each state dated and undated
-_STARTS = [None, *((state, dated)
+# what a change can start from: no marker, or each state with and without a
+# date and a topic
+_STARTS = [None, *((state, dated, topic)
                    for state in ("TODO", "DOING", "WAITING", "DONE")
-                   for dated in (False, True))]
+                   for dated in (False, True)
+                   for topic in (None, "Work"))]
 # every (state, kind of due) change_todo accepts, so each is reached by
 # construction
 _CHANGES = [(state, kind)
@@ -338,8 +540,8 @@ def test_change_todo_writes_only_what_was_asked(start, state, kind, data,
         text, tail = data.draw(_plain_texts())
         before = None
     else:
-        before = TodoMarker(start[0], first if start[1] else None)
-        text, tail = data.draw(_marked(before.state, before.due))
+        before = TodoMarker(start[0], first if start[1] else None, start[2])
+        text, tail = data.draw(_marked(before))
     assert parse_marker(text) == before
     due = _due_of(kind, day)
     after = change_todo(text, state, due, today)
@@ -353,7 +555,8 @@ def test_change_todo_writes_only_what_was_asked(start, state, kind, data,
         wanted_due = before.due
     else:
         wanted_due = None if wanted_state == "DONE" else today
-    assert parse_marker(after) == TodoMarker(wanted_state, wanted_due)
+    assert parse_marker(after) == TodoMarker(
+        wanted_state, wanted_due, before.topic if before else None)
     assert after.startswith("> ") == text.startswith("> ")
     assert after.endswith(("}}" if before else "}} ") + tail)
     assert _other_options(after) == (_other_options(text) if before else [])
@@ -364,11 +567,34 @@ _ANY_CHANGE = st.tuples(st.sampled_from(_CHANGES), _DATES).map(
     lambda drawn: (drawn[0][0], _due_of(drawn[0][1], drawn[1])))
 
 
+# the pieces a block reference is made of, and what can stand between them
+_REF_PIECES = st.lists(st.sampled_from(
+    ["((abcdef01))", "((#abcdef01))", "(#(abcdef01))", "(", ")", "abcdef01",
+     "#", " ", "|", "a"]), max_size=8).map("".join)
+
+
+@with_floors({"a reference dropped": 0.123,
+              "only references with a tag mark in them": 0.133}, per="case")
+@given(_REF_PIECES)
+@settings(max_examples=400)
+def test_a_cleaned_topic_holds_no_block_reference(name):
+    count("case")
+    cleaned = topic_value(name) or ""
+    assert not re.search(r"\(\([a-zA-Z0-9_-]{6,32}\)\)", cleaned)
+    assert (topic_value(cleaned) or "") == cleaned
+    if "((abcdef01))" in name:
+        event("a reference dropped")
+    elif "((abcdef01))" in name.replace("#", ""):
+        event("only references with a tag mark in them")
+
+
 @with_floors({"began dated": 0.161,
               "came back without its brackets": 0.041,
               "came back with its brackets": 0.065}, per="case")
 @given(_texts(_NOT_DUE), st.none() | _DATES,
-       st.lists(_ANY_CHANGE, min_size=1, max_size=4), _DATES)
+       st.lists(st.tuples(_ANY_CHANGE,
+                          st.none() | st.just(NO_TOPIC) | _NAMES),
+                min_size=1, max_size=4), _DATES)
 @settings(max_examples=400)
 def test_change_todo_can_be_changed_back(drawn, first_due, changes, today):
     # The originals have no `due` option but one the app wrote: clearing
@@ -379,10 +605,11 @@ def test_change_todo_can_be_changed_back(drawn, first_due, changes, today):
     assert original is not None
     states = [original.state]
     changed = text
-    for state, due in changes:
-        changed = change_todo(changed, state, due, today)
+    for (state, due), topic in changes:
+        changed = change_todo(changed, state, due, today, topic)
         states.append(state or states[-1])
-    back = change_todo(changed, original.state, original.due or NO_DATE, today)
+    back = change_todo(changed, original.state, original.due or NO_DATE, today,
+                       NO_TOPIC)
     count("case")
     if first_due is not None:
         event("began dated")

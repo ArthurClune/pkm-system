@@ -61,7 +61,7 @@ def fetch_parents(db: Db, uids: list[BlockUid]) -> Ancestors:
 
 def fetch_positions(db: Db,
                     uids: list[BlockUid]) -> dict[BlockUid, BlockPosition]:
-    """The position of each uid and of every ancestor of one, without text.
+    """The position and text of each uid and of every ancestor of one.
     Walks as `fetch_ancestors` does: UNION, and no per-row path string."""
     positions: dict[BlockUid, BlockPosition] = {}
     for chunk in chunk_ids(list(dict.fromkeys(uids))):
@@ -74,7 +74,7 @@ def fetch_positions(db: Db,
                         JOIN blocks b ON b.uid = a.uid
                        WHERE b.parent_uid IS NOT NULL
                     )
-                    SELECT b.uid, b.parent_uid, b.order_idx
+                    SELECT b.uid, b.parent_uid, b.order_idx, b.text
                       FROM anc JOIN blocks b ON b.uid = anc.uid""", chunk):
-            positions[r["uid"]] = (r["parent_uid"], r["order_idx"])
+            positions[r["uid"]] = (r["parent_uid"], r["order_idx"], r["text"])
     return positions

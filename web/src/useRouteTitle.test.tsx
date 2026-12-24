@@ -21,7 +21,7 @@ function renderAt(path: string) {
 it.each([
   ["/", "Daily Notes — pkm"],
   ["/current-work", "Current Work — pkm"],
-  ["/help", "Keyboard shortcuts — pkm"],
+  ["/help", "Help — pkm"],
   ["/files", "Files — pkm"],
   ["/files/", "Files — pkm"],
   ["/settings", "Settings — pkm"],

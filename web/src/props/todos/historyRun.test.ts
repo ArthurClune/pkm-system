@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { runHistory, type Step } from "./historyRun";
 
-const LIST: Step = { t: "list", atOnce: false };
+const LIST: Step = { t: "list", atOnce: false, todo: 0,
+                     asked: { kind: "toggle" } };
+const topic = (name: string | null): Step => (
+  { t: "list", atOnce: false, todo: 0, asked: { kind: "topic", topic: name } });
 const kept: Step = { t: "end", as: "kept" };
 const run = (...steps: Step[]) => runHistory({ steps, last: "undo" });
 
@@ -28,4 +31,20 @@ describe("the undo history property's runner", () => {
     expect(problems).toEqual([]);
     expect(reached).toContain("a kept redo");
   });
+
+  it("knows a topic undone in a todo edited since from one changed since",
+    async () => {
+      const edited = await run(
+        topic("Work"), { t: "edit", todo: 0, asked: null }, { t: "undo" },
+        { t: "end", as: "sent" });
+      expect(edited.problems).toEqual([]);
+      expect(edited.reached).toContain("a topic's todo edited since");
+      const changed = await run(
+        topic("Work"),
+        { t: "edit", todo: 0, asked: { kind: "topic", topic: "Home" } },
+        { t: "undo" }, { t: "end", as: "sent" });
+      expect(changed.problems).toEqual([]);
+      expect(changed.reached).toContain("a topic changed since");
+      expect(changed.reached).not.toContain("a topic's undo");
+    });
 });

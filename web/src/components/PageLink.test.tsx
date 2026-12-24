@@ -96,3 +96,12 @@ it("a link to a block names it in the hash, and in the sidebar", () => {
   fireEvent.click(link, { shiftKey: true });
   expect(openInSidebar.mock.calls).toEqual([["AWS/EC2", "tuid-a", undefined]]);
 });
+
+it("shows what it is given instead of the title", () => {
+  render(
+    <MemoryRouter>
+      <PageLink title={rawTitleOf("Alpha")} tag={false}>open</PageLink>
+    </MemoryRouter>);
+  expect(screen.getByRole("link", { name: "open" }))
+    .toHaveAttribute("href", "/page/Alpha");
+});

@@ -18,6 +18,7 @@ from typing import Annotated, ClassVar, Literal, NewType
 
 from pydantic import (BeforeValidator, Field, SerializerFunctionWrapHandler,
                       model_serializer)
+from pydantic.json_schema import SkipJsonSchema
 from pkm.contracts.strict import StrictModel
 from pkm.contracts.text import WellFormedModel
 
@@ -247,11 +248,26 @@ class GroupsPayload(StrictModel):
     total: int
 
 
-class TodoItem(StrictModel):
+class TodoSection(StrictModel):
+    """The line a todo is under, as written."""
+    uid: BlockUid
+    text: str
+
+
+class TodoItem(OmitEmptyModel):
+    """`parent` is the nearest todo above it, of any status. `section` is
+    the block directly above the outermost todo of its ancestors, itself
+    included. Each is left out when there is none, never null, so the
+    schema has no null."""
+    omit_when_empty: ClassVar[tuple[str, ...]] = ("section", "parent")
     uid: BlockUid
     text: str
     created_at: int | None
     updated_at: int | None
+    section: TodoSection | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None)
+    parent: BlockUid | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None)
 
 
 class TodoGroup(StrictModel):

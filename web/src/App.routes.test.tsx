@@ -32,7 +32,7 @@ it.each([
   ["/", "journal", "Daily Notes", "Daily Notes — pkm"],
   ["/current-work", "currentWork", "Current Work", "Current Work — pkm"],
   ["/todos", "todos", "Todos", "Todos — pkm"],
-  ["/help", "help", "Help", "Keyboard shortcuts — pkm"],
+  ["/help", "help", "Help", "Help — pkm"],
   ["/files", "files", "Files", "Files — pkm"],
   ["/files/", "files", "Files", "Files — pkm"],
   ["/settings", "settings", "Settings", "Settings — pkm"],

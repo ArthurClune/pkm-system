@@ -42,8 +42,7 @@ def test_entries_sharing_a_label_merge_their_keys():
               "b": ("same", ("uid", "page"), ("items",))}
     out = ts_module(fields, frozenset({"a", "b"}), frozenset(), 200, [])
     assert ('["same", { targets: ["uid", "mark", "page"], '
-            'content: ["text", "items"], current: true, '
-            'descendants: false }],') in out
+            'content: ["text", "items"], current: true }],') in out
     assert out.count('["same"') == 1
 
 
@@ -53,13 +52,12 @@ def test_entries_are_sorted_by_label():
     assert out.index('["alpha"') < out.index('["zeta"')
 
 
-def test_flags_follow_the_entry_sets():
+def test_a_flag_is_written_only_where_its_entry_set_has_it():
     fields = {"d": ("delete", ("uid",), ()), "s": ("save", ("page",), ())}
     out = ts_module(fields, frozenset({"d"}), frozenset({"d"}), 200, [])
     assert ('["delete", { targets: ["uid"], content: [], current: true, '
             'descendants: true }],') in out
-    assert ('["save", { targets: ["page"], content: [], current: false, '
-            'descendants: false }],') in out
+    assert '["save", { targets: ["page"], content: [] }],' in out
 
 
 @pytest.mark.parametrize("current, subtree", [

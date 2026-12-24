@@ -112,6 +112,14 @@ def test_save_stdin_outline_nests(run, pkm_client):
     ("{{TODO}} x", ["--due", "friday"], ["{{TODO | due: 2026-12-25}} x"]),
     ("a\n  b\nc", ["--due", "2027-01-02"],
      ["{{TODO | due: 2027-01-02}} a", "b", "{{TODO | due: 2027-01-02}} c"]),
+    ("x", ["--topic", "Work"], ["{{TODO | due: 2026-12-23 | topic: Work}} x"]),
+    ("x", ["--topic", "[[Work]]", "--due", "none"],
+     ["{{TODO | topic: Work}} x"]),
+    ("a\n  b\n{{DONE | topic: Home}} c", ["--topic", "Work"],
+     ["{{TODO | due: 2026-12-23 | topic: Work}} a", "b",
+      "{{TODO | topic: Work}} c"]),
+    ("{{TODO | topic: Home}} x", ["--topic", "none"], ["{{TODO}} x"]),
+    ("{{TODO | topic: Home}} x", [], ["{{TODO | topic: Home}} x"]),
 ])
 def test_save_todo_flag(run, pkm_client, text, flags, stored):
     code, _, _ = run("save", "-p", "New Todos", "--todo", *flags, text)
@@ -171,6 +179,22 @@ def test_save_refuses_a_date_without_todo(run):
     code, out, err = run("save", "-p", "AI", "--due", "today", "x")
     assert (code, out) == (1, "")
     assert "--due" in err and "--todo" in err
+
+
+@pytest.mark.usefixtures("no_requests")
+def test_save_refuses_a_topic_without_todo(run):
+    assert run("save", "-p", "AI", "--topic", "Work", "x") == (
+        1, "", "--topic needs --todo\n")
+
+
+@pytest.mark.usefixtures("no_requests")
+@pytest.mark.parametrize("argv", [
+    ["save", "--todo", "--topic", "[|]", "x"],
+    ["update", "uid_b6", "--topic", "[|]"],
+    ["update", "uid_b6", "-D", "--topic", "[|]"]])
+def test_a_topic_with_no_name_is_refused_before_any_request(run, argv):
+    assert run(*argv) == (
+        1, "", '"[|]" is not a topic: use a name or none\n')
 
 
 @pytest.mark.usefixtures("no_requests")
@@ -265,6 +289,13 @@ def test_update_done_and_todo_flags(run, pkm_client):
     ("x", ["-T"], "{{TODO | due: 2026-12-23}} x"),
     ("x", ["-D"], "{{DONE}} x"),
     ("x", ["-D", "-D"], "{{DONE}} x"),
+    ("{{DOING | due: 2026-12-25}} x", ["--topic", "R&D [core] | ops"],
+     "{{DOING | due: 2026-12-25 | topic: R&D core ops}} x"),
+    ("{{TODO | topic: Work}} x", ["-D", "--due", "mon", "--topic", "Home"],
+     "{{DONE | due: 2026-12-28 | topic: Home}} x"),
+    ("{{TODO | topic: Work}} x", ["--topic", "NONE"], "{{TODO}} x"),
+    ("x", ["--topic", "Work"], "{{TODO | due: 2026-12-23 | topic: Work}} x"),
+    ("x", ["-D", "--topic", "Work"], "{{DONE | topic: Work}} x"),
 ])
 def test_update_sets_status_and_date_and_keeps_the_heading(
         run, pkm_client, text, flags, stored):
@@ -280,11 +311,13 @@ def test_update_sets_status_and_date_and_keeps_the_heading(
     [], ["-D", "-T"], ["--doing", "--waiting"], ["-T", "--doing"],
     ["-D", "-T", "--doing", "--waiting", "--due", "today"],
     ["new text", "-D"], ["new text", "--waiting"],
-    ["new text", "--due", "today"], ["-", "--due", "today"]])
+    ["new text", "--due", "today"], ["-", "--due", "today"],
+    ["new text", "--topic", "Work"], ["-", "--topic", "none"]])
 def test_update_refuses_no_change_or_two(run, argv):
     code, out, err = run("update", "uid_b6", *argv)
     assert (code, out) == (1, "")
-    for choice in ("TEXT", "-D", "-T", "--doing", "--waiting", "--due"):
+    for choice in ("TEXT", "-D", "-T", "--doing", "--waiting", "--due",
+                   "--topic"):
         assert choice in err
 
 
@@ -303,7 +336,7 @@ def test_update_stdin_strips_multiple_trailing_newlines_only(run, pkm_client):
 def test_update_requires_exactly_one_change(run):
     code, _, err = run("update", "uid_b6")
     assert code == 1
-    assert "one of" in err
+    assert "either TEXT, or a todo change" in err
 
 
 def test_upload_appends_image_block(run, pkm_client, tmp_path):

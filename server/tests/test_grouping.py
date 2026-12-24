@@ -2,12 +2,12 @@
 test_backlinks.py, test_query_parity.py, test_todos_endpoint.py and
 test_unlinked.py."""
 from pkm.contracts.responses import (BacklinkGroup, BlockGroup, ChangedGroup,
-                                     ChangedItem, GroupItem)
+                                     ChangedItem, GroupItem, TodoSection)
 from pkm.rows import Row
 from pkm.server.tree import Ancestors
 from pkm.server.grouping import (ChangedRow, group_backlinks, group_by_page,
                                  group_changed, group_query_results,
-                                 group_todos, uids_to_order)
+                                 group_todos)
 from pkm.test_data.ids import (canonical_title_of, order_idx_of, page_id_of,
                                uid_of)
 from pkm.contracts.ops import BlockUid, PageId
@@ -65,17 +65,38 @@ def _todo(uid: BlockUid, page_id: PageId) -> Row:
             "created_at": None, "updated_at": None}
 
 
-def test_only_a_page_with_several_todos_needs_their_positions():
-    alone, first, second = (uid_of(f"tuid-{n}") for n in "abc")
-    rows = [_todo(alone, page_id_of(1)), _todo(second, page_id_of(2)),
-            _todo(first, page_id_of(2))]
+def test_todos_are_in_page_order_under_the_line_and_todo_above_them():
+    line, outer, note, inner, top = (uid_of(f"tuid-{n}") for n in "edcba")
+    rows = [_todo(inner, page_id_of(1)), _todo(top, page_id_of(1)),
+            _todo(outer, page_id_of(1))]
 
-    assert uids_to_order(rows) == [second, first]
-    groups = group_todos(rows, {first: (None, order_idx_of(0)),
-                                second: (None, order_idx_of(1))})
+    [group] = group_todos(rows, {
+        inner: (note, order_idx_of(0), "{{TODO}}"),
+        note: (outer, order_idx_of(0), "note"),
+        outer: (line, order_idx_of(0), "{{DONE}}"),
+        line: (None, order_idx_of(0), "Line"),
+        top: (None, order_idx_of(1), "{{TODO}}")})
 
-    assert [[i.uid for i in g.items] for g in groups] == [
-        [alone], [first, second]]
+    section = TodoSection(uid=line, text="Line")
+    assert [(i.uid, i.section, i.parent) for i in group.items] == [
+        (outer, section, None), (inner, section, outer), (top, None, None)]
+
+
+def test_a_parent_cycle_ends_the_walk_for_what_a_todo_is_under():
+    a, b, note = (uid_of(f"tuid-{n}") for n in "abc")
+    [group] = group_todos(
+        [_todo(a, page_id_of(1)), _todo(b, page_id_of(1))],
+        {a: (note, order_idx_of(0), "{{TODO}}"),
+         note: (b, order_idx_of(0), "note"),
+         b: (a, order_idx_of(0), "{{TODO}}")})
+    assert [(i.uid, i.parent) for i in group.items] == [(a, None), (b, a)]
+
+
+def test_a_todo_whose_parent_is_missing_is_under_nothing():
+    a, gone = uid_of("tuid-a"), uid_of("tuid-gone")
+    [group] = group_todos([_todo(a, page_id_of(1))],
+                          {a: (gone, order_idx_of(0), "{{TODO}}")})
+    assert (group.items[0].section, group.items[0].parent) == (None, None)
 
 
 def test_group_by_page_of_no_rows():

@@ -9,7 +9,7 @@ import type { TodoState } from "../../grammar/scan";
 import { todoOf } from "../../grammar/todo";
 import type { ReplicaDb } from "../db";
 import { canonicalTitle } from "../meta";
-import { pageOrder, type BlockPosition } from "./pageOrder";
+import { pageOrder, todoNesting, type BlockPosition } from "./pageOrder";
 
 const STATUS_STATES: Record<TodoStatus, readonly TodoState[]> = {
   open: ["TODO", "DOING", "WAITING"],
@@ -38,8 +38,8 @@ const CONFLICT_COPIES = `WITH RECURSIVE copies(uid) AS (
       SELECT b.uid FROM copies JOIN blocks b ON b.parent_uid = copies.uid
     )`;
 
-/** The position of each uid and of every ancestor of one, without text.
- * Mirrors ancestors_db.fetch_positions: UNION, and no per-row path string. */
+/** The position and text of each uid and of every ancestor of one. Mirrors
+ * ancestors_db.fetch_positions: UNION, and no per-row path string. */
 function fetchPositions(
   db: ReplicaDb, uids: BlockUid[],
 ): Map<BlockUid, BlockPosition> {
@@ -51,10 +51,10 @@ function fetchPositions(
        SELECT b.parent_uid FROM anc a JOIN blocks b ON b.uid = a.uid
         WHERE b.parent_uid IS NOT NULL
      )
-     SELECT b.uid, b.parent_uid, b.order_idx
+     SELECT b.uid, b.parent_uid, b.order_idx, b.text
        FROM anc JOIN blocks b ON b.uid = anc.uid`,
-    ["uid", "parent_uid", "order_idx"], [JSON.stringify(uids)]);
-  return new Map(rows.map((r) => [r.uid, [r.parent_uid, r.order_idx]]));
+    ["uid", "parent_uid", "order_idx", "text"], [JSON.stringify(uids)]);
+  return new Map(rows.map((r) => [r.uid, [r.parent_uid, r.order_idx, r.text]]));
 }
 
 export function todosPayload(db: ReplicaDb, page: string | null,
@@ -77,7 +77,9 @@ export function todosPayload(db: ReplicaDb, page: string | null,
       return state !== undefined && STATUS_STATES[status].includes(state)
         && !copies.has(r.uid);
     });
-  const ranks = pageOrder(fetchPositions(db, rows.map((r) => r.uid)));
+  const tree = fetchPositions(db, rows.map((r) => r.uid));
+  const ranks = pageOrder(tree);
+  const nesting = todoNesting(tree, ranks.keys());
   // every row is in the walk that ranked it
   const rank = (uid: BlockUid): number => ranks.get(uid) ?? 0;
   // mapped, not asserted -- see the note on PageRow in pages.ts
@@ -91,7 +93,7 @@ export function todosPayload(db: ReplicaDb, page: string | null,
       groups.push(group);
     }
     group.items.push({ uid: r.uid, text: r.text, created_at: r.created_at,
-                       updated_at: r.updated_at });
+                       updated_at: r.updated_at, ...nesting.get(r.uid) });
   }
   for (const group of groups) {
     group.items.sort((a, b) => rank(a.uid) - rank(b.uid));

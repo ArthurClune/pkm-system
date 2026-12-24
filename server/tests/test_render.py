@@ -184,7 +184,7 @@ def _todos(*texts: str, created_at: int | None = WRITTEN
 def test_render_todos_says_when_an_undated_one_was_written():
     payload = _todos("{{TODO | due: 2026-12-25}} x", "{{TODO}} y",
                      "{{DOING | due: soon}} z")
-    assert render_todos(payload, _day_of) == (
+    assert render_todos(payload, {}, _day_of) == (
         "## P0\n- {{TODO | due: 2026-12-25}} x  ^tuid-t0\n\n"
         "## P1\n- {{TODO}} y  ^tuid-t1  (written 2026-11-02)\n\n"
         "## P2\n- {{DOING | due: soon}} z  ^tuid-t2  (written 2026-11-02)\n"
@@ -192,19 +192,43 @@ def test_render_todos_says_when_an_undated_one_was_written():
 
 
 def test_render_todos_leaves_out_an_unrecorded_day():
-    assert render_todos(_todos("{{TODO}} x", created_at=None), _day_of) == (
+    assert render_todos(_todos("{{TODO}} x", created_at=None), {},
+                        _day_of) == (
         "## P0\n- {{TODO}} x  ^tuid-t0\n\n(1 total)\n")
+
+
+def test_render_todos_names_each_topic_after_the_uid():
+    payload = _todos("{{TODO | due: 2026-12-25}} x", "{{TODO}} y", "{{TODO}} z")
+    topics = {uid_of("tuid-t0"): "Work", uid_of("tuid-t1"): "R&D core",
+              uid_of("tuid-t2"): None}
+    assert render_todos(payload, topics, _day_of) == (
+        "## P0\n- {{TODO | due: 2026-12-25}} x  ^tuid-t0  (topic Work)\n\n"
+        "## P1\n- {{TODO}} y  ^tuid-t1  (topic R&D core)"
+        "  (written 2026-11-02)\n\n"
+        "## P2\n- {{TODO}} z  ^tuid-t2  (written 2026-11-02)\n"
+        "\n(3 total)\n")
 
 
 def test_bounded_todos_that_fit_are_unchanged():
     p = _todos("{{TODO}} x")
-    full = render_todos(p, _day_of)
-    assert render_todos_bounded(p, _day_of, len(full), HINT) == full
+    topics = {uid_of("tuid-t0"): "Work"}
+    full = render_todos(p, topics, _day_of)
+    assert render_todos_bounded(p, topics, _day_of, len(full), HINT) == full
+
+
+def test_bounded_todos_clip_a_long_topic_as_they_clip_a_line():
+    # one long section line would otherwise be repeated on every todo
+    p = _todos(*["{{TODO}} x"] * 6)
+    topics = {uid_of(f"tuid-t{n}"): "w" * 2000 for n in range(6)}
+    out = render_todos_bounded(p, topics, _day_of, 1200, HINT)
+    assert len(out) <= 1200
+    assert "^tuid-t0  (topic www" in out
+    assert "w \u2026[clipped])  (written 2026-11-02)" in out
 
 
 def test_bounded_todos_keep_the_written_day_of_a_clipped_line():
     p = _todos(*["{{TODO}} " + "x" * 300] * 6)
-    out = render_todos_bounded(p, _day_of, 1200, HINT)
+    out = render_todos_bounded(p, {}, _day_of, 1200, HINT)
     assert len(out) <= 1200
     assert re.search(r"showing \d of 6 blocks", out)
     assert "\u2026[clipped]  ^tuid-t0  (written 2026-11-02)" in out

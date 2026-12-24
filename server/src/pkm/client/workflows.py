@@ -1,6 +1,7 @@
 # pattern: Imperative Shell
 """The write workflows the CLI and the MCP server both perform, in one
-place: fetch what a plan needs, plan it, post it as one atomic batch.
+place: fetch what a plan needs, plan it, post it as one atomic batch. The
+todo list, the one read that takes more than a request, is here too.
 
 Each of these was duplicated line-for-line between `pkm.cli.main` and
 `pkm.mcp.tools`, which is how a fix could land in one and not the other
@@ -15,7 +16,7 @@ outside every shell for the same reason this module does."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -25,15 +26,20 @@ from pkm.batch import (BatchCommand, check_uids, mark_uids, page_keys,
                        title_flag_needed, validate_batch)
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError
-from pkm.contracts.titles import RawTitle, as_raw_title
+from pkm.contracts.titles import NormalizedTitle, RawTitle, as_raw_title
 from pkm.contracts.ops import (BatchId, BlockOp, BlockUid, CreateOp,
                                ExpectedBlock, new_uid)
-from pkm.contracts.responses import BlockNode, OpsAck
+from pkm.contracts.responses import BlockNode, OpsAck, TodosPayload
 from pkm.planning import (NewTodo, asset_block_text, check_edit,
                           check_new_todo, check_uid, create_page_ops,
                           default_page_title, find_block, plan_mark,
                           plan_save, plan_update, resolve_parent)
-from pkm.todo import Due, TodoState
+from pkm.refs import canonicalize_title, normalize_title
+from pkm.todo import (Due, DueFilter, NoTopic, StatusFilter, TodoState,
+                      Topic)
+from pkm.todo_list import (filter_page, filter_status, filter_todos,
+                           join_todos)
+from pkm.todo_topics import filter_topic, topics_of
 
 
 def _uids() -> Iterator[BlockUid]:
@@ -50,6 +56,43 @@ def raw_page(page: str | None) -> RawTitle | None:
 
 
 @dataclass(frozen=True)
+class TodoList:
+    """The todos asked for, and the topic of every todo that was read."""
+    payload: TodosPayload
+    topics: Mapping[BlockUid, str | None]
+
+
+def list_todos(client: PkmClient, page: str | None = None,
+               status: StatusFilter = "open", when: DueFilter | None = None,
+               topic: Topic | None = None) -> TodoList:
+    """The todos that pass every filter given. The server is asked for every
+    page's todos, open and finished, since a todo's topic can come from one
+    that a filter drops. The web's list holds both too, so each todo has one
+    topic in both places."""
+    everything = join_todos(
+        [client.todos(status="open"), client.todos(status="done")])
+    kept = everything
+    if topic is not None:
+        kept = filter_topic(
+            kept, None if isinstance(topic, NoTopic) else topic)
+    kept = filter_status(kept, status)
+    if when is not None:
+        kept = filter_todos(kept, when)
+    if page is not None:
+        kept = filter_page(kept, _stored_title(client, page))
+    return TodoList(kept, topics_of(everything))
+
+
+def _stored_title(client: PkmClient, page: str) -> NormalizedTitle:
+    """`page` as the server spells it, asking for its plain-space flag only
+    when boundary spaces make that matter."""
+    title = normalize_title(page)
+    return canonicalize_title(title, plain_space=(
+        title != title.strip(" ")
+        and client.plain_space_title_canonicalization()))
+
+
+@dataclass(frozen=True)
 class LinkedUpload:
     """An asset that landed AND is linked from a block."""
     url: str
@@ -58,22 +101,23 @@ class LinkedUpload:
 
 def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
                 parent: str | None = None, todo: bool = False,
-                due: Due | None = None, *, today: date) -> list[CreateOp]:
+                due: Due | None = None, topic: Topic | None = None, *,
+                today: date) -> list[CreateOp]:
     """Create the block(s) `text` outlines, returning the create ops that
     were applied so the caller can report their uids. `todo` makes the
-    top-level ones todos, due `due` or, when that is None, as `NewTodo`
-    says. `today` must be the reading `due` was worked out from: it also
-    dates a todo with no `due` and names a note's default page, and a second
-    reading could be the next day's.
+    top-level ones todos, with `due` and `topic` or, where one is None, as
+    `NewTodo` says. `today` must be the reading `due` was worked out from:
+    it also dates a todo with no `due` and names a note's default page, and
+    a second reading could be the next day's.
 
     A missing page is created by an op *inside* the same batch rather than
     by a separate request, so a plan that fails validation later leaves no
     empty page behind."""
-    check_new_todo(todo, due)
+    check_new_todo(todo, due, topic)
     title = default_page_title(page, today, todo=todo)
     blocks, missing = client.get_page_blocks(title)
     save_ops = plan_save(blocks, title, parent, text,
-                         NewTodo(due, today) if todo else None,
+                         NewTodo(due, today, topic) if todo else None,
                          uids=_uids())
     ops: list[BlockOp] = [*(create_page_ops([title]) if missing else []),
                           *save_ops]
@@ -83,9 +127,11 @@ def save_blocks(client: PkmClient, text: str, page: RawTitle | None = None,
 
 def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
                mark: TodoState | None = None, due: Due | None = None,
+               topic: Topic | None = None,
                expect: Sequence[ExpectedBlock] = (), *, today: date) -> None:
-    """Replace a block's text, or change it as a todo: its status (`mark`),
-    its date (`due`) or both. A block that is not a todo becomes one.
+    """Replace a block's text, or change it as a todo: any of its status
+    (`mark`), date (`due`) and `topic`. A block that is not a todo becomes
+    one.
 
     Both paths read the block first, and must: a text edit rides a
     `base_text_hash` guard computed from what was actually stored, and
@@ -97,14 +143,15 @@ def edit_block(client: PkmClient, uid: BlockUid, text: str | None = None,
     the API already returned bare. The same fetch also hands both paths
     the block's page title, which rides along as the `update_text` op's
     conflict-label hint (`page_title`) for the edit-vs-delete race."""
-    check_edit(text, mark, due)
+    check_edit(text, mark, due, topic)
     uid = check_uid(uid)
     fetched = client.get_block(uid)
     block = fetched.block
     page_title = fetched.page.title
     if text is None:
         ops: list[BlockOp] = list(plan_mark(uid, block.text, mark, due,
-                                            today, page_title=page_title))
+                                            today, page_title=page_title,
+                                            topic=topic))
     else:
         ops = plan_update(uid, text, block.text, block.heading,
                           page_title=page_title)

@@ -33,9 +33,11 @@ A todo's date is settled when the card is made (`_settle`): a word such as
 "friday" becomes its ISO date, and so does the default of today, in the
 card and in the input Allow runs alike. So does the page a save goes to
 when none is given. An Allow pressed after midnight then writes the
-date, on the page, that the card showed. A write that sets a status or date
-also shows, as `becomes`, the whole text the block will have, which is what
-the tool's own planner makes of the text read.
+date, on the page, that the card showed. A topic is settled too, as the
+name the marker will hold. The tool reads what was settled afresh, so it is
+checked to come out as the card shows it. A write that changes a todo also
+shows, as `becomes`, the whole text the block will have, which is what the
+tool's own planner makes of the text read.
 
 Allow runs the write only while every block the card showed stands as
 shown: `approved_input` adds an `expect` entry per such block (its full
@@ -66,10 +68,11 @@ from pkm.assistant.policy import (CURRENT_TEXT_ENTRIES, GATE_FIELDS,
                                   WRITE_PREVIEW_FIELDS, WRITE_TOOLS)
 from pkm.batch import (BatchCommand, BatchItemError, NestedItem, alias_name,
                        batch_aliases, mark_changes, nested_items,
-                       validate_batch)
+                       todo_word_problem, validate_batch)
 from pkm.contracts.ops import (MAX_OPS_PER_BATCH, BlockUid, ExpectedBlock,
                                ExpectKind, Sha256Hex, text_hash)
 from pkm.contracts.responses import BlockRefText
+from pkm.contracts.text import well_formed
 from pkm.contracts.titles import CanonicalTitle
 from pkm.echo import echo, loc_text
 from pkm.mcp import tools as mcp_tools
@@ -77,8 +80,8 @@ from pkm.planning import (BuildError, NewTodo, check_edit, check_new_todo,
                           created_text, default_page_title, parse_outline,
                           parse_uid_spec, plan_mark, split_heading)
 from pkm.refs import parse_block_uid
-from pkm.todo import (Due, NoDate, TodoWordError, given_due, parse_marker,
-                      settled_due)
+from pkm.todo import (Due, NoDate, NoTopic, Topic, given_due, given_topic,
+                      parse_marker, settled_due)
 
 # The card sends every content value whole, so [show] can reveal all of
 # it; a longer one is refused rather than approved partly unseen.
@@ -495,12 +498,25 @@ def _moved_into_delete(ops: Sequence[tuple[str, Mapping[str, Any]]],
     return None
 
 
+def _target_problem(key: str, value: object) -> str | None:
+    if isinstance(value, str) and len(value) > TARGET_LIMIT_CHARS:
+        return (f"{key} is {len(value)} characters; a target is at most "
+                f"{TARGET_LIMIT_CHARS}")
+    return None
+
+
+def _where(checked: CheckedWrite, index: int) -> str:
+    """What a refusal of op `index` calls it."""
+    return (f"batch item {index}" if checked.short == "batch"
+            else checked.short)
+
+
 def _limit_problem(op: PreviewOp) -> str | None:
     """Why `op` is too large to preview, or None."""
     for key, value in op.targets:
-        if isinstance(value, str) and len(value) > TARGET_LIMIT_CHARS:
-            return (f"{key} is {len(value)} characters; a target is at most "
-                    f"{TARGET_LIMIT_CHARS}")
+        problem = _target_problem(key, value)
+        if problem is not None:
+            return problem
     current = op.current
     if isinstance(current, FoundBlock) \
             and len(current.page_title) > TARGET_LIMIT_CHARS:
@@ -642,11 +658,11 @@ def approved_input(checked: CheckedWrite,
                    ) -> dict[str, object]:
     """The input the write tool runs with once the user allows the card
     built from `checked` and `blocks`: `checked.tool_input` with its dates
-    settled as the card shows them, and for a tool in GUARDED_TOOLS the
-    `shown_blocks` as its `expect`, `[]` when the call names no stored
-    block (the tool then knows the card set it). Raises as `shown_blocks`
-    does, and ValueError for a call `build_write_preview` refuses to
-    settle."""
+    and topics settled as the card shows them, and for a tool in
+    GUARDED_TOOLS the `shown_blocks` as its `expect`, `[]` when the call
+    names no stored block (the tool then knows the card set it). Raises as
+    `shown_blocks` does, and ValueError for a call `build_write_preview`
+    refuses to settle."""
     settled = _settle(checked, blocks)
     if isinstance(settled, Refusal):
         raise ValueError(settled.message)
@@ -675,39 +691,59 @@ def build_write_preview(checked: CheckedWrite,
     return _bounded(out) if isinstance(out, Refusal) else out
 
 
-def _due_param(due: Due | None) -> dict[str, str]:
-    """`due` as a tool argument that reads the same on every day; empty for
-    no date given."""
-    if due is None:
-        return {}
-    return {"due": due.value if isinstance(due, NoDate) else due.isoformat()}
+def _todo_params(due: Due | None, topic: Topic | None) -> dict[str, str]:
+    """`due` and `topic` as tool arguments that read the same on every day,
+    without those not given."""
+    params: dict[str, str] = {}
+    if due is not None:
+        params["due"] = (due.value if isinstance(due, NoDate)
+                         else due.isoformat())
+    if topic is not None:
+        params["topic"] = topic.value if isinstance(topic, NoTopic) else topic
+    return params
+
+
+def _given_topic(word: str | None) -> Topic | None:
+    """`given_topic`, with lone surrogates as the write op stores them."""
+    topic = given_topic(word)
+    return well_formed(topic) if isinstance(topic, str) else topic
+
+
+def _stored_items(items: Sequence[tuple[int, str]],
+                  todo: NewTodo) -> list[tuple[int, str]]:
+    """`items` as a create that makes the depth-0 ones todos stores them,
+    spelled with their heading hashes."""
+    stored: list[tuple[int, str]] = []
+    for depth, text in items:
+        if depth == 0:
+            body, level = created_text(text, todo)
+            text = f"{'#' * level} {body}" if level else body
+        stored.append((depth, text))
+    return stored
 
 
 def _settled_todo(items: Sequence[tuple[int, str]], due: Due | None,
-                  today: date) -> dict[str, str]:
+                  topic: Topic | None, today: date) -> dict[str, str]:
     """The arguments of a create that makes the depth-0 `items` todos, with
-    its dates settled. Plain items share one date, so `due` carries it. When
-    one is a todo already, its own marker can keep a date the others do not
-    get, so `text` spells each item as it is stored instead; storing that
-    again changes nothing."""
+    its dates and topic settled. Plain items share one date, so `due`
+    carries it. When one is a todo already, its own marker can keep a date
+    the others do not get, so `text` spells each item as it is stored
+    instead; storing that again changes nothing."""
     tops = [split_heading(text)[0] for depth, text in items if depth == 0]
     if any(parse_marker(body) is not None for body in tops):
-        lines: list[str] = []
-        for depth, text in items:
-            if depth == 0:
-                body, level = created_text(text, NewTodo(due, today))
-                text = f"{'#' * level} {body}" if level else body
-            lines.append("  " * depth + text)
-        return {"text": "\n".join(lines), **_due_param(due)}
+        stored = _stored_items(items, NewTodo(due, today, topic))
+        return {"text": "\n".join("  " * depth + text
+                                  for depth, text in stored),
+                **_todo_params(due, topic)}
     if tops:
         due = settled_due(tops[0], "TODO", due, today)
-    return _due_param(due)
+    return _todo_params(due, topic)
 
 
 @dataclass(frozen=True)
 class _Settled:
-    """`checked` with its dates settled, and by op index the text each
-    todo change leaves its block with."""
+    """`checked` with its dates and topics settled, and by op index the text
+    each todo change leaves its block with."""
     checked: CheckedWrite
     becomes: dict[int, str]
 
@@ -715,46 +751,64 @@ class _Settled:
 def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
             ) -> _Settled | Refusal:
     """`checked` with every date word, and every date left to the default,
-    as the ISO date it means on `checked.today`, and a save with no page
-    given its default page by title. A default date depends on the text of
-    the block marked, so it waits for `blocks`. Refused when a batch
-    marks a block that does not exist, over which the tool fails the whole
-    batch, or when a text it would leave is too long for the card."""
+    as the ISO date it means on `checked.today`, every topic as the marker
+    will hold it, and a save with no page given its default page by title. A
+    default date depends on the text of the block marked, so it waits for
+    `blocks`. Refused when a batch marks a block that does not exist, over
+    which the tool fails the whole batch, or when a text it would leave is
+    too long for the card, or when the tool would not read the settled input
+    as the card shows it."""
     today = checked.today
+    topics: list[Topic | None] = []
+    for i, (_, params) in enumerate(checked.ops):
+        topic = _given_topic(params.get("topic"))
+        # each item of a note repeats it, so this cannot wait for the card
+        problem = _target_problem("topic", topic)
+        if problem is not None:
+            return Refusal(f"{_where(checked, i)}: {problem}")
+        topics.append(topic)
     changed: dict[int, dict[str, str]] = {}
     becomes: dict[int, str] = {}
 
-    def mark(i: int, before: str, after: str, due: Due | None) -> str | None:
+    def mark(i: int, before: str, after: str, due: Due | None
+             ) -> str | None:
         """Record one todo change, or say why the card cannot show it."""
         if len(after) > CONTENT_LIMIT_CHARS:
             return (f"the block's new text is {len(after)} characters, more "
                     "than the card can show, so the assistant cannot mark it")
         becomes[i] = after
-        changed[i] = _due_param(settled_due(
-            before, checked.ops[i][1]["mark"], due, today))
+        changed[i] = _todo_params(settled_due(
+            before, checked.ops[i][1]["mark"], due, today), topics[i])
         return None
 
     for i, (entry, params) in enumerate(checked.ops):
         if entry == "save_note":
             if params["todo"]:
-                changed[i] = _settled_todo(
-                    parse_outline(params["text"]),
-                    given_due(params["due"], today), today)
+                items = parse_outline(params["text"])
+                due = given_due(params["due"], today)
+                changed[i] = _settled_todo(items, due, topics[i], today)
+                text = changed[i].get("text")
+                if text is not None and parse_outline(text) != _stored_items(
+                        items, NewTodo(due, today, topics[i])):
+                    return Refusal(f"{entry}: the text would be split into "
+                                   "other blocks than the card shows")
             if params["page"] is None:
                 changed[i] = {**changed.get(i, {}),
                               "page": default_page_title(
                                   None, today, todo=params["todo"])}
         elif entry == "batch:todo":
             changed[i] = _settled_todo([(0, params["text"])],
-                                       given_due(params["due"], today), today)
+                                       given_due(params["due"], today),
+                                       topics[i], today)
         elif entry == "update_block" and params["text"] is None:
             due = given_due(params["due"], today)
             uid = _target_uid(entry, params)
             stored = blocks.get(uid) if uid is not None else None
             if uid is None or stored is None:
-                changed[i] = _due_param(due)
+                changed[i] = _todo_params(due, topics[i])
                 continue
-            (op,) = plan_mark(uid, stored.text, params["mark"], due, today)
+            (op,) = plan_mark(uid, stored.text, params["mark"], due, today,
+                              topic=topics[i])
             problem = mark(i, stored.text, op.text, due)
             if problem is not None:
                 return Refusal(f"{entry}: {problem}")
@@ -763,14 +817,18 @@ def _settle(checked: CheckedWrite, blocks: Mapping[BlockUid, StoredBlock]
                 checked.commands,
                 {uid: BlockRefText(text=b.text, page_title=b.page_title)
                  for uid, b in blocks.items()}, today):
-            problem = mark(
-                change.index, change.before, change.after,
-                given_due(checked.ops[change.index][1]["due"], today))
+            params = checked.ops[change.index][1]
+            problem = mark(change.index, change.before, change.after,
+                           given_due(params["due"], today))
             if problem is not None:
                 return Refusal(f"batch item {change.index}: {problem}")
     except BatchItemError as exc:
         return Refusal(f"batch item {exc.index}: {exc.problem}")
-    return _Settled(_with_params(checked, changed), becomes)
+    settled = _with_params(checked, changed)
+    problem = _received_problem(settled)
+    if problem is not None:
+        return Refusal(problem)
+    return _Settled(settled, becomes)
 
 
 def _with_params(checked: CheckedWrite,
@@ -790,21 +848,59 @@ def _with_params(checked: CheckedWrite,
         for i, raw in enumerate(commands)]})
 
 
+def _arguments(short: str, tool_input: Mapping[str, object]
+               ) -> dict[str, Any]:
+    """The arguments write tool `short` receives for `tool_input`, less
+    those only the card sets. MCPServer first reads a string argument that is
+    JSON, such as "null", as the value it spells."""
+    meta = _ARG_MODELS[short]
+    model = meta.arg_model.model_validate(
+        meta.pre_parse_json(dict(tool_input)))
+    return {k: v for k, v in model.model_dump(
+        mode="json", by_alias=True).items() if k not in GATE_FIELDS}
+
+
+def _received_problem(settled: CheckedWrite) -> str | None:
+    """Why the tool would run something other than the ops the card shows,
+    or None. Settling writes arguments the check of the call never saw."""
+    received = _arguments(settled.short, settled.tool_input)
+    if settled.short == "batch":
+        ops = _batch_ops(validate_batch(received["commands"], settled.today))
+    else:
+        ops = [(settled.short, received)]
+    for i, ((_, shown), (_, got)) in enumerate(
+            zip(settled.ops, ops, strict=True)):
+        for key, value in shown.items():
+            if got[key] != value:
+                return (f"{_where(settled, i)}: {key} {_quoted(value)} would "
+                        "not reach the tool as the card shows it; use "
+                        "another value")
+    return None
+
+
+def _batch_ops(commands: Sequence[BatchCommand]
+               ) -> list[tuple[str, dict[str, Any]]]:
+    return [(f"batch:{c.command}", c.params.model_dump(
+        mode="json", by_alias=True)) for c in commands]
+
+
 def _argument_problem(short: str, validated: Mapping[str, Any],
                       today: date) -> str | None:
     """Why the tool would refuse arguments its model accepts, or None: a
-    date word that names nothing, or todo arguments that do not go
+    date or topic word that names nothing, or todo arguments that do not go
     together."""
     if short not in ("save_note", "update_block"):
         return None
+    problem = todo_word_problem(validated["due"], validated["topic"], today)
+    if problem is not None:
+        return problem
+    due = given_due(validated["due"], today)
+    topic = given_topic(validated["topic"])
     try:
-        due = given_due(validated["due"], today)
         if short == "save_note":
-            check_new_todo(validated["todo"], due)
+            check_new_todo(validated["todo"], due, topic)
         else:
-            check_edit(validated["text"], validated["mark"], due)
-    except TodoWordError as exc:
-        return f"due: {exc}"
+            check_edit(validated["text"], validated["mark"], due, topic)
     except BuildError as exc:
         return str(exc)
     return None
@@ -824,12 +920,9 @@ def _validate(short: str, tool_input: Mapping[str, object],
     if unknown is not None:
         return Refusal(f"{short}: unknown argument {echo(unknown)}")
     try:
-        model = meta.arg_model.model_validate(
-            meta.pre_parse_json(dict(tool_input)))
+        validated = _arguments(short, tool_input)
     except ValidationError as exc:
         return Refusal(f"{short}: {_first_error(exc)}")
-    validated = {k: v for k, v in model.model_dump(
-        mode="json", by_alias=True).items() if k not in GATE_FIELDS}
     problem = _argument_problem(short, validated, today)
     if problem is not None:
         return Refusal(f"{short}: {problem}")
@@ -852,9 +945,7 @@ def _validate(short: str, tool_input: Mapping[str, object],
         short=short,
         # decoded, when the model sent them as a JSON string
         tool_input={**tool_input, "commands": commands},
-        ops=[(f"batch:{c.command}",
-              c.params.model_dump(mode="json", by_alias=True))
-             for c in parsed],
+        ops=_batch_ops(parsed),
         aliases=aliases, commands=parsed, today=today)
 
 
@@ -879,8 +970,7 @@ def _build(checked: CheckedWrite,
     for i, op in enumerate(ops):
         problem = _limit_problem(op)
         if problem is not None:
-            where = f"batch item {i}" if short == "batch" else short
-            return Refusal(f"{where}: {problem}")
+            return Refusal(f"{_where(checked, i)}: {problem}")
     size = sum(_card_size(op) for op in ops)
     if size > PREVIEW_LIMIT_CHARS:
         return Refusal(f"{short}: the card would hold {size:,} characters; "

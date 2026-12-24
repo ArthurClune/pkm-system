@@ -173,10 +173,8 @@ position. A dense position converts to one only in
 `edits.ts::orderIdxAfterPosition`, and in `orderIdx.ts::freshChildOrderIdx`
 for a block the same plan created.
 
-A todo added from a list takes its key from the clock (`nextAddKey` in
-`todos/todoWrites.ts`), so keys on the TODO page can be as large as a time in
-milliseconds. Never make that add read the page for its last key: a todo is
-lost if the app closes while a slow read is out.
+Stored keys, those on the TODO page above all, can be as large as a time in
+milliseconds, so no code may take a large key for a wrong one.
 
 `applyOpsWithChange` reports `changed: false` when the result is `blocksEqual`
 to the input, and only a changed batch advances `transitionOutline`'s
@@ -451,9 +449,9 @@ focus.
 hosts. In the editor, a press that took focus would blur the block, which
 unmounts `BlockInput` and the picker with it.
 
-| | `DatePickerPopup`, in `BlockInput` | `DuePopover`, in `TodoMeta.tsx` |
+| | `DatePickerPopup`, in `BlockInput` | `DateButton` (`TodoMeta.tsx`), in a `PopoverButton` |
 |---|---|---|
-| Opened by | `/date`, `/todo` | a todo's due chip |
+| Opened by | `/date`, `/todo` | a todo's due chip, or "Set date" on the Todos page (`RowDate.tsx`) |
 | Focus | stays in the textarea: a press acts on `mousedown` and cancels it (`press="keep-focus"`) | moves into the popover, so Tab and Enter work (`press="focusable"`) |
 | Escape | `decideEditorKey` closes it | the popover's own handler ([frontend.md](frontend.md#popovers-and-menus) says why) |
 | A pick writes to | the draft | the block's text at that moment (`BlockEditApi.text`), so another device's edit made while it was open survives |
@@ -465,10 +463,10 @@ picker and leaves the block as it is by then.
 `DatePickerPopup` goes above the block when it does not fit under it. Writing
 down a long page keeps the block at the foot of the window, because the
 browser scrolls only far enough for the caret. A picker under it would be out
-of sight. `visibleArea` measures the fit against the visual viewport and the
-top of `KeyboardBar`, since an on-screen keyboard shrinks nothing else. Where
-neither side fits, the picker stays under the block and is scrolled to, so it
-never covers what is being written.
+of sight. `visibleArea` (`visibleArea.ts`) measures the fit against the visual
+viewport and the top of `KeyboardBar`, since an on-screen keyboard shrinks
+nothing else. Where neither side fits, the picker stays under the block and is
+scrolled to, so it never covers what is being written.
 
 The checkbox and the chip sit inside a row whose click opens the editor, so
 each spreads `island` ([Tables](#tables)), as does the chip's popover. A ticked

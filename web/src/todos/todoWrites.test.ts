@@ -1,19 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../replica/sha256";
-import { subtreeHash } from "../replica/subtreeHash";
-import { canonicalTitleOf, isoDateOf as iso, orderIdxOf,
-         uidOf } from "../test-mint";
-import { addFailedMessage, addMessage, addOp, changeMessage, deleteAddedOp, editOps,
-         failureMessage, nextAddKey, planAdd, planChange, planUndo,
-         type TodoChange } from "./todoWrites";
+import { canonicalTitleOf, isoDateOf as iso, uidOf } from "../test-mint";
+import { changeMessage, editOps, failureMessage, planChange, planUndo,
+         reversed, type TodoChange } from "./todoWrites";
 
 const A = uidOf("tuid-a");
 const ALPHA = canonicalTitleOf("Alpha");
 const TODAY = iso("2026-12-23");
-const FRIDAY = iso("2026-12-25");
 const TOGGLE: TodoChange = { kind: "toggle" };
 const due = (day: string | null): TodoChange =>
   ({ kind: "due", due: day === null ? null : iso(day) });
+const topic = (name: string | null): TodoChange =>
+  ({ kind: "topic", topic: name });
 
 /** Every overdue todo to today. */
 const OVERDUE: TodoChange = { kind: "due", due: TODAY, dueBefore: TODAY };
@@ -40,23 +38,20 @@ describe("planChange", () => {
     ["{{DONE | due: 2026-12-20}} milk", OVERDUE, null],
     ["{{TODO | due: 2026-12-25}} milk", OVERDUE, null],
     ["{{TODO}} milk", OVERDUE, null],
+    ["> {{[[TODO]] | due: 2026-12-25}} **milk** ", topic("Work"),
+     "> {{[[TODO]] | due: 2026-12-25 | topic: Work}} **milk** "],
+    ["{{TODO | topic: Work}} milk", topic("Home [a]"),
+     "{{TODO | topic: Home a}} milk"],
+    ["{{DONE | topic: Work | x}} milk", topic(null), "{{DONE | x}} milk"],
+    ["{{TODO | topic: Work}} milk", topic(" Work "), null],
+    ["{{TODO}} milk", topic(null), null],
+    ["{{TODO}} milk", topic("[]"), null],
     ["milk", TOGGLE, null],
     ["milk", due("2026-12-25"), null],
+    ["milk", topic("Work"), null],
   ])("%j %j gives %j", (live, change, after) => {
     expect(plan(live, change)).toEqual(
       after === null ? null : edit(live, after));
-  });
-});
-
-describe("addFailedMessage", () => {
-  it.each([
-    ["{{TODO}} " + "a long line ".repeat(20) + "end",
-     `"${"a long line ".repeat(20)}end" was not added: no room`],
-    ["{{TODO | due: 2026-12-25}} milk",
-     '"milk", due Fri 25 Dec, was not added: no room'],
-    ["> {{TODO}} milk", '"> milk" was not added: no room'],
-  ])("has every word of %j", (text, message) => {
-    expect(addFailedMessage(text, TODAY, "no room")).toBe(message);
   });
 });
 
@@ -65,9 +60,14 @@ describe("planUndo", () => {
     ["{{DOING | due: 2026-12-25}} milk", TOGGLE],
     ["{{TODO | due: friday}} milk", due("2026-12-25")],
     ["{{TODO | a | due: 2026-12-20}} milk", due(null)],
+    ["{{TODO | topic: a | b | topic: c}} milk", topic("Work")],
+    ["{{TODO | topic: }} milk", topic("Work")],
+    ["{{TODO | topic:Work | due: 2026-12-20}} milk", topic(null)],
   ])("gives back %j exactly", (before, change) => {
-    const made = plan(before, change);
-    expect(planUndo(made!, made!.after)?.after).toBe(before);
+    const made = plan(before, change)!;
+    const undone = planUndo(made, made.after)!;
+    expect(undone.after).toBe(before);
+    expect(planUndo(reversed(made), before)?.after).toBe(made.after);
   });
 
   it.each([
@@ -84,6 +84,19 @@ describe("planUndo", () => {
     ["a new date since a tick, which stays",
      edit("{{TODO | due: 2026-12-20}} milk", "{{DONE | due: 2026-12-20}} milk"),
      "{{DONE | due: 2026-12-28}} milk", "{{TODO | due: 2026-12-28}} milk"],
+    ["words and a date added since a topic",
+     edit("{{TODO | topic: Home}} milk", "{{TODO | topic: Work}} milk"),
+     "> {{TODO | due: 2026-12-23 | topic: Work}} oat milk",
+     "> {{TODO | due: 2026-12-23 | topic: Home}} oat milk"],
+    ["a tick since a first topic",
+     edit("{{TODO}} milk", "{{TODO | topic: Work}} milk"),
+     "{{DONE | topic: Work}} milk", "{{DONE}} milk"],
+    ["words added since a topic was cleared",
+     edit("{{TODO | topic: Work}} milk", "{{TODO}} milk"),
+     "{{TODO}} oat milk", "{{TODO | topic: Work}} oat milk"],
+    ["a topic since a tick, which stays",
+     edit("{{TODO}} milk", "{{DONE}} milk"),
+     "{{DONE | topic: Work}} milk", "{{TODO | topic: Work}} milk"],
   ])("puts back only the marker: %s", (_, made, live, after) => {
     expect(planUndo(made, live)).toEqual(edit(live, after));
   });
@@ -96,6 +109,12 @@ describe("planUndo", () => {
   ])("is null when %s", (_, live) => {
     const made = edit("{{TODO}} milk", "{{TODO | due: 2026-12-23}} milk");
     expect(planUndo(made, live)).toBeNull();
+  });
+
+  it("leaves a topic that was changed again", () => {
+    const made = edit("{{TODO}} milk", "{{TODO | topic: Work}} milk");
+    expect(planUndo(made, "{{TODO | topic: Home}} milk")).toBeNull();
+    expect(planUndo(made, "{{TODO}} oat milk")).toBeNull();
   });
 });
 
@@ -120,6 +139,14 @@ describe("messages", () => {
      'Due today: "ring the plumber"'],
     ["{{TODO | due: 2026-12-25}} ring the plumber", due(null),
      'No date: "ring the plumber"'],
+    ["{{TODO}} ring the plumber", topic("Work"),
+     'Topic Work: "ring the plumber"'],
+    ["{{TODO}} ring the plumber", topic(" R&D [core] | ops "),
+     'Topic R&D core ops: "ring the plumber"'],
+    ["{{TODO | topic: Work}} ring the plumber", topic(null),
+     'No topic of its own: "ring the plumber"'],
+    ["{{TODO | topic: Work}} ring the plumber", topic("[]"),
+     'No topic of its own: "ring the plumber"'],
   ])("%j %j says %j", (live, change, message) => {
     expect(say(live, change)).toBe(message);
   });
@@ -134,6 +161,8 @@ describe("messages", () => {
     [due("2026-12-23"), "3 todos due today"],
     [due("2026-12-25"), "3 todos due Fri 25 Dec"],
     [due(null), "3 todos with no date"],
+    [topic("[[Work]]"), "3 todos, topic Work"],
+    [topic(null), "3 todos with no topic of their own"],
     [TOGGLE, "3 todos changed"],
   ])("counts several: %j", (change, message) => {
     const one = edit("{{TODO}} a", "{{DONE}} a");
@@ -146,57 +175,5 @@ describe("messages", () => {
       .toBe('The change to "milk" failed: offline');
     expect(failureMessage([one, one], "offline"))
       .toBe("The change to 2 todos failed: offline");
-  });
-
-  it("says where an added todo went, and its date", () => {
-    expect(addMessage("{{TODO | due: 2026-12-23}} milk", TODAY))
-      .toBe('Added to TODO, due today: "milk"');
-    expect(addMessage("{{TODO}} milk", TODAY)).toBe('Added to TODO: "milk"');
-  });
-});
-
-describe("planAdd", () => {
-  it.each([
-    ["milk", FRIDAY, "{{TODO | due: 2026-12-25}} milk"],
-    ["milk", undefined, "{{TODO | due: 2026-12-23}} milk"],
-    ["milk", null, "{{TODO}} milk"],
-    ["  milk ", undefined, "{{TODO | due: 2026-12-23}} milk"],
-    ["{{WAITING}} milk", FRIDAY, "{{WAITING}} milk"],
-    ["{{TODO | due: 2027-01-01}} milk", null, "{{TODO | due: 2027-01-01}} milk"],
-  ])("%j due %j is stored as %j", (line, day, text) => {
-    expect(planAdd(line, day, TODAY)).toBe(text);
-  });
-});
-
-describe("an added todo's place", () => {
-  const at = (n: number) => ({ order_idx: orderIdxOf(n) });
-
-  it.each([
-    ["the clock", [], null, 1000],
-    ["the clock, past the lines held", [at(0), at(7)], null, 1000],
-    ["after a line from a clock that is ahead", [at(0), at(1020)], null, 1021],
-    ["after an add of the same moment", [], orderIdxOf(1000), 1001],
-    ["after both", [at(1020)], orderIdxOf(1008), 1021],
-  ])("is %s", (_, siblings, last, key) => {
-    expect(nextAddKey(siblings, last, 1000)).toBe(key);
-  });
-
-  it("is a valid key when the clock is before 1970", () => {
-    expect(nextAddKey([], null, -5000)).toBe(0);
-    expect(nextAddKey([], orderIdxOf(0), -5000)).toBe(1);
-  });
-
-  it("is the top level of TODO", () => {
-    expect(addOp(A, "{{TODO}} milk", orderIdxOf(4))).toEqual({
-      op: "create", uid: A, page_title: "TODO", parent_uid: null,
-      order_idx: 4, text: "{{TODO}} milk",
-    });
-  });
-
-  it("is given up by a delete guarded by the text that was added", () => {
-    expect(deleteAddedOp(A, "{{TODO}} milk")).toEqual({
-      op: "delete", uid: A,
-      base_subtree_hash: subtreeHash([[A, "{{TODO}} milk"]]),
-    });
   });
 });

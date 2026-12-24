@@ -1,0 +1,1010 @@
+{
+  "lines": [
+    {
+      "text": "Work",
+      "topic": "Work"
+    },
+    {
+      "text": "  Work\t",
+      "topic": "Work"
+    },
+    {
+      "text": "> Work",
+      "topic": "Work"
+    },
+    {
+      "text": ">  Work",
+      "topic": "Work"
+    },
+    {
+      "text": "> > Work",
+      "topic": "> Work"
+    },
+    {
+      "text": "Work\nmore about it",
+      "topic": "Work"
+    },
+    {
+      "text": "Work\rmore",
+      "topic": "Work more"
+    },
+    {
+      "text": "Work\u2028more",
+      "topic": "Work more"
+    },
+    {
+      "text": "\n\n Work\r\nmore",
+      "topic": "Work"
+    },
+    {
+      "text": "[[Work]]",
+      "topic": "Work"
+    },
+    {
+      "text": "[[Area/[[Nested]]]]",
+      "topic": "Area/Nested"
+    },
+    {
+      "text": "[[Unclosed",
+      "topic": "Unclosed"
+    },
+    {
+      "text": "#Home",
+      "topic": "Home"
+    },
+    {
+      "text": "#[[Some Project]]",
+      "topic": "Some Project"
+    },
+    {
+      "text": "#[[ Some Project ]]",
+      "topic": "# Some Project"
+    },
+    {
+      "text": "Chores #home (#garden) [#shed]",
+      "topic": "Chores home (garden) shed"
+    },
+    {
+      "text": "Learn C# and F#",
+      "topic": "Learn C# and F#"
+    },
+    {
+      "text": "# not a tag",
+      "topic": "# not a tag"
+    },
+    {
+      "text": "##Work",
+      "topic": "##Work"
+    },
+    {
+      "text": "#",
+      "topic": "#"
+    },
+    {
+      "text": "a#b",
+      "topic": "a#b"
+    },
+    {
+      "text": "a\u00a0#b",
+      "topic": "a\u00a0b"
+    },
+    {
+      "text": "**Work**",
+      "topic": "Work"
+    },
+    {
+      "text": "*Work*",
+      "topic": "*Work*"
+    },
+    {
+      "text": "__Work__ ~~old~~ ^^now^^",
+      "topic": "Work old now"
+    },
+    {
+      "text": "**#Work:**",
+      "topic": "Work"
+    },
+    {
+      "text": "#**Work**",
+      "topic": "Work"
+    },
+    {
+      "text": "Work:",
+      "topic": "Work"
+    },
+    {
+      "text": "Work::",
+      "topic": "Work"
+    },
+    {
+      "text": "Work :",
+      "topic": "Work"
+    },
+    {
+      "text": "Work: :",
+      "topic": "Work:"
+    },
+    {
+      "text": "{Work:}",
+      "topic": "Work"
+    },
+    {
+      "text": "Stage 1: build",
+      "topic": "Stage 1: build"
+    },
+    {
+      "text": "[the plan](https://example.com/a_(b))",
+      "topic": "the plan"
+    },
+    {
+      "text": "[the plan](((abcdef01)))",
+      "topic": "the plan"
+    },
+    {
+      "text": "See [the [[Plan]]](https://example.com) now",
+      "topic": "See the Plan now"
+    },
+    {
+      "text": "[one [two] three](x)",
+      "topic": "one two three"
+    },
+    {
+      "text": "[a](x) and [b](y)",
+      "topic": "a and b"
+    },
+    {
+      "text": "[a](x",
+      "topic": "a (x"
+    },
+    {
+      "text": "[a] (x)",
+      "topic": "a (x)"
+    },
+    {
+      "text": "[[a]](x)",
+      "topic": "a(x)"
+    },
+    {
+      "text": "[](https://example.com)",
+      "topic": null
+    },
+    {
+      "text": "Work ![logo](/assets/x.png)",
+      "topic": "Work"
+    },
+    {
+      "text": "[![logo](/assets/x.png)](https://example.com)",
+      "topic": null
+    },
+    {
+      "text": "![logo](/assets/x.png)",
+      "topic": null
+    },
+    {
+      "text": "> ![logo](/assets/x.png) Work",
+      "topic": null
+    },
+    {
+      "text": "R&D [core] | ops",
+      "topic": "R&D core ops"
+    },
+    {
+      "text": "`code` and {braces}",
+      "topic": "code and braces"
+    },
+    {
+      "text": "see {{[[TODO]]}} there",
+      "topic": "see TODO there"
+    },
+    {
+      "text": "((abcdef01))",
+      "topic": null
+    },
+    {
+      "text": "> ((abcdef01)) ",
+      "topic": null
+    },
+    {
+      "text": "about ((abcdef01))",
+      "topic": "about"
+    },
+    {
+      "text": "Work((abcdef01))now",
+      "topic": "Work now"
+    },
+    {
+      "text": "Work: ((abcdef01))",
+      "topic": "Work"
+    },
+    {
+      "text": "see ((ab__cd__ef)) there",
+      "topic": "see there"
+    },
+    {
+      "text": "((**abcdef01**)) Work",
+      "topic": "Work"
+    },
+    {
+      "text": "((abcdef01)) ((abcdef02))",
+      "topic": null
+    },
+    {
+      "text": "**((abcdef01))**:",
+      "topic": null
+    },
+    {
+      "text": "about ((abc))",
+      "topic": "about ((abc))"
+    },
+    {
+      "text": "((abc))",
+      "topic": "((abc))"
+    },
+    {
+      "text": "{{query: {and: [[A]] [[B]]}}}",
+      "topic": null
+    },
+    {
+      "text": "{{[[table]]}}",
+      "topic": null
+    },
+    {
+      "text": "```python\nx = 1\n```",
+      "topic": null
+    },
+    {
+      "text": "``Work``",
+      "topic": "Work"
+    },
+    {
+      "text": "",
+      "topic": null
+    },
+    {
+      "text": " \n ",
+      "topic": null
+    },
+    {
+      "text": "> ",
+      "topic": ">"
+    },
+    {
+      "text": "[[]]",
+      "topic": null
+    },
+    {
+      "text": "**",
+      "topic": null
+    },
+    {
+      "text": ":",
+      "topic": null
+    },
+    {
+      "text": "\u00c9T\u00c9 \ud83c\udf1e \u00e9t\u00e9",
+      "topic": "\u00c9T\u00c9 \ud83c\udf1e \u00e9t\u00e9"
+    },
+    {
+      "text": "\u0085Work\u0085",
+      "topic": "Work"
+    },
+    {
+      "text": "\u001cWork\u001f:\u001c",
+      "topic": "Work"
+    },
+    {
+      "text": "\ufeffWork\ufeff",
+      "topic": "\ufeffWork\ufeff"
+    },
+    {
+      "text": "a\u0085#b",
+      "topic": "a b"
+    },
+    {
+      "text": "a\u001c#b",
+      "topic": "a b"
+    },
+    {
+      "text": "a#\u0085b",
+      "topic": "a# b"
+    },
+    {
+      "text": "a\ufeff#b",
+      "topic": "a\ufeff#b"
+    },
+    {
+      "text": "a #\ufeffb",
+      "topic": "a \ufeffb"
+    },
+    {
+      "text": "a \u2028#b\u2029",
+      "topic": "a b"
+    }
+  ],
+  "keys": [
+    {
+      "name": "Work",
+      "key": "work"
+    },
+    {
+      "name": "wORK",
+      "key": "work"
+    },
+    {
+      "name": "\u00c9T\u00c9",
+      "key": "\u00e9t\u00e9"
+    },
+    {
+      "name": "\u039f\u0394\u039f\u03a3",
+      "key": "\u03bf\u03b4\u03bf\u03c3"
+    },
+    {
+      "name": "\u03bf\u03b4\u03bf\u03c2",
+      "key": "\u03bf\u03b4\u03bf\u03c3"
+    },
+    {
+      "name": "\u0295\u03a3",
+      "key": "\u0295\u03c3"
+    },
+    {
+      "name": "a\u03a3\u0301",
+      "key": "a\u03c3\u0301"
+    },
+    {
+      "name": "Stra\u00dfe",
+      "key": "strasse"
+    },
+    {
+      "name": "STRASSE",
+      "key": "strasse"
+    },
+    {
+      "name": "\u0130stanbul",
+      "key": "i\u0307stanbul"
+    },
+    {
+      "name": "ISTANBUL",
+      "key": "istanbul"
+    },
+    {
+      "name": "\u0131l\u0131k",
+      "key": "ilik"
+    },
+    {
+      "name": "\u01c5",
+      "key": "\u01c6"
+    },
+    {
+      "name": "\u0149",
+      "key": "\u02bcn"
+    },
+    {
+      "name": "\ufb01n",
+      "key": "fin"
+    },
+    {
+      "name": "\ud801\udc00",
+      "key": "\ud801\udc28"
+    }
+  ],
+  "lists": [
+    {
+      "rule": "its own topic comes first",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: Home}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "Shed Jobs"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "> {{[[TODO]] | due: 2026-12-25 | topic: a|b}} x",
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Home",
+        "a b"
+      ]
+    },
+    {
+      "rule": "its own topic loses a tag mark, as a line does",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: #Work}} x",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "#Work"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO | topic: Learn C#}} x",
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Work",
+        "Work",
+        "Learn C#"
+      ]
+    },
+    {
+      "rule": "a line separator typed in a marker reads as a space",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: Home\u2028Garden}} x",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Home Garden"
+          },
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Home Garden",
+        "Home Garden"
+      ]
+    },
+    {
+      "rule": "an empty topic is none",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: }} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO | topic: |}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO | topic: \u0085}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{TODO | topic: \ufeff}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Work",
+        "Work",
+        "Work",
+        "\ufeff"
+      ]
+    },
+    {
+      "rule": "a block reference in a topic is no part of its name",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: ((abcdef01))}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO | topic: Home ((abcdef01))}} x",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Home ((abcdef02))"
+          },
+          "page_title": "Shed Jobs"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{TODO}} x",
+          "page_title": "Shed ((abcdef01))"
+        }
+      ],
+      "topics": [
+        "Work",
+        "Home",
+        "Home",
+        "Shed"
+      ]
+    },
+    {
+      "rule": "a parent's topic reaches the todos nested under it",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: Home}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "parent": "tuid-a",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "parent": "tuid-b",
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Home",
+        "Home",
+        "Home"
+      ]
+    },
+    {
+      "rule": "a nested todo's own topic comes before its parent's",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: Home}} x",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{DOING | topic: Garden}} x",
+          "parent": "tuid-a",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "parent": "tuid-b",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{TODO}} x",
+          "parent": "tuid-a",
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Home",
+        "Garden",
+        "Garden",
+        "Home"
+      ]
+    },
+    {
+      "rule": "a parent listed after its child still gives it a topic",
+      "entries": [
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "parent": "tuid-a",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-a",
+          "text": "{{DONE | topic: Home}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Home",
+        "Home"
+      ]
+    },
+    {
+      "rule": "a parent not listed gives way to the section",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "parent": "tuid-gone",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "parent": "tuid-gone",
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Work",
+        null
+      ]
+    },
+    {
+      "rule": "the line it is under",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "**Roof**:"
+          },
+          "page_title": "Shed Jobs"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "[[Some Project]]"
+          },
+          "page_title": "Shed Jobs"
+        }
+      ],
+      "topics": [
+        "Roof",
+        "Some Project"
+      ]
+    },
+    {
+      "rule": "a line with no text gives way to the page",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "![logo](/assets/x.png)"
+          },
+          "page_title": "Shed Jobs"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "{{query: [[A]]}}"
+          },
+          "page_title": "Shed Jobs"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "((abcdef01))"
+          },
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Shed Jobs",
+        "Shed Jobs",
+        null
+      ]
+    },
+    {
+      "rule": "an ordinary page's title",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "page_title": "Shed Jobs"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "page_title": "Todo"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "page_title": "**Shed** | roof:"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{TODO}} x",
+          "page_title": "(#1)"
+        },
+        {
+          "uid": "tuid-e",
+          "text": "{{TODO}} x",
+          "page_title": "{{x}}"
+        }
+      ],
+      "topics": [
+        "Shed Jobs",
+        "Todo",
+        "Shed roof",
+        "(1)",
+        "x"
+      ]
+    },
+    {
+      "rule": "TODO and a daily note give none",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "page_title": "December 24th, 2026"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "page_title": "February 29th, 2028"
+        }
+      ],
+      "topics": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "rule": "a title that only looks like a daily note",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "page_title": "February 31st, 2026"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "page_title": "February 29th, 2027"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "page_title": "December 04th, 2026"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{TODO}} x",
+          "page_title": "December 24st, 2026"
+        },
+        {
+          "uid": "tuid-e",
+          "text": "{{TODO}} x",
+          "page_title": "December 24th, 0026"
+        },
+        {
+          "uid": "tuid-f",
+          "text": "{{TODO}} x",
+          "page_title": "December 24th, 0000"
+        },
+        {
+          "uid": "tuid-g",
+          "text": "{{TODO}} x",
+          "page_title": "december 24th, 2026"
+        }
+      ],
+      "topics": [
+        "February 31st, 2026",
+        "February 29th, 2027",
+        "December 04th, 2026",
+        "December 24st, 2026",
+        "December 24th, 0026",
+        "December 24th, 0000",
+        "december 24th, 2026"
+      ]
+    },
+    {
+      "rule": "spellings that differ in case are one topic, named as the first",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "[[wORK]]"
+          },
+          "page_title": "Errands"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO | topic: Work}} x",
+          "page_title": "Errands"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "work"
+          },
+          "page_title": "Garden"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "#GARDEN"
+          },
+          "page_title": "Garden"
+        },
+        {
+          "uid": "tuid-e",
+          "text": "{{TODO}} x",
+          "page_title": "Garden"
+        },
+        {
+          "uid": "tuid-f",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "\u039f\u0394\u039f\u03a3"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-g",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "\u03bf\u03b4\u03bf\u03c2"
+          },
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "wORK",
+        "wORK",
+        "wORK",
+        "GARDEN",
+        "GARDEN",
+        "\u039f\u0394\u039f\u03a3",
+        "\u039f\u0394\u039f\u03a3"
+      ]
+    },
+    {
+      "rule": "the first spelling is by page title, whatever order the pages come in",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "WORK"
+          },
+          "page_title": "\ud83c\udf3b Garden"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "work"
+          },
+          "page_title": "\uff21 Garden"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "Shed"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{DONE}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "wORK"
+          },
+          "page_title": "Shed"
+        }
+      ],
+      "topics": [
+        "Work",
+        "Work",
+        "Work",
+        "Work"
+      ]
+    },
+    {
+      "rule": "a loop of parents ends",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "parent": "tuid-b",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Home"
+          },
+          "parent": "tuid-a",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "parent": "tuid-c",
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Home",
+        "Home",
+        "Work"
+      ]
+    }
+  ]
+}

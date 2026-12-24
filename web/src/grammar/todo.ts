@@ -1,6 +1,6 @@
 // pattern: Functional Core
 // Reads and rewrites the block-start todo marker `{{STATE | due: date}}` on
-// top of the grammar scanner (scan.ts): the web twin of
+// top of the grammar scanner (scan.ts): with todoTopic.ts, the web twin of
 // server/src/pkm/todo.py, held to it by shared/fixtures/todo_parity.json.
 // Every function here sees past an exact `> ` quote prefix and leaves all
 // text outside the marker as it was. A TODO or DONE marker is written back
@@ -21,14 +21,14 @@ function todoMarker(text: string): TodoToken | undefined {
 }
 
 /** `text` cut at the quote prefix, with the marker that follows it. */
-function presented(text: string) {
+export function presented(text: string) {
   const quote = text.startsWith("> ") ? "> " : "";
   const content = text.slice(quote.length);
   return { quote, content, marker: todoMarker(content) };
 }
 
 /** The marker's options as written, from its padding to the closing `}}`. */
-function optionsText(content: string, marker: TodoToken): string {
+export function optionsText(content: string, marker: TodoToken): string {
   const head = 2 + (marker.openBrackets ? 2 : 0) + marker.state.length
     + (marker.closeBrackets ? 2 : 0);
   return content.slice(head, marker.end - 2);
@@ -36,7 +36,7 @@ function optionsText(content: string, marker: TodoToken): string {
 
 /** A marker spelled like `marker`. DOING and WAITING never keep inner
  * brackets: `[[DOING]]` is a link and would create a page. */
-function render(
+export function render(
   marker: TodoToken, state: TodoState, options: string,
 ): string {
   const bracketed = state === "TODO" || state === "DONE";

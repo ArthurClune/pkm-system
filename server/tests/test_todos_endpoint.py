@@ -291,3 +291,61 @@ def test_todos_in_a_parent_cycle_are_still_listed(client, seeded_config):
     con.commit()
     con.close()
     assert _listed(client) == ["loop_d", "loop_a", "loop_b", "loop_c"]
+    assert _nesting(client) == {
+        "loop_d": {}, "loop_a": {"parent": "loop_b"},
+        "loop_b": {"parent": "loop_a"}, "loop_c": {"parent": "loop_b"}}
+
+
+def _nesting(client, **params: str) -> dict[str, dict[str, object]]:
+    """Each listed todo's `section` and `parent` as the JSON has them."""
+    body = client.get("/api/todos", params=params).json()
+    return {i["uid"]: {key: i[key] for key in ("section", "parent") if key in i}
+            for g in body["groups"] for i in g["items"]}
+
+
+def test_each_todo_says_the_line_and_the_todo_it_is_under(client):
+    line = {"uid": "under_line", "text": "[[Garden]] jobs"}
+    _post(client, "under_batch1",
+          _create("under_top", "{{TODO}} top level"),
+          _create("under_line", "[[Garden]] jobs", idx=1),
+          _create("under_a", "{{TODO}} under the line", parent="under_line"),
+          _create("under_b", "{{WAITING}} under a todo", parent="under_a"),
+          _create("under_note", "a note", parent="under_a", idx=1),
+          _create("under_c", "{{TODO}} under a note under a todo",
+                  parent="under_note"),
+          _create("under_kid", "{{TODO}} under a top level todo",
+                  parent="under_top"))
+    _post(client, "under_batch2",
+          _create("under_done", "{{DONE}} finished", parent="under_line",
+                  idx=1),
+          _create("under_d", "{{TODO}} under a done todo",
+                  parent="under_done"),
+          _create("under_deep", "{{TODO}} under two todos",
+                  parent="under_d"))
+
+    assert _nesting(client) == {
+        "under_top": {},
+        "under_kid": {"parent": "under_top"},
+        "under_a": {"section": line},
+        "under_b": {"section": line, "parent": "under_a"},
+        "under_c": {"section": line, "parent": "under_a"},
+        "under_d": {"section": line, "parent": "under_done"},
+        "under_deep": {"section": line, "parent": "under_d"}}
+    assert _nesting(client, status="done") == {
+        "under_done": {"section": line}}
+
+
+def test_a_section_is_the_line_directly_above_the_outermost_todo(client):
+    _post(client, "line_batch",
+          _create("line_wrap", "everything"),
+          _create("line_near", "nearest", parent="line_wrap"),
+          _create("line_todo", "{{TODO}} a", parent="line_near"))
+    assert _nesting(client) == {
+        "line_todo": {"section": {"uid": "line_near", "text": "nearest"}}}
+
+
+def test_the_only_todo_on_a_page_has_its_section(client):
+    _post(client, "only_batch", _create("only_line", "Garden"),
+          _create("only_todo", "{{TODO}} a", parent="only_line"))
+    assert _nesting(client, page="Work") == {
+        "only_todo": {"section": {"uid": "only_line", "text": "Garden"}}}

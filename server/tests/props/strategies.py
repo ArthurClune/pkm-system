@@ -406,6 +406,7 @@ TODO_TEXTS: tuple[tuple[str, str, int | None], ...] = (
     ("{{TODO}} river", "{{TODO}} river", None),
     ("{{DOING | due: 2026-12-20 | p: 1}} note",
      "{{DOING | due: 2026-12-20 | p: 1}} note", None),
+    ("{{TODO | topic: Home}} note", "{{TODO | topic: Home}} note", None),
     ("{{[[DONE]]}} plan", "{{[[DONE]]}} plan", None),
     ("> draft", "> draft", None),
     ("> {{WAITING | due: 2027-01-04}} [[Alpha]]",
@@ -417,6 +418,7 @@ TODO_TEXTS: tuple[tuple[str, str, int | None], ...] = (
 )
 _MARKS = ("TODO", "DOING", "WAITING", "DONE")
 DUE_WORDS = ("today", "Tomorrow", "fri", "2027-02-01", "none")
+TOPIC_WORDS = ("Work", "R&D [core] | ops", "None")
 
 
 # Shaped like a uid, and never a block's.
@@ -499,6 +501,8 @@ def mark_batch(draw: st.DrawFn, blocks: list[MBlock], page: str) -> list[dict]:
                 "parent": spec(parent)}
             if command == "todo":
                 params["due"] = draw(st.none() | st.sampled_from(DUE_WORDS))
+                params["topic"] = draw(
+                    st.none() | st.sampled_from(TOPIC_WORDS))
             if parent in dead:
                 dead.append(key)
             else:
@@ -532,11 +536,13 @@ def mark_batch(draw: st.DrawFn, blocks: list[MBlock], page: str) -> list[dict]:
                 params = {"uid": key,
                           "text": draw(st.sampled_from(TODO_TEXTS))[0]}
             else:
-                which = draw(st.sampled_from(("mark", "due", "both")))
-                params = {"uid": key}
-                if which != "due":
-                    params["mark"] = draw(st.sampled_from(_MARKS))
-                if which != "mark":
-                    params["due"] = draw(st.sampled_from(DUE_WORDS))
+                which = draw(st.sampled_from((
+                    ("mark",), ("due",), ("topic",), ("mark", "due"),
+                    ("mark", "due", "topic"))))
+                words = {"mark": _MARKS, "due": DUE_WORDS,
+                         "topic": TOPIC_WORDS}
+                params = {"uid": key, **{
+                    name: draw(st.sampled_from(words[name]))
+                    for name in which}}
         items.append({"command": command, "params": params})
     return items

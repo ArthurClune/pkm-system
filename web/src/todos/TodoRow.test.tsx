@@ -40,6 +40,7 @@ it("shows the block's own text, its page and what the list adds", () => {
   expect(screen.getByRole("checkbox", { name: "TODO" })).not.toBeChecked();
   expect(screen.getByRole("link", { name: "Ops/Home" }))
     .toHaveAttribute("href", "/page/Ops/Home#tuid-a");
+  expect(screen.getByText("written in")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Tomorrow" })).toBeInTheDocument();
 });
 

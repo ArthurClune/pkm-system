@@ -29,7 +29,7 @@ from pkm.contracts.responses import BlockNode, walk_blocks
 from pkm.contracts.titles import RawTitle, as_raw_title
 from pkm.echo import echo
 from pkm.refs import canonical_daily_title, parse_block_uid
-from pkm.todo import Due, TodoState, change_todo
+from pkm.todo import Due, TodoState, Topic, change_todo
 
 _HEADING_SPEC = re.compile(r"^(#{1,3}) (.+)\Z")
 _UID_SPEC = re.compile(r"^\(\((.+)\)\)\Z")
@@ -56,17 +56,21 @@ def default_page_title(page: RawTitle | None, today: date, *,
 class NewTodo:
     """Asks a create to store its text as a todo. `due` None means no date
     was given: plain text is then dated today, and text that is already a
-    todo keeps the date it has, or its lack of one."""
+    todo keeps the date it has, or its lack of one. `topic` None keeps the
+    topic a text has."""
     due: Due | None
     today: date
+    topic: Topic | None = None
 
 
-def check_new_todo(todo: bool, due: Due | None) -> None:
-    """Raise `BuildError` for a save whose `todo` and `due` do not go
-    together. The save workflow and the approval card both ask here, so
+def check_new_todo(todo: bool, due: Due | None, topic: Topic | None) -> None:
+    """Raise `BuildError` for a save whose `todo`, `due` and `topic` do not
+    go together. The save workflow and the approval card both ask here, so
     the card refuses what the tool would, in the same words."""
     if due is not None and not todo:
         raise BuildError("due needs todo: only a todo has a due date")
+    if topic is not None and not todo:
+        raise BuildError("topic needs todo: only a todo has a topic")
 
 
 def check_uid(text: str) -> BlockUid:
@@ -81,11 +85,11 @@ def check_uid(text: str) -> BlockUid:
 
 
 def check_edit(text: str | None, mark: TodoState | None,
-               due: Due | None) -> None:
+               due: Due | None, topic: Topic | None) -> None:
     """`check_new_todo`, for an edit: a new text or a todo change."""
-    if (text is None) == (mark is None and due is None):
+    if (text is None) == (mark is None and due is None and topic is None):
         raise BuildError("provide exactly one of text, or a todo change"
-                         " (mark, due or both)")
+                         " (any of mark, due and topic)")
     states = get_args(TodoState)
     if mark is not None and mark not in states:
         raise BuildError(f"mark must be one of {', '.join(states)}")
@@ -210,7 +214,7 @@ def created_text(text: str,
     """The text and heading level a create stores for `text`."""
     body, level = split_heading(text)
     if todo is not None:
-        body = change_todo(body, "TODO", todo.due, todo.today)
+        body = change_todo(body, "TODO", todo.due, todo.today, todo.topic)
     return body, level
 
 
@@ -521,7 +525,7 @@ def plan_update(uid: BlockUid, text: str, base_text: str | None = None,
     lands (`UpdateTextOp.page_title`). It only labels a rescue header; it
     never changes where or whether the edit applies.
 
-    Callers must NOT route a todo change (`-D`/`--due`/`mark=`...)
+    Callers must NOT route a todo change (`-D`/`--due`/`topic=`...)
     through here: the text those read back from the API is already bare,
     so it would split to no hashes and demote a real heading.
     """
@@ -537,10 +541,11 @@ def plan_update(uid: BlockUid, text: str, base_text: str | None = None,
 
 def plan_mark(uid: BlockUid, current_text: str,
               mark: TodoState | None, due: Due | None, today: date,
-              page_title: RawTitle | None = None) -> list[UpdateTextOp]:
+              page_title: RawTitle | None = None,
+              topic: Topic | None = None) -> list[UpdateTextOp]:
     """Ops for a todo change (`pkm update -D`/`--due`..., `update_block
-    mark=`/`due=`): `update_text` with the status and date applied to
-    `current_text` as `change_todo` applies them (it raises when both are
+    mark=`/`due=`...): `update_text` with the status, date and topic applied
+    to `current_text` as `change_todo` applies them (it raises when all are
     None), plus the `base_text_hash` concurrent-edit guard. Deliberately
     never `plan_update` and never emits `set_heading`: `current_text` is read
     back from the API already bare (the heading level lives in its own
@@ -550,7 +555,8 @@ def plan_mark(uid: BlockUid, current_text: str,
     `page_title`, when given, is the same conflict-label hint
     `plan_update` attaches -- see its docstring."""
     return [UpdateTextOp(op="update_text", uid=uid,
-                        text=change_todo(current_text, mark, due, today),
+                        text=change_todo(current_text, mark, due, today,
+                                         topic),
                         base_text_hash=text_hash(current_text),
                         page_title=page_title)]
 

@@ -71,6 +71,19 @@ export function todosOf(server: Server): Block[] {
     .filter((b) => isTodoText(b.text));
 }
 
+/** What a todo is under: `parent` is the nearest todo above it, `section` the
+ * block directly above the outermost todo of its chain. */
+export function under(
+  server: Server, todo: Block,
+): { parent: Block | undefined; section: Block | undefined } {
+  const above = (block: Block): Block | undefined =>
+    server.find((b) => b.uid === block.parent);
+  const chain: Block[] = [];
+  for (let b = above(todo); b !== undefined; b = above(b)) chain.push(b);
+  const todos = chain.filter((b) => isTodoText(b.text));
+  return { parent: todos[0], section: above(todos.at(-1) ?? todo) };
+}
+
 /** A batch this tab sent, until its delivery is reported. */
 export interface Queued {
   readonly id: string;
@@ -85,6 +98,9 @@ export interface Edit {
   readonly batch: string;
   /** Null: not listed. */
   readonly text: string | null;
+  /** The text as typed, todo or not, which a line above todos shows. Null for
+   * a delete. */
+  readonly typed: string | null;
   /** False when no page is known, so the block may stay unlisted. */
   readonly placed: boolean;
   /** A create of a plain block: the feed need not keep it, so until something
@@ -103,11 +119,12 @@ export function made(
   const added = ops.flatMap((op): Edit[] => {
     const edit = { batch, delivered: false, coveredBy: null };
     if (op.op === "delete") {
-      return [{ ...edit, uid: op.uid, text: null, placed: true, free: false }];
+      return [{ ...edit, uid: op.uid, text: null, typed: null, placed: true,
+                free: false }];
     }
     if (op.op !== "create" && op.op !== "update_text") return [];
     const listed = isTodoText(op.text);
-    return [{ ...edit, uid: op.uid, text: listed ? op.text : null,
+    return [{ ...edit, uid: op.uid, text: listed ? op.text : null, typed: op.text,
               placed: placed(op), free: op.op === "create" && !listed }];
   });
   return [...edits, ...added];

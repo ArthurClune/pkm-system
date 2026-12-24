@@ -75,10 +75,12 @@ test("a new block tree still re-renders the rows", () => {
   expect(tokenizeCalls()).toBeGreaterThanOrEqual(20);
 });
 
-test("opening a due chip's popover re-renders that chip alone", () => {
+test("opening a due chip's popover re-renders no row and no chip", () => {
   render(<Harness blocks={Array.from({ length: 20 }, (_, i) =>
     block(`tuid-u${i}`, `{{TODO | due: 2026-03-${10 + i}}} row ${i}`,
       { order_idx: orderIdxOf(i) }))} />);
+  // Or the count below would be none whatever happened.
+  expect(vi.mocked(dueLabel)).toHaveBeenCalledTimes(20);
   vi.mocked(tokenize.tokenizeBlock).mockClear();
   vi.mocked(dueLabel).mockClear();
 
@@ -86,6 +88,5 @@ test("opening a due chip's popover re-renders that chip alone", () => {
 
   expect(screen.getByRole("dialog", { name: "due date" })).toBeInTheDocument();
   expect(tokenizeCalls()).toBe(0);
-  const labelled = vi.mocked(dueLabel).mock.calls.map(([due]) => due);
-  expect(new Set(labelled)).toEqual(new Set(["2026-03-14"]));
+  expect(vi.mocked(dueLabel)).not.toHaveBeenCalled();
 });

@@ -32,7 +32,7 @@ from pkm.refs import canonicalize_title, is_blank_title, normalize_title
 from pkm.planning import (BuildError, NewTodo, Planner, check_uid,
                           parse_uid_spec, plan_mark, plan_update,
                           resolve_parent)
-from pkm.todo import TodoState, TodoWordError, given_due
+from pkm.todo import TodoState, TodoWordError, given_due, given_topic
 
 _ALIAS_SPEC = re.compile(r"^\{\{(.+)\}\}\Z")
 
@@ -126,6 +126,8 @@ class CreateParams(_Strict):
 class TodoParams(CreateParams):
     # a date word (`parse_due`); None is no date given, "none" is undated
     due: str | None = None
+    # a name (`given_topic`); None is no topic given, "none" clears it
+    topic: str | None = None
 
 
 class OutlineParams(_Strict):
@@ -156,11 +158,13 @@ class MarkParams(_Strict):
     mark: TodoState | None = None
     # a date word (`parse_due`); None is no date given, "none" clears it
     due: str | None = None
+    # a name (`given_topic`); None is no topic given, "none" clears it
+    topic: str | None = None
 
     @model_validator(mode="after")
     def _require_a_change(self) -> MarkParams:
-        if self.mark is None and self.due is None:
-            raise ValueError("give mark, due or both")
+        if self.mark is None and self.due is None and self.topic is None:
+            raise ValueError("give at least one of mark, due and topic")
         return self
 
 
@@ -245,6 +249,22 @@ def _command_problem(exc: ValidationError) -> str:
     return f"{path}: {first['msg']}" if path else first["msg"]
 
 
+def todo_word_problem(due: str | None, topic: str | None,
+                      today: date) -> str | None:
+    """Why the date or topic word a write is given names nothing, after the
+    argument's name, or None. The batch and the approval card both ask
+    here."""
+    try:
+        given_due(due, today)
+    except TodoWordError as exc:
+        return f"due: {exc}"
+    try:
+        given_topic(topic)
+    except TodoWordError as exc:
+        return f"topic: {exc}"
+    return None
+
+
 class BatchItemError(BuildError):
     """A batch item that fails the command schema, as a `batch[i]:
     problem` message; `index` and `problem` stay readable apart for a
@@ -259,12 +279,12 @@ class BatchItemError(BuildError):
 def _parse_command(raw: object, index: int, today: date) -> BatchCommand:
     try:
         cmd = BATCH_COMMAND_ADAPTER.validate_python(raw)
-        if isinstance(cmd, TodoCommand | MarkCommand):
-            given_due(cmd.params.due, today)
     except ValidationError as exc:
         raise BatchItemError(index, _command_problem(exc)) from None
-    except TodoWordError as exc:
-        raise BatchItemError(index, f"params.due: {exc}") from None
+    if isinstance(cmd, TodoCommand | MarkCommand):
+        problem = todo_word_problem(cmd.params.due, cmd.params.topic, today)
+        if problem is not None:
+            raise BatchItemError(index, f"params.{problem}")
     return cmd
 
 
@@ -592,7 +612,8 @@ class _BatchCtx:
 
 def _new_todo(cmd: CreateCommand | TodoCommand, today: date
               ) -> NewTodo | None:
-    return (NewTodo(given_due(cmd.params.due, today), today)
+    return (NewTodo(given_due(cmd.params.due, today), today,
+                    given_topic(cmd.params.topic))
             if isinstance(cmd, TodoCommand) else None)
 
 
@@ -651,7 +672,8 @@ def _batch_mark(cmd: MarkCommand, ctx: _BatchCtx) -> list[UpdateTextOp]:
     uid = _alias_uid(p.uid_spec, ctx.aliases)
     held = ctx.texts.held[uid]
     return plan_mark(uid, held.text, p.mark, given_due(p.due, ctx.today),
-                     ctx.today, page_title=held.page)
+                     ctx.today, page_title=held.page,
+                     topic=given_topic(p.topic))
 
 
 def _batch_move(cmd: MoveCommand, ctx: _BatchCtx) -> list[MoveOp]:
@@ -813,5 +835,5 @@ __all__ = [
     "NestedItem", "BatchCommand", "PageBlocks", "validate_batch", "alias_name",
     "batch_aliases", "check_uids",
     "referenced_pages", "subtree_uids", "mark_uids", "MarkChange",
-    "mark_changes", "plan_batch",
+    "mark_changes", "plan_batch", "todo_word_problem",
 ]

@@ -46,11 +46,11 @@ state in `mcp/tools.py` is set before `run()` and only read after.
 | `search` | read | full-text over page titles and block text |
 | `query` | read | structured block query (`{and: [[A]] [[B]]}`, Roam syntax) |
 | `backlinks` | read | everything referencing `[[title]]`, grouped by source page |
-| `todos` | read | todo blocks by status and [due date](#todo-dates), grouped by page |
+| `todos` | read | todo blocks by status, [due date](#todo-dates) and [topic](#todo-topics), grouped by page |
 | `changed_blocks` | read | blocks edited/created in a `since`/`until` window, grouped by page, tagged new/edited |
 | `search_assets` | read | uploads by image description or filename |
 | `save_note` | write | create block(s), as [todos](#todo-dates) if asked; multi-line text becomes an outline; `planning.default_page_title` picks the page when none is given |
-| `update_block` | write | replace a block's text, or set its status and date as a todo; `expect` is set by the assistant's [approval card](assistant.md#the-write-approval-card) |
+| `update_block` | write | replace a block's text, or set its status, date and topic as a todo; `expect` is set by the assistant's [approval card](assistant.md#the-write-approval-card) |
 | `batch` | write | several commands in one atomic transaction; skipped ops are flagged with `warning:`; `expect` as for `update_block` |
 | `upload_asset` | write, `pkm-mcp` only | upload a local file and link it from a page |
 | `rename_page` | write | retitle a page, rewriting every reference to it; 409 unless `allow_merge`; 422 when a rewritten block would be past a [text limit](write-path.md#work-bounds-under-the-write-lock) |
@@ -218,12 +218,44 @@ the rules for both shells, and takes today as an argument.
 |---|---|
 | `filter_todos` (`todo_list.py`) applies `due` in the client, after the read | whether a todo is overdue depends on the reader's day, and the server may be in another time zone |
 | A command reads the clock once and passes that `today` to everything it dates | near midnight a second read could date a todo, or pick a note's page, a day later than the first |
-| Every status or date a tool sets, and every todo it makes, goes through `change_todo`. A text write stores a marker as typed | one place dates a new todo today, keeps the date of text that is a todo already, and leaves the rest of the text alone |
+| Every status, date or topic a tool sets, and every todo it makes, goes through `change_todo`. A text write stores a marker as typed | one place dates a new todo today, keeps the date of text that is a todo already, and leaves the rest of the text alone |
 | `due=None` is "no date given", and `NO_DATE` clears it | only the first lets a new todo default to today |
 | A new todo with no page goes on the page `TODO`, not today's daily note | todos added from anywhere are kept in one place, and adding one leaves the day's note alone |
 | Plain text made DONE gets no date | only an open todo is due |
 | An undated todo's "(written DAY)" comes after the `^uid` | copying all the text before the uid must not store it |
 | The "(written DAY)" day goes through `local_day`, not the `local_tz` offset `changed` uses | the block can be months old, and today's offset is an hour out across a clock change |
+
+## Todo topics
+
+[docs/cli.md](../cli.md#todos) has the rules. Only a `topic:` in the marker is
+stored. The server says what each todo is under (`section` and `parent` of
+[`/api/todos`](backend.md#http-api-reference)), and the reader works the topic out:
+
+| Reader | Works it out in |
+|---|---|
+| CLI and MCP | `todo_topics.topics_of`, through `list_todos` (`client/workflows.py`) |
+| the Todos page | `topicsOf` (`web/src/todos/topics.ts`), through `todoGroups` |
+
+`todo_topics.json` holds the two together
+([backend.md](backend.md#generated-artifacts-and-parity-fixtures)). A stored
+topic would have to be rewritten in every todo under a line when that line
+changes, and the web shows such a change before the server has it.
+
+**A topic is worked out over every page's todos, open and done, before any
+filter.** A filter can drop the parent whose `topic:` a todo takes, or the todo
+whose spelling of a topic is shown. So `list_todos` reads them all and filters
+by topic, status, date and page itself, never through the parameters of
+`/api/todos`. The Todos page reads both statuses too, and chooses which done
+todos to show only afterwards.
+
+`pkm todos --json` prints the contract's payload with each todo's `topic` added
+(`with_topics`), from the same `topics_of` as the text. The server's response
+has no `topic`, since only a reader of every todo can work it out.
+
+`topic_value` (`todo.py`) is what every topic passes through, read or written.
+It drops each `((uid))`, whose text a topic cannot show. It takes out each
+character `str.splitlines` breaks at, because a save splits its text into
+blocks there and would split the marker.
 
 ## Section selection
 

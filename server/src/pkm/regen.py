@@ -51,6 +51,8 @@ STEPS = (
          target="shared/fixtures/macro_options_parity.json"),
     Step("todo-parity", "pkm.todo_parity_dump",
          target="shared/fixtures/todo_parity.json"),
+    Step("todo-topics", "pkm.test_data.todo_topics_dump",
+         target="shared/fixtures/todo_topics.json"),
     Step("shim-parity", "pkm.server.shim_parity_dump",
          target="shared/fixtures/shim_parity.json"),
     Step("text-hash-parity",

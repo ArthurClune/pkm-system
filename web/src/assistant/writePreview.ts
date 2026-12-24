@@ -88,7 +88,7 @@ function uniqueKeys<T extends [string, ...unknown[]]>(rows: T[] | null): T[] | n
 // of M" on the card is the clip the server made. The page title is the one
 // the server's title reader read the block's page by, so it is canonical as
 // sent.
-function parseFound(raw: Record<string, unknown>, counted: boolean
+function parseFound(raw: Record<string, unknown>, counted: true | undefined
 ): CurrentBlock | null {
   const { excerpt, text_length, descendants } = raw;
   if (typeof raw.page_title !== "string" || typeof excerpt !== "string") {
@@ -209,12 +209,12 @@ export function quoteValue(s: string, keepNewline = true): string {
 
 /** How the card writes one target value. A target is one line, so a newline
  * in it is escaped: kept, it would start a line under the key column. A null
- * `mark` or `due` leaves the status or date to the write, while "none" clears
- * the date. JSON.stringify leaves DEL, C1 and format characters raw, so its
- * output is escaped as a quoted string is. */
+ * `mark`, `due` or `topic` leaves it to the write, while "none" clears the
+ * date or topic. JSON.stringify leaves DEL, C1 and format characters raw, so
+ * its output is escaped as a quoted string is. */
 export function formatTarget(key: string, value: unknown): string {
   if (value === null) {
-    return key === "mark" || key === "due" ? "not given" : "none";
+    return ["mark", "due", "topic"].includes(key) ? "not given" : "none";
   }
   if (typeof value === "string") return quoteValue(value, false);
   return escapeNonPrintable(JSON.stringify(value) ?? String(value));

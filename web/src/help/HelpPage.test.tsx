@@ -1,21 +1,21 @@
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { parseHelpMarkdown } from "../help/parseHelpMarkdown";
-import { Help, HelpBlocks } from "./Help";
+import { HelpBlocks, HelpPage } from "./HelpPage";
+import { parseHelpMarkdown } from "./parseHelpMarkdown";
 
 // The browser title is set by the centralized route-title effect
 // (useRouteTitle), not by this component -- see
 // useRouteTitle.test.tsx for that coverage.
 it("renders the real doc as the /help page, with a title and a known shortcut row", () => {
-  render(<Help />);
+  render(<HelpPage />);
 
-  expect(screen.getByRole("heading", { level: 1, name: "Keyboard shortcuts" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1, name: "Help" })).toBeInTheDocument();
   const shortcutCell = screen.getByText(/Go to Daily Notes/);
   expect(shortcutCell.closest("tr")).toHaveTextContent("Ctrl+Shift+D");
 });
 
 it("no longer offers the whole-database export here -- it moved to Settings", () => {
-  render(<Help />);
+  render(<HelpPage />);
 
   expect(screen.queryByRole("link", { name: /export.*markdown/i })).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { level: 2, name: "Export" })).not.toBeInTheDocument();

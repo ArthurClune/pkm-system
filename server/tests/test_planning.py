@@ -18,7 +18,7 @@ from pkm.planning import (BuildError, NewTodo, Planner, asset_block_text, create
                           split_heading)
 from pkm.render import render_page
 from pkm.test_data.ids import canonical_title_of, order_idx_of, page_id_of, raw_title_of, uid_of
-from pkm.todo import NO_DATE, Due, TodoState
+from pkm.todo import NO_DATE, NO_TOPIC, Due, TodoState, Topic
 
 TODAY = date(2026, 12, 23)  # a Wednesday
 FRIDAY = date(2026, 12, 25)
@@ -193,6 +193,20 @@ def test_a_new_todo_is_dated(text: str, due: Due | None, stored: str):
     assert (saved.text, placed.text) == (stored, stored)
 
 
+@pytest.mark.parametrize("text, topic, stored", [
+    ("x", "Work", "{{TODO | due: 2026-12-23 | topic: Work}} x"),
+    ("x", NO_TOPIC, "{{TODO | due: 2026-12-23}} x"),
+    ("{{DONE | topic: Home}} x", None, "{{TODO | topic: Home}} x"),
+    ("{{DONE | topic: Home}} x", "Work", "{{TODO | topic: Work}} x"),
+    ("{{TODO | topic: Home}} x", NO_TOPIC, "{{TODO}} x"),
+])
+def test_a_new_todo_takes_a_topic(text: str, topic: Topic | None, stored: str):
+    todo = NewTodo(None, TODAY, topic)
+    [saved] = plan_save([], raw_title_of("P"), None, text, todo,
+                        uids=uid_gen())
+    assert saved.text == stored
+
+
 def test_plan_save_creates_missing_heading_first():
     ops = plan_save(BLOCKS, raw_title_of("Machine Learning"), "## Notes", "under it",
                     todo=None, uids=uid_gen())
@@ -302,6 +316,33 @@ def test_plan_batch_todo_takes_a_date(due, stored, index):
     assert [o.text for o in ops] == [stored]
 
 
+@pytest.mark.parametrize("topic, stored", [
+    ({}, "{{TODO | due: 2026-12-23}} x"),
+    ({"topic": None}, "{{TODO | due: 2026-12-23}} x"),
+    ({"topic": "R&D [core] | ops"},
+     "{{TODO | due: 2026-12-23 | topic: R&D core ops}} x"),
+    ({"topic": "None"}, "{{TODO | due: 2026-12-23}} x"),
+])
+def test_plan_batch_todo_takes_a_topic(topic, stored):
+    ops = creates(plan_batch(
+        [{"command": "todo", "params": {"page": "P", "text": "x", **topic}}],
+        {"P": []}, uid_gen()))
+    assert [o.text for o in ops] == [stored]
+
+
+@pytest.mark.parametrize("command", [
+    {"command": "todo", "params": {"page": "P", "text": "b", "topic": " | "}},
+    {"command": "mark", "params": {"uid": "block001", "topic": " | "}}])
+def test_a_bad_topic_word_in_a_batch_names_its_item(command):
+    cmds = [{"command": "create", "params": {"page": "P", "text": "a"}},
+            command]
+    with pytest.raises(BatchItemError) as checked:
+        validate_batch(cmds)
+    assert checked.value.index == 1
+    assert checked.value.problem == (
+        'params.topic: " | " is not a topic: use a name or none')
+
+
 @pytest.mark.parametrize("word", ["soon", "", "2026-02-30"])
 def test_a_bad_date_word_in_a_batch_names_its_item(word: str):
     cmds = [{"command": "create", "params": {"page": "P", "text": "a"}},
@@ -344,6 +385,10 @@ def _edit(uid: BlockUid, before: str, after: str,
     ({"mark": "DONE"}, "{{DONE | due: 2026-12-20 | p: 1}} ring Bob"),
     ({"mark": "WAITING", "due": "Fri"},
      "{{WAITING | due: 2026-12-25 | p: 1}} ring Bob"),
+    ({"topic": "Work"},
+     "{{DOING | due: 2026-12-20 | topic: Work | p: 1}} ring Bob"),
+    ({"mark": "TODO", "due": "none", "topic": "Work"},
+     "{{TODO | p: 1 | topic: Work}} ring Bob"),
 ])
 def test_a_batch_mark_changes_only_what_it_names(change, after):
     ops = plan_batch([_mark("block001", **change)], {}, uid_gen(),
@@ -351,13 +396,25 @@ def test_a_batch_mark_changes_only_what_it_names(change, after):
     assert ops == [_edit(uid_of("block001"), OVERDUE, after)]
 
 
+def test_a_batch_mark_clears_a_topic():
+    held = "{{TODO | due: 2026-12-20 | topic: Work}} ring Bob"
+    ops = plan_batch([_mark("block001", topic="none")], {}, uid_gen(),
+                     marked=_marked(block001=held))
+    assert ops == [_edit(uid_of("block001"), held,
+                         "{{TODO | due: 2026-12-20}} ring Bob")]
+
+
 def test_a_batch_mark_makes_a_plain_block_a_todo():
     ops = plan_batch([_mark("block001", mark="TODO"),
-                      _mark("block002", mark="DONE")], {}, uid_gen(),
-                     marked=_marked(block001="one", block002="two"))
+                      _mark("block002", mark="DONE"),
+                      _mark("block003", topic="Work")], {}, uid_gen(),
+                     marked=_marked(block001="one", block002="two",
+                                    block003="three"))
     assert ops == [
         _edit(uid_of("block001"), "one", "{{TODO | due: 2026-12-23}} one"),
-        _edit(uid_of("block002"), "two", "{{DONE}} two")]
+        _edit(uid_of("block002"), "two", "{{DONE}} two"),
+        _edit(uid_of("block003"), "three",
+              "{{TODO | due: 2026-12-23 | topic: Work}} three")]
 
 
 def test_a_batch_mark_applies_to_the_text_an_update_left():
@@ -462,10 +519,11 @@ def test_mark_uids_are_first_seen_without_aliases():
     assert batch.mark_uids(parsed) == ["b0000002", "b0000001"]
 
 
-def test_only_a_batch_todo_takes_a_date():
-    with pytest.raises(BatchItemError, match="due"):
-        validate_batch([{"command": "create", "params": {
-            "page": "P", "text": "a", "due": "today"}}])
+def test_only_a_batch_todo_takes_a_date_or_a_topic():
+    for name, word in (("due", "today"), ("topic", "Work")):
+        with pytest.raises(BatchItemError, match=name):
+            validate_batch([{"command": "create", "params": {
+                "page": "P", "text": "a", name: word}}])
 
 
 def test_a_dated_todo_heading_resolves_as_a_later_parent():
@@ -1358,6 +1416,17 @@ def test_plan_mark_sets_status_and_date(
     assert plan_mark(uid_of("tuid-u3"), text, mark, due, TODAY) == [
         UpdateTextOp(op="update_text", uid=uid_of("tuid-u3"), text=stored,
                      base_text_hash=text_hash(text))]
+
+
+def test_plan_mark_sets_and_clears_a_topic():
+    def after(text: str, topic: Topic, mark: TodoState | None = None) -> str:
+        (op,) = plan_mark(uid_of("tuid-u3"), text, mark, None, TODAY,
+                          topic=topic)
+        return op.text
+    assert after("{{TODO}} x", "Work") == "{{TODO | topic: Work}} x"
+    assert after("{{TODO | topic: Work}} x", NO_TOPIC) == "{{TODO}} x"
+    assert after("{{TODO}} x", "Work", "DONE") == "{{DONE | topic: Work}} x"
+    assert after("x", "Work") == "{{TODO | due: 2026-12-23 | topic: Work}} x"
 
 
 def test_plan_update_carries_page_title_hint():

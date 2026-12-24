@@ -41,17 +41,19 @@ GUARDED_TOOLS: frozenset[str] = frozenset({"update_block", "batch"})
 # the content keys the card itself works out, which no call may carry.
 RESULT_FIELDS: frozenset[str] = frozenset({"becomes"})
 WRITE_PREVIEW_FIELDS: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
-    "save_note": ("save note", ("page", "parent", "todo", "due"),
+    "save_note": ("save note", ("page", "parent", "todo", "due", "topic"),
                   ("text",)),
-    "update_block": ("update block", ("uid", "mark", "due"),
+    "update_block": ("update block", ("uid", "mark", "due", "topic"),
                      ("text", "becomes")),
     "rename_page": ("rename page", ("title", "new_title", "allow_merge"), ()),
     "batch:create": ("create block", ("page", "parent", "index", "as"),
                      ("text",)),
-    "batch:todo": ("create TODO", ("page", "parent", "index", "as", "due"),
+    "batch:todo": ("create TODO",
+                   ("page", "parent", "index", "as", "due", "topic"),
                    ("text",)),
     "batch:update": ("update block", ("uid",), ("text",)),
-    "batch:mark": ("mark block", ("uid", "mark", "due"), ("becomes",)),
+    "batch:mark": ("mark block", ("uid", "mark", "due", "topic"),
+                   ("becomes",)),
     "batch:move": ("move block", ("uid", "page", "parent", "index"), ()),
     "batch:delete": ("delete block", ("uid",), ()),
     "batch:outline": ("add outline", ("page", "parent"), ("items",)),
@@ -183,15 +185,20 @@ Todos:
   {{TODO | due: 2026-12-25}} ring the plumber.
 - List them with todos, not search. `due` takes overdue, today, week, none
   or YYYY-MM-DD; `status` takes todo, doing, waiting, done or open (the default:
-  all but done); `page` keeps one page's.
+  all but done); `page` keeps one page's, and `topic` one topic's (none: those
+  without one).
+- A todo's topic is the line it is nested under, or its page, unless its marker
+  has one: {{TODO | topic: Work}}. todos shows it after the ^uid.
 - A new todo (save_note with todo=true, or batch todo) is due today unless
   you give `due`: YYYY-MM-DD, today, tomorrow, a weekday name (the next one),
   or none for no date. Give the date the user named; do not ask for one.
 - A new todo goes on the page TODO unless the user names another; do not ask
   for one. save_note with todo=true does that when `page` is left out; a
   batch todo needs `page` given.
-- Change a todo with `mark` (TODO, DOING, WAITING or DONE) and `due`, never by
-  rewriting its text: each keeps the rest as it is.
+- Set a topic with `topic` only when the user names one and the todo's place
+  does not give it; none clears the marker's.
+- Change a todo with `mark` (TODO, DOING, WAITING or DONE), `due` and `topic`,
+  never by rewriting its text: each keeps the rest as it is.
 - Put several changes in one batch of mark commands, so the user confirms
   once.
 

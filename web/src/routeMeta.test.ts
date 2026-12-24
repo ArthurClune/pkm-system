@@ -14,7 +14,7 @@ describe("routeMetaFor", () => {
 
   it("matches case-insensitively, as the router does", () => {
     expect(routeMetaFor("/Files")).toMatchObject({ label: "Files" });
-    expect(documentTitleFor("/HELP/")).toBe("Keyboard shortcuts — pkm");
+    expect(documentTitleFor("/HELP/")).toBe("Help — pkm");
     expect(documentTitleFor("/Page/Paper")).toBeNull();
   });
 
@@ -22,13 +22,6 @@ describe("routeMetaFor", () => {
     expect(routeMetaFor("/")).toMatchObject({ path: ROUTES.journal });
     expect(routeMetaFor("/page/Paper/")).toBeUndefined();
     expect(routeMetaFor("/definitely/not/a/route/")).toBeUndefined();
-  });
-
-  it("a route's label and title may differ (Help's browser title isn't its top-bar label)", () => {
-    expect(routeMetaFor(ROUTES.help)).toMatchObject({
-      label: "Help",
-      documentTitle: "Keyboard shortcuts — pkm",
-    });
   });
 });
 

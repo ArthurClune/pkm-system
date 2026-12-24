@@ -11,6 +11,7 @@ import type { IsoDate } from "../api/brands";
 import { dateOfIso, isoDate, isoDateOrNull } from "../grammar/isoDate";
 import { calendarWeeks, monthLabel, WEEKDAY_HEADERS } from "../outline/calendar";
 import { placeUnderAnchor } from "../popoverPosition";
+import { visibleArea } from "../visibleArea";
 import { quickDays } from "./dueLabel";
 
 type PickHandler =
@@ -90,22 +91,6 @@ export function DatePicker(props: {
 const VIEWPORT_MARGIN = 12;
 /** What a scroll to the popup leaves above it: the end of its block. */
 const LINE_ROOM = 40;
-
-/** The part of the window the reader can see, in getBoundingClientRect's
- * coordinates. An on-screen keyboard shrinks only the visual viewport, and
- * the phone's keyboard bar sits on top of the keyboard. */
-function visibleArea() {
-  const { clientWidth, clientHeight } = document.documentElement;
-  const vv = window.visualViewport;
-  const bar = document.querySelector(".keyboard-bar");
-  const left = vv?.offsetLeft ?? 0;
-  const top = vv?.offsetTop ?? 0;
-  return {
-    left, top, width: vv?.width ?? clientWidth,
-    bottom: Math.min(top + (vv?.height ?? clientHeight),
-      bar?.getBoundingClientRect().top ?? Infinity),
-  };
-}
 
 /** The picker beside the block being edited: under it, or above it when only
  * that fits. Where neither does it stays under, so it never covers the

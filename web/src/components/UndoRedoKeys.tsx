@@ -3,8 +3,7 @@
 // owns the keystroke (block selection active, or nothing focused). Editable
 // targets are left alone: block textareas run the chord through
 // keyboardPolicy themselves (and preventDefault, so defaultPrevented guards
-// the double-dispatch), as does the Todos page's add line while it is empty,
-// while search/title inputs keep native input undo.
+// the double-dispatch), while search/title inputs keep native input undo.
 // Also registers router navigation so undoing an edit on an unmounted page
 // can bring the user to it.
 import { useEffect } from "react";

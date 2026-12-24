@@ -36,7 +36,8 @@ pkm/
 ├── brand_registry.py    Core   brand NAMES, MINT_SITES, COLUMN_KEYS, SHAPES
 ├── schema.py            Core   BASE_DDL (replicated to clients) + SERVER_DDL
 ├── refs.py              Core   the ref grammar and title normalisation
-├── todo.py              Core   todo markers: status and due date, mirrored by grammar/todo.ts
+├── todo.py              Core   todo markers: status, due date and topic, mirrored by grammar/todo.ts
+├── todo_topics.py       Core   which topic a todo has, mirrored by todos/topics.ts
 ├── rename.py, unlink.py Core   rename and page-delete rewrites of block text
 ├── planning.py, batch.py, render.py   Core   shared by the CLI, MCP and client
 ├── *_dump.py            Shell  generated-artifact writers
@@ -203,7 +204,7 @@ before the cap reads whole.
 | One block's parent chain, for a move's cycle check and the assistant card's ancestors | `ops_apply.parent_chain` | `localOps.ts::parentChain` | path string |
 | One block's subtree, deepest first, for delete, re-paging and journalling | `ops_apply._subtree_deepest_first` | `localOps.ts::subtreeUids` | path string |
 | Every block below a `[[conflict]]` header, which `/api/todos` leaves out | `routes_search._CONFLICT_COPIES` | `localApi/todos.ts::CONFLICT_COPIES` | `UNION` |
-| Positions of the listed todos and their ancestors, for page order (the server leaves out a page's only todo) | `ancestors_db.fetch_positions` | `localApi/todos.ts::fetchPositions` | `UNION` |
+| Positions and texts of the listed todos and their ancestors, for page order and for what each todo is under | `ancestors_db.fetch_positions` | `localApi/todos.ts::fetchPositions` | `UNION` |
 
 The server finds the todos by a partial index over `todo.marker_sql`
 (`schema.TODO_INDEX_DDL`). SQLite uses it only for a query that repeats that
@@ -326,7 +327,7 @@ that still matches its files, and the banner never sticks.
 | GET | `/api/query?expr&expand` | `{{[[query]]}}` evaluation; items carry their parent line (`ancestors`, plus `ancestor_texts` and `ancestor_uids` on the group: the direct parent only, never the whole trail); `expand` adds one hop through pages that reference the operand; 400 past `query.MAX_QUERY_DEPTH` nesting or `MAX_QUERY_OPERANDS` page operands |
 | GET | `/api/query/records?expr` | `/api/query`'s results as table records (`query_records.record_key`), each with its `::` cells keyed by attribute page title, and the keys ranked by how many records hold them; `total` counts records. `groups` is `/api/query`'s `groups` for the same expression, present (possibly empty) exactly when no record has a cell, the case where the web defaults to the blocks view (`queryDefaults` reads it from `groups` alone), so that view takes one request; null otherwise. The groups are built from the rows the records read, so the plan runs once. Same plan, source-block exclusion and 400s as `/api/query`, no `expand`. One [`read_txn`](write-path.md#the-write-lock) snapshot, since a delete between its reads would leave a result with no record (a 500 in `build_records`), and the groups come from the same snapshot |
 | GET | `/api/titles?q&limit` | Title completion for `[[` and `#` |
-| GET | `/api/todos?page&status` | Todos of one `StatusFilter` (default `open`: every status but done), grouped by page in title order, each page's todos in the order the page shows them, each with `created_at` and `updated_at`. Everything below a `[[conflict]]` header is [left out](#breadcrumbs-and-recursive-traversal). No filter by due date: [the reader's day decides that](cli-and-mcp.md#todo-dates) |
+| GET | `/api/todos?page&status` | Todos of one `StatusFilter` (default `open`: every status but done), grouped by page in title order, each page's todos in the order the page shows them, each with `created_at` and `updated_at`. `parent` is the nearest todo above it, whatever its status, and `section` (`uid`, `text`) the block directly above the outermost of those todos, or above it when there is none; each is left out when there is none. Everything below a `[[conflict]]` header is [left out](#breadcrumbs-and-recursive-traversal). No filter by due date: [the reader's day decides that](cli-and-mcp.md#todo-dates) |
 | GET | `/api/changed?since&until&page&limit` | Blocks changed in `[since, until)`, each `new` or `edited`; 400 on an empty window |
 | **Sidebar** | | |
 | GET / POST / PUT / DELETE | `/api/sidebar`… | List, pin, reorder (a permutation), unpin; a pin of a refused or over-long title is a 422 |
@@ -396,7 +397,8 @@ failing step. Add a new dump to that table; `test_regen.py` enforces it.
 | `shared/fixtures/text_limits_parity.json` | `test_text_limits_parity_fixture.py` | `text_limit_violation`, `link_nesting_depth`, `describe_text_limit`, `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` |
 | `shared/fixtures/mime_parity.json` | `test_mime_parity_fixture.py`; `filesCore.test.ts` replays it | `assets_core.mime_category` over every `MIME_POLICY` type, to the web Files view's `mimeCategory` and its own `DOCUMENT_MIME` list |
 | `shared/fixtures/macro_options_parity.json` | `test_macro_options_parity_fixture.py`; `macroOptions.test.ts` replays it | `macro_options.split_macro_options`, `format_macro_options`, to the web's `splitMacroOptions`, `formatMacroOptions` |
-| `shared/fixtures/todo_parity.json` | `test_todo_parity_fixture.py`; `todo.test.ts` replays it | `todo.parse_marker`, `with_state`, `with_due`, to the web's `todoOf`, `withTodoState`, `withDue` |
+| `shared/fixtures/todo_parity.json` | `test_todo_parity_fixture.py`; `todo.test.ts` and `todoTopic.test.ts` replay it | `todo.parse_marker`, `with_state`, `with_due`, `with_topic`, `topic_value`, to the web's `todoOf`, `withTodoState`, `withDue`, `topicOf`, `withTopic`, `topicValue` |
+| `shared/fixtures/todo_topics.json` | `test_todo_topics.py`; `topics.test.ts` replays it | `todo_topics.line_topic`, `topic_key`, `topics_of`, to the web's `lineTopic`, `topicKey`, `topicsOf` |
 | `shared/fixtures/shim_parity.json` | `test_shim_parity_fixture.py` | the offline shim (`replica/localApi/`) to the read routes' JSON |
 | `shared/fixtures/text_hash_parity.json` | `textHashParity.test.ts` | `text_hash`, `subtree_hash`, `well_formed` |
 | `shared/fixtures/local_links_parity.json` | `localLinksParity.test.ts` | `local_docs.extract_local_hrefs` |

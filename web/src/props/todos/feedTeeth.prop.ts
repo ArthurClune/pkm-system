@@ -84,9 +84,10 @@ const MUTANTS: Record<string, Mutant> = {
     reduce: (state, event) => {
       const next = REAL(state, event);
       if (event.type !== "remote" || next === state) return next;
-      const over = REAL(state, { ...event, type: "local", id: "remote",
-                                 title: null });
-      return { ...next, entries: over.entries };
+      const news = next.pending.filter((b) => b.settled).at(-1);
+      return news === undefined ? next : withPending(
+        next, [...next.pending.filter((b) => b !== news), news],
+        state.entries);
     },
   },
   "a delivered batch replays under older settled ones": {

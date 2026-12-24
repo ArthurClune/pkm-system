@@ -9,8 +9,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState,
          type ReactNode } from "react";
 import { apiFetch, setOfflineGateway } from "../api/client";
-import { attachActiveOutlineWriteReplay, repairActiveOutlineSessions,
-         trackActiveOutlineWrite } from "../outline/outlineSessions";
+import { attachActiveOutlineWriteReplay, forgetLeftoverWrites,
+         repairActiveOutlineSessions, trackActiveOutlineWrite,
+         trackLeftoverWrite } from "../outline/outlineSessions";
 import { createReplica, type Replica } from "../replica/client";
 import { toPortLike } from "../replica/rpc";
 import { clientId } from "./opQueue";
@@ -165,11 +166,6 @@ export function SyncProvider({ children, replica }: {
   const [unsentInMemory, setUnsentInMemory] = useState(0);
   const [problem, setProblem] = useState<SyncProblem>();
   const mountedRef = useRef(true);
-  // Written during render, so it lags a mode report by one render: until then
-  // the gateway still sees the previous mode. The status it reads is the
-  // session's, which a socket transition moves synchronously.
-  const modeRef = useRef(replicaState.mode);
-  modeRef.current = replicaState.mode;
 
   const replicaRef = useRef<Replica | null | undefined>(undefined);
   const ownedReplicaRef = useRef<OwnedReplica | null>(null);
@@ -191,6 +187,8 @@ export function SyncProvider({ children, replica }: {
     fetchJson: apiFetch,
     outlines: {
       track: trackActiveOutlineWrite,
+      trackLeftover: trackLeftoverWrite,
+      forgetLeftovers: forgetLeftoverWrites,
       attachReplay: attachActiveOutlineWriteReplay,
       repairSessions: repairActiveOutlineSessions,
     },
@@ -223,7 +221,9 @@ export function SyncProvider({ children, replica }: {
       // fetch-failure fallback instead.
       offline: () => session.status() === "reconnecting",
       handle: async (path, init, opts) => {
-        if (modeRef.current !== "ready") return { handled: false };
+        // The session's own mode: `replicaState` here is a render behind, and
+        // a page can ask as soon as the mode is reported.
+        if (session.replicaState().mode !== "ready") return { handled: false };
         const sync = session.replicaSync;
         const caughtUp = opts?.caughtUp && sync !== null
           ? await catchUpReplica(sync, () => session.queue.holds("poison"))

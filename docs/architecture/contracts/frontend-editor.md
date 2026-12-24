@@ -35,9 +35,12 @@ reason that belongs to one row sits in that row.
 ## Per-title outline sessions
 
 "Waiting" writes are the page's tickets not yet settled. One is "stored" once
-its `settled` says `persisted`, and "in memory" once it says `failed`. A tree
-is "not current" when `OutlineState.tree` is `unread` or `behind`, and "may
-lack" something while `OutlineState.mayLack` is set. A replica's answer is
+its `settled` says `persisted`, and "in memory" once it says `failed`. One that
+an earlier page load left counts from when the session finds that it is on the
+page, and goes before the others.
+
+A tree is "not current" when `OutlineState.tree` is `unread` or `behind`, and
+"may lack" something while `OutlineState.mayLack` is set. A replica's answer is
 "behind" when `replicaFetch` calls `onBehind` for it. A batch "concerns" a
 page when an op's `page_title` is the page's title, or its `uid` is a block of
 the answer.
@@ -76,6 +79,7 @@ What the session does with the newest read's answer:
 | that, but the answer is behind; it has blocks, and a write waits | adopts it, may lack | another read now would find the same |
 | that, but the answer is behind; it has blocks, and no write waits any more | adopts it, may lack; reads again at once | the server can now answer |
 | that, but the answer is behind and has no blocks, or is an error (a 404) | not shown; reads again once the replica has caught up or every write settles | the replica may not have heard of the page's blocks |
+| the answer shows a write an earlier page load left to be on the page, and was sent before that write was delivered | reads again | the answer may lack it |
 | not current; a server read was sent while a write waited (a journal day) | reads again | the answer may lack the write, or hold it |
 | `current`, lacks nothing, writes waiting | keeps its tree | |
 | `current`, lacks nothing, no write waiting, the revision unchanged | adopts it | |
@@ -92,8 +96,10 @@ What a repair epoch does with the answer to a page's read:
 |---|---|---|
 | nothing changed here since it was sent, and no batch that moved the tree or concerns the page was heard | adopts it, with the waiting writes replayed | |
 | this tab changed the page since | reads again | the answer lacks the change |
+| a write was delivered or refused since | reads again | the answer may lack it, and nothing replays it now. Only a refusal by the server holds up delivery |
 | only such a batch was heard since, and it is the page's first read in this epoch | reads again | |
 | only such a batch was heard since, and the page was read before in this epoch | adopts it, may lack | batches can come faster than reads, and delivery waits for the epoch |
+| a write an earlier page load left moves a block here from another page | adopts it, may lack | the write does not carry the block's content |
 | a batch changes a page the epoch has repaired | keeps it as repaired | |
 | the epoch ends, and a page may lack something | reads that page | |
 
@@ -108,6 +114,8 @@ What else asks for a read:
 
 | Case | The session | Reason |
 |---|---|---|
+| a write an earlier page load left is found to be on the page, and the tree is `current` | may lack; reads at once | the tree came from the server, which may lack it |
+| a write an earlier page load left is refused, and the session has not found it on the page | counts it as one of the page's that was refused | the replica may have shown the page with it, and a block it deleted is not there to tell by |
 | a batch moves in a block the `current` tree does not hold | may lack; reads at once | the batch does not carry the block's content |
 | a batch that concerns the page is heard while the tree is `current` and no outline has mounted on it yet | does not apply it; may lack; reads at once | the read just adopted may have it, with what came after it |
 | a replica that answered while behind has caught up | reads, whatever was read meanwhile | the same replica answers a server read that fails while connected, and does not say it is behind |

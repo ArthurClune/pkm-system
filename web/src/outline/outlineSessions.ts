@@ -9,7 +9,7 @@
 // post-settlement repair pass). This module owns what is left: the registry,
 // handle refcounts, the editor lease, loader election, write tracking, and
 // read causality.
-import type { RawTitle } from "../api/brands";
+import type { BlockUid, RawTitle } from "../api/brands";
 import type { BlockNode, PagePayload } from "../api/payloads";
 import type { BlockOp } from "../api/ops";
 import type { TicketId, WriteTicket } from "../sync/opQueue";
@@ -17,6 +17,7 @@ import type { WsBatch } from "../sync/socket";
 import {
   beginAuthoritativeRead as beginRead,
   activateAuthoritativeRead,
+  concerns,
   createOutlineState,
   NO_TREE,
   judgeAnswer,
@@ -167,6 +168,24 @@ interface WaitingReader {
   read: () => void;
 }
 
+/** A write an earlier page load left undelivered. The queue keeps no record
+ * of the pages it is on, and a delete names none. */
+interface Leftover {
+  ticket: WriteTicket;
+  ops: readonly BlockOp[];
+  order: number;
+  /** Delivered or refused. */
+  ended: boolean;
+}
+
+/** The undelivered ones, in the order the server will take them. */
+const leftovers = new Set<Leftover>();
+let leftoversTold = 0;
+
+/** The leftovers each request for several pages may lack: those undelivered
+ * when it was sent, or told of since. */
+const capturedLeftovers = new Set<Set<Leftover>>();
+
 interface Session {
   title: RawTitle;
   state: OutlineState;
@@ -182,6 +201,12 @@ interface Session {
   activatedCaptures: Set<RequestId>;
   loaders: Map<symbol, RegisteredLoader>;
   trackedWrites: Set<TicketId>;
+  /** The leftovers not known to be on this page. One that has ended stays,
+   * with the first read sent since: an earlier one may have it wrong. */
+  leftovers: Map<Leftover, RequestId | null>;
+  /** The blocks named by the leftovers that are: a later one may move a block
+   * that an earlier one made, which the server does not have. */
+  leftBlocks: Set<BlockUid>;
   manualReads: Set<RequestId>;
   readers: Set<WaitingReader>;
   /** A read of the session's own is put off until the page is readable. */
@@ -335,6 +360,8 @@ function receiveAuthoritative(
   ownRead = false,
 ): boolean {
   if (token.requestId !== session.state.latestRequestId) return false;
+  noteLeftovers(session, blocks, token);
+  if (token.requestId !== session.state.latestRequestId) return false;
   const result = transitionOutline(session.state, {
     type: "authoritative", token, blocks, behind: behindUntil !== null,
   });
@@ -356,6 +383,8 @@ function receiveAuthoritativeRepair(
   blocks: BlockNode[],
   overtaken: boolean,
 ): boolean {
+  if (token.requestId !== session.state.latestRequestId) return false;
+  noteLeftovers(session, blocks, token);
   const result = transitionOutline(session.state, {
     type: "authoritative-repair", token, blocks, overtaken,
   });
@@ -546,6 +575,10 @@ function trackWrite(
       type: "write-stored", ticketId: ticket.id,
     }));
   });
+  untrackOnceDelivered(session, ticket);
+}
+
+function untrackOnceDelivered(session: Session, ticket: WriteTicket): void {
   void ticket.delivered.then((outcome) => {
     session.trackedWrites.delete(ticket.id);
     applyTransition(session, transitionOutline(session.state, {
@@ -554,6 +587,45 @@ function trackWrite(
     }));
     maybeDeleteSession(session);
   });
+}
+
+/** Tracks the leftovers that `blocks`, the page as shown or as the newest
+ * read, `token`'s, gives it, shows to be on it. */
+function noteLeftovers(session: Session, blocks: BlockNode[],
+                       token?: ReadToken): void {
+  for (const [leftover, readSince] of [...session.leftovers]) {
+    const { ticket, ops, order, ended } = leftover;
+    if (readSince !== null) {
+      if (token === undefined) continue;
+      if (token.requestId >= readSince) {
+        session.leftovers.delete(leftover);
+        continue;
+      }
+    }
+    const named = ops.flatMap((op) => "uid" in op ? [op.uid] : []);
+    if (!concerns(ops, session.title, blocks) &&
+        !named.some((uid) => session.leftBlocks.has(uid))) continue;
+    session.leftovers.delete(leftover);
+    for (const uid of named) session.leftBlocks.add(uid);
+    if (ended) {
+      passLeftover(session, leftover, false);
+      continue;
+    }
+    session.trackedWrites.add(ticket.id);
+    applyTransition(session, transitionOutline(session.state, {
+      type: "write-left", ticketId: ticket.id, ops, order,
+    }));
+    untrackOnceDelivered(session, ticket);
+  }
+}
+
+/** Has the page read again for a leftover that has ended. */
+function passLeftover(session: Session, { ticket, ops, order }: Leftover,
+                      refused: boolean): void {
+  for (const event of [
+    { type: "write-left", ticketId: ticket.id, ops, order },
+    { type: "write-settled", ticketId: ticket.id, refused },
+  ] as const) applyTransition(session, transitionOutline(session.state, event));
 }
 
 function notifyLease(lease: LeaseRecord): void {
@@ -622,6 +694,8 @@ function createSession(
     activatedCaptures: new Set(),
     loaders: new Map(),
     trackedWrites: new Set(),
+    leftovers: new Map([...leftovers].map((leftover) => [leftover, null])),
+    leftBlocks: new Set(),
     manualReads: new Set(),
     readers: new Set(),
     ownReadPutOff: false,
@@ -664,6 +738,7 @@ export function acquireOutlineSession(
   for (const unresolved of unresolvedWrites.values()) {
     trackWrite(session, unresolved.ticket, replayFor(unresolved, title));
   }
+  noteLeftovers(session, session.state.blocks);
 
   let released = false;
   const subscriptions = new Set<() => void>();
@@ -741,10 +816,13 @@ export function acquireOutlineSession(
       });
       return cancel;
     },
-    judgeAnswer: (token, blocks, behindUntil) =>
-      token.requestId === session.state.latestRequestId
+    judgeAnswer: (token, blocks, behindUntil) => {
+      const newest = () => token.requestId === session.state.latestRequestId;
+      if (newest()) noteLeftovers(session, blocks, token);
+      return newest()
         ? judgeAnswer(session.state, token, blocks, behindUntil !== null)
-        : "show",
+        : "show";
+    },
     beginAuthoritativeRead: (source) => {
       session.election.noteReadBeginning();
       const token = startAuthoritativeRead(session, source);
@@ -909,10 +987,63 @@ export function trackActiveOutlineWrite(
   }
 }
 
-/** This tab's writes to any of `titles` that are not delivered yet. */
+/** A write an earlier page load left undelivered, told of once the replica
+ * can answer: before that, a page it is on could be read from nowhere. */
+export function trackLeftoverWrite(
+  ticket: WriteTicket, ops: readonly BlockOp[],
+): void {
+  const leftover: Leftover =
+    { ticket, ops, order: leftoversTold++, ended: false };
+  leftovers.add(leftover);
+  for (const captured of capturedLeftovers) captured.add(leftover);
+  void ticket.delivered.then((outcome) => {
+    leftover.ended = true;
+    leftovers.delete(leftover);
+    for (const session of [...sessions.values()]) {
+      if (!session.leftovers.has(leftover)) continue;
+      if (outcome.status === "delivered") {
+        session.leftovers.set(leftover, session.state.nextRequestId);
+        continue;
+      }
+      // The replica may have shown the page with it, and a block that it
+      // deleted is not there to tell by.
+      session.leftovers.delete(leftover);
+      passLeftover(session, leftover, true);
+    }
+  });
+  for (const session of [...sessions.values()]) {
+    session.leftovers.set(leftover, null);
+    noteLeftovers(session, session.state.blocks);
+  }
+}
+
+/** The replica is gone for good, and with it the only source that has the
+ * leftovers: a later page load delivers them. Until then every page is the
+ * server's, or one they are on would wait for them in vain. */
+export function forgetLeftoverWrites(): void {
+  const forgotten = [...leftovers];
+  leftovers.clear();
+  for (const leftover of forgotten) {
+    leftover.ended = true;
+    for (const session of [...sessions.values()]) {
+      session.leftovers.delete(leftover);
+      session.trackedWrites.delete(leftover.ticket.id);
+      applyTransition(session, transitionOutline(session.state, {
+        type: "write-settled", ticketId: leftover.ticket.id, refused: true,
+      }));
+      maybeDeleteSession(session);
+    }
+  }
+}
+
+/** This tab's writes that are not delivered yet and may be to any of
+ * `titles`: every leftover may. */
 export function writesWaitingOn(titles: readonly RawTitle[]): WriteTicket[] {
-  return [...unresolvedWrites.values()].map((w) => w.ticket)
-    .filter((t) => titles.some((title) => scopeContainsTitle(t.scope, title)));
+  return [
+    ...[...leftovers].map((w) => w.ticket),
+    ...[...unresolvedWrites.values()].map((w) => w.ticket).filter((t) =>
+      titles.some((title) => scopeContainsTitle(t.scope, title))),
+  ];
 }
 
 /** Replace one title's generic wire-op replay with deterministic optimistic
@@ -941,6 +1072,8 @@ export function attachActiveOutlineWriteReplay(
 export function captureActiveOutlineReads(): CapturedOutlineReads {
   const sent = settlements;
   const heard: WsBatch[] = [];
+  const lacks = new Set(leftovers);
+  capturedLeftovers.add(lacks);
   const captures = new Map<string, CapturedOutlineRead>();
   for (const [title, session] of sessions) {
     const reserved = reserveAuthoritativeRead(session.state);
@@ -979,7 +1112,9 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
     receive: (title, blocks, open, load) => {
       const captured = captures.get(title);
       const unaccounted = captured === undefined &&
-        (sessions.has(title) || (lastSettlement.get(title) ?? 0) > sent);
+        (sessions.has(title) || (lastSettlement.get(title) ?? 0) > sent ||
+         [...lacks].some(({ ended, ops }) =>
+           ended && concerns(ops, title, blocks)));
       const handle = open();
       if (captured) captured.receive(blocks);
       else if (unaccounted) {
@@ -998,7 +1133,10 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
         if (session) hearRemote(session, batch);
       }
     },
-    release: () => { for (const read of captures.values()) read.release(); },
+    release: () => {
+      capturedLeftovers.delete(lacks);
+      for (const read of captures.values()) read.release();
+    },
   };
 }
 

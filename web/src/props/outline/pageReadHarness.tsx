@@ -10,6 +10,10 @@
 // off the replica, which until then answers with them. A pull meanwhile ends
 // well and brings nothing.
 //
+// The writes an earlier page load left are stored from the start, and nothing
+// here knows of them until they are told of, which is when the replica can
+// first answer: until then a page is read from the server, without them.
+//
 // Another device's batch arrives at any point after it is made, whether or
 // not a view is there. The one order left out is a batch that arrives after
 // an outline shows a read that has it, where it is applied twice.
@@ -22,9 +26,10 @@ import type { BlockNode } from "../../api/payloads";
 import { loadOutlineBlocks } from "../../outline/loadOutlineBlocks";
 import { substituteMissingDaily } from "../../outline/missingPage";
 import { acquireOutlineSession, captureActiveOutlineReads,
+         forgetLeftoverWrites,
          isOutlineSessionActive, peekOutlineSession,
          repairActiveOutlineSessions, trackActiveOutlineWrite,
-         type OutlineLoader,
+         trackLeftoverWrite, type OutlineLoader,
          type OutlineSessionHandle } from "../../outline/outlineSessions";
 import { resetHistory } from "../../outline/undoManager";
 import { useOutline, type Outline } from "../../outline/useOutline";
@@ -47,15 +52,21 @@ export interface PageReadSeam {
   /** The replica answers with these of the writes it holds. */
   replicaHolds(writes: readonly BlockOp[][]): readonly BlockOp[][];
   catchUp: typeof catchUpReplica;
+  forget(): void;
 }
 export const REAL_SEAM: PageReadSeam = {
   replicaHolds: (writes) => writes, catchUp: catchUpReplica,
+  forget: forgetLeftoverWrites,
 };
 
 interface Write {
   ops: BlockOp[];
   state: "storing" | "stored" | "memory";
   refused: boolean;
+  /** An earlier page load made it. */
+  left: boolean;
+  /** This tab knows of it. */
+  told: boolean;
   settled: ReturnType<typeof defer<WriteOutcome>>;
   delivered: ReturnType<typeof defer<DeliveryOutcome>>;
 }
@@ -82,7 +93,11 @@ interface Ask {
 
 /** The outline repair, since this tab last did something. Only other
  * devices' batches can have sent back an answer it counts. */
-interface Repair { answers: number }
+interface Repair {
+  answers: number;
+  /** Delivery waits for it, as for one that a refusal by the server starts. */
+  holds: boolean;
+}
 
 const LEAVES_REPAIR = new Set<Step["kind"]>([
   "answer", "aside", "elsewhere", "hear", "link", "replica"]);
@@ -125,6 +140,8 @@ class PageReads {
   private readonly prefix = `r${runs++}`;
   private server: BlockNode[];
   private waiting: Write[] = [];
+  /** Left by an earlier page load, and not told of. */
+  private untold: { write: Write; ticket: WriteTicket }[] = [];
   /** Touched by the writes made since the page last agreed with the server
    * and had every batch. A delivered one may stand in another order here than
    * there, and a refused one stay on the page while a later one waits. */
@@ -134,6 +151,7 @@ class PageReads {
   private written = 0;
   private asks: Ask[] = [];
   private ready = true;
+  private lost = false;
   private batches = 0;
   private late: Batch[] = [];
   private link: Link = "works";
@@ -141,6 +159,7 @@ class PageReads {
   private pulled: BlockNode[];
   /** Refused writes still on the replica's rows. */
   private refused: BlockOp[][] = [];
+  private anyRefused = false;
   private repair: Repair | null = null;
   /** One tick a step. A block is stamped with the time, so a write that
    * changes nothing else moves the revision only if time has passed. */
@@ -160,6 +179,20 @@ class PageReads {
               private readonly seam: PageReadSeam,
               private readonly deaf: boolean) {
     this.server = this.pulled = example.start;
+    let page = example.start;
+    for (const [i, command] of example.left.entries()) {
+      for (const ops of editOf(page, command, `tuid-${this.prefix}l${i}-`)
+        .batches) {
+        const write = { ...this.writeOf(ops), state: "stored" as const,
+                        left: true, told: false };
+        write.settled.resolve({ status: "persisted", pending: 1 });
+        this.waiting.push(write);
+        this.touched.push(...touchedBy(ops, page));
+        this.untold.push({ write, ticket: this.ticketOf(
+          write, `left${this.untold.length}`, []) });
+        page = applyAll(page, [ops]);
+      }
+    }
     setOfflineGateway({
       // Every request comes here; only replicaFetch passes `opts`.
       offline: () => true,
@@ -168,8 +201,49 @@ class PageReads {
     });
   }
 
+  private writeOf(ops: BlockOp[]): Write {
+    return { ops, state: "storing", refused: false, left: false,
+             told: true, settled: defer(), delivered: defer() };
+  }
+
+  private ticketOf(write: Write, id: string, scope: string[]): WriteTicket {
+    return { id: ticketIdOf(`${this.prefix}-${id}`), scope,
+             settled: write.settled.promise,
+             delivered: write.delivered.promise };
+  }
+
+  private tell(): void {
+    if (this.untold.length === 0) return;
+    if (this.live) this.labels.add("a page on screen told of a write left");
+    if (!this.live && this.asks.length > 0) {
+      this.labels.add("a write left told of while the page is read");
+    }
+    for (const { write, ticket } of this.untold.splice(0)) {
+      write.told = true;
+      trackLeftoverWrite(ticket, write.ops);
+    }
+  }
+
+  private lose(): void {
+    if (this.lost || this.waiting.some(({ left, state }) =>
+      !left && state !== "memory")) return;
+    // Delivered before this tab hears of it: the first connect refetches.
+    if (this.untold.some(({ write }) => !this.waiting.includes(write))) return;
+    if (this.waiting.some(({ left, told }) => left && told)) {
+      this.labels.add("the replica lost with a write left on it");
+    }
+    this.lost = true;
+    this.untold = [];
+    this.refused = [];
+    for (const write of this.waiting) write.refused ||= write.left;
+    this.anyRefused = true;
+    this.waiting = this.waiting.filter(({ left }) => !left);
+    this.seam.forget();
+  }
+
   private async ask(source: "server" | "replica") {
-    if (source === "replica" && !this.ready) {
+    if (source === "replica" &&
+        (this.lost || !this.ready || this.untold.length > 0)) {
       this.labels.add("the replica cannot answer");
       return { handled: false as const };
     }
@@ -245,16 +319,11 @@ class PageReads {
     const { batches } = editOf(page, command,
                                `tuid-${this.prefix}w${this.written}-`);
     for (const ops of batches) {
-      const write: Write = {
-        ops, state: "storing", refused: false, settled: defer(), delivered: defer(),
-      };
+      const write = this.writeOf(ops);
       this.waiting.push(write);
       this.touched.push(...touchedBy(ops, page));
-      const ticket: WriteTicket = {
-        id: ticketIdOf(`${this.prefix}-${this.written++}`),
-        scope: ["page", PAGE_TITLE],
-        settled: write.settled.promise, delivered: write.delivered.promise,
-      };
+      const ticket = this.ticketOf(write, `${this.written++}`,
+                                   ["page", PAGE_TITLE]);
       trackActiveOutlineWrite(ticket, ops);
       const session = peekOutlineSession(PAGE_TITLE);
       session?.applyLocal(ticket, ops);
@@ -265,18 +334,43 @@ class PageReads {
   private store(memory: boolean): void {
     const write = this.waiting.find(({ state }) => state === "storing");
     if (!write) return;
-    write.state = memory ? "memory" : "stored";
-    write.settled.resolve(memory
+    write.state = memory || this.lost ? "memory" : "stored";
+    write.settled.resolve(write.state === "memory"
       ? { status: "failed", error: new Error("full") }
       : { status: "persisted", pending: 1 });
   }
 
+  private deny(): void {
+    const write = this.waiting.find(({ state }) => state === "storing");
+    if (!write || this.repair) return;
+    this.waiting = this.waiting.filter((other) => other !== write);
+    write.refused = true;
+    const error = new Error("refused");
+    write.settled.resolve({ status: "failed", error });
+    write.delivered.resolve({ status: "failed", error });
+    if (this.view && this.waiting.some(({ left, told }) => left && told)) {
+      this.labels.add("a repair while a write left waits");
+    }
+    this.startRepair(false);
+  }
+
+  private startRepair(holds: boolean): void {
+    this.repair = { answers: 0, holds };
+    if (this.view) this.labels.add("a repair");
+    repairActiveOutlineSessions(() => { this.repair = null; })
+      .catch((error: unknown) => {
+        this.repair = null;
+        this.problem("repair", String(error));
+      });
+  }
+
   private land(refused: boolean): void {
     if (this.waiting.length === 0 || this.waiting[0].state === "storing" ||
-        this.repair || this.refused.length > 0) return;
+        this.repair?.holds || this.refused.length > 0) return;
     const [write] = this.waiting.splice(0, 1);
     write.refused = refused;
     if (refused && write.state === "stored") this.refused.push(write.ops);
+    this.anyRefused ||= refused;
     if (!refused) {
       this.server = applyAll(this.server, [write.ops]);
       // The replica keeps what it had stored of it.
@@ -287,15 +381,7 @@ class PageReads {
     write.delivered.resolve(refused
       ? { status: "failed", error: new Error("refused") }
       : { status: "delivered" });
-    if (refused && write.state === "memory") {
-      this.repair = { answers: 0 };
-      if (this.view) this.labels.add("a repair");
-      repairActiveOutlineSessions(() => { this.repair = null; })
-        .catch((error: unknown) => {
-          this.repair = null;
-          this.problem("repair", String(error));
-        });
-    }
+    if (refused && write.state === "memory") this.startRepair(true);
   }
 
   /** An answer to the repair came, or not. */
@@ -407,6 +493,9 @@ class PageReads {
     switch (step.kind) {
       case "write": this.write(step.command); break;
       case "store": this.store(step.memory); break;
+      case "deny": this.deny(); break;
+      case "tell": this.tell(); break;
+      case "lose": this.lose(); break;
       case "land": this.land(step.refused); break;
       case "elsewhere": this.elsewhere(step.command, at); break;
       case "open":
@@ -453,9 +542,17 @@ class PageReads {
     }
   }
 
+  /** The writes a page shown from this read has to have on it, of those that
+   * waited when it was asked. The server has none that wait. */
+  private expected(ask: Ask): Write[] {
+    return ask.source === "replica" ? ask.waiting
+      : ask.waiting.filter(({ told }) => told);
+  }
+
   /** A read may change nothing that is on screen and still be the page. */
   private noteShown(ask: Ask, outline: Outline): void {
-    const read = applyAll(ask.server, ask.waiting.map(({ ops }) => ops));
+    const read = applyAll(ask.server, this.expected(ask)
+      .filter(({ refused }) => !refused).map(({ ops }) => ops));
     if (pageOf(read) !== pageOf(outline.blocks)) return;
     for (const batch of ask.has) batch.shown = true;
   }
@@ -474,13 +571,13 @@ class PageReads {
     }
     const since = this.written - ask.written;
     const writes = [
-      ...ask.waiting, ...since > 0 ? this.waiting.slice(-since) : [],
+      ...this.expected(ask), ...since > 0 ? this.waiting.slice(-since) : [],
     ].filter(({ refused }) => !refused).map(({ ops }) => ops);
     const page = applyAll(ask.server, writes);
     if (hasOrphan(ask.server, writes)) {
       this.labels.add("a waiting line whose parent is gone");
     }
-    if (ask.waiting.length > 0) {
+    if (this.expected(ask).length > 0) {
       this.labels.add("a read shown with a write waiting");
       if (ask.server !== this.example.start) {
         this.labels.add("a read shown with a write waiting, changed elsewhere");
@@ -511,6 +608,10 @@ class PageReads {
     }
     if (this.waiting.length > 0) this.labels.add("complete while a write waits");
     const page = applyAll(this.server, this.waiting.map(({ ops }) => ops));
+    if (this.written === 0 && this.others.length === 0 && !this.anyRefused) {
+      if (this.waiting.length > 0) this.labels.add("only writes left wait");
+      this.same("complete", page, outline.blocks);
+    }
     const touched = this.others.reduce(
       (all, { page: was, ops }) => alsoTouched(all, was, ops),
       new Set(this.touched));
@@ -529,7 +630,7 @@ class PageReads {
       });
     };
     if (this.repair && !LEAVES_REPAIR.has(step.kind)) {
-      this.repair = { answers: 0 };
+      this.repair = { ...this.repair, answers: 0 };
     }
     this.clock++;
     act(() => { ask = this.apply(step, at); });
@@ -583,6 +684,7 @@ class PageReads {
         await this.step(step, at++);
         if (this.problems.length > 0) return this.result();
       }
+      await this.step({ kind: "tell" }, at);
       while (this.waiting.some(({ state }) => state === "storing")) {
         await this.step({ kind: "store", memory: false }, at);
       }
@@ -590,7 +692,7 @@ class PageReads {
       await this.answerAll(at);
       const inMemory = this.waiting.some(({ state }) => state === "memory");
       if (inMemory) this.labels.add("a write in memory only");
-      const answers = this.ready && !inMemory &&
+      const answers = this.ready && !this.lost && !inMemory &&
         !this.labels.has("the replica cannot answer");
       if (answers && this.refused.length === 0 && !this.canEdit() &&
           this.pageHeld().length > 0) {
@@ -610,6 +712,9 @@ class PageReads {
       return this.result();
     } finally {
       await this.close(at);
+      // Every example has the same page, so a write that a mutant kept would
+      // be on the next one's too.
+      forgetLeftoverWrites();
       clock.mockRestore();
     }
   }
@@ -629,6 +734,7 @@ class PageReads {
 
   private async close(at: number): Promise<void> {
     const judged = this.problems.length;
+    await this.step({ kind: "tell" }, at);
     await this.step({ kind: "leave" }, at);
     await this.step({ kind: "pull" }, at);
     await this.answerAll(at);

@@ -1,14 +1,15 @@
 import type { BlockNode } from "../api/payloads";
-import { expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeliveryOutcome, TicketId, WriteOutcome, WriteTicket } from "../sync/opQueue";
 import type { RawTitle } from "../api/brands";
+import type { BlockOp } from "../api/ops";
 import { block, orderIdxOf, uidOf, ticketIdOf, clientIdOf, typeProbe, rawTitleOf } from "../test-helpers";
 import { acquireOutlineSession, attachActiveOutlineWriteReplay,
-         captureActiveOutlineReads,
+         captureActiveOutlineReads, forgetLeftoverWrites,
          isOutlineEditorActive, isOutlineSessionActive,
          peekOutlineSession,
          repairActiveOutlineSessions,
-         trackActiveOutlineWrite } from "./outlineSessions";
+         trackActiveOutlineWrite, trackLeftoverWrite } from "./outlineSessions";
 import { findNode, insertSubtree, removeSubtree } from "./tree";
 
 const update = (text: string) => ({
@@ -1246,4 +1247,166 @@ it("peekOutlineSession returns a handle only for live sessions", () => {
   peeked!.release();
   handle.release();
   expect(peekOutlineSession(rawTitleOf("Peek Test"))).toBeNull(); // released -> evicted
+});
+
+describe("a write an earlier page load left", () => {
+  let ends: ((outcome: DeliveryOutcome) => void)[] = [];
+  let n = 0;
+  const leave = (...ops: BlockOp[]) => {
+    const delivered = deferred<DeliveryOutcome>();
+    ends.push(delivered.resolve);
+    trackLeftoverWrite({
+      id: ticketIdOf(`left-${n++}`), scope: [],
+      settled: Promise.resolve({ status: "persisted", pending: 1 }),
+      delivered: delivered.promise,
+    }, ops);
+    return async () => {
+      delivered.resolve({ status: "delivered" });
+      await delivered.promise;
+      await Promise.resolve();
+    };
+  };
+  const remove: BlockOp = { op: "delete", uid: uidOf("tuid-gone") };
+  const OLD = [block("tuid-u1", "old"), block("tuid-gone", "gone")];
+  const NEW = [block("tuid-u1", "old")];
+  /** The server has none of it, the replica all. */
+  const loader = () => vi.fn(async (source: string) =>
+    source === "replica" ? NEW : OLD);
+
+  afterEach(async () => {
+    for (const end of ends) end({ status: "delivered" });
+    ends = [];
+    await Promise.resolve();
+  });
+
+  it("is on the pages its ops name, before they are read", () => {
+    leave({ ...update("typed"), page_title: rawTitleOf("Left here") });
+    const here = acquireOutlineSession(rawTitleOf("Left here"), null);
+    const elsewhere = acquireOutlineSession(rawTitleOf("Not left"), null);
+    expect(here.readSource()).toBe("replica");
+    expect(elsewhere.readSource()).toBe("server");
+    here.release();
+    elsewhere.release();
+  });
+
+  it("that names no page is found in the server's answer", async () => {
+    leave(remove);
+    const handle = acquireOutlineSession(rawTitleOf("Left delete"), null);
+    const load = loader();
+    handle.setAuthoritativeLoader("editable", load);
+    await vi.waitFor(() => expect(handle.getSnapshot())
+      .toMatchObject({ tree: "current", blocks: NEW }));
+    expect(load.mock.calls.map(([source]) => source))
+      .toEqual(["server", "replica"]);
+    handle.release();
+  });
+
+  it("is read onto a page that is on screen when it is told of", async () => {
+    const handle = acquireOutlineSession(rawTitleOf("Left late"), OLD);
+    handle.setAuthoritativeLoader("editable", loader());
+    leave(remove);
+    await vi.waitFor(() =>
+      expect(handle.getSnapshot().blocks).toEqual(NEW));
+    handle.release();
+  });
+
+  it("brings the later ones to the blocks it made", () => {
+    const title = rawTitleOf("Left chain");
+    leave({ op: "create", uid: uidOf("tuid-made"), page_title: title,
+            parent_uid: null, order_idx: orderIdxOf(0), text: "" });
+    const last = leave({ op: "delete", uid: uidOf("tuid-made") });
+    const handle = acquireOutlineSession(title, null);
+    ends[0]({ status: "delivered" });
+    return vi.waitFor(() => expect(handle.readSource()).toBe("replica"))
+      .then(last).finally(() => { handle.release(); });
+  });
+
+  it("delivered while a page was read is not put on a repair's answer",
+    async () => {
+      const handle = acquireOutlineSession(rawTitleOf("Left repair"), null);
+      const answers = [deferred<BlockNode[]>(), deferred<BlockNode[]>()];
+      const load = vi.fn(() => answers[load.mock.calls.length - 1].promise);
+      const deliver = leave(remove);
+      const repair = repairActiveOutlineSessions();
+      handle.setAuthoritativeLoader("editable", load);
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+      await deliver();
+      answers[0].resolve(OLD);
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+      expect(handle.getSnapshot().tree).toBe("unread");
+      answers[1].resolve(OLD);
+      await repair;
+      expect(handle.getSnapshot().blocks).toEqual(OLD);
+      handle.release();
+    });
+
+  it("is forgotten when the replica is gone, and its pages are the server's",
+    async () => {
+      leave(remove);
+      const open = acquireOutlineSession(rawTitleOf("Left open"), null);
+      open.setAuthoritativeLoader("editable", loader());
+      await vi.waitFor(() =>
+        expect(open.getSnapshot().blocks).toEqual(NEW));
+      const stuck = acquireOutlineSession(rawTitleOf("Left stuck"), null);
+      const gone = vi.fn(async (source: string) =>
+        source === "replica" ? null : OLD);
+      stuck.setAuthoritativeLoader("editable", gone);
+      await vi.waitFor(() => expect(gone).toHaveBeenCalledTimes(2));
+      expect(stuck.getSnapshot().tree).toBe("unread");
+
+      forgetLeftoverWrites();
+      for (const handle of [open, stuck]) {
+        await vi.waitFor(() => expect(handle.getSnapshot().blocks).toEqual(OLD));
+        expect(handle.readSource()).toBe("server");
+        handle.release();
+      }
+      const later = acquireOutlineSession(rawTitleOf("Left later"), OLD);
+      expect(later.readSource()).toBe("server");
+      later.release();
+    });
+
+  it("that moved a block here is read again after a repair", async () => {
+    const title = rawTitleOf("Left move");
+    const moved = [block("tuid-u1", "old"),
+                   { ...block("tuid-x", "moved"), order_idx: orderIdxOf(1) }];
+    leave({ op: "move", uid: uidOf("tuid-x"), parent_uid: null,
+            order_idx: orderIdxOf(1), page_title: title });
+    const handle = acquireOutlineSession(title, null);
+    handle.setAuthoritativeLoader("editable", async (source) =>
+      source === "replica" ? moved : NEW);
+    await vi.waitFor(() =>
+      expect(handle.getSnapshot().blocks).toEqual(moved));
+    await repairActiveOutlineSessions();
+    await vi.waitFor(() =>
+      expect(handle.getSnapshot().blocks).toEqual(moved));
+    handle.release();
+  });
+
+  it("refused, has a page read again that shows no sign of it", async () => {
+    leave(remove);
+    const refuse = ends[0];
+    const handle = acquireOutlineSession(rawTitleOf("Left refused"), NEW);
+    const load = vi.fn(async () => OLD);
+    handle.setAuthoritativeLoader("editable", load);
+    expect(load).not.toHaveBeenCalled();
+    refuse({ status: "failed", error: new Error("refused") });
+    await vi.waitFor(() =>
+      expect(handle.getSnapshot().blocks).toEqual(OLD));
+    handle.release();
+  });
+
+  it("delivered while a request read many pages sends them back", async () => {
+    const title = rawTitleOf("Left day");
+    const deliver = leave(remove);
+    const reads = captureActiveOutlineReads();
+    await deliver();
+    const load = vi.fn(async () => NEW);
+    let handle!: ReturnType<typeof acquireOutlineSession>;
+    reads.receive(title, OLD,
+                  () => (handle = acquireOutlineSession(title, null)), load);
+    reads.release();
+    await vi.waitFor(() => expect(handle.getSnapshot().blocks).toEqual(NEW));
+    expect(load).toHaveBeenCalledTimes(1);
+    handle.release();
+  });
 });

@@ -17,7 +17,8 @@ import { REAL_SEAM, runPageRead, type PageReadSeam } from "./pageReadHarness";
 type States = typeof OutlineStates;
 type Swapped = Partial<Pick<States,
   "createOutlineState" | "readSource" | "reserveAuthoritativeRead" |
-  "beginAuthoritativeRead" | "transitionOutline" | "judgeAnswer">>;
+  "beginAuthoritativeRead" | "transitionOutline" | "judgeAnswer" |
+  "concerns">>;
 const mock = vi.hoisted((): { real: States | null; swapped: Swapped } =>
   ({ real: null, swapped: {} }));
 
@@ -37,6 +38,8 @@ vi.mock("../../outline/outlineState", async (importOriginal) => {
       (...args: Parameters<States["beginAuthoritativeRead"]>) =>
         (mock.swapped.beginAuthoritativeRead ??
           real.beginAuthoritativeRead)(...args),
+    concerns: (...args: Parameters<States["concerns"]>) =>
+      (mock.swapped.concerns ?? real.concerns)(...args),
     judgeAnswer: (...args: Parameters<States["judgeAnswer"]>) =>
       (mock.swapped.judgeAnswer ?? real.judgeAnswer)(...args),
     transitionOutline: (...args: Parameters<States["transitionOutline"]>) =>
@@ -139,8 +142,13 @@ const MUTANTS: Record<string, Mutant> = {
     catches: ["shown"],
     seam: { ...REAL_SEAM, replicaHolds: (writes) => writes.slice(0, -1) },
   },
+  "a page waits for a write that went with the replica": {
+    catches: ["settled", "shown"],
+    seam: { ...REAL_SEAM, forget: () => undefined },
+  },
+  // `repair`: the reads it held up can all be answered during one.
   "a pull that hangs is waited for": {
-    catches: ["read"],
+    catches: ["read", "repair"],
     seam: { ...REAL_SEAM, catchUp: (sync, holdsRefused) =>
       REAL_SEAM.catchUp(sync, holdsRefused, never) },
   },
@@ -166,6 +174,30 @@ const MUTANTS: Record<string, Mutant> = {
       state, event.type === "authoritative-repair"
         ? { ...event, overtaken: false } : event),
   })),
+  "a write an earlier page load left is looked for by its title alone":
+    swap(["shown", "complete"], (real) => ({
+      concerns: (ops, title) => real.concerns(ops, title, []),
+    })),
+  "a page on screen is not read again for a write that was left":
+    swap(["complete"], (real) => ({
+      transitionOutline: (state, event) => {
+        const { state: next, effects } = real.transitionOutline(state, event);
+        return event.type === "write-left"
+          ? { state: { ...next, mayLack: state.mayLack }, effects: [] }
+          : { state: next, effects };
+      },
+    })),
+  "a repair puts a write that was left over the later ones":
+    swap(["shown"], (real) => ({
+      transitionOutline: (state, event) => {
+        const { state: next, effects } = real.transitionOutline(state, event);
+        if (event.type !== "write-left") return { state: next, effects };
+        const relevantWrites = new Set(next.relevantWrites);
+        relevantWrites.delete(event.ticketId);
+        relevantWrites.add(event.ticketId);
+        return { state: { ...next, relevantWrites }, effects };
+      },
+    })),
   "what a refused write left on the page is forgotten":
     swap(["settled", "complete"], (real) => ({
       transitionOutline: (state, event) => {

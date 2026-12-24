@@ -104,6 +104,10 @@ export function absentReplica(): Replica {
 /** The open outline editors: outline/outlineSessions.ts in the app. */
 export interface OutlineHooks {
   track(ticket: WriteTicket, ops: readonly BlockOp[]): void;
+  /** A batch an earlier page load left undelivered. */
+  trackLeftover(ticket: WriteTicket, ops: readonly BlockOp[]): void;
+  /** The replica is gone for the session, and no leftover will be delivered. */
+  forgetLeftovers(): void;
   attachReplay(ticket: WriteTicket, title: RawTitle,
                replay: readonly OutlineReplayAction[]): void;
   /** outlineRepair's repairSessions. */
@@ -198,6 +202,22 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     replicaState = next;
     report.replicaState(next);
     fold({ type: "replica-state", prev, state: next, status });
+    tellOutlines();
+  };
+
+  // The outlines read a page that a leftover is on from the replica alone, so
+  // they are not told until it can answer: a page they had not read yet would
+  // stay loading until the leftover was delivered.
+  let outlinesUntold: readonly QueuedWrite[] = [];
+  const tellOutlines = (): void => {
+    if (replicaState.mode === "no-replica") {
+      outlinesUntold = [];
+      outlines.forgetLeftovers();
+    }
+    if (replicaState.mode !== "ready") return;
+    const writes = outlinesUntold;
+    outlinesUntold = [];
+    for (const { ticket, ops } of writes) outlines.trackLeftover(ticket, ops);
   };
 
   const queue = createOpQueue(replica ?? absentReplica(),
@@ -293,13 +313,13 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     // (see opQueue's emitPending).
     if (replica !== null) void queue.refreshPending();
     // Asked before the runtime starts, whose barrier keeps the queue from
-    // delivering any of them first. The outlines are not told: they track
-    // only the writes of outlines open now.
+    // delivering any of them first.
     if (replica !== null) {
       void queue.adoptLeftovers().then((writes) => {
-        if (live()) {
-          writes.forEach((write) => local.emit({ ...write, leftover: true }));
-        }
+        if (!live()) return;
+        writes.forEach((write) => local.emit({ ...write, leftover: true }));
+        outlinesUntold = writes;
+        tellOutlines();
       });
     }
     if (runtime === null) {

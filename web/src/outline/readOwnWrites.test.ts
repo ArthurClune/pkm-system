@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { REFRESH_WAIT_MS } from "../api/client";
 import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { canonicalTitleOf, defer, ticketIdOf } from "../test-helpers";
-import { trackActiveOutlineWrite } from "./outlineSessions";
+import { trackActiveOutlineWrite, trackLeftoverWrite } from "./outlineSessions";
 import type { ReadSource } from "./outlineState";
 import { readOwnWrites } from "./readOwnWrites";
 
@@ -44,6 +44,15 @@ it("asks the server when nothing is on its way to the page", async () => {
   write();
   expect(await read("own", OTHER)).toBe("server's");
   expect(asked).toEqual(["server"]);
+});
+
+it("asks this device's copy while a write of an earlier page load waits, "
+  + "which does not say what pages it is on", async () => {
+  trackLeftoverWrite({
+    id: ticketIdOf(`own-${n++}`), scope: [], delivered: out.promise,
+    settled: Promise.resolve({ status: "persisted", pending: 1 }),
+  }, []);
+  expect(await read("own", OTHER)).toBe("own");
 });
 
 it("asks this device's copy while a write to the page is on its way",

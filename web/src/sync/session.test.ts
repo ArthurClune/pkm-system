@@ -149,6 +149,8 @@ function rig(options: RigOptions = {}) {
   };
   const outlines = {
     track: vi.fn<OutlineHooks["track"]>(),
+    trackLeftover: vi.fn<OutlineHooks["trackLeftover"]>(),
+    forgetLeftovers: vi.fn<OutlineHooks["forgetLeftovers"]>(),
     attachReplay: vi.fn<OutlineHooks["attachReplay"]>(),
     repairSessions: vi.fn<OutlineHooks["repairSessions"]>(
       options.repairSessions ?? (async (onStable) => {
@@ -837,6 +839,35 @@ describe("the actions", () => {
     session.actions.enqueue(ops);
     expect(seen).toHaveLength(1);
     await session.actions.settled();
+  });
+
+  test("the outlines hear of the batches an earlier page load left once the "
+    + "replica can answer", async () => {
+    const replica = loggingReplica({ init: emptyInit });
+    replica.rows.push(leftover(1), leftover(2));
+    const { session, server, outlines } = rig({ replica });
+    server.offline = true;
+    const modes: string[] = [];
+    outlines.trackLeftover.mockImplementation(() => {
+      modes.push(session.replicaState().mode);
+    });
+    await session.startup();
+    await turns();
+    expect(modes).toEqual([]);
+
+    server.offline = false;
+    await session.onSocketStatus(true);
+
+    expect(modes).toEqual(["ready", "ready"]);
+    expect(outlines.trackLeftover.mock.calls.map(([, ops]) => ops))
+      .toEqual([leftover(1).ops, leftover(2).ops]);
+    await session.onSocketStatus(false);
+    await session.onSocketStatus(true);
+    expect(modes).toHaveLength(2);
+
+    expect(outlines.forgetLeftovers).not.toHaveBeenCalled();
+    replicaSyncOf(session).noteUnavailable(new ReplicaUnusableError("gone"));
+    expect(outlines.forgetLeftovers).toHaveBeenCalledTimes(1);
   });
 
   test("subscribeLocal hears of the batches an earlier page load left, before "

@@ -56,17 +56,23 @@ export interface OutlineState {
   relevantWriteReplays: ReadonlyMap<TicketId, readonly OutlineReplayAction[]>;
   /** The relevant writes the replica holds. */
   storedWrites: ReadonlySet<TicketId>;
+  /** The relevant writes an earlier page load made, with their place in the
+   * queue. They come first in `relevantWrites`, as the server takes them. */
+  leftWrites: ReadonlyMap<TicketId, number>;
   /** Counts the writes made and refused: a read sent before one may have it
    * wrong. */
   changes: number;
+  /** Counts the writes delivered and refused. */
+  settled: number;
   /** The batches heard while the tree was not sure to show them in full. A
    * read that was out may lack them. It only grows: a token tells by its
    * length which ones came after it. */
   heard: readonly (readonly BlockOp[])[];
   /** How many of the revision's moves another device's batch made. */
   remoteMoves: number;
-  /** The tree may lack something another device did: it came from a replica
-   * that had not caught up, or lacks a batch heard since it was asked for. */
+  /** The tree may lack something: it came from a replica that had not caught
+   * up, or lacks a batch heard since it was asked for, or a write that an
+   * earlier page load left. */
   mayLack: boolean;
   /** The tree shows a write the server refused. A batch that changes nothing
    * here, on a block that write deleted, may still change the page. */
@@ -96,6 +102,10 @@ export type OutlineEvent =
       overtaken: boolean }
   /** The replica holds the write. */
   | { type: "write-stored"; ticketId: TicketId }
+  /** A write to this page that an earlier page load stored and left
+   * undelivered. `order`: its place among them. */
+  | { type: "write-left"; ticketId: TicketId; ops: readonly BlockOp[];
+      order: number }
   | { type: "write-settled"; ticketId: TicketId; refused: boolean }
   /** The replica that gave an answer while behind has caught up. */
   | { type: "caught-up" }
@@ -133,7 +143,9 @@ export function createOutlineState(
     relevantWrites: new Set(),
     relevantWriteReplays: new Map(),
     storedWrites: new Set(),
+    leftWrites: new Map(),
     changes: 0,
+    settled: 0,
     heard: [],
     remoteMoves: 0,
     mayLack: false,
@@ -262,9 +274,10 @@ function adopt(state: OutlineState, blocks: BlockNode[]): OutlineState {
 
 /** Whether a batch can concern the page: it names the title, or a block of
  * the page as `blocks` has it. Asked of an answer that may lack the batch, so
- * a block that only a refused write took off the tree counts too. */
-function concerns(ops: readonly BlockOp[], title: RawTitle,
-                  blocks: BlockNode[]): boolean {
+ * a block that only a refused write took off the tree counts too. Asked too of
+ * a write an earlier page load left, which keeps no record of its pages. */
+export function concerns(ops: readonly BlockOp[], title: RawTitle,
+                         blocks: BlockNode[]): boolean {
   return ops.some((op) =>
     ("page_title" in op && op.page_title === title) ||
     ("uid" in op && findNode(blocks, op.uid) !== null));
@@ -446,6 +459,26 @@ export function transitionOutline(
         effects: [],
       };
     }
+    case "write-left": {
+      if (state.relevantWrites.has(event.ticketId)) return only(state);
+      const left = new Map([...state.leftWrites,
+                            [event.ticketId, event.order] as const]
+        .sort(([, a], [, b]) => a - b));
+      const shown = state.tree === "current";
+      return {
+        state: {
+          ...state,
+          ...withReplay(state, event.ticketId,
+                        [{ type: "ops", ops: [...event.ops] }]),
+          relevantWrites: new Set([...left.keys(), ...state.relevantWrites]),
+          leftWrites: left,
+          storedWrites: new Set(state.storedWrites).add(event.ticketId),
+          changes: state.changes + 1,
+          mayLack: state.mayLack || shown,
+        },
+        effects: shown ? readAgain("may-lack") : [],
+      };
+    }
     case "write-replay": {
       if (!state.relevantWrites.has(event.ticketId)) {
         return only(state);
@@ -460,6 +493,9 @@ export function transitionOutline(
         return only(state);
       }
       if (event.type === "authoritative-repair") {
+        // The answer may lack a write that was delivered since, which has no
+        // replay any more. Only a server's refusal holds up delivery.
+        if (state.settled !== event.token.sent.settled) return only(state);
         const remote = state.remoteMoves - event.token.sent.remoteMoves;
         const mayLack =
           remote > 0 || lacksBatch(state, event.token, event.blocks);
@@ -469,13 +505,19 @@ export function transitionOutline(
         if (state.revision - event.token.sent.revision !== remote ||
             (mayLack && !event.overtaken)) return only(state);
         let rebased = event.blocks;
+        // A leftover that moves a block here from another page has no content
+        // to replay: only the replica does, and it is read afterwards.
+        let unknown = false;
         for (const ticketId of state.relevantWrites) {
           const replay = state.relevantWriteReplays.get(ticketId);
+          unknown ||= state.leftWrites.has(ticketId) && !!replay?.some((r) =>
+            r.type === "ops" &&
+            needsAuthoritativeReload(rebased, r.ops, state.title));
           if (replay && replay.length > 0) {
             rebased = replayActions(rebased, replay, state.title);
           }
         }
-        return only({ ...adopt(state, rebased), mayLack });
+        return only({ ...adopt(state, rebased), mayLack: mayLack || unknown });
       }
       const unmoved = state.tree !== "current" ||
         state.revision === event.token.sent.revision;
@@ -499,8 +541,11 @@ export function transitionOutline(
       relevantWriteReplays.delete(event.ticketId);
       const storedWrites = new Set(state.storedWrites);
       storedWrites.delete(event.ticketId);
+      const leftWrites = new Map(state.leftWrites);
+      leftWrites.delete(event.ticketId);
       const settled = {
         ...state, relevantWrites, relevantWriteReplays, storedWrites,
+        leftWrites, settled: state.settled + 1,
         ...event.refused
           ? { changes: state.changes + 1, showsRefused: true } : {},
       };

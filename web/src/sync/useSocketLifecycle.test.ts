@@ -16,6 +16,8 @@ function startedSession(): SyncSession {
     fetchJson: async (path) => { throw new Error(`unexpected fetch ${path}`); },
     outlines: {
       track: () => undefined,
+      trackLeftover: () => undefined,
+      forgetLeftovers: () => undefined,
       attachReplay: () => undefined,
       repairSessions: async () => undefined,
     },

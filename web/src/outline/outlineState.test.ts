@@ -436,6 +436,23 @@ it("reads again when another device changes a block whose delete was refused "
   }]);
 });
 
+it("refuses a repair's answer once a write that waited then is delivered", () => {
+  const page = rawTitleOf("Page");
+  const id = ticketIdOf("write-1");
+  const waiting = transitionOutline(
+    createOutlineState(page, [block("tuid-u1", "old")]),
+    { type: "local-ops", ticketId: id, ops: [update("typed")], nowMs: 0 },
+  ).state;
+  const { state, token } = beginAuthoritativeRead(waiting);
+  const delivered = transitionOutline(state, {
+    type: "write-settled", ticketId: id, refused: false,
+  }).state;
+  expect(transitionOutline(delivered, {
+    type: "authoritative-repair", token, overtaken: true,
+    blocks: [block("tuid-u1", "old")],
+  }).state).toBe(delivered);
+});
+
 describe("a tree that no outline keeps up to date", () => {
   const page = rawTitleOf("Page");
   const FIRST = ticketIdOf("write-1");
@@ -520,6 +537,33 @@ describe("a tree that no outline keeps up to date", () => {
          }
        }
      });
+
+  const left = (ticketId: TicketId, order: number): OutlineEvent => ({
+    type: "write-left", ticketId, order, ops: [update(`left ${order}`)],
+  });
+
+  it("is read from the replica for a write an earlier page load left", () => {
+    for (const start of [unread(), behind()]) {
+      const { state, effects } = transitionOutline(start, left(FIRST, 0));
+      expect(readSource(state)).toBe("replica");
+      expect(effects).toEqual([]);
+      expect(answer(start, "server", left(FIRST, 0)).effects).toEqual(UNFIT);
+      expect(readSource(send(state, settled(FIRST)))).toBe("server");
+    }
+  });
+
+  it("is read again on screen for a write that was left, which goes under "
+    + "the ones made since", () => {
+    const LAST = ticketIdOf("write-3");
+    const shown = send(createOutlineState(page, [block("tuid-u1", "old")]),
+                       started(LAST), stored(LAST));
+    const { state, effects } = transitionOutline(shown, left(SECOND, 1));
+    expect(effects).toEqual(LACKS);
+    expect(readSource(state)).toBe("replica");
+    expect([...send(state, left(FIRST, 0)).relevantWrites])
+      .toEqual([FIRST, SECOND, LAST]);
+    expect(transitionOutline(state, left(SECOND, 1)).state).toBe(state);
+  });
 
   /** Shown from a replica that is behind, with FIRST waiting. */
   const shownBehind = () => {

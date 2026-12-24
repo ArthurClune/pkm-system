@@ -5,7 +5,9 @@
 // in memory, delivered and refused, and another device creates, moves,
 // deletes and edits, here and on other pages. Its batches arrive at any
 // point, a pull can hang or fail, a refused write stays on the replica until
-// its repair, and every view can refetch.
+// its repair, and every view can refetch. An earlier page load may have left
+// writes, which this tab hears of at any point, and the replica can be lost
+// with them on it.
 // When a read puts the page on screen, `shown` it is the page the server or
 // the replica had with every waiting write on it, keys included, `edit` one
 // more edit made there is stored where the editor shows it, and `empty` a
@@ -38,26 +40,31 @@ const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 30 unseeded gate runs, 2026-12-24.
   floors: {
-    "a batch between a read and its outline": 0.061,
-    "a batch heard before the page is shown": 0.256,
-    "a page shown from a replica that is behind": 0.053,
-    "a read shown with a write waiting": 0.203,
-    "a read shown with a write waiting, changed elsewhere": 0.149,
-    "a refetch before the page is shown": 0.016,
-    "a refused write on the replica's rows": 0.105,
-    "a repair": 0.103,
-    "a repair's answer sent back": 0.067,
-    "a waiting line whose parent is gone": 0.066,
-    "a write in memory only": 0.104,
-    "an answer that comes after a later edit": 0.054,
-    "another page changes while this one is read": 0.068,
-    "complete while a write waits": 0.147,
-    "first opened while a write waits": 0.103,
-    "old blocks shown, read-only": 0.121,
-    "one more edit": 0.305,
-    "opened again while a write waits": 0.249,
-    "the page on screen read again": 0.173,
-    "the replica cannot answer": 0.123,
+    "a batch between a read and its outline": 0.054,
+    "a batch heard before the page is shown": 0.253,
+    "a page on screen told of a write left": 0.063,
+    "a page shown from a replica that is behind": 0.028,
+    "a read shown with a write waiting": 0.209,
+    "a read shown with a write waiting, changed elsewhere": 0.133,
+    "a refetch before the page is shown": 0.013,
+    "a refused write on the replica's rows": 0.075,
+    "a repair": 0.175,
+    "a repair while a write left waits": 0.021,
+    "a repair's answer sent back": 0.056,
+    "a waiting line whose parent is gone": 0.043,
+    "a write in memory only": 0.152,
+    "a write left told of while the page is read": 0.005,
+    "an answer that comes after a later edit": 0.045,
+    "another page changes while this one is read": 0.048,
+    "complete while a write waits": 0.129,
+    "first opened while a write waits": 0.212,
+    "old blocks shown, read-only": 0.117,
+    "one more edit": 0.307,
+    "only writes left wait": 0.013,
+    "opened again while a write waits": 0.238,
+    "the page on screen read again": 0.203,
+    "the replica cannot answer": 0.126,
+    "the replica lost with a write left on it": 0.019,
   },
 };
 

@@ -75,6 +75,17 @@ while connected (`readSource`,
 The read that follows settlement goes to the server as usual
 ([contract](contracts/frontend-editor.md#per-title-outline-sessions)).
 
+Writes that an earlier page load left in the queue count too. The queue does
+not record which pages a batch is on, and a delete names only its block, so a
+session finds its own (`noteLeftovers`): by the page an op names, by the blocks
+of the tree or of an answer, and by the blocks of the leftovers already found.
+Sessions are told of them only once the replica can answer
+(`trackLeftoverWrite`). Told earlier, a page would have no source and show as
+loading until they were delivered. Until then the page shows without them, and
+an edit made to such a block starts from its old text. If the replica is lost
+for the session, they are forgotten and every page is the server's again,
+since only a later page load can deliver them.
+
 The replica pulls before it answers, but the page waits only
 `REFRESH_WAIT_MS` for that, because a pull can hang for as long as its
 requests may. After that, or when the pull fails, the replica answers as it is

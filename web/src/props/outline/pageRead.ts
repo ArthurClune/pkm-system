@@ -17,6 +17,14 @@ export type Step =
   /** The oldest write not yet stored goes into the replica, or stays in
    * memory. */
   | { kind: "store"; memory: boolean }
+  /** The replica refuses the oldest write not yet stored, which starts a
+   * repair whatever else waits. */
+  | { kind: "deny" }
+  /** This tab hears of the writes an earlier page load left. */
+  | { kind: "tell" }
+  /** The replica is gone for good, and what an earlier page load left with
+   * it. Not while a write made here is stored, which would go too. */
+  | { kind: "lose" }
   /** The oldest write reaches the server, which takes or refuses it. */
   | { kind: "land"; refused: boolean }
   | { kind: "elsewhere"; command: Command }
@@ -43,6 +51,8 @@ export type Link = "works" | "hangs" | "fails";
 
 export interface PageReadExample {
   start: BlockNode[];
+  /** What an earlier page load changed, stored and left undelivered. */
+  left: Command[];
   steps: Step[];
   /** One more edit, planned on the page as each read shows it. */
   edit: Command;
@@ -57,6 +67,9 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 5, arbitrary: fc.record({
     kind: fc.constant("store" as const),
     memory: fc.integer({ min: 0, max: 5 }).map((n) => n === 0) }) },
+  { weight: 1, arbitrary: constant("deny") },
+  { weight: 2, arbitrary: constant("tell") },
+  { weight: 1, arbitrary: constant("lose") },
   { weight: 2, arbitrary: fc.record({
     kind: fc.constant("land" as const),
     refused: fc.integer({ min: 0, max: 5 }).map((n) => n === 0) }) },
@@ -158,8 +171,35 @@ const lateBatchArb: fc.Arbitrary<Step[]> = fc.tuple(
   { kind: "answer", heard: true },
 ]);
 
+/** This tab hears of the writes an earlier page load left with the page on
+ * screen. */
+const leftArb: fc.Arbitrary<Step[]> = fc.boolean().map((day) => [
+  { kind: "open", day }, { kind: "answer" }, { kind: "tell" },
+]);
+
+/** The replica is lost before or after a page has been read with the writes an
+ * earlier page load left on it. */
+const lostArb: fc.Arbitrary<Step[]> = fc.tuple(fc.boolean(), fc.boolean()).map(
+  ([day, first]) => {
+    const open: Step[] = [{ kind: "open", day }, { kind: "answer" }];
+    return first ? [{ kind: "tell" }, { kind: "lose" }, ...open]
+      : [{ kind: "tell" }, ...open, { kind: "lose" }, { kind: "answer" }];
+  });
+
+/** The replica refuses a write after this tab has heard, later than it made
+ * another, of those an earlier page load left. */
+const deniedArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
+  ([first, second]) => [
+    { kind: "open", day: false }, { kind: "answer" },
+    { kind: "write", command: first }, { kind: "store", memory: false },
+    { kind: "tell" },
+    { kind: "write", command: second }, { kind: "deny" }, { kind: "answer" },
+  ]);
+
 export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
   start: treeArb,
+  left: fc.oneof(fc.constant<Command[]>([]),
+                 fc.array(commandArb, { minLength: 1, maxLength: 3 })),
   steps: fc.array(fc.oneof(
     { weight: 12, arbitrary: stepArb.map((step) => [step]) },
     { weight: 1, arbitrary: visitArb },
@@ -169,6 +209,9 @@ export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
     { weight: 1, arbitrary: refusedArb },
     { weight: 1, arbitrary: undeletedArb },
     { weight: 1, arbitrary: lateBatchArb },
+    { weight: 1, arbitrary: leftArb },
+    { weight: 1, arbitrary: lostArb },
+    { weight: 1, arbitrary: deniedArb },
   ), { minLength: 1, maxLength: 16, size: "max" }).map((parts) => parts.flat()),
   edit: commandArb,
 });
@@ -278,8 +321,11 @@ export function pageOf(tree: readonly BlockNode[]): string {
   return lines.join("\n");
 }
 
-export function showPageRead({ start, steps, edit }: PageReadExample): string {
-  return ["counterexample", `start\n${pageOf(start)}`, "steps",
+export function showPageRead(
+  { start, left, steps, edit }: PageReadExample,
+): string {
+  return ["counterexample", `start\n${pageOf(start)}`,
+          `left ${JSON.stringify(left)}`, "steps",
           ...steps.map((step, i) => `  ${i} ${JSON.stringify(step)}`),
           `edit ${JSON.stringify(edit)}`].join("\n");
 }

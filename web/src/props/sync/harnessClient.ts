@@ -571,6 +571,8 @@ export async function startClient(
       recoveryTiming: HARNESS_RECOVERY_TIMING,
       outlines: {
         track: () => undefined,
+        trackLeftover: () => undefined,
+        forgetLeftovers: () => undefined,
         attachReplay: () => undefined,
         repairSessions: async (onStable) => {
           await doors.fetchJson(`/api/block/${BAD_UID}`);

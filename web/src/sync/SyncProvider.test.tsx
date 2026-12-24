@@ -2347,6 +2347,8 @@ describe("offline and cold start", () => {
       plainSpaceTitleCanonicalization: false, pendingBatches: [] });
     const served: string[] = [];
     replica.localApi = async (req) => {
+      // As the real one: it does not serve the sync feed.
+      if (req.path.startsWith("/api/sync/")) return { handled: false };
       served.push(req.path);
       return { handled: true, status: 200, body: { local: true } };
     };

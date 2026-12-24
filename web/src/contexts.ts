@@ -61,8 +61,8 @@ export interface BlockEditApi {
 export const BlockEditContext = createContext<BlockEditApi | null>(null);
 
 /** Runs as a PopoverButton's popover opens, and what it returns as that
- * closes. Published by the Todos table, whose rows stay where they are in
- * between. */
+ * closes. Published by the Todos page (TodosPage.tsx), whose rows stay where
+ * they are in between. */
 export const PopoverOpenContext =
   createContext<EffectCallback>(() => undefined);
 

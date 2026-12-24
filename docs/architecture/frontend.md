@@ -300,7 +300,11 @@ files outside the new one ([contract](contracts/frontend.md#the-files-browser)).
 Every anchored popover renders through `Popover.tsx`, `position: fixed` at its
 anchor. It measures after layout and clamps into the viewport
 (`clampPopoverPosition`), since an overflowing fixed element grows no
-scrollbar. A popover that must not cover its anchor passes `above`: it is then
+scrollbar. While a keyboard or a pinch zoom hides part of the window
+(`windowIsCut`), it is placed in `visibleArea` instead, limited to that height
+with its focused field scrolled into sight. A resize of the visual viewport
+places it again. A scroll never does, or it would drift under the pointer.
+A popover that must not cover its anchor passes `above`: it is then
 placed by `placeUnderAnchor`, which flips it above the anchor where only that
 fits. The `remeasure` prop names values whose change resizes the content.
 `Popover` and `BlockMenu` portal into `document.body`
@@ -454,7 +458,7 @@ until the budget runs out.
 | Standalone ignores `beforeunload` | the in-memory lane's unload guard cannot hold ([sync-recovery.md](sync-recovery.md#the-in-memory-fallback-lane)) | `sync/unloadGuard.ts` |
 | The installed app has no browser find | `FindBar` binds Cmd-F/Cmd-G only under `display-mode: standalone`, painting with the CSS Custom Highlight API so the DOM React owns is never wrapped | `find/FindBar.tsx` |
 | The iPhone keyboard has no Tab key | `BlockInput` renders `KeyboardBar`. `isPhoneUserAgent` decides, not width, so an iPad or narrow desktop never gets it | `outline/keyboardBar.ts` |
-| iOS Safari does not shrink the layout viewport for the keyboard | the bar sits `keyboardInset` above its bottom, tracked from `visualViewport` | `KeyboardBar.tsx` |
+| iOS Safari does not shrink the layout viewport for the keyboard | the bar sits `keyboardInset` above its bottom, tracked from `visualViewport`; popovers and the date picker are placed in what is left | `KeyboardBar.tsx`, `visibleArea.ts` |
 | Safari zooms into a focused field under 16px; `.block-input` is 15px | on an iPhone `main.tsx` adds `maximum-scale=1`, or the zoom pans the bar off screen | `phoneViewportContent` |
 | The iOS 26 Safari tab's floating address pill is outside the visual viewport | the bar sits one pill higher, the lowest position where every key can be tapped | `keyboardInset` |
 | Cancelling `pointerdown` keeps the keyboard open, but WebKit then sends no click | a bar key acts on `pointerdown`; only a `detail === 0` click (VoiceOver) acts on its own | `KeyboardBar.tsx` |

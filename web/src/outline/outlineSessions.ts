@@ -909,6 +909,12 @@ export function trackActiveOutlineWrite(
   }
 }
 
+/** This tab's writes to any of `titles` that are not delivered yet. */
+export function writesWaitingOn(titles: readonly RawTitle[]): WriteTicket[] {
+  return [...unresolvedWrites.values()].map((w) => w.ticket)
+    .filter((t) => titles.some((title) => scopeContainsTitle(t.scope, title)));
+}
+
 /** Replace one title's generic wire-op replay with deterministic optimistic
  * metadata captured by the UI that performed the local tree surgery. */
 export function attachActiveOutlineWriteReplay(

@@ -376,7 +376,7 @@ the op queue and shows them at once in an open outline of the page.
 | The tree of a session with no mounted outline is not live text (`isOutlineMounted`) | it may lack other devices' edits, so the change would put their old words back |
 | An add waits on nothing, and is queued before the next key can be typed | the todo would be lost if the app closed meanwhile. Its order key is [the clock](frontend-editor.md#applying-ops) for that reason |
 | Each change is an entry of [the undo history](frontend-editor.md#the-undo-history), and the notice's Undo undoes that entry | Cmd-Z would undo an edit made before it, on another page, and could write back the text from before the change |
-| A replay speaks on the list that is on the screen, whichever made the change. With none it goes to the Todos page | the strip lists only what is due, and an undo nobody sees looks like none |
+| A replay speaks on the list that is on the screen, whichever made the change. With none it goes to the Todos page, unless the user left the list while it was reading | the strip lists only what is due, and an undo nobody sees looks like none |
 | What the server says later never navigates; it waits for the next list | the user is doing something else by then |
 | Undo of a block changed again since puts back only the status or date, and only while it is still what this change made it | what came since is not this change's to remove |
 | The surface holds the notice, never the row | most changes take the row away |

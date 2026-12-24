@@ -10,15 +10,18 @@ import { acquireOutlineSession, isOutlineSessionActive } from "./outlineSessions
 import { HISTORY_BLOCKED_NOTICE, historyIdle, performRedo, performUndo,
          recordHistory, registerOutlineHistory, resetHistory,
          setAssetReleaser, setHistoryNavigator,
-         setHistoryPageLoader } from "./undoManager";
+         setHistoryPageLoader, undoChange,
+         type ListReplay } from "./undoManager";
 import { BATCH_TOO_LARGE_NOTICE,
          MAX_OPS_PER_BATCH } from "../sync/batchLimits";
 import { DEPTH_NOTICE, MAX_OUTLINE_DEPTH } from "./depthCap";
-import { LINK_NESTING_NOTICE,
+import { pagePath } from "../paths";
+import { LINK_NESTING_NOTICE, MAX_BLOCK_TEXT_CHARS,
          TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
 import { TITLE_LENGTH_NOTICE } from "../grammar/titleLength";
 import { TITLE_SYNTAX_NOTICE } from "../replica/titles";
-import { historyAnchors, invertOps, type HistoryEntry } from "./history";
+import { HISTORY_CAP, historyAnchors, invertOps,
+         type HistoryEntry } from "./history";
 import { applyOps, locate } from "./tree";
 
 const PAGE = canonicalTitleOf("Undo Page");
@@ -738,6 +741,45 @@ it("a refused undo goes back below an edit recorded during its read",
   await historyIdle();
   expect(sync.tickets.map((t) => t.scope))
     .toEqual([["page", OTHER], ["page", PAGE]]);
+});
+
+it("two undos refused one after the other go back in their order", async () => {
+  const sync = makeSync();
+  const paths: string[] = [];
+  const clear = setHistoryNavigator((p) => paths.push(p));
+  setHistoryPageLoader(async () => []);
+  for (const pageTitle of [PAGE, OTHER]) {
+    recordHistory({ ...entry(), pageTitle, inverse: [
+      { op: "update_text", uid: uidOf("tuid-a"),
+        text: "x".repeat(MAX_BLOCK_TEXT_CHARS + 1) }] });
+  }
+  performUndo(sync);
+  performUndo(sync);
+  await historyIdle();
+  performUndo(sync);
+  await historyIdle();
+  expect(sync.sent).toEqual([]);
+  expect(paths).toEqual([OTHER, PAGE, OTHER].map(pagePath));
+  clear();
+});
+
+it("a list change's own Undo still works once the history is full", async () => {
+  const sync = makeSync();
+  const results: ListReplay[] = ["kept", "sent"];
+  const replay = vi.fn(async () => results.shift() ?? "sent");
+  const change = { freshAssets: [], replay };
+  recordHistory(change);
+  for (let i = 0; i < HISTORY_CAP; i++) recordHistory(entry());
+  undoChange(change);
+  await historyIdle();
+  undoChange(change);
+  await historyIdle();
+  undoChange(change);
+  await historyIdle();
+  expect(replay.mock.calls).toEqual([["undo"], ["undo"]]);
+  performRedo(sync);
+  await historyIdle();
+  expect(replay.mock.calls.at(-1)).toEqual(["redo"]);
 });
 
 it("a refused redo is dropped when an edit was recorded during its read",

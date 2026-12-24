@@ -17,9 +17,10 @@ import type { BlockUid, CanonicalTitle, IsoDate,
               OrderIdx } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
-import { apiGet } from "../api/typedClient";
+import { apiGet, replicaGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
 import { peekOutlineSession } from "../outline/outlineSessions";
+import { readOwnWrites } from "../outline/readOwnWrites";
 import { findNode } from "../outline/tree";
 import { dropHistory, flushOutlineDrafts, isOutlineMounted, recordHistory,
          showHistoryAt, undoChange, type ListEntry,
@@ -102,14 +103,21 @@ function sessionBlocks(title: CanonicalTitle): BlockNode[] {
   }
 }
 
-/** Sets each uid's stored text in `texts`, null for one that is gone. */
+/** Sets the stored text of each block in `texts`, null for one that is
+ * gone. */
 async function readTexts(
-  uids: readonly BlockUid[], texts: Map<BlockUid, string | null>,
+  blocks: readonly Pick<TodoEdit, "uid" | "title">[],
+  texts: Map<BlockUid, string | null>,
 ): Promise<void> {
-  for (const some of chunks(uids, UIDS_PER_READ)) {
-    const { block_ref_texts } = await apiGet(
-      "/api/block-refs", { query: { uids: some.join(",") } });
-    for (const uid of some) texts.set(uid, block_ref_texts[uid]?.text ?? null);
+  for (const some of chunks(blocks, UIDS_PER_READ)) {
+    const args = { query: { uids: some.map((b) => b.uid).join(",") } };
+    const found = await readOwnWrites(some.map((b) => b.title), (source) =>
+      source === "replica"
+        ? replicaGet(() => undefined, "/api/block-refs", args)
+        : apiGet("/api/block-refs", args));
+    for (const { uid } of some) {
+      texts.set(uid, found?.block_ref_texts[uid]?.text ?? null);
+    }
   }
 }
 
@@ -165,17 +173,24 @@ export function useTodoWrites() {
   }, [show]);
 
   /** Puts a change in the history and shows `message`, with its Undo.
-   * `undone` is for a list other than the one it was made on. */
+   * `undone` is for a list other than the one it was made on. `tellLate` is
+   * for what the server says of the change itself. */
   const record = useCallback((
     message: string, undone: () => string,
     replay: (kind: Kind, told: Told) => Promise<ListReplay>,
-  ): ListEntry => {
+  ): { entry: ListEntry; tellLate: Told["tell"] } => {
     const entry: ListEntry = {
       freshAssets: [],
       replay: (kind) => {
         takeDown();
         // A strip stands still, notice and all, while a line is edited.
         leaveEditor();
+        // To the Todos page, but not from where the user went meanwhile.
+        const go = lists.length === 0;
+        const tell: Told["tell"] = (...notice) => {
+          tellLate(...notice);
+          if (go && lists.length === 0) showHistoryAt(ROUTES.todos);
+        };
         return replay(kind, {
           tell, tellLate,
           done: () => {
@@ -190,13 +205,9 @@ export function useTodoWrites() {
     const tellLate: Told["tell"] = (...notice) => {
       takeDown = say(...notice);
     };
-    const tell: Told["tell"] = (...notice) => {
-      tellLate(...notice);
-      if (lists.length === 0) showHistoryAt(ROUTES.todos);
-    };
     recordHistory(entry);
     let takeDown = show(message, undo);
-    return entry;
+    return { entry, tellLate };
   }, [show]);
 
   const liveText = useCallback(
@@ -246,7 +257,7 @@ export function useTodoWrites() {
         liveText(e.title, e.uid) === null && !read.has(e.uid));
       if (unknown.length === 0) break;
       try {
-        await readTexts(unknown.map((e) => e.uid), read);
+        await readTexts(unknown, read);
       } catch (e: unknown) {
         tell(`${NAMES[kind]} failed: ${String(e)}`, retry(again));
         return "kept";
@@ -309,14 +320,14 @@ export function useTodoWrites() {
     // What Undo puts back: a part that was refused was never changed.
     let made: readonly TodoEdit[] = edits;
     // Before sending, which can fail at once.
-    const entry = record(
+    const { entry, tellLate } = record(
       changeMessage(edits, asked, today), () => undoneMessage(made),
       (kind, told) => undoEdits(
         kind === "undo" ? made : made.map(reversed), kind, told));
     sendEdits(edits, (failed, error) => {
       made = edits.filter((e) => !failed.includes(e));
       if (made.length === 0) dropHistory(entry);
-      show(failureMessage(failed, error), made.length > 0
+      tellLate(failureMessage(failed, error), made.length > 0
         ? () => undoChange(entry) : undefined);
     });
   }, [liveText, textOf, sendEdits, undoEdits, record, show, today]);
@@ -334,7 +345,7 @@ export function useTodoWrites() {
           return "kept";
         }
         if (liveText(TODO_PAGE, uid) !== null || read.has(uid)) break;
-        await readTexts([uid], read);
+        await readTexts([{ uid, title: TODO_PAGE }], read);
       }
     } catch (e: unknown) {
       tell(`Undo failed: ${String(e)}`, again);
@@ -351,8 +362,13 @@ export function useTodoWrites() {
       void run(uid, text,
                { tell, tellLate, done: () => undefined, again: more });
     };
-    send(sync, [deleteAddedOp(uid, text)], [TODO_PAGE],
-         (error) => tellLate(`Undo failed: ${String(error)}`, more));
+    try {
+      send(sync, [deleteAddedOp(uid, text)], [TODO_PAGE],
+           (error) => tellLate(`Undo failed: ${String(error)}`, more));
+    } catch (e: unknown) {
+      tell(`Undo failed: ${String(e)}`, again);
+      return "kept";
+    }
     return "sent";
   }, [sync, liveText]);
 
@@ -371,10 +387,10 @@ export function useTodoWrites() {
       show(refusal);
       return false;
     }
-    let entry: ListEntry | null = null;
+    let made: ReturnType<typeof record> | null = null;
     const onFailed = (error: unknown) => {
-      if (entry) dropHistory(entry);
-      show(addFailedMessage(text, today, error));
+      if (made) dropHistory(made.entry);
+      (made?.tellLate ?? show)(addFailedMessage(text, today, error));
     };
     // Not async: the todo is queued, or known not to be, before another key
     // can be typed.
@@ -385,7 +401,7 @@ export function useTodoWrites() {
       return false;
     }
     lastAddKey.set(sync, key);
-    entry = record(
+    made = record(
       addMessage(text, today), () => addUndoneMessage(text),
       async (kind, told) => {
         if (kind === "undo") return undoAdd(uid, text, told);
@@ -394,7 +410,12 @@ export function useTodoWrites() {
           return "gone";
         }
         told.done();
-        send(sync, ops, [TODO_PAGE], onFailed);
+        try {
+          send(sync, ops, [TODO_PAGE], onFailed);
+        } catch (e: unknown) {
+          told.tell(addFailedMessage(text, today, e));
+          return "kept";
+        }
         return "sent";
       });
     return true;

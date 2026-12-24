@@ -11,6 +11,7 @@ import { EditableBlockTree } from "../components/EditableBlockTree";
 import { UndoRedoKeys } from "../components/UndoRedoKeys";
 import { TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
 import { todoOf } from "../grammar/todo";
+import { trackActiveOutlineWrite } from "../outline/outlineSessions";
 import { applyOps, findNode } from "../outline/tree";
 import { resetHistory } from "../outline/undoManager";
 import { useOutline } from "../outline/useOutline";
@@ -232,6 +233,7 @@ function deliverAs(sync: SyncFake, server: Server,
       settled: Promise.resolve({ status: "persisted" as const, pending: 1 }),
     };
     sync.tickets.push(ticket);
+    trackActiveOutlineWrite(ticket, ops);
     sync.emitLocal({ ticket, ops });
     return ticket;
   };
@@ -823,6 +825,123 @@ describe("Cmd-Z", () => {
     expect(sync.sent.at(-1)).toEqual(
       [update("{{TODO}} milk", "{{DONE}} milk")]);
   });
+
+  it("says on the next list that a change or an add was refused", async () => {
+    const { sync, server } = await mount({ ...PAGES, TODO: [] });
+    const ticked = defer<DeliveryOutcome>();
+    const added = defer<DeliveryOutcome>();
+    deliverAs(sync, server, ticked.promise, added.promise);
+    await tick(0);
+    showList(false);
+    ticked.resolve({ status: "failed", error: "no room" });
+    await wait();
+    expect(path).toBe("/");
+    showList(true);
+    expect(notice()).toMatch(/milk.*no room$/);
+
+    act(() => { writes.add("precious words", null); });
+    showList(false);
+    added.resolve({ status: "failed", error: "no room" });
+    await wait();
+    showList(true);
+    expect(notice()).toBe('"precious words" was not added: no room');
+  });
+
+  it("says that a redone add was refused, on a list other than its own",
+    async () => {
+      const { sync, server } = await mount({ TODO: [] });
+      act(() => { writes.add("milk", null); });
+      await wait();
+      await press();
+      showList(false);
+      showList(true);
+      deliverAs(sync, server, failed("no room"));
+      await press(true);
+      await wait();
+      expect(notice()).toBe('"milk" was not added: no room');
+    });
+
+  it("says that an add could not be queued again or taken away", async () => {
+    const { sync } = await mount({ TODO: [] });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    act(() => { writes.add("milk", null); });
+    await wait();
+    const { enqueue } = sync;
+    const broken = () => { throw new Error("disposed"); };
+    sync.enqueue = broken;
+    await press();
+    expect(notice()).toMatch(/^Undo failed: .*disposed/);
+    sync.enqueue = enqueue;
+    await press();
+    expect(entries).toEqual([]);
+    sync.enqueue = broken;
+    await press(true);
+    expect(notice()).toMatch(/^"milk" was not added: .*disposed/);
+    sync.enqueue = enqueue;
+    await press(true);
+    expect(entries.map((e) => e.text)).toEqual(["{{TODO}} milk"]);
+  });
+
+  it("does not bring back a user who left while the todo was read",
+    async () => {
+      const { sync, server } = await mount(PAGES);
+      await tick(0);
+      await wait(1000);
+      const gate = defer<void>();
+      server.hold = () => gate.promise;
+      await press();
+      showList(false);
+      gate.resolve();
+      await wait();
+      expect(sync.sent).toHaveLength(2);
+      expect(path).toBe("/");
+      showList(true);
+      expect(notice()).toBe('Undone: "milk"');
+    });
+
+  it("then Shift-Cmd-Z, when the undo fails, leaves it to undo", async () => {
+    const { sync, server } = await mount(PAGES);
+    await tick(0);
+    await wait(1000);
+    const gate = defer<void>();
+    server.hold = () => gate.promise;
+    server.down = true;
+    await press();
+    await press(true);
+    gate.resolve();
+    await wait();
+    server.down = false;
+    server.hold = null;
+    expect(notice()).toMatch(/^Undo failed: /);
+    await press();
+    expect(sync.sent.slice(1)).toEqual([
+      [update("{{TODO}} milk", "{{DONE}} milk")]]);
+  });
+
+  it("reads this device's copy while a write to the page is on its way",
+    async () => {
+      const { sync, server } = await mount(PAGES, [ALPHA]);
+      type("tea", "{{TODO}} green tea");
+      fireEvent.blur(textarea());
+      await wait();
+      show([]);
+      // The server has neither the tick nor its undo while they are read.
+      deliverAs(sync, server, undelivered(), undelivered());
+      const local = vi.fn(async () => ({
+        handled: true, body: pagePayload(ALPHA, applyOps(
+          PAGES.Alpha, sync.sent.flat(), ALPHA)),
+      }));
+      setOfflineGateway({ offline: () => false, handle: local });
+      act(() => writes.change([entries[1]], TOGGLE));
+      await wait();
+      await press();
+      await press();
+      expect(sync.sent.slice(1)).toEqual([
+        [update("{{DONE}} green tea", "{{TODO}} green tea", B)],
+        [update("{{TODO}} green tea", "{{DONE}} green tea", B)],
+        [update("{{TODO}} tea", "{{TODO}} green tea", B)]]);
+      expect(local).toHaveBeenCalled();
+    });
 
   it("takes an added todo away, and Shift-Cmd-Z adds it again", async () => {
     const { sync } = await mount({ TODO: [] });

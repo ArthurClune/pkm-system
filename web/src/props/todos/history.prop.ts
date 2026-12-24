@@ -21,15 +21,18 @@ const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 20 unseeded runs, 2026-12-24.
   floors: {
-    "a kept redo": 0.0054,
+    "a kept redo": 0.0031,
     "a kept undo": 0.039,
     "a refused change": 0.11,
     "an Undo already done": 0.12,
-    "an Undo that is not the newest": 0.056,
-    "kept with another out": 0.015,
-    "made while a replay is out": 0.19,
+    "an Undo that is not the newest": 0.057,
+    "an outline's kept redo": 0.0043,
+    "an outline's kept undo": 0.035,
+    "kept with another out": 0.028,
+    "made while a replay is out": 0.18,
+    "nothing to reverse": 0.025,
     "pressed while a replay is out": 0.17,
-    "undone and redone before either is over": 0.1,
+    "undone and redone before either is over": 0.099,
   },
 };
 

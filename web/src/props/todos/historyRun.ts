@@ -8,8 +8,10 @@ import { dropHistory, performRedo, performUndo, recordHistory,
          resetHistory, setHistoryPageLoader, undoChange, type ListEntry,
          type ListReplay } from "../../outline/undoManager";
 import type { HistoryEntry } from "../../outline/history";
-import { makeSync } from "../../test-helpers";
-import { canonicalTitleOf, uidOf } from "../../test-mint";
+import type { BlockNode } from "../../api/payloads";
+import { MAX_OUTLINE_DEPTH } from "../../outline/depthCap";
+import { block, makeSync } from "../../test-helpers";
+import { canonicalTitleOf, orderIdxOf, uidOf } from "../../test-mint";
 
 type Kind = "undo" | "redo";
 
@@ -57,6 +59,8 @@ interface Change {
   /** The stack that should hold it, or none. */
   on: Kind | null;
   since: number;
+  /** Whether it is made now, by what was sent. */
+  made: boolean;
 }
 
 interface Replay {
@@ -65,6 +69,13 @@ interface Replay {
   readonly was: number;
   readonly at: number;
 }
+
+const PARENT = "tuid-parent";
+/** A page whose blocks may not go under PARENT, which is at the cap. */
+const full: BlockNode[] = Array.from({ length: MAX_OUTLINE_DEPTH - 1 })
+  .reduce<BlockNode[]>((under, _, i) =>
+    [block(`tuid-deep-${i}`, "", { children: under })], [block(PARENT, "")]);
+const ORDER = { undo: orderIdxOf(0), redo: orderIdxOf(1) } as const;
 
 /** Long enough for every replay queued behind one another to have its turn. */
 const settled = async () => {
@@ -84,19 +95,26 @@ export async function runHistory(
   let end: ((as: ListReplay) => void) | null = null;
   let clock = 0;
   let recordedAt = 0;
+  /** How many replays ran to their end. */
+  let ended = 0;
 
   const sync = makeSync();
   resetHistory();
   const unload = setHistoryPageLoader((title) => new Promise((resolve) => {
     // An outline's replay is known by its page until it is sent.
-    end = () => { end = null; resolve([]); };
-    started.push(`? ${title}`);
+    const id = title.slice("Page ".length);
+    end = (as) => {
+      end = null;
+      resolve(as === "kept" ? [block(`tuid-${id}`, ""), ...full] : []);
+    };
+    started.push(`? ${id}`);
   }));
   const enqueue = sync.enqueue;
   sync.enqueue = (ops, scope) => {
     const [op] = ops;
-    if (op.op !== "update_text") throw new Error("not an outline's edit");
-    started[started.length - 1] = `${op.text} ${op.uid.slice("tuid-".length)}`;
+    if (op.op !== "move") throw new Error("not an outline's edit");
+    started[started.length - 1] = `${op.order_idx === ORDER.undo
+      ? "undo" : "redo"} ${op.uid.slice("tuid-".length)}`;
     return enqueue(ops, scope);
   };
 
@@ -114,8 +132,8 @@ export async function runHistory(
     },
   });
   const outlineEntry = (id: number): HistoryEntry => {
-    const op = (text: Kind) =>
-      ({ op: "update_text", uid: uidOf(`tuid-${id}`), text }) as const;
+    const op = (kind: Kind) => ({ op: "move", uid: uidOf(`tuid-${id}`),
+      parent_uid: uidOf(PARENT), order_idx: ORDER[kind] }) as const;
     return {
       pageTitle: canonicalTitleOf(`Page ${id}`),
       ops: [op("redo")], inverse: [op("undo")],
@@ -128,7 +146,7 @@ export async function runHistory(
     recordedAt = ++clock;
     for (const c of changes) if (c.on === "redo") c.on = null;
     changes.push({ id: changes.length, list: "replay" in entry ? entry : null,
-                   on: "undo", since: recordedAt });
+                   on: "undo", since: recordedAt, made: true });
     if (out.length > 0) reached.add("made while a replay is out");
   };
 
@@ -156,14 +174,26 @@ export async function runHistory(
       return;
     }
     const { change, kind, was, at } = replay;
+    ended += 1;
     if (as === "gone") change.on = null;
-    if (as !== "kept") return;
-    reached.add(`a kept ${kind}`);
-    if (out.some((r) => r.change !== change)) {
-      reached.add("kept with another out");
+    if (as === "sent") change.made = kind === "redo";
+    if (as === "kept") {
+      reached.add(change.list ? `a kept ${kind}` : `an outline's kept ${kind}`);
+      if (out.some((r) => r.change !== change)) {
+        reached.add("kept with another out");
+      }
+      // Else a later press has it.
+      if (change.since === at) {
+        change.since = was;
+        change.on = kind === "redo" && recordedAt > at ? null : kind;
+      }
     }
-    change.since = was;
-    change.on = kind === "redo" && recordedAt > at ? null : kind;
+    // A change that is as the next replay would leave it is let be.
+    while (out[0]?.change.made === (out[0]?.kind === "redo")) {
+      reached.add("nothing to reverse");
+      out.shift();
+      wanted.splice(ended, 1);
+    }
   };
   const press = (kind: Kind) => {
     const change = newest(kind);
@@ -176,9 +206,8 @@ export async function runHistory(
   };
   const finish = async (as: ListReplay) => {
     if (end === null || out.length === 0) return;
-    const { change } = out[0];
-    // An outline's replay always ends sent here.
-    const how = change.list ? as : "sent";
+    // An outline's replay is sent or refused.
+    const how = out[0].change.list || as === "kept" ? as : "sent";
     const run = end;
     over(how);
     run(how);
@@ -213,7 +242,8 @@ export async function runHistory(
   };
   const compare = () => {
     if (started.length > wanted.length
-        || started.some((s, i) => s !== wanted[i] && !s.startsWith("?"))) {
+        || started.some((s, i) => s.startsWith("?")
+          ? s.slice(2) !== wanted[i].split(" ")[1] : s !== wanted[i])) {
       problems.push(`order: ran ${started.join(", ")}; pressed ${wanted.join(", ")}`);
     }
   };

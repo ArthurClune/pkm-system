@@ -313,7 +313,11 @@ itself (`ListEntry`), because it transforms the text the block has by then.
 A query cell's edit is not in it ([Tables](#tables)).
 
 Replays run one at a time in keypress order, and some must first read a page
-or a block. An entry changes stacks at the keypress, not when its replay ends,
+or a block. **Such a read must hold this tab's own writes that are still on
+their way** (`readOwnWrites`), so it asks the replica while there are any. A
+hash of older text would come back as a conflict with the user's own change.
+
+An entry changes stacks at the keypress, not when its replay ends,
 so the next press takes the next entry. The
 [contract](contracts/frontend-editor.md#the-undo-history) has the cases.
 

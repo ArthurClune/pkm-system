@@ -163,6 +163,15 @@ test("Cmd-Z undoes the list's own changes, and an add from its line",
     await expect(row(page, `ring ${mine}`)).toHaveCount(0);
     await expect(addLine(page)).toHaveValue("");
 
+    // In a line that was cleared, the browser brings the words back.
+    await page.keyboard.type("precious words");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("Backspace");
+    await expect(addLine(page)).toHaveValue("");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(addLine(page)).toHaveValue("precious words");
+    await expect(section(page, "Done this week")).toContainText(mine);
+
     // With the list left, the undo is shown on the Todos page.
     await row(page, mine).getByRole("link", { name: ownPage.title }).click();
     await expect(page.locator(".block-row", { hasText: mine })).toBeVisible();

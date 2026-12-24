@@ -26,6 +26,11 @@ const MUTANTS: Record<string, MutantCase> = {
   "one that was not replayed is not put back": mutant(() => {
     vi.spyOn(history, "restoreEntry").mockImplementation((state) => state);
   }),
+  "an outline's edit that was refused is not put back": mutant(() => {
+    vi.spyOn(history, "restoreEntry").mockImplementation(
+      (state, entry, kind, isAbove) => "replay" in entry
+        ? restoreEntry(state, entry, kind, isAbove) : state);
+  }),
   "one with nothing left stays": mutant(() => {
     vi.spyOn(history, "dropEntry").mockImplementation((state, entry) =>
       state.undo.includes(entry) || state.redo.includes(entry)

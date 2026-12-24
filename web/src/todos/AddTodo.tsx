@@ -37,6 +37,9 @@ export function AddTodo({ onAdd }: {
   const { state: draft, current, dispatch } =
     useReducerRef(replace, () => EMPTY_DRAFT);
   const input = useRef<HTMLInputElement>(null);
+  // Since the last add. The browser has what was typed then to bring back,
+  // also into a line that was cleared.
+  const typed = useRef(false);
   // Hidden here, not by the page, so that a lost connection keeps the line.
   if (!canEdit) return null;
 
@@ -47,13 +50,16 @@ export function AddTodo({ onAdd }: {
       <input ref={input} type="text" aria-label="Add a todo"
              placeholder="Add a todo… try: call the bank friday"
              autoComplete="off" enterKeyHint="done" value={draft.line}
-             onChange={({ target: { value, selectionStart } }) => dispatch(
-               typeLine(current(), value, selectionStart ?? value.length))}
+             onChange={({ target: { value, selectionStart } }) => {
+               typed.current = true;
+               dispatch(
+                 typeLine(current(), value, selectionStart ?? value.length));
+             }}
              onKeyDown={(e) => {
                // The focus stays here after an add, which it then undoes. The
                // browser would only bring the words back into the line.
                const chord = historyChord(e);
-               if (chord !== null && current().line === "") {
+               if (chord !== null && !typed.current) {
                  e.preventDefault();
                  if (chord === "undo") performUndo(sync);
                  else performRedo(sync);
@@ -64,7 +70,9 @@ export function AddTodo({ onAdd }: {
                if (e.key !== "Enter" || e.nativeEvent.isComposing
                    || e.keyCode === 229) return;
                e.preventDefault();
-               dispatch(submitDraft(current(), today, onAdd));
+               const next = submitDraft(current(), today, onAdd);
+               if (next === EMPTY_DRAFT) typed.current = false;
+               dispatch(next);
              }} />
       <DueButton state="TODO" due={shown} typed={chipWords}
                  onPick={(picked) => {

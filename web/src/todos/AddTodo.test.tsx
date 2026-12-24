@@ -238,6 +238,22 @@ describe("Cmd-Z", () => {
     expect(replay.mock.calls).toEqual([["undo"], ["redo"]]);
   });
 
+  it("is the browser's in a line that was typed and cleared", () => {
+    const replay = vi.fn(() => Promise.resolve("sent" as const));
+    recordHistory({ freshAssets: [], replay });
+    render(tree());
+    type("call the bank");
+    type("");
+    expect(chord()).toBe(true);
+    enter();
+    expect(chord()).toBe(true);
+    expect(replay).not.toHaveBeenCalled();
+    type("call the bank");
+    enter();
+    expect(chord()).toBe(false);
+    expect(replay).toHaveBeenCalledTimes(1);
+  });
+
   it("is the browser's while the line holds text", () => {
     const replay = vi.fn(() => Promise.resolve("sent" as const));
     recordHistory({ freshAssets: [], replay });

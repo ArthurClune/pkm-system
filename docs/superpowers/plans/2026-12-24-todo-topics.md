@@ -41,7 +41,7 @@
 - TypeScript: `topicOf(text: string): string | null`, `withTopic(text: string, topic: string | null): string`, `topicValue(name: string): string | null`.
 
 **Decisions:**
-- `topic_value` turns each of `{ } [ ] | a backtick and newline into a space, folds runs of spaces to one, trims, and gives `None` for nothing left.
+- `topic_value` turns each brace, square bracket, `|`, backtick and newline into a space, folds runs of spaces to one, trims, and gives `None` for nothing left.
 - The last `topic` segment with a value counts, as for `due`. A new one goes after the last `due` segment, else last. An existing one is replaced where it stands, and further ones are dropped. Clearing the only option leaves the bare marker.
 - After a kept segment that ends in ` |`, appending would misread the separator: insert before such a segment, as `with_due` does by going first.
 - `change_todo` accepts a topic alone; the "needs" error now reads "a state, a due date or a topic".

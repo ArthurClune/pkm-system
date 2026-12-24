@@ -183,8 +183,8 @@ def current_work(days: WorkDays = 14) -> str:
     """List what the user has been working on: the pages edited in the last
     7, 14 or 28 days, in clusters joined by the links written there. Each
     cluster has its pages, latest edited first, then the daily-note lines
-    that link to it. Pages linked to no other edited page come last. For
-    the blocks that changed, use changed_blocks.
+    that link to it. The edited pages in no cluster come last. For the
+    blocks that changed, use changed_blocks.
 
     Past a size limit the list is cut, says so, and says how to narrow it."""
     return render_clusters_bounded(

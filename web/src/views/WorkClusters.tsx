@@ -37,14 +37,14 @@ export function WorkClusters({ days }: { days: WorkDays }) {
   if (error) {
     return <p className="error">Could not load the clusters: {error}</p>;
   }
-  if (!payload) return <p className="loading">Loading…</p>;
+  if (payload?.days !== days) return <p className="loading">Loading…</p>;
   const { clusters, rest, bulk_pages: bulk } = payload;
 
   return (
     <BlockRefProvider seed={NO_REFS}>
       {clusters.length === 0 && (
         <p className="empty">
-          No pages edited in the last {payload.days} days link to each other.
+          No clusters in the last {days} days.
         </p>
       )}
       {/* a page is in one cluster at most, so its id is the cluster's */}
@@ -62,8 +62,8 @@ export function WorkClusters({ days }: { days: WorkDays }) {
       )}
       {bulk > 0 && (
         <p className="empty">
-          {count(bulk)} changed only in a bulk edit {bulk === 1 ? "is" : "are"}
-          {" "}left out here.
+          {count(bulk)} changed only by a bulk edit {bulk === 1 ? "is" : "are"}
+          {" "}left out.
         </p>
       )}
     </BlockRefProvider>

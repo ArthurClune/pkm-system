@@ -26,4 +26,8 @@ Design: docs/superpowers/specs/2026-12-24-work-clusters-design.md, approved 2026
 - [x] The page
 - [x] CLI and MCP
 
+Differs from the design: the line about bulk edits says the pages are left out, and does not send the reader to By time. A rename rewrites blocks without marking their pages as changed, so By time does not list them.
+
+Found on the way: a page titled with a day no month has ("April 31st, 2026") was a daily note in the browser and an ordinary page on the server. `dateForTitle` now takes only the title that the date would be given.
+
 "Keep as project" comes after the clusters have been used for a while.

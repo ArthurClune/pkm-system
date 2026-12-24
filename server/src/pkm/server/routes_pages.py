@@ -509,9 +509,10 @@ def get_work_clusters(days: Literal["7", "14", "28"] = "14",
         if date_for_title(r["page_title"]) is not None:
             in_daily[r["uid"]] = r["text"]
     links: dict[BlockUid, set[PageId]] = {}
+    # CROSS JOIN keeps SQLite from walking every ref there is
     for r in db.select(
             f"""SELECT r.src_block_uid, r.target_page_id
-                  FROM blocks b JOIN refs r ON r.src_block_uid = b.uid
+                  FROM blocks b CROSS JOIN refs r ON r.src_block_uid = b.uid
                  WHERE {edited} AND r.kind <> 'attribute'""", window):
         links.setdefault(r["src_block_uid"], set()).add(r["target_page_id"])
     return build_clusters(

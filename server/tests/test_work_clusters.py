@@ -110,6 +110,30 @@ def test_a_page_with_an_edit_of_its_own_is_not_left_out():
     assert out.bulk_pages == 20
 
 
+def test_a_daily_note_counts_towards_a_bulk_edit():
+    n = Notes()
+    for page in range(1, 21):
+        n.edit(page, 5 * MIN, 1)
+    n.edit(50, 5 * MIN, on="July 10th, 2026")
+    assert n.clusters().bulk_pages == 20
+
+
+def test_a_page_many_link_to_joins_nothing_by_its_own_links_either():
+    n = Notes()
+    n.edit(1, 5 * MIN, 2)
+    n.edit(2, 4 * MIN)
+    n.linked_from[page_id_of(1)] = 31
+    out = n.clusters()
+    assert (out.clusters, [p.id for p in out.rest]) == ([], [1, 2])
+
+
+def test_a_page_is_as_late_as_its_latest_edit():
+    n = Notes()
+    for at in (3, 9, 6):
+        n.edit(1, at * MIN)
+    assert [p.updated_at for p in n.clusters().rest] == [9 * MIN]
+
+
 def test_ties_go_to_the_latest_edited_then_the_lowest_id():
     n = Notes()
     n.edit(4, 5 * MIN, 3)
@@ -141,6 +165,31 @@ def test_a_daily_line_is_in_each_cluster_it_links_to_once():
     assert out.clusters[1].lines[0].text == f"text of {line}"
     assert out.clusters[1].lines[0].page_title == day
     assert out.rest == []
+
+
+def test_lines_go_by_the_latest_edit_in_them_then_by_uid():
+    n = Notes()
+    n.edit(1, 5 * MIN, 2)
+    n.edit(2, 5 * MIN)
+    day = "July 10th, 2026"
+    first = n.edit(50, 9 * MIN, 1, on=day)
+    n.edit(50, 2 * MIN, 1, on=day, under=first)
+    middle = n.edit(50, 7 * MIN, 1, on=day)
+    late = n.edit(50, 3 * MIN, 1, on=day, under="tuid-late")
+    tied = n.edit(50, 3 * MIN, 1, on=day, under="tuid-early")
+    assert late < tied
+    assert [x.uid for x in n.clusters().clusters[0].lines] == [
+        first, middle, "tuid-early", "tuid-late"]
+
+
+def test_a_daily_line_changed_by_a_bulk_edit_is_not_shown():
+    n = Notes()
+    n.edit(1, 5 * MIN, 2)
+    n.edit(2, 5 * MIN)
+    n.edit(50, 8 * MIN, 1, on="July 10th, 2026")
+    for page in range(100, 120):
+        n.edit(page, 8 * MIN)
+    assert n.clusters().clusters[0].lines == []
 
 
 def test_two_daily_notes_that_link_are_no_cluster():

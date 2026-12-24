@@ -191,8 +191,8 @@ _CURRENT_WORK_EPILOG = """\
 lists the pages edited lately in clusters: pages joined by the links
 written in the blocks edited in that time. A cluster is named after its
 most linked page, and the latest edited comes first. Lines of daily notes
-that link to a cluster follow its pages, each with its ^uid. Pages that
-link to no other edited page are listed under "Not in a cluster".
+that link to a cluster follow its pages, each with its ^uid. The other
+edited pages are listed under "Not in a cluster".
 
 A page that many pages link to does not join others together. An edit
 that changed many pages at once, such as a rename or an import, does not

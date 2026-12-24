@@ -56,7 +56,8 @@ SEED = {
         [24, "Moss", 1000, 4000],
         [25, "Tent", 1000, 4000],
         [26, "July 8th, 2025", 1000, 4000],
-        *([30 + n, f"Bolt {n}", 1000, 4000] for n in range(21)),
+        *([30 + n, f"Bolt {n}", 1000, 4000] for n in range(29)),
+        [60, "April 31st, 2025", 1000, 4000],  # no such day: a page
     ],
     "blocks": [
         # [uid, page_id, parent_uid, order_idx, text, heading, collapsed,
@@ -161,7 +162,8 @@ SEED = {
         ["uid_w4", 23, None, 0, "beside the [[Moss]]", None, 0, 1000, NOW_MS],
         ["uid_w5", 24, None, 0, "in the shade", None, 0,
          1000, NOW_MS - 200 * _HOUR_MS],
-        ["uid_w6", 25, None, 0, "pegs", None, 0, 1000, NOW_MS - _HOUR_MS],
+        ["uid_w6", 25, None, 0, "Kiln:: pegs", None, 0,
+         1000, NOW_MS - _HOUR_MS],
         # a line of a daily note, by the blocks below it: two clusters
         ["uid_w7", 26, None, 0, "Morning in the workshop", None, 0,
          1000, 2000],
@@ -173,6 +175,18 @@ SEED = {
          1000, NOW_MS - 59 * _HOUR_MS],
         *([f"uid_bolt{n}", 30 + n, None, 0, "imported [[Kiln]]", None, 0,
            1000, _BULK_MS] for n in range(21)),
+        # Moss has links from 30 pages, the most a page can have and still
+        # join. One more counted here takes it out of its cluster: a page's
+        # second link, its own, a daily note's, or an attribute name.
+        *([f"uid_rod{n}", 30 + n, None, 1, "on the [[Moss]]", None, 0,
+           1000, 2000] for n in range(29)),
+        ["uid_rod_again", 30, None, 2, "and the [[Moss]]", None, 0,
+         1000, 2000],
+        ["uid_rod_self", 24, None, 1, "[[Moss]]", None, 0, 1000, 2000],
+        ["uid_rod_day", 26, None, 2, "[[Moss]]", None, 0, 1000, 2000],
+        ["uid_rod_attr", 20, None, 1, "Moss:: soft", None, 0, 1000, 2000],
+        ["uid_w11", 60, None, 0, "by the [[Tent]]", None, 0,
+         1000, NOW_MS - 2 * _HOUR_MS],
     ],
     "refs": [
         ["uid_b1", 2, "attribute"],
@@ -193,6 +207,13 @@ SEED = {
         ["uid_w9", 23, "link"],
         ["uid_w10", 22, "link"],
         *([f"uid_bolt{n}", 20, "link"] for n in range(21)),
+        *([f"uid_rod{n}", 24, "link"] for n in range(29)),
+        ["uid_rod_again", 24, "link"],
+        ["uid_rod_self", 24, "link"],
+        ["uid_rod_day", 24, "link"],
+        ["uid_rod_attr", 24, "attribute"],
+        ["uid_w6", 20, "attribute"],
+        ["uid_w11", 25, "link"],
     ],
     # Derived from the block texts above (uid_b6 cites uid_b3, uid_b8 cites
     # uid_b6): the write path maintains these on both engines, so the seed

@@ -391,7 +391,8 @@ offline twin is `clusterCore.ts`, held to it by `shim_parity.json`.
 - **Daily notes never join pages.** A day mentions everything its writer did.
   Its lines appear under each cluster they link to instead.
 
-The rule never goes by a page's title, and never by a list of titles. Only a
+Beyond telling a daily note by its title, the rule never goes by what a page
+is called. Only a
 block's last edit is stored, so a window that ends in the past would miss
 every block edited since.
 

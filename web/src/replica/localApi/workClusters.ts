@@ -34,8 +34,9 @@ export function workClustersPayload(db: ReplicaDb, days: WorkDays,
   }
   const links = new Map<BlockUid, Set<PageId>>();
   for (const r of db.select(
+    // CROSS JOIN keeps SQLite from walking every ref there is
     `SELECT r.src_block_uid, r.target_page_id
-       FROM blocks b JOIN refs r ON r.src_block_uid = b.uid
+       FROM blocks b CROSS JOIN refs r ON r.src_block_uid = b.uid
       WHERE ${EDITED} AND r.kind <> 'attribute'`,
     ["src_block_uid", "target_page_id"], window)) {
     const targets = links.get(r.src_block_uid);

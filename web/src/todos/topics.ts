@@ -6,7 +6,7 @@
 import type { BlockUid, CanonicalTitle } from "../api/brands";
 import { strip } from "../grammar/macroOptions";
 import { topicOf, topicValue, withoutBlockRefs } from "../grammar/todoTopic";
-import { dateForTitle, titleForDate } from "../replica/daily";
+import { dateForTitle } from "../replica/daily";
 import type { TodoEntry } from "./sections";
 import { TODO_PAGE } from "./todoWrites";
 
@@ -49,9 +49,7 @@ function ownTopic(text: string): string | null {
 
 /** A page names the topic that a line linking to it does. */
 function pageTopic(title: CanonicalTitle): string | null {
-  // dateForTitle takes days that no month has, and "December 04th".
-  const day = dateForTitle(title);
-  if (title === TODO_PAGE || (day && titleForDate(day) === title)) return null;
+  if (title === TODO_PAGE || dateForTitle(title) !== null) return null;
   return lineTopic(`[[${title}]]`);
 }
 

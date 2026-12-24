@@ -363,13 +363,16 @@ def render_clusters_bounded(payload: WorkClustersPayload, max_chars: int,
         for i, row in enumerate(rows):
             longer = body + (f"\n## {title}\n" if i == 0 else "") + row + "\n"
             if len(note(shown + 1)) + len(longer) > max_chars:
-                if not shown:
-                    raise RenderError(
-                        f"the result is {len(full):,} characters and not even"
-                        f" its first row fits the {max_chars:,}-character"
-                        f" limit. {hint}")
-                return note(shown) + body
+                if shown:
+                    return note(shown) + body
+                break
             body, shown = longer, shown + 1
+        if not shown:
+            break
+    if not shown:
+        raise RenderError(
+            f"the result is {len(full):,} characters and not even its first"
+            f" row fits the {max_chars:,}-character limit. {hint}")
     return note(shown) + body
 
 

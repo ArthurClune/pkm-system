@@ -45,6 +45,44 @@ it.each([[20, 0], [21, 21]])("%i pages changed in one minute",
     expect(out.rest).toEqual([]);
   });
 
+it("a daily note counts towards a bulk edit, and shows no line of it", () => {
+  const bulk = Array.from({ length: 20 },
+    (_, n): [number, number] => [n + 10, 5]);
+  const out = clustersOf([[1, 2, 2], [2, 2], [50, 5, 1], ...bulk], [], 50);
+  expect(out).toMatchObject({ clusters: [["P1", [1, 2]]], lines: [[]],
+                              rest: [], bulk: 20 });
+});
+
+it("a page many link to joins nothing by its own links either", () => {
+  expect(clustersOf([[1, 5, 2], [2, 4]], [[1, 31]]))
+    .toMatchObject({ clusters: [], rest: [1, 2] });
+});
+
+it("a page is as late as its latest edit", () => {
+  expect(clustersOf([[1, 3], [1, 9], [1, 6], [2, 8], [3, 4]]).rest)
+    .toEqual([1, 2, 3]);
+});
+
+it("a line is as late as the latest edit in it", () => {
+  const day = { pageId: pageIdOf(50),
+                pageTitle: canonicalTitleOf("July 10th, 2026") };
+  const [a, b, c, p, q] = ["a", "b", "c", "p", "q"]
+    .map((n) => uidOf(`tuid-${n}`));
+  const page = (uid: BlockUid, n: number): EditedBlock => ({
+    uid, pageId: pageIdOf(n), pageTitle: canonicalTitleOf(`P${n}`),
+    updatedAt: MIN });
+  const to = new Set([pageIdOf(1)]);
+  const out = buildClusters(14, [
+    page(p, 1), page(q, 2),
+    { uid: a, updatedAt: 9 * MIN, ...day },
+    { uid: b, updatedAt: 2 * MIN, ...day },
+    { uid: c, updatedAt: 7 * MIN, ...day },
+  ], new Map([[q, to], [a, to], [b, to], [c, to]]), new Map(),
+  new Map([[a, { uid: a, text: "A" }], [b, { uid: a, text: "A" }],
+           [c, { uid: c, text: "C" }]]));
+  expect(out.clusters[0].lines.map((l) => l.text)).toEqual(["A", "C"]);
+});
+
 it("ties go to the latest edited, then the lowest id", () => {
   expect(clustersOf([[4, 5, 3], [3, 5], [1, 5, 2], [2, 6], [8, 6], [7, 6]]))
     .toMatchObject({ clusters: [["P2", [2, 1]], ["P3", [3, 4]]],

@@ -2,8 +2,10 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WorkClustersPayload, WorkDays } from "../api/payloads";
-import { canonicalTitleOf, defer, jsonResponse, pageIdOf, uidOf }
+import { canonicalTitleOf, defer, jsonResponse, makeSync, pageIdOf,
+         uidOf }
   from "../test-helpers";
+import { SyncContext } from "../sync/SyncProvider";
 import { CurrentWork } from "./CurrentWork";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -87,10 +89,10 @@ it("says when nothing links, and what a bulk edit left out", async () => {
   serve(() => jsonResponse(answer(7, { bulk_pages: 21 })));
   open("/current-work?days=7");
   expect(await screen.findByText(
-    "No pages edited in the last 7 days link to each other."))
+    "No clusters in the last 7 days."))
     .toBeInTheDocument();
   expect(screen.getByText(
-    "21 pages changed only in a bulk edit are left out here."))
+    "21 pages changed only by a bulk edit are left out."))
     .toBeInTheDocument();
 });
 
@@ -111,4 +113,34 @@ it("a late answer for another window is dropped", async () => {
   await act(async () => { slow.resolve(jsonResponse(answer(14))); });
   expect(screen.queryByRole("link", { name: "Edited in 14" })).toBeNull();
   expect(screen.getByRole("link", { name: "Edited in 28" })).toBeInTheDocument();
+});
+
+it("the old window is gone while the new one loads", async () => {
+  const slow = defer<Response>();
+  serve((path) => daysOf(path) === 28 ? slow.promise
+    : jsonResponse(answer(14)));
+  open();
+  await screen.findByRole("link", { name: "Edited in 14" });
+  fireEvent.click(screen.getByRole("button", { name: "28 days" }));
+  expect(screen.queryByRole("link", { name: "Edited in 14" })).toBeNull();
+  expect(screen.getByText("Loading…")).toBeInTheDocument();
+  await act(async () => { slow.resolve(jsonResponse(answer(28))); });
+  expect(screen.getByRole("link", { name: "Edited in 28" })).toBeInTheDocument();
+});
+
+it("a resync reads the clusters again", async () => {
+  let title = "Before";
+  serve(() => jsonResponse(answer(14, { rest: [page(9, title)] })));
+  const sync = makeSync();
+  const inSync = (s: typeof sync) => (
+    <SyncContext.Provider value={s}>
+      <MemoryRouter><CurrentWork /></MemoryRouter>
+    </SyncContext.Provider>
+  );
+  const { rerender } = render(inSync(sync));
+  await screen.findByRole("link", { name: "Before" });
+  title = "After";
+  rerender(inSync({ ...sync, resyncGeneration: 1 }));
+  expect(await screen.findByRole("link", { name: "After" }))
+    .toBeInTheDocument();
 });

@@ -1133,5 +1133,7 @@ def test_render_clusters_bounded_keeps_whole_rows_and_the_counts():
         assert f"showing {len(shown)} of 43 rows" in note
         assert "Hint." in note and "21 pages changed only" in note
         assert all(r in full or "[clipped]" in r for r in shown)
-    with pytest.raises(RenderError, match="not even its first row"):
-        render_clusters_bounded(payload, 100, "Hint.")
+    empty = WorkClustersPayload(days=14, clusters=[], rest=[], bulk_pages=0)
+    for unfit in (payload, empty):
+        with pytest.raises(RenderError, match="not even its first row"):
+            render_clusters_bounded(unfit, 40, "Hint.")

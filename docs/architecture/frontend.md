@@ -48,9 +48,9 @@ web/src/
 │                                    share; viewState.ts and cellEditor.ts (Core) are
 │                                    its machines (frontend-editor.md § Tables)
 ├── todos/                    Shell  The todo feed, the Todos page and the due strip;
-│                                    feed.ts, sections.ts, topics.ts, todoWrites.ts,
-│                                    addDraft.ts and stripHold.ts (Core) hold the
-│                                    rules (§ Todos)
+│                                    feed.ts, sections.ts, topics.ts, todoWrites.ts
+│                                    and stripHold.ts (Core) hold the rules
+│                                    (§ Todos)
 ├── outline/                  —      The editor engine (frontend-editor.md)
 └── sync/, replica/           —      Delivery and the offline engine
                                      (sync-and-offline.md)
@@ -381,20 +381,12 @@ the op queue and shows them at once in an open outline of the page.
 |---|---|
 | A change transforms the block's live text, and only its marker. That is a mounted outline's text, once `flushOutlineDrafts` has saved what is being typed there, else the feed's | the text of the last render can be older than what was typed since |
 | The tree of a session with no mounted outline is not live text (`isOutlineMounted`) | it may lack other devices' edits, so the change would put their old words back |
-| An add waits on nothing, and is queued before the next key can be typed | the todo would be lost if the app closed meanwhile. Its order key is [the clock](frontend-editor.md#applying-ops) for that reason |
 | Each change is an entry of [the undo history](frontend-editor.md#the-undo-history), and the notice's Undo undoes that entry | Cmd-Z would undo an edit made before it, on another page, and could write back the text from before the change |
 | A replay speaks on the list that is on the screen, whichever made the change. With none it goes to the Todos page, unless the user left the list while it was reading | the strip lists only what is due, and an undo nobody sees looks like none |
 | What the server says later never navigates; it waits for the next list | the user is doing something else by then |
-| Undo of a block changed again since puts back only the status or date, and only while it is still what this change made it | what came since is not this change's to remove |
+| Undo of a block changed again since puts back only the status, date or topic, and only while it is still what this change made it ([cases](contracts/frontend-editor.md#the-undo-history)) | what came since is not this change's to remove |
 | The surface holds the notice, never the row | most changes take the row away |
 | `useRowFocus` gives the keyboard its place back | a row that moves to another section is mounted anew there, which drops the focus |
-
-### The add line
-
-The line empties only once its todo is queued. A refused add leaves it as it
-was. The date on the chip is always the one the todo would get now, so a
-date read from the last words shows before Enter does anything. The cases are
-in the [contract](contracts/frontend.md#the-add-line).
 
 ### The due strip's rows
 

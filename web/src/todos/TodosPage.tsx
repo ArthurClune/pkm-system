@@ -7,14 +7,13 @@ import { BlockRefProvider } from "../components/BlockRefProvider";
 import { quickDays } from "../components/dueLabel";
 import { useSyncEditability } from "../sync/SyncProvider";
 import { WriteNotice } from "../tables/WriteNotice";
-import { AddTodo } from "./AddTodo";
 import { todoSections, type SectionId, type TodoEntry,
          type TodoSection } from "./sections";
 import { useTodoEntries, useTodoFeedError, useTodoFeedHoldsDone,
          useTodoFeedRetry } from "./TodoFeedProvider";
 import { TodoRow } from "./TodoRow";
 import type { TodoChange } from "./todoWrites";
-import { ADD_LINE, CONTROL_OF, useRowFocus } from "./useRowFocus";
+import { CONTROL_OF, useRowFocus } from "./useRowFocus";
 import { useTodoWrites } from "./useTodoWrites";
 import { useToday } from "../useToday";
 
@@ -29,7 +28,7 @@ export function TodosPage() {
   const entries = useTodoEntries();
   const error = useTodoFeedError();
   const retry = useTodoFeedRetry();
-  const { change, add, notice, noticeRef, dismiss } = useTodoWrites();
+  const { change, notice, noticeRef, dismiss } = useTodoWrites();
   const heading = useRef<HTMLHeadingElement>(null);
   const { pageProps, rowProps, noticeProps, noticeIsAbout } =
     useRowFocus(heading);
@@ -37,10 +36,6 @@ export function TodosPage() {
   return (
     <article className="todos-page" {...pageProps}>
       <h1 className="page-title" ref={heading} tabIndex={-1}>Todos</h1>
-      <AddTodo onAdd={(line, due) => {
-        noticeIsAbout({ uids: [], control: ADD_LINE });
-        return add(line, due);
-      }} />
       {error !== null && (
         <p className="error upload-error" role="alert">
           {entries === null ? "Could not load todos" : "Could not refresh todos"}

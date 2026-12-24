@@ -4,7 +4,10 @@
 // while earlier replays are out, put back or refused, each press takes the
 // change that was made, undone or redone last ("undo", "redo"), replays run
 // one at a time as they were pressed ("order"), and none waits for ever
-// ("stuck") (historyRun.ts). Pure: no DOM.
+// ("stuck"). A list's change alters its todo as asked, or is not made
+// ("change"), and a replay puts back only what is still as that change left
+// it, whatever another device did meanwhile ("text") (historyRun.ts). Pure:
+// no DOM.
 import { test } from "vitest";
 import { checkGateProperty, EXAMPLES } from "../gate";
 import { bump, type Reach, type Tally } from "../reach";
@@ -13,26 +16,31 @@ import { exampleArb, runHistory, type Example } from "./historyRun";
 
 captureFaultWarnings("todos undo history");
 
-/** About five seconds alone. */
+/** About seven seconds alone. */
 const NUM_RUNS = 60_000;
 const PROPERTY_LIMIT_MS = 30_000;
 
 const REACH: Reach = {
   per: EXAMPLES,
-  // Floors: half the lowest share over 20 unseeded runs, 2026-12-24.
+  // Floors: half the lowest share over 30 unseeded runs, 2026-12-24.
   floors: {
-    "a kept redo": 0.0031,
-    "a kept undo": 0.039,
+    "a change that alters nothing": 0.18,
+    "a kept redo": 0.0034,
+    "a kept undo": 0.044,
     "a refused change": 0.11,
+    "a topic changed since": 0.018,
+    "a topic's redo": 0.13,
+    "a topic's todo edited since": 0.047,
+    "a topic's undo": 0.24,
     "an Undo already done": 0.12,
-    "an Undo that is not the newest": 0.057,
-    "an outline's kept redo": 0.0043,
-    "an outline's kept undo": 0.035,
-    "kept with another out": 0.028,
-    "made while a replay is out": 0.18,
-    "nothing to reverse": 0.025,
-    "pressed while a replay is out": 0.17,
-    "undone and redone before either is over": 0.099,
+    "an Undo that is not the newest": 0.063,
+    "an outline's kept redo": 0.0047,
+    "an outline's kept undo": 0.037,
+    "kept with another out": 0.032,
+    "made while a replay is out": 0.19,
+    "nothing to reverse": 0.033,
+    "pressed while a replay is out": 0.18,
+    "undone and redone before either is over": 0.1,
   },
 };
 

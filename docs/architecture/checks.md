@@ -221,9 +221,8 @@ Each suite states its invariants in its module docstring or file header.
 | `files/` | [the `/files` browser](contracts/frontend.md#the-files-browser)'s generation rules (`filesPaging`) |
 | `todos/feed.prop.ts` | [the todo feed](contracts/frontend.md#the-todo-feed) (`stepFeed`), beside a model server and queue (`todos/model.ts`) |
 | `todos/store.prop.ts` | that section's rows for when the feed loads, running the real `createFeedStore` on fake timers against the same server (`storeRun.ts`) |
-| `todos/addDraft.prop.ts` | [the add line](contracts/frontend.md#the-add-line)'s rows, against a model that gives each character an identity (`addDraftRun.ts`) |
 | `todos/heldRows.prop.ts` | [the due strip's rows](contracts/frontend.md#the-due-strips-rows), running the strip's rules over the real feed (`heldRowsRun.ts`) |
-| `todos/history.prop.ts` | [the undo history](contracts/frontend-editor.md#the-undo-history), running `outline/undoManager.ts` with replays that end late, refused or with nothing to do (`historyRun.ts`) |
+| `todos/history.prop.ts` | [the undo history](contracts/frontend-editor.md#the-undo-history), running `outline/undoManager.ts` with replays that end late, refused or with nothing to do, over todos that lists change through `todoWrites.ts` and another device edits (`historyRun.ts`) |
 | `backlinks/` | `backlinksPaging`'s epoch and walk rules (`backlinks.prop.ts`); `withStatus` against the Link lifecycle table in `unlinkedStatus.ts` (`unlinked.prop.ts`) |
 | `tables/` | [the table view](contracts/frontend-editor.md#the-table-view) (`viewState.prop.ts`, `stepView`; `queryView.prop.ts`, the query block reducer and [its fetches](contracts/frontend-editor.md#what-a-query-block-fetches)) and [the cell editor](contracts/frontend-editor.md#the-cell-editor) (`cellEditor.prop.ts`, `stepEditor`); pure, with no server or DOM |
 

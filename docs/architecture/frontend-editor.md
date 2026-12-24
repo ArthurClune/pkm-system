@@ -173,10 +173,8 @@ position. A dense position converts to one only in
 `edits.ts::orderIdxAfterPosition`, and in `orderIdx.ts::freshChildOrderIdx`
 for a block the same plan created.
 
-A todo added from a list takes its key from the clock (`nextAddKey` in
-`todos/todoWrites.ts`), so keys on the TODO page can be as large as a time in
-milliseconds. Never make that add read the page for its last key: a todo is
-lost if the app closes while a slow read is out.
+Stored keys, those on the TODO page above all, can be as large as a time in
+milliseconds, so no code may take a large key for a wrong one.
 
 `applyOpsWithChange` reports `changed: false` when the result is `blocksEqual`
 to the input, and only a changed batch advances `transitionOutline`'s

@@ -9,22 +9,18 @@ import type { BlockOp } from "../api/ops";
 import type { BlockNode, TodosPayload } from "../api/payloads";
 import { EditableBlockTree } from "../components/EditableBlockTree";
 import { UndoRedoKeys } from "../components/UndoRedoKeys";
-import { TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
+import { MAX_BLOCK_TEXT_CHARS, TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
 import { todoOf } from "../grammar/todo";
 import { trackActiveOutlineWrite } from "../outline/outlineSessions";
 import { applyOps, findNode } from "../outline/tree";
 import { resetHistory } from "../outline/undoManager";
 import { useOutline } from "../outline/useOutline";
-import { handleLocalApi } from "../replica/localApi/router";
-import { enqueueBatch, pendingCount } from "../replica/queue";
 import { sha256Hex } from "../replica/sha256";
-import { subtreeHash } from "../replica/subtreeHash";
-import { openTestDb } from "../replica/testDb";
 import { MAX_OPS_PER_BATCH } from "../sync/batchLimits";
 import type { DeliveryOutcome } from "../sync/opQueue";
 import { SyncContext, type SyncStatus } from "../sync/SyncProvider";
 import { WriteNotice } from "../tables/WriteNotice";
-import { batchIdOf, block, canonicalTitleOf, clientIdOf, confirmYes, defer,
+import { block, canonicalTitleOf, clientIdOf, confirmYes, defer,
          isoDateOf as iso, jsonResponse, makeSync, orderIdxOf, pageIdOf,
          pagePayload, ticketIdOf, uidOf, type SyncFake } from "../test-helpers";
 import type { TodoEntry } from "./sections";
@@ -36,10 +32,11 @@ const A = uidOf("tuid-a");
 const B = uidOf("tuid-b");
 const ALPHA = canonicalTitleOf("Alpha");
 const BETA = canonicalTitleOf("Beta");
-const TODO = canonicalTitleOf("TODO");
 const TODAY = iso("2026-12-23");
 const TOGGLE = { kind: "toggle" } as const;
 const dueOn = (due: IsoDate | null) => ({ kind: "due", due }) as const;
+const topic = (name: string | null) =>
+  ({ kind: "topic", topic: name }) as const;
 
 const at = (raw: string, text: string, n: number, children: BlockNode[] = []) =>
   block(raw, text, { order_idx: orderIdxOf(n), children });
@@ -63,10 +60,8 @@ function serve(sync: SyncFake, pages: Record<string, BlockNode[]>): Server {
   };
   const now = () => {
     const ops = sync.sent.filter((b) => !server.refused.has(b)).flat();
-    const titles = new Set(server.pages.keys());
-    for (const op of ops) if (op.op === "create") titles.add(op.page_title);
-    return new Map([...titles].map((t) => [t, applyOps(
-      server.pages.get(t) ?? [], ops, canonicalTitleOf(t))]));
+    return new Map([...server.pages].map(([title, blocks]) =>
+      [title, applyOps(blocks, ops, canonicalTitleOf(title))]));
   };
   const flat = (nodes: BlockNode[]): BlockNode[] =>
     nodes.flatMap((n) => [n, ...flat(n.children)]);
@@ -274,6 +269,7 @@ describe("a change to a todo being typed into in its outline", () => {
   it.each([
     ["a tick", TOGGLE, "{{DONE}} milk and bread"],
     ["a date", dueOn(TODAY), "{{TODO | due: 2026-12-23}} milk and bread"],
+    ["a topic", topic("Work"), "{{TODO | topic: Work}} milk and bread"],
   ])("%s keeps the unsaved words, and their save does not undo it",
     async (_, change, after) => {
       const { sync } = await mount(PAGES, [ALPHA]);
@@ -504,9 +500,35 @@ describe("a change", () => {
   it("that changes nothing sends nothing and says nothing", async () => {
     const { sync } = await mount({ Alpha: [at("tuid-a", "{{TODO}} milk", 0)] });
     act(() => writes.change(entries, dueOn(null)));
+    act(() => writes.change(entries, topic("[]")));
     act(() => writes.change([{ ...entries[0], uid: B }], TOGGLE));
     expect(sync.sent).toEqual([]);
     expect(notice()).toBeUndefined();
+    fireEvent.keyDown(window, { key: "z", metaKey: true });
+    await wait();
+    expect(sync.sent).toEqual([]);
+  });
+
+  it("that would make the text too long says so and sends nothing",
+    async () => {
+      const full = "x".repeat(MAX_BLOCK_TEXT_CHARS - "{{TODO}} ".length);
+      const { sync } =
+        await mount({ Alpha: [at("tuid-a", `{{TODO}} ${full}`, 0)] });
+      act(() => writes.change(entries, topic("Work")));
+      expect(sync.sent).toEqual([]);
+      expect(notice()).toBe(TEXT_LENGTH_NOTICE);
+    });
+
+  it("that cannot be queued says why, with nothing to undo", async () => {
+    const { sync } =
+      await mount({ Alpha: [at("tuid-a", "{{TODO}} milk", 0)] });
+    vi.spyOn(sync, "enqueue").mockImplementationOnce(() => {
+      throw new Error("no queue");
+    });
+    act(() => writes.change(entries, topic("Work")));
+    expect(notice()).toMatch(/^The change to "milk" failed: .*no queue/);
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(textOf()).toBe("{{TODO}} milk");
   });
 
   it("that is refused names itself", async () => {
@@ -647,17 +669,19 @@ describe("Undo", () => {
 
   it("undoes its own change when a new notice comes during its press",
     async () => {
-      const { sync } = await mount({ ...PAGES, TODO: [] });
-      act(() => writes.change(entries, TOGGLE));
+      const { sync } = await mount(
+        { ...PAGES, Beta: [at("tuid-b", "{{TODO}} bread", 0)] });
+      const [milk, bread] = entries;
+      act(() => writes.change([milk], TOGGLE));
       const button = screen.getByRole("button", { name: "Undo" });
       fireEvent.mouseDown(button);
-      act(() => { writes.add("bread", null); });
+      act(() => writes.change([bread], topic("Work")));
       fireEvent.mouseUp(button);
       fireEvent.click(button);
       expect(sync.sent.at(-1)).toEqual([
         update("{{DOING}} milk", "{{DONE}} milk")]);
       await wait();
-      expect(notice()).toBe('Added to TODO: "bread"');
+      expect(notice()).toBe('Topic Work: "bread"');
     });
 });
 
@@ -826,11 +850,10 @@ describe("Cmd-Z", () => {
       [update("{{TODO}} milk", "{{DONE}} milk")]);
   });
 
-  it("says on the next list that a change or an add was refused", async () => {
-    const { sync, server } = await mount({ ...PAGES, TODO: [] });
+  it("says on the next list that a change was refused", async () => {
+    const { sync, server } = await mount(PAGES);
     const ticked = defer<DeliveryOutcome>();
-    const added = defer<DeliveryOutcome>();
-    deliverAs(sync, server, ticked.promise, added.promise);
+    deliverAs(sync, server, ticked.promise);
     await tick(0);
     showList(false);
     ticked.resolve({ status: "failed", error: "no room" });
@@ -838,19 +861,12 @@ describe("Cmd-Z", () => {
     expect(path).toBe("/");
     showList(true);
     expect(notice()).toMatch(/milk.*no room$/);
-
-    act(() => { writes.add("precious words", null); });
-    showList(false);
-    added.resolve({ status: "failed", error: "no room" });
-    await wait();
-    showList(true);
-    expect(notice()).toBe('"precious words" was not added: no room');
   });
 
-  it("says that a redone add was refused, on a list other than its own",
+  it("says that a redo was refused, on a list other than its own",
     async () => {
-      const { sync, server } = await mount({ TODO: [] });
-      act(() => { writes.add("milk", null); });
+      const { sync, server } = await mount(PAGES);
+      act(() => writes.change([entries[0]], topic("Work")));
       await wait();
       await press();
       showList(false);
@@ -858,28 +874,30 @@ describe("Cmd-Z", () => {
       deliverAs(sync, server, failed("no room"));
       await press(true);
       await wait();
-      expect(notice()).toBe('"milk" was not added: no room');
+      expect(notice()).toBe('The Redo for "milk" failed: no room');
     });
 
-  it("says that an add could not be queued again or taken away", async () => {
-    const { sync } = await mount({ TODO: [] });
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    act(() => { writes.add("milk", null); });
+  it("undoes and redoes a topic, whatever else changed since", async () => {
+    const { sync, server } = await mount(PAGES);
+    act(() => writes.change([entries[0]], topic("[[Work]]")));
     await wait();
-    const { enqueue } = sync;
-    const broken = () => { throw new Error("disposed"); };
-    sync.enqueue = broken;
+    expect(textOf(A)).toBe("{{TODO | topic: Work}} milk");
+    expect(notice()).toBe('Topic Work: "milk"');
+    remote(server, sync, [{ op: "update_text", uid: A,
+      text: "{{TODO | due: 2026-12-23 | topic: Work}} oat milk" }]);
     await press();
-    expect(notice()).toMatch(/^Undo failed: .*disposed/);
-    sync.enqueue = enqueue;
+    expect(textOf(A)).toBe("{{TODO | due: 2026-12-23}} oat milk");
+    expect(notice()).toBeUndefined();
+    await press(true);
+    expect(textOf(A))
+      .toBe("{{TODO | due: 2026-12-23 | topic: Work}} oat milk");
+    expect(notice()).toBe('Topic Work: "milk"');
+    act(() => writes.change([entries[0]], topic(null)));
+    await wait();
+    expect(notice()).toBe('No topic of its own: "oat milk"');
     await press();
-    expect(entries).toEqual([]);
-    sync.enqueue = broken;
-    await press(true);
-    expect(notice()).toMatch(/^"milk" was not added: .*disposed/);
-    sync.enqueue = enqueue;
-    await press(true);
-    expect(entries.map((e) => e.text)).toEqual(["{{TODO}} milk"]);
+    expect(textOf(A))
+      .toBe("{{TODO | due: 2026-12-23 | topic: Work}} oat milk");
   });
 
   it("does not bring back a user who left while the todo was read",
@@ -962,231 +980,5 @@ describe("Cmd-Z", () => {
       expect(notice()).toBeUndefined();
       expect(sync.sent.at(-1)).toEqual(
         [update("{{TODO}} milk", "{{DONE}} milk")]);
-    });
-
-  it("takes an added todo away, and Shift-Cmd-Z adds it again", async () => {
-    const { sync } = await mount({ TODO: [] });
-    act(() => { writes.add("milk", null); });
-    await wait();
-    await press();
-    expect(entries).toEqual([]);
-    await press(true);
-    expect(entries.map((e) => e.text)).toEqual(["{{TODO}} milk"]);
-    expect(notice()).toBe('Added to TODO: "milk"');
-    expect(sync.sent[2]).toEqual(sync.sent[0]);
-    await press();
-    expect(entries).toEqual([]);
-  });
-});
-
-describe("add", () => {
-  const added = (sync: SyncFake) => sync.sent.flat().map((op) => {
-    if (op.op !== "create") throw new Error(`not a create: ${op.op}`);
-    const { uid: _uid, ...rest } = op;
-    return rest;
-  });
-  const last = (text: string, n: number) => ({
-    op: "create", page_title: "TODO", parent_uid: null, order_idx: n, text });
-  const KEPT = [at("tuid-x", "one", 0), at("tuid-y", "two", 6)];
-  const add = (line: string, due?: IsoDate | null) => {
-    let ok: boolean | undefined;
-    act(() => { ok = writes.add(line, due); });
-    return ok;
-  };
-
-  it.each<[string, Record<string, BlockNode[]>, CanonicalTitle[]]>([
-    ["closed", { TODO: KEPT }, []],
-    ["open", { TODO: KEPT }, [TODO]],
-    ["open and empty", { TODO: [] }, [TODO]],
-    ["missing", {}, []],
-  ])("puts the todo last on a TODO page that is %s",
-    async (_, pages, open) => {
-      const { sync } = await mount(pages, open);
-      expect(add("milk")).toBe(true);
-      expect(added(sync)).toEqual([last("{{TODO | due: 2026-12-23}} milk", NOW)]);
-      expect(sync.tickets[0].scope).toEqual(["page", "TODO"]);
-      expect(entries.map((e) => e.text))
-        .toEqual(["{{TODO | due: 2026-12-23}} milk"]);
-      expect(notice()).toBe('Added to TODO, due today: "milk"');
-      if (open.length > 0) {
-        expect(within(page(TODO)).getByText(/milk/)).toBeInTheDocument();
-      }
-    });
-
-  describe.each(["with a replica", "with no replica"])(
-    "while the network and %s never answer", (how) => {
-      const never = () => new Promise<never>(() => undefined);
-      beforeEach(() => {
-        if (how === "with a replica") {
-          setOfflineGateway({ offline: () => false, handle: never });
-        }
-      });
-
-      it("is queued before the key press ends", async () => {
-        const { sync, server } = await mount({ TODO: KEPT });
-        server.hold = never;
-        act(() => { writes.add("milk", null); });
-        expect(added(sync)).toEqual([last("{{TODO}} milk", NOW)]);
-        expect(notice()).toBe('Added to TODO: "milk"');
-      });
-
-      it("keeps the order typed", async () => {
-        const { sync, server } = await mount({ TODO: KEPT });
-        server.hold = never;
-        act(() => {
-          writes.add("first", null);
-          writes.add("second", null);
-        });
-        expect(added(sync)).toEqual(
-          [last("{{TODO}} first", NOW), last("{{TODO}} second", NOW + 1)]);
-      });
-    });
-
-  it("lands after a line of another device's that this one has not heard of",
-    async () => {
-      const { sync, server } = await mount({ TODO: KEPT }, [TODO]);
-      server.pages.set("TODO", [...KEPT, at("tuid-z", "theirs", 30)]);
-      add("milk", null);
-      expect(applyOps(server.pages.get("TODO")!, sync.sent[0], TODO)
-        .map((b) => b.text)).toEqual(["one", "two", "theirs", "{{TODO}} milk"]);
-    });
-
-  it("lands after a line this tab holds from a clock that is ahead",
-    async () => {
-      const { sync } = await mount(
-        { TODO: [...KEPT, at("tuid-z", "ahead", NOW + 500)] }, [TODO]);
-      add("milk", null);
-      expect(added(sync)).toEqual([last("{{TODO}} milk", NOW + 501)]);
-    });
-
-  it("says why when it cannot be queued", async () => {
-    const { sync } = await mount({ TODO: KEPT });
-    vi.spyOn(sync, "enqueue").mockImplementationOnce(() => {
-      throw new Error("no queue");
-    });
-    expect(add("milk", null)).toBe(false);
-    expect(notice()).toMatch(/^"milk" was not added: .*no queue/);
-    expect(add("milk", null)).toBe(true);
-    expect(added(sync)).toEqual([last("{{TODO}} milk", NOW)]);
-  });
-
-  it("sends nothing for a text over the limit or an empty line", async () => {
-    const { sync, server } = await mount({ TODO: KEPT });
-    server.asked.length = 0;
-    expect(add("x".repeat(1_100_000))).toBe(false);
-    expect(notice()).toBe(TEXT_LENGTH_NOTICE);
-    expect(add("  ")).toBe(false);
-    expect(server.asked).toEqual([]);
-    expect(sync.sent).toEqual([]);
-  });
-
-  it("names itself when it is refused", async () => {
-    const { sync, server } = await mount({ TODO: KEPT });
-    deliverAs(sync, server, failed("no room"));
-    expect(add("milk", null)).toBe(true);
-    await wait();
-    expect(notice()).toBe('"milk" was not added: no room');
-  });
-
-  it("Undo deletes the block, guarded by its text", async () => {
-    const { sync } = await mount({ TODO: KEPT }, [TODO]);
-    add("milk", null);
-    const [created] = sync.sent[0];
-    if (created.op !== "create") throw new Error("no create");
-    undo();
-    await wait();
-    expect(sync.sent.slice(1)).toEqual([[{
-      op: "delete", uid: created.uid,
-      base_subtree_hash: subtreeHash([[created.uid, "{{TODO}} milk"]]),
-    }]]);
-    expect(screen.queryByText(/milk/)).toBeNull();
-  });
-
-  it("Undo keeps words being typed into the added todo", async () => {
-    const { sync } = await mount({ TODO: KEPT }, [TODO]);
-    add("milk", null);
-    fireEvent.click(within(page(TODO)).getByText("milk"));
-    fireEvent.change(textarea(), { target: { value: "{{TODO}} oat milk" } });
-    undo();
-    await wait();
-    expect(sync.sent.slice(1)).toMatchObject([
-      [{ op: "update_text", text: "{{TODO}} oat milk" }]]);
-    expect(notice()).toBe('"milk" has changed since it was added, so it stays.');
-  });
-
-  it("an Undo that is refused can be tried again", async () => {
-    const { sync, server } = await mount({ TODO: KEPT });
-    add("milk", null);
-    await wait();
-    server.pages.set("TODO", applyOps(KEPT, sync.sent[0], TODO));
-    sync.sent.length = 0;
-    deliverAs(sync, server, failed("no room"));
-    undo();
-    await wait(1000);
-    expect(notice()).toBe("Undo failed: no room");
-    undo();
-    await wait();
-    expect(sync.sent.map((b) => b.map((op) => op.op)))
-      .toEqual([["delete"], ["delete"]]);
-    expect(notice()).toBeUndefined();
-  });
-
-  it.each(["edited", "given a line under it"])(
-    "Undo leaves an added todo that was %s since", async (how) => {
-      const { sync, server } = await mount({ TODO: KEPT }, [TODO]);
-      add("milk", null);
-      const [created] = sync.sent[0];
-      if (created.op !== "create") throw new Error("no create");
-      server.pages.set("TODO", applyOps(KEPT, sync.sent[0], TODO));
-      sync.sent.length = 0;
-      remote(server, sync, how === "edited"
-        ? [{ op: "update_text", uid: created.uid, text: "{{TODO}} oat milk" }]
-        : [{ op: "create", uid: uidOf("tuid-z"), page_title: TODO,
-             parent_uid: created.uid, order_idx: orderIdxOf(0), text: "2 pt" }]);
-      undo();
-      await wait();
-      expect(sync.sent).toEqual([]);
-      expect(notice()).toBe('"milk" has changed since it was added, so it stays.');
-    });
-
-  it("offline, makes the page in this device's copy and keeps the order",
-    async () => {
-      const t = await openTestDb();
-      try {
-        const sync = makeSync("reconnecting", { canEdit: true });
-        let n = 0;
-        const plain = sync.enqueue;
-        sync.enqueue = (ops, scope) => {
-          enqueueBatch(t.db, ops, Date.now(), batchIdOf(`b${n++}`));
-          return { ...plain(ops, scope), delivered: new Promise(() => undefined) };
-        };
-        const local = (path: string) => handleLocalApi(
-          t.db, { method: "GET", path, nowMs: Date.now() },
-          { newBatchId: () => batchIdOf("none") });
-        setOfflineGateway({
-          offline: () => true,
-          handle: async (path) => local(path),
-        });
-        vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("offline"); }));
-        render(
-          <SyncContext.Provider value={sync}>
-            <MemoryRouter>
-              <TodoFeedProvider><Surface /></TodoFeedProvider>
-            </MemoryRouter>
-          </SyncContext.Provider>);
-        await wait();
-        await act(() => Promise.all(
-          [writes.add("first", null), writes.add("second", null)]));
-        await wait(1000);
-
-        expect(pendingCount(t.db)).toBe(2);
-        const stored = local("/api/page/TODO");
-        expect(stored).toMatchObject({ status: 200, body: { blocks: [
-          { text: "{{TODO}} first" }, { text: "{{TODO}} second" }] } });
-        expect(entries.map((e) => e.text))
-          .toEqual(["{{TODO}} first", "{{TODO}} second"]);
-      } finally {
-        t.close();
-      }
     });
 });

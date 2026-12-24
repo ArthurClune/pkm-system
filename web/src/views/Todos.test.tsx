@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor,
+         within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,9 +29,6 @@ function serve(sync: SyncFake, todos: Record<string, Stored>) {
       if (op.op === "update_text") {
         const old = all.get(op.uid)!;
         all.set(op.uid, { ...old, text: op.text, updated: Date.now() });
-      } else if (op.op === "create") {
-        all.set(op.uid, { text: op.text, page: op.page_title,
-                          updated: Date.now() });
       }
     }
     return [...all];
@@ -83,9 +81,9 @@ async function mount(todos: Record<string, Stored>,
   const sync = makeSync("connected", { canEdit });
   const server = serve(sync, todos);
   server.down = down;
-  const { rerender } = render(tree(sync));
+  render(tree(sync));
   await wait();
-  return { sync, server, rerender };
+  return { sync, server };
 }
 
 /** The page opened from another one, whose feed holds only open todos.
@@ -163,7 +161,9 @@ beforeAll(async () => {
     <SyncContext.Provider value={makeSync()}><Todos /></SyncContext.Provider>);
   expect(screen.getByRole("heading", { name: "Todos" })).toBeInTheDocument();
   expect(screen.getByText("Loading…")).toBeInTheDocument();
-  await screen.findByRole("textbox", { name: "Add a todo" });
+  // Only the loaded page's heading can take the focus.
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Todos" }))
+    .toHaveAttribute("tabindex", "-1"));
   cleanup();
 });
 
@@ -344,16 +344,6 @@ describe("changes", () => {
     expect(sentTexts(sync)).toEqual([[due("2026-12-23", "also late")]]);
   });
 
-  it("the add line adds to the list", async () => {
-    await mount(EVERY);
-    const input = screen.getByRole("textbox", { name: "Add a todo" });
-    fireEvent.change(input, { target: { value: "ring Sam thu" } });
-    fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
-    await wait();
-    expect(section("Next 7 days").getByText("ring Sam")).toBeInTheDocument();
-    expect(notice()).toContain('Added to TODO, due tomorrow: "ring Sam"');
-  });
-
   it("nothing can be changed where editing is off", async () => {
     await mount(EVERY, { canEdit: false });
     expect(screen.queryByRole("textbox")).toBeNull();
@@ -409,17 +399,6 @@ describe("focus after a change by keyboard", () => {
     expect(isOn(button("late", /change date$/))).toBe(true);
   });
 
-  it.each(["Undo", "Dismiss"])("%s of an add goes to the add line",
-    async (name) => {
-      await mount(EVERY);
-      const input = screen.getByRole("textbox", { name: "Add a todo" });
-      fireEvent.change(input, { target: { value: "ring Sam" } });
-      fireEvent.keyDown(input, { key: "Enter", keyCode: 13 });
-      press(screen.getByRole("button", { name }));
-      await wait();
-      expect(isOn(input)).toBe(true);
-    });
-
   it("goes back with a row whose change is refused", async () => {
     const { sync } = await mount(EVERY);
     const refuse = refuseNext(sync);
@@ -460,19 +439,6 @@ describe("focus after a change by keyboard", () => {
     expect(isOn(box("late"))).toBe(true);
     expect(focused.mock.lastCall).toEqual([{ preventScroll: true }]);
     focused.mockRestore();
-  });
-
-  it("goes back to the add line when that was hidden for a while", async () => {
-    const { sync, rerender } = await mount(EVERY);
-    const line = () => screen.queryByRole("textbox", { name: "Add a todo" });
-    act(() => { line()!.focus(); });
-    rerender(tree({ ...sync, canEdit: false }));
-    expect(line()).toBeNull();
-    expect(document.activeElement).toBe(document.body);
-    rerender(tree(sync));
-    act(() => sync.emit({ client_id: clientIdOf("other"), ts: NOON, ops: [
-      { op: "update_text", uid: uidOf("tuid-now"), text: "{{TODO}} now" }] }));
-    expect(isOn(line()!)).toBe(true);
   });
 
   it("stays out of it after a click", async () => {

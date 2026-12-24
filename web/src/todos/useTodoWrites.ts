@@ -1,9 +1,9 @@
 // pattern: Imperative Shell
-// The writes a list of todos makes: status and date changes, and new todos.
-// Each goes through the op queue, shows at once in an open outline of its
-// page (and in every list, through the feed), and leaves this surface's one
-// notice, with an Undo. Nothing is held by row, so a notice and its Undo
-// work after the todo has left the list.
+// The writes a list of todos makes: status, date and topic changes. Each goes
+// through the op queue, shows at once in an open outline of its page (and in
+// every list, through the feed), and leaves this surface's one notice, with
+// an Undo. Nothing is held by row, so a notice and its Undo work after the
+// todo has left the list.
 //
 // Each is in the undo history too (outline/undoManager.ts), which outlives
 // the surface: a replay speaks on whichever list is on the screen then, and
@@ -13,8 +13,7 @@
 // draft typed there is saved, else the feed's. A block neither knows, such as
 // one done and gone from a list of open todos, is read again for its Undo.
 import { useCallback, useEffect } from "react";
-import type { BlockUid, CanonicalTitle, IsoDate,
-              OrderIdx } from "../api/brands";
+import type { BlockUid, CanonicalTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { apiGet, replicaGet } from "../api/typedClient";
@@ -29,16 +28,12 @@ import { ROUTES } from "../routeMeta";
 import { MAX_OPS_PER_BATCH } from "../sync/batchLimits";
 import { useSyncActions, type SyncActions } from "../sync/SyncProvider";
 import { useWriteNotice } from "../tables/useWriteNotice";
-import { newUid } from "../uid";
 import { useToday } from "../useToday";
 import type { TodoEntry } from "./sections";
 import { useTodoText } from "./TodoFeedProvider";
-import { addFailedMessage, addKeptMessage, addMessage, addOp,
-         addUndoneMessage, changeMessage, deleteAddedOp, editOps,
-         failureMessage, nextAddKey, planAdd, planChange, planUndo,
-         replayFailureMessage, reversed, TODO_PAGE, undoneMessage,
-         unsavedDraftMessage, type TodoChange,
-         type TodoEdit } from "./todoWrites";
+import { changeMessage, editOps, failureMessage, planChange, planUndo,
+         replayFailureMessage, reversed, undoneMessage, unsavedDraftMessage,
+         type TodoChange, type TodoEdit } from "./todoWrites";
 import { leaveEditor } from "./useStripHold";
 
 type Kind = "undo" | "redo";
@@ -78,10 +73,6 @@ const say: Show = (...notice) => {
 
 /** `/api/block-refs` refuses more. */
 const UIDS_PER_READ = 50;
-
-// The key of this tab's newest add, kept by the session's one actions object
-// so that every surface shares it.
-const lastAddKey = new WeakMap<SyncActions, OrderIdx>();
 
 function chunks<T>(items: readonly T[], size: number): T[][] {
   const out: T[][] = [];
@@ -338,95 +329,6 @@ export function useTodoWrites() {
     });
   }, [liveText, textOf, sendEdits, undoEdits, record, show, today]);
 
-  const undoAdd = useCallback(async function run(
-    uid: BlockUid, text: string, told: Told,
-  ): Promise<ListReplay> {
-    const { tell, tellLate, done, again } = told;
-    const read = new Map<BlockUid, string | null>();
-    try {
-      for (;;) {
-        const unsaved = saveDrafts([TODO_PAGE]);
-        if (unsaved !== null) {
-          tell(unsaved, again);
-          return "kept";
-        }
-        if (liveText(TODO_PAGE, uid) !== null || read.has(uid)) break;
-        await readTexts([{ uid, title: TODO_PAGE }], read);
-      }
-    } catch (e: unknown) {
-      tell(`Undo failed: ${String(e)}`, again);
-      return "kept";
-    }
-    const live = liveText(TODO_PAGE, uid) ?? read.get(uid) ?? null;
-    const under = findNode(sessionBlocks(TODO_PAGE), uid)?.children ?? [];
-    if (live === null || live !== text || under.length > 0) {
-      tell(live === null ? nothingTo("undo") : addKeptMessage(text));
-      return "gone";
-    }
-    done();
-    const more = () => {
-      void run(uid, text,
-               { tell, tellLate, done: () => undefined, again: more });
-    };
-    try {
-      send(sync, [deleteAddedOp(uid, text)], [TODO_PAGE],
-           (error) => tellLate(`Undo failed: ${String(error)}`, more));
-    } catch (e: unknown) {
-      tell(`Undo failed: ${String(e)}`, again);
-      return "kept";
-    }
-    return "sent";
-  }, [sync, liveText]);
-
-  /** Adds `line` as a todo at the end of TODO: due today when `due` is left
-   * out, undated when it is null. False when nothing was sent, with a notice
-   * unless the line was blank. */
-  const add = useCallback((line: string, due?: IsoDate | null): boolean => {
-    if (line.trim() === "") return false;
-    const text = planAdd(line, due, today);
-    const uid = newUid();
-    const key = nextAddKey(sessionBlocks(TODO_PAGE),
-                           lastAddKey.get(sync) ?? null, Date.now());
-    const ops = [addOp(uid, text, key)];
-    const refusal = editRefusal(null, ops, []);
-    if (refusal !== null) {
-      show(refusal);
-      return false;
-    }
-    let made: ReturnType<typeof record> | null = null;
-    const onFailed = (error: unknown) => {
-      if (made) dropHistory(made.entry);
-      (made?.tellLate ?? show)(addFailedMessage(text, today, error));
-    };
-    // Not async: the todo is queued, or known not to be, before another key
-    // can be typed.
-    try {
-      send(sync, ops, [TODO_PAGE], onFailed);
-    } catch (e: unknown) {
-      onFailed(e);
-      return false;
-    }
-    lastAddKey.set(sync, key);
-    made = record(
-      addMessage(text, today), () => addUndoneMessage(text),
-      async (kind, told) => {
-        if (kind === "undo") return undoAdd(uid, text, told);
-        if (liveText(TODO_PAGE, uid) !== null) {
-          told.tell(nothingTo("redo"));
-          return "gone";
-        }
-        told.done();
-        try {
-          send(sync, ops, [TODO_PAGE], onFailed);
-        } catch (e: unknown) {
-          told.tell(addFailedMessage(text, today, e));
-          return "kept";
-        }
-        return "sent";
-      });
-    return true;
-  }, [sync, today, show, record, liveText, undoAdd]);
-
   /** `noticeRef` goes on the element that holds the notice. */
-  return { change, add, notice, noticeRef, dismiss };
+  return { change, notice, noticeRef, dismiss };
 }

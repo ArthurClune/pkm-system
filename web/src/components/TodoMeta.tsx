@@ -3,7 +3,7 @@
 // is its own component so that only a dated todo watches the day. Where the
 // block can be edited it is a button that opens the date picker.
 import { useContext, useEffect, useRef, useState,
-         type ReactNode, type RefObject } from "react";
+         type RefObject } from "react";
 import type { IsoDate } from "../api/brands";
 import { BlockEditContext } from "../contexts";
 import type { TodoState } from "../grammar/scan";
@@ -40,13 +40,10 @@ const GAP = 4;
 
 /** The chip as a button that opens the date picker; "No date" without a
  * date. Holds the open state itself, so opening one renders no other chip or
- * row, and an edit context going away takes the popover with it. `typed` are
- * the words the date was read from, for its name; `children` show in place of
- * the day. */
-export function DueButton({ state, due, typed, onPick, children }: {
-  state: TodoState; due: IsoDate | null; typed?: string | null;
+ * row, and an edit context going away takes the popover with it. */
+export function DueButton({ state, due, onPick }: {
+  state: TodoState; due: IsoDate | null;
   onPick: (day: IsoDate | null) => void;
-  children?: ReactNode;
 }) {
   const today = useToday();
   const tone = due === null ? "plain" : dueTone(due, today, state);
@@ -66,8 +63,7 @@ export function DueButton({ state, due, typed, onPick, children }: {
             island.onKeyDown(e);
           }}>
       <button type="button" ref={chip} className={chipClass(tone)}
-              aria-label={`${prefix}${label}${
-                typed ? ` (${typed})` : ""}, change date`}
+              aria-label={`${prefix}${label}, change date`}
               aria-haspopup="dialog" aria-expanded={anchor !== null}
               // Popover would close on the press, and the click reopen it.
               onMouseDown={(e) => { if (anchor) e.stopPropagation(); }}
@@ -81,7 +77,7 @@ export function DueButton({ state, due, typed, onPick, children }: {
                 setAnchor({ x: rect.left, y: rect.bottom + GAP,
                             above: rect.top - GAP });
               }}>
-        {children || label}
+        {label}
       </button>
       {anchor && (
         <DuePopover anchor={anchor} today={today} due={due} chip={chip}

@@ -25,6 +25,9 @@ function List({ gone = [], moved = [] }: {
       {some.map((uid) => (
         <li key={uid} {...rowProps(uid, uids)}>
           <input type="checkbox" className="todo-checkbox" aria-label={uid} />
+          <span className="todo-topic">
+            <button type="button">{`topic of ${uid}`}</button>
+          </span>
           <span className="todo-row-page"><a href="#x">{`page of ${uid}`}</a></span>
         </li>
       ))}
@@ -42,13 +45,15 @@ function List({ gone = [], moved = [] }: {
 const box = (name: string) => screen.getByRole("checkbox", { name });
 const focus = (el: HTMLElement) => act(() => { el.focus(); });
 
-it("goes with a row that moved, to the same control", () => {
+it.each([
+  ["link", "page of tuid-a"], ["button", "topic of tuid-a"],
+])("goes with a row that moved, to the same %s", (role, name) => {
   const { rerender } = render(<List />);
-  focus(screen.getByRole("link", { name: "page of tuid-a" }));
+  focus(screen.getByRole(role, { name }));
   rerender(<List moved={["tuid-a"]} />);
-  expect(screen.getByRole("link", { name: "page of tuid-a" })).toHaveFocus();
+  expect(screen.getByRole(role, { name })).toHaveFocus();
   rerender(<List />);
-  expect(screen.getByRole("link", { name: "page of tuid-a" })).toHaveFocus();
+  expect(screen.getByRole(role, { name })).toHaveFocus();
 });
 
 it("goes to the next row still listed when the row left", () => {

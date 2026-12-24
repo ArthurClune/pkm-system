@@ -144,9 +144,6 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   under the neighbouring cells.
 - `.due-popover` sets `outline: none`. It takes focus only from a press
   inside it, never by Tab.
-- `.add-todo input` sets `outline: none`, and the `.add-todo` box around it
-  shows the ring instead (`:has(input:focus-visible)`), because the input and
-  its date chip read as one field.
 - `.cell-editor` sets `outline: none`. It exists only while focused, so its
   border is the focus signal.
 - `.bullet` uses the standard ring inside a `4px solid transparent` border

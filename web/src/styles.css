@@ -1234,27 +1234,9 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
 .journal-status { min-height: 1.5em; color: var(--color-text-muted); margin: 4px 0; }
 
 /* == Todos == */
-/* One field made of an input and its date chip: the box has the field's look
- * and, while the input is focused, its ring. */
-.add-todo { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-field); background: var(--color-bg-subtle); }
-.add-todo:focus-within { background: var(--color-bg-surface); }
-.add-todo:has(input:focus-visible) { outline: 2px solid var(--color-link);
-  outline-offset: 1px; }
-.add-todo input { flex: 1; min-width: 0; padding: 2px 0; font: inherit;
-  color: var(--color-text); background: none; border: none; outline: none;
-  text-overflow: ellipsis; }
-.add-todo input::placeholder { color: var(--color-text-secondary); }
-.add-todo .todo-due, .todo-row .todo-due { font-size: 13px; padding: 1px 8px;
+.todo-row .todo-due { font-size: 13px; padding: 1px 8px;
   white-space: nowrap; }
-.add-todo-keep { flex: none; width: 24px; height: 24px; margin: 0 -6px 0 -4px;
-  padding: 0; line-height: 1; background: none; border: none; cursor: pointer;
-  border-radius: var(--radius-pill); color: var(--color-text-secondary); }
-.add-todo-keep:hover { background: var(--color-selected-bg);
-  color: var(--color-text); }
-.add-todo-keep:focus-visible, h1.page-title:focus-visible,
-.due-strip h2:focus-visible {
+h1.page-title:focus-visible, .due-strip h2:focus-visible {
   outline: 2px solid var(--color-link); outline-offset: 1px; }
 .todo-section { margin-top: 26px; }
 .todo-section-header { display: flex; align-items: center;
@@ -1298,7 +1280,7 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   border: 1px solid var(--color-border-input);
   border-radius: var(--radius-panel);
   box-shadow: 0 4px 14px rgba(var(--shadow-rgb), 0.15);
-  /* a todo that was refused is quoted whole */
+  /* a topic is named whole, and a line of any length can be one */
   max-height: 40vh; overflow-y: auto; }
 :is(.todos-notice, .due-strip-notice) .editor-notice { margin: 8px 0;
   overflow-wrap: anywhere; }
@@ -1594,6 +1576,4 @@ button.file-badge.status-failed:hover { color: var(--color-error); }
   /* A ~68px gutter is too much of a phone line, and the page-menu toggle is
    * a desktop affordance. */
   .block-stamp { display: none; }
-  /* The typed words beside it say the day, and the line needs the room. */
-  .todo-due-day { display: none; }
 }

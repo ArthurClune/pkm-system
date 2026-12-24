@@ -2,22 +2,32 @@
 // The undo history property: changes made from a list and edits in outlines,
 // undone and redone by key and by a notice's Undo while earlier replays are
 // still out, run through outline/undoManager.ts and compared with a model.
-// The model has no stacks: each change knows where it is and since when.
+// The model has no stacks: each change knows where it is and since when. It
+// holds each todo as its status, date, topic and words, and a list's change
+// as what it made of the first three.
 import * as fc from "fast-check";
 import { dropHistory, performRedo, performUndo, recordHistory,
          resetHistory, setHistoryPageLoader, undoChange, type ListEntry,
          type ListReplay } from "../../outline/undoManager";
+import type { IsoDate } from "../../api/brands";
 import type { HistoryEntry } from "../../outline/history";
 import type { BlockNode } from "../../api/payloads";
 import { MAX_OUTLINE_DEPTH } from "../../outline/depthCap";
 import { block, makeSync } from "../../test-helpers";
-import { canonicalTitleOf, orderIdxOf, uidOf } from "../../test-mint";
+import { canonicalTitleOf, isoDateOf, orderIdxOf,
+         uidOf } from "../../test-mint";
+import { planChange, planUndo, reversed, type TodoChange,
+         type TodoEdit } from "../../todos/todoWrites";
 
 type Kind = "undo" | "redo";
 
 export type Step =
   /** `at once`: its replays need read nothing. */
-  | { readonly t: "list"; readonly atOnce: boolean }
+  | { readonly t: "list"; readonly atOnce: boolean; readonly todo: number;
+      readonly asked: TodoChange }
+  /** Another device edits a todo; null is its words. */
+  | { readonly t: "edit"; readonly todo: number;
+      readonly asked: TodoChange | null }
   | { readonly t: "outline" }
   | { readonly t: Kind }
   /** The Undo on the notice of one of the list's changes. */
@@ -33,10 +43,36 @@ export interface Example {
   readonly last: Kind;
 }
 
+interface Todo {
+  readonly state: "TODO" | "DONE";
+  readonly due: IsoDate | null;
+  readonly topic: string | null;
+  readonly words: string;
+}
+
+const DAY = isoDateOf("2026-12-24");
+const TODOS: readonly Todo[] = [
+  { state: "TODO", due: null, topic: null, words: "milk" },
+  { state: "TODO", due: DAY, topic: "Work", words: "slides" },
+  { state: "DONE", due: null, topic: "Home", words: "bread" },
+];
+
 const pick = fc.nat({ max: 7 });
+const todo = fc.nat({ max: TODOS.length - 1 });
+const askedArb: fc.Arbitrary<TodoChange> = fc.oneof(
+  { weight: 2, arbitrary: fc.constant({ kind: "toggle" } as const) },
+  { weight: 2, arbitrary: fc.record({
+    kind: fc.constant("due" as const),
+    due: fc.constantFrom(null, DAY, isoDateOf("2026-12-28"),
+                         isoDateOf("2027-01-04")) }) },
+  { weight: 3, arbitrary: fc.record({
+    kind: fc.constant("topic" as const),
+    topic: fc.constantFrom(null, "Work", "Home", "Garden") }) },
+);
 const stepArb: fc.Arbitrary<Step> = fc.oneof(
-  { weight: 4, arbitrary: fc.record(
-    { t: fc.constant("list" as const), atOnce: fc.boolean() }) },
+  { weight: 5, arbitrary: fc.record(
+    { t: fc.constant("list" as const), atOnce: fc.boolean(), todo,
+      asked: askedArb }) },
   { weight: 2, arbitrary: fc.constant({ t: "outline" } as const) },
   { weight: 5, arbitrary: fc.constant({ t: "undo" } as const) },
   { weight: 3, arbitrary: fc.constant({ t: "redo" } as const) },
@@ -45,17 +81,23 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
     t: fc.constant("end" as const),
     as: fc.constantFrom<ListReplay[]>("sent", "sent", "kept", "gone") }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("refuse" as const), pick }) },
+  { weight: 1, arbitrary: fc.record({
+    t: fc.constant("edit" as const), todo,
+    asked: fc.option(askedArb, { freq: 2 }) }) },
 );
 export const exampleArb: fc.Arbitrary<Example> = fc.record({
-  steps: fc.array(stepArb, { maxLength: 24, size: "max" }),
+  steps: fc.array(stepArb, { maxLength: 28, size: "max" }),
   last: fc.constantFrom<Kind>("undo", "redo"),
 });
+
+/** What a list's change made of a todo. */
+interface Made { readonly todo: number; readonly before: Todo; readonly after: Todo }
 
 /** A change as the model has it. */
 interface Change {
   readonly id: number;
   /** Null for an outline's edit. */
-  readonly list: ListEntry | null;
+  readonly list: { readonly entry: ListEntry; readonly made: Made } | null;
   /** The stack that should hold it, or none. */
   on: Kind | null;
   since: number;
@@ -69,6 +111,30 @@ interface Replay {
   readonly was: number;
   readonly at: number;
 }
+
+const written = ({ state, due, topic, words }: Todo): string =>
+  `{{${state}${due === null ? "" : ` | due: ${due}`}${
+    topic === null ? "" : ` | topic: ${topic}`}}} ${words}`;
+
+const asAsked = (was: Todo, asked: TodoChange): Todo => {
+  switch (asked.kind) {
+    case "toggle":
+      return { ...was, state: was.state === "DONE" ? "TODO" : "DONE" };
+    case "due": return { ...was, due: asked.due };
+    case "topic": return { ...was, topic: asked.topic };
+  }
+};
+
+const same = (a: Todo, b: Todo): boolean => written(a) === written(b);
+
+/** `now` with what differs between `from` and `to` put back as in `to`, each
+ * part only while it is as in `from`. */
+const putBack = (now: Todo, from: Todo, to: Todo): Todo => {
+  const part = <K extends "state" | "due" | "topic">(key: K): Todo[K] =>
+    from[key] !== to[key] && now[key] === from[key] ? to[key] : now[key];
+  return { ...now, state: part("state"), due: part("due"),
+           topic: part("topic") };
+};
 
 const PARENT = "tuid-parent";
 /** A page whose blocks may not go under PARENT, which is at the cap. */
@@ -118,16 +184,32 @@ export async function runHistory(
     return enqueue(ops, scope);
   };
 
-  const listEntry = (id: number, atOnce: boolean): ListEntry => ({
+  const todos = [...TODOS];
+  const texts = TODOS.map(written);
+  /** What a list does as its replay ends; "gone" is a todo not found. */
+  const replayed = (made: Made, edit: TodoEdit, kind: Kind,
+                    as: ListReplay): ListReplay => {
+    if (as === "kept") return as;
+    const inverse = planUndo(kind === "undo" ? edit : reversed(edit),
+                             as === "gone" ? null : texts[made.todo]);
+    if (inverse === null) return "gone";
+    texts[made.todo] = inverse.after;
+    return "sent";
+  };
+  const listEntry = (id: number, atOnce: boolean, made: Made,
+                     edit: TodoEdit): ListEntry => ({
     freshAssets: [],
     replay: (kind) => {
       started.push(`${kind} ${id}`);
       if (atOnce) {
         over("sent");
-        return Promise.resolve("sent");
+        return Promise.resolve(replayed(made, edit, kind, "sent"));
       }
       return new Promise((resolve) => {
-        end = (as) => { end = null; resolve(as); };
+        end = (as) => {
+          end = null;
+          resolve(replayed(made, edit, kind, as));
+        };
       });
     },
   });
@@ -141,13 +223,49 @@ export async function runHistory(
       focusBefore: null, focusAfter: null,
     };
   };
-  const record = (entry: HistoryEntry | ListEntry) => {
+  const record = (entry: HistoryEntry | ListEntry,
+                  list: Change["list"] = null) => {
     recordHistory(entry);
     recordedAt = ++clock;
     for (const c of changes) if (c.on === "redo") c.on = null;
-    changes.push({ id: changes.length, list: "replay" in entry ? entry : null,
+    changes.push({ id: changes.length, list,
                    on: "undo", since: recordedAt, made: true });
     if (out.length > 0) reached.add("made while a replay is out");
+  };
+  const makeFromList = ({ todo: n, asked, atOnce }:
+                        Extract<Step, { t: "list" }>) => {
+    const edit = planChange(uidOf(`tuid-todo-${n}`),
+                            canonicalTitleOf("List"), texts[n], asked);
+    const made = { todo: n, before: todos[n], after: asAsked(todos[n], asked) };
+    if (same(made.before, made.after)) {
+      reached.add("a change that alters nothing");
+      if (edit) problems.push("change: one that alters nothing was made");
+      return;
+    }
+    if (!edit) {
+      problems.push(`change: ${asked.kind} of todo ${n} was not made`);
+      return;
+    }
+    todos[n] = made.after;
+    texts[n] = edit.after;
+    const entry = listEntry(changes.length, atOnce, made, edit);
+    record(entry, { entry, made });
+  };
+  /** The first replay out puts back what it can: whether that is anything. */
+  const reverse = (made: Made, kind: Kind): boolean => {
+    const [from, to] = kind === "undo" ? [made.after, made.before]
+      : [made.before, made.after];
+    const now = todos[made.todo];
+    const next = putBack(now, from, to);
+    if (from.topic !== to.topic) {
+      if (next.topic === now.topic) reached.add("a topic changed since");
+      else {
+        reached.add(`a topic's ${kind}`);
+        if (!same(now, from)) reached.add("a topic's todo edited since");
+      }
+    }
+    todos[made.todo] = next;
+    return !same(now, next);
   };
 
   const newest = (kind: Kind): Change | undefined =>
@@ -167,13 +285,15 @@ export async function runHistory(
     change.since = clock;
   };
   /** The first replay out is over. */
-  const over = (as: ListReplay) => {
+  const over = (asked: ListReplay) => {
     const replay = out.shift();
     if (!replay) {
       problems.push("order: a replay ran that nothing asked for");
       return;
     }
     const { change, kind, was, at } = replay;
+    const as = asked === "sent" && change.list
+      && !reverse(change.list.made, kind) ? "gone" : asked;
     ended += 1;
     if (as === "gone") change.on = null;
     if (as === "sent") change.made = kind === "redo";
@@ -216,21 +336,33 @@ export async function runHistory(
 
   const step = async (s: Step) => {
     switch (s.t) {
-      case "list": record(listEntry(changes.length, s.atOnce)); break;
+      case "list": makeFromList(s); break;
+      case "edit": {
+        const was = todos[s.todo];
+        todos[s.todo] = s.asked ? asAsked(was, s.asked)
+          : { ...was, words: `${was.words}!` };
+        texts[s.todo] = written(todos[s.todo]);
+        break;
+      }
       case "outline": record(outlineEntry(changes.length)); break;
       case "undo": case "redo": press(s.t); break;
       case "end": await finish(s.as); break;
       case "button": case "refuse": {
         const lists = changes.flatMap((change) =>
-          change.list ? [{ change, entry: change.list }] : []);
+          change.list ? [{ change, ...change.list }] : []);
         if (lists.length === 0) break;
-        const { change, entry } = lists[s.pick % lists.length];
+        const { change, entry, made } = lists[s.pick % lists.length];
         if (s.t === "refuse") {
           // Its own replay may still put it back.
           if (out.some((r) => r.change === change)) break;
           reached.add("a refused change");
           change.on = null;
           dropHistory(entry);
+          // The todo reads as before, unless more was written to it since.
+          if (same(todos[made.todo], made.after)) {
+            todos[made.todo] = made.before;
+            texts[made.todo] = written(made.before);
+          }
           break;
         }
         if (change.on === "undo") taken(change, "undo");
@@ -246,6 +378,11 @@ export async function runHistory(
           ? s.slice(2) !== wanted[i].split(" ")[1] : s !== wanted[i])) {
       problems.push(`order: ran ${started.join(", ")}; pressed ${wanted.join(", ")}`);
     }
+    todos.forEach((is, n) => {
+      if (texts[n] !== written(is)) {
+        problems.push(`text: todo ${n} reads ${texts[n]}, not ${written(is)}`);
+      }
+    });
   };
 
   try {
@@ -254,7 +391,11 @@ export async function runHistory(
       compare();
       if (problems.length > 0) return { problems, reached };
     }
-    while (out.length > 0 && end !== null) await finish("sent");
+    while (out.length > 0 && end !== null) {
+      await finish("sent");
+      compare();
+      if (problems.length > 0) return { problems, reached };
+    }
     if (out.length > 0) problems.push("stuck: a replay never began");
     // What is on each stack, in its order, shows as it is replayed. Every
     // change is on the undo stack after the redo, so both are seen.

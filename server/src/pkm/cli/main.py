@@ -213,9 +213,9 @@ DATE is one of:
 --topic NAME, also with --todo, puts a topic in the marker:
 {{TODO | due: YYYY-MM-DD | topic: NAME}}. A todo under a line, or on a
 page that is not TODO or a daily note, has a topic without one; see
-`pkm todos --help`. NAME loses the characters a marker cannot hold: { } [ ] ` | and line
-breaks. An item's own topic stays unless --topic is given, and none
-clears it.
+`pkm todos --help`. NAME loses the # of a tag and the characters a
+marker cannot hold: { } [ ] ` | and line breaks. An item's own topic
+stays unless --topic is given, and none clears it.
 
 A line beginning "# ", "## " or "### " becomes a real heading block at
 that level (1-3); the hashes are not stored as text. "#Tag" (no space)
@@ -324,11 +324,12 @@ read from stdin, as one atomic write. Commands and their params:
       and its heading level alone (uid may be "{{alias}}"). "mark" is
       "TODO", "DOING", "WAITING" or "DONE"; "due" and "topic" are as for
       todo, "none" clearing the date or topic. Give at least one; what is
-      not given stays as it is. A block that is not a todo becomes one, due today unless "due"
-      says otherwise or it is marked "DONE". It applies to the text as
-      earlier commands in this batch left it, and is hash-guarded like
-      `pkm update`: text changed by another writer since the batch read
-      it is kept under a "[[conflict]] ..." header on today's daily note.
+      not given stays as it is. A block that is not a todo becomes one,
+      due today unless "due" says otherwise or it is marked "DONE". It
+      applies to the text as earlier commands in this batch left it, and
+      is hash-guarded like `pkm update`: text changed by another writer
+      since the batch read it is kept under a "[[conflict]] ..." header
+      on today's daily note.
       A uid no block has fails the whole batch before anything is sent,
       where an update of one is skipped.
   move     {uid, page, parent?, index?}

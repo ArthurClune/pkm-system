@@ -58,8 +58,13 @@ _MARKER_RE = re.compile(
     r"^(?P<quote>> )?\{\{(?P<open>\[\[)?(?P<state>TODO|DOING|WAITING|DONE)"
     r"(?P<close>\]\])?(?P<options> +\| [^{}\[\]`\n]*)?\}\}")
 _ISO_DATE_RE = re.compile(r"[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}")
-# what no option can hold, and the "|" that separates them
-_NOT_IN_TOPIC_RE = re.compile(r"[{}\[\]|`\n]")
+# What no option can hold, the "|" that separates them, and every character
+# `str.splitlines` breaks at: a save splits its text into blocks there, so a
+# topic with one would split the marker it is in.
+_NOT_IN_TOPIC = r"{}\[\]|`\n\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029"
+_NOT_IN_TOPIC_RE = re.compile(f"[{_NOT_IN_TOPIC}]")
+# where the ref grammar lets a tag start, or would once the brackets go
+_TAG_MARK_RE = re.compile(rf"(?:^|(?<=[\s({_NOT_IN_TOPIC}]))#(?=[^\s#])")
 
 
 @dataclass(frozen=True)
@@ -108,8 +113,9 @@ def _topic_name(segment: str) -> str:
 
 
 def topic_value(name: str) -> str | None:
-    """`name` as a marker can hold it, or None when nothing is left."""
-    spaced = _NOT_IN_TOPIC_RE.sub(" ", name)
+    """`name` as a marker can hold it and without its tag marks, or None
+    when nothing is left."""
+    spaced = _NOT_IN_TOPIC_RE.sub(" ", _TAG_MARK_RE.sub("", name))
     return re.sub(" {2,}", " ", spaced).strip() or None
 
 

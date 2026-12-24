@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 
 from pkm.contracts.responses import TodoGroup, TodoItem, TodosPayload
-from pkm.contracts.titles import NormalizedTitle
+from pkm.contracts.titles import CanonicalTitle, NormalizedTitle
 from pkm.todo import DueFilter, StatusFilter, due_date, status_matches
 
 
@@ -41,9 +41,22 @@ def filter_page(payload: TodosPayload,
 
 
 def join_todos(payloads: Iterable[TodosPayload]) -> TodosPayload:
-    """One list of several reads' todos, in order. A todo that changed
-    between two reads can be in both, once with each status."""
-    return _payload([g for payload in payloads for g in payload.groups])
+    """One list of several reads' todos, by page title as each read is. A
+    todo that changed between two reads can be in both: it is listed once,
+    as the later read has it."""
+    reads = list(payloads)
+    latest = {item.uid: item
+              for read in reads for g in read.groups for item in g.items}
+    pages: dict[CanonicalTitle, TodoGroup] = {}
+    for read in reads:
+        for g in read.groups:
+            items = [i for i in g.items if latest[i.uid] is i]
+            if g.page_title in pages:
+                pages[g.page_title].items.extend(items)
+            elif items:
+                pages[g.page_title] = TodoGroup(
+                    page_id=g.page_id, page_title=g.page_title, items=items)
+    return _payload([pages[title] for title in sorted(pages)])
 
 
 __all__ = ["filter_page", "filter_status", "filter_todos", "join_todos",

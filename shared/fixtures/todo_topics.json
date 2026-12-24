@@ -25,6 +25,14 @@
       "topic": "Work"
     },
     {
+      "text": "Work\rmore",
+      "topic": "Work more"
+    },
+    {
+      "text": "Work\u2028more",
+      "topic": "Work more"
+    },
+    {
       "text": "\n\n Work\r\nmore",
       "topic": "Work"
     },
@@ -54,7 +62,7 @@
     },
     {
       "text": "Chores #home (#garden) [#shed]",
-      "topic": "Chores home (garden) #shed"
+      "topic": "Chores home (garden) shed"
     },
     {
       "text": "Learn C# and F#",
@@ -262,15 +270,15 @@
     },
     {
       "text": "a\u0085#b",
-      "topic": "a\u0085b"
+      "topic": "a b"
     },
     {
       "text": "a\u001c#b",
-      "topic": "a\u001cb"
+      "topic": "a b"
     },
     {
       "text": "a#\u0085b",
-      "topic": "a#\u0085b"
+      "topic": "a# b"
     },
     {
       "text": "a\ufeff#b",
@@ -282,7 +290,7 @@
     },
     {
       "text": "a \u2028#b\u2029",
-      "topic": "a \u2028b"
+      "topic": "a b"
     }
   ],
   "keys": [
@@ -368,17 +376,63 @@
           "uid": "tuid-b",
           "text": "> {{[[TODO]] | due: 2026-12-25 | topic: a|b}} x",
           "page_title": "TODO"
-        },
-        {
-          "uid": "tuid-c",
-          "text": "{{TODO | topic: #Tag}} x",
-          "page_title": "TODO"
         }
       ],
       "topics": [
         "Home",
-        "a b",
-        "#Tag"
+        "a b"
+      ]
+    },
+    {
+      "rule": "its own topic loses a tag mark, as a line does",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: #Work}} x",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "#Work"
+          },
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO | topic: Learn C#}} x",
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Work",
+        "Work",
+        "Learn C#"
+      ]
+    },
+    {
+      "rule": "a line separator typed in a marker reads as a space",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO | topic: Home\u2028Garden}} x",
+          "page_title": "TODO"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Home Garden"
+          },
+          "page_title": "TODO"
+        }
+      ],
+      "topics": [
+        "Home Garden",
+        "Home Garden"
       ]
     },
     {
@@ -796,6 +850,53 @@
         "GARDEN",
         "\u039f\u0394\u039f\u03a3",
         "\u039f\u0394\u039f\u03a3"
+      ]
+    },
+    {
+      "rule": "the first spelling is by page title, whatever order the pages come in",
+      "entries": [
+        {
+          "uid": "tuid-a",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "WORK"
+          },
+          "page_title": "\ud83c\udf3b Garden"
+        },
+        {
+          "uid": "tuid-b",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "work"
+          },
+          "page_title": "\uff21 Garden"
+        },
+        {
+          "uid": "tuid-c",
+          "text": "{{TODO}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "Work"
+          },
+          "page_title": "Shed"
+        },
+        {
+          "uid": "tuid-d",
+          "text": "{{DONE}} x",
+          "section": {
+            "uid": "tuid-line",
+            "text": "wORK"
+          },
+          "page_title": "Shed"
+        }
+      ],
+      "topics": [
+        "Work",
+        "Work",
+        "Work",
+        "Work"
       ]
     },
     {

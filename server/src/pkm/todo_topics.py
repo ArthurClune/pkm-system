@@ -27,8 +27,6 @@ _LINK = (r"\[(?!\[)([^\[\]]*(?:(?:\[\[[^\[\]]*\]\]|\[[^\[\]]*\])[^\[\]]*)*)\]"
 _IMAGE_RE = re.compile("!" + _LINK)
 _LINK_RE = re.compile(_LINK)
 _MARKS_RE = re.compile(r"\[\[|\]\]|\*\*|__|~~|\^\^")
-# where the ref grammar lets a tag start
-_TAG_MARK_RE = re.compile(r"(?:^|(?<=[\s(]))#(?=[^\s#])")
 _BLOCK_REF_RE = re.compile(rf"\(\({BLOCK_REF_TOKEN}\)\)")
 
 
@@ -40,8 +38,7 @@ def line_topic(text: str) -> str | None:
     if (line.startswith(("{{", "```", "!["))
             or _BLOCK_REF_RE.fullmatch(line)):
         return None
-    line = _LINK_RE.sub(r"\1", _IMAGE_RE.sub("", line))
-    line = _TAG_MARK_RE.sub("", _MARKS_RE.sub("", line))
+    line = _MARKS_RE.sub("", _LINK_RE.sub(r"\1", _IMAGE_RE.sub("", line)))
     return (topic_value(line) or "").rstrip(":").strip() or None
 
 
@@ -65,10 +62,12 @@ def _page_topic(title: CanonicalTitle) -> str | None:
 
 def topics_of(payload: TodosPayload) -> dict[BlockUid, str | None]:
     """Each todo's topic. Names that differ only in case are one topic,
-    spelled as the first todo that has it spells it."""
+    spelled as the first todo that has it spells it, by page title and then
+    in the order given."""
     listed: dict[BlockUid, tuple[TodoItem, CanonicalTitle]] = {
         item.uid: (item, group.page_title)
-        for group in payload.groups for item in group.items}
+        for group in sorted(payload.groups, key=lambda g: g.page_title)
+        for item in group.items}
     names: dict[BlockUid, str | None] = {}
     for uid in listed:
         # the todos from this one up to the one that settles the topic

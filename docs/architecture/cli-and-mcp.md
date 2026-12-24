@@ -233,14 +233,16 @@ them for the CLI and MCP, and `web/src/todos/topics.ts` for the Todos page.
 `todo_topics.json` holds the two together
 ([backend.md](backend.md#generated-artifacts-and-parity-fixtures)).
 
-**A topic is worked out over every page's todos before any filter.**
-`list_todos` (`client/workflows.py`) therefore reads the open todos, and the
-done ones when those are wanted, and filters by status, page and date itself.
-Asking the server for one status or page would leave out a parent whose
-`topic:` its children take, or the todo whose spelling of a topic is shown.
+**A topic is worked out over every page's todos, open and done, before any
+filter.** `list_todos` (`client/workflows.py`) therefore reads them all and
+filters by status, page and date itself. Asking the server for one status or
+page would leave out a parent whose `topic:` its children take, or the todo
+whose spelling of a topic is shown. The web's list holds both statuses, so a
+todo has one topic in both places.
 
-A done parent is still missing from a list of open todos. Its children then go
-by the line above it (`section`), whatever `topic:` its marker has.
+`topic_value` (`todo.py`) is what every topic passes through, read or written.
+It takes out each character `str.splitlines` breaks at, because a save splits
+its text into blocks there and would split the marker.
 
 ## Section selection
 

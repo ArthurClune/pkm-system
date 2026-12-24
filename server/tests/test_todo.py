@@ -146,9 +146,28 @@ def test_parse_marker_reads_the_topic(text, topic):
     ("a{b}c`d`e\nf|g", "a b c d e f g"),
     ("", None),
     (" [|] ", None),
+    ("#Work", "Work"),
+    ("#[[Some Project]]", "Some Project"),
+    ("Chores #home (#garden) [#shed]", "Chores home (garden) shed"),
+    ("Learn C# and F#", "Learn C# and F#"),
+    ("# x", "# x"),
+    ("##Work", "##Work"),
+    ("#", "#"),
 ])
 def test_topic_value(name, value):
     assert topic_value(name) == value
+    assert value is None or topic_value(value) == value
+
+
+def test_a_topic_holds_no_character_a_text_is_split_at():
+    breaks = [ch for ch in map(chr, range(0x110000))
+              if len(f"a{ch}b".splitlines()) > 1]
+    assert len(breaks) > 5
+    for ch in breaks:
+        assert topic_value(f"a{ch}b") == "a b", repr(ch)
+        # a marker typed by hand can hold it (all but the newline)
+        marker = parse_marker(f"{{{{TODO | topic: a{ch}b}}}} x")
+        assert (marker is None) == (ch == "\n"), repr(ch)
 
 
 @pytest.mark.parametrize("text, topic, after", [
@@ -204,7 +223,7 @@ def test_the_other_writes_keep_a_topic():
 
 @pytest.mark.parametrize("word, topic", [
     (None, None), ("Work", "Work"), (" [[Some Project]] ", "Some Project"),
-    ("none", NO_TOPIC), ("NoNe", NO_TOPIC)])
+    ("#Work", "Work"), ("none", NO_TOPIC), ("NoNe", NO_TOPIC)])
 def test_given_topic(word, topic):
     assert given_topic(word) == topic
 

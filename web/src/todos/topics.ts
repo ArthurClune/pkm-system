@@ -22,23 +22,14 @@ const MARKS_RE = /\[\[|\]\]|\*\*|__|~~|\^\^/g;
 const NO_TEXT_RE = new RegExp(
   `^(?:\\{\\{|\`\`\`|!\\[|\\(\\(${UID_TOKEN}\\)\\)$)`);
 
-/** `line` without each `#` that stands where the ref grammar lets a tag
- * start. */
-function withoutTagMarks(line: string): string {
-  const blank = (at: number) => strip(line[at] ?? "") === "";
-  return line.replace(/#/g, (mark, at: number) =>
-    (at === 0 || line[at - 1] === "(" || blank(at - 1))
-      && !blank(at + 1) && line[at + 1] !== "#" ? "" : mark);
-}
-
 /** The topic a line of an outline names: its first line of text without its
  * links' brackets, tag marks and emphasis, or null when it has no text of
  * its own. */
 export function lineTopic(text: string): string | null {
   const line = strip(strip(text).split("\n", 1)[0].replace(/^> /, ""));
   if (NO_TEXT_RE.test(line)) return null;
-  const plain = withoutTagMarks(
-    line.replace(IMAGE_RE, "").replace(LINK_RE, "$1").replace(MARKS_RE, ""));
+  const plain =
+    line.replace(IMAGE_RE, "").replace(LINK_RE, "$1").replace(MARKS_RE, "");
   const name = topicValue(plain) ?? "";
   // Not `/:+$/`, which takes the square of a long run that ends too soon.
   let end = name.length;
@@ -65,13 +56,22 @@ function pageTopic(title: CanonicalTitle): string | null {
   return lineTopic(`[[${title}]]`);
 }
 
+/** By code point, as the server sorts titles; `<` goes by UTF-16 unit. */
+function byTitle(a: TodoEntry, b: TodoEntry): number {
+  const [x, y] = [a.page_title, b.page_title];
+  let at = 0;
+  while (at < x.length && x[at] === y[at]) at += 1;
+  return (x.codePointAt(at) ?? -1) - (y.codePointAt(at) ?? -1);
+}
+
 /** Each todo's topic. Names that differ only in case are one topic, spelled
- * as the first todo that has it spells it. `entries` are all the todos that
+ * as the first todo that has it spells it, by page title and then in the
+ * order given. `entries` are all the todos that
  * were read: a filter would take away parents that give a topic. */
 export function topicsOf(
   entries: readonly TodoEntry[],
 ): Map<BlockUid, string | null> {
-  const listed = new Map(entries.map((e) => [e.uid, e]));
+  const listed = new Map([...entries].sort(byTitle).map((e) => [e.uid, e]));
   const names = new Map<BlockUid, string | null>();
   for (const start of listed.values()) {
     // The todos from this one up to the one that settles the topic.

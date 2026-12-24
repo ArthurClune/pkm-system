@@ -215,11 +215,10 @@ def test_a_topic_with_no_todo_to_hold_it_is_refused_before_any_request(
             save_blocks(pkm_client, "x", topic=topic)
 
 
-@pytest.mark.parametrize("status, page, reads", [
-    ("open", None, ["open"]), ("waiting", None, ["open"]),
-    ("done", None, ["open", "done"]), ("todo", "TODO", ["open"])])
+@pytest.mark.parametrize("status, page", [
+    ("open", None), ("waiting", None), ("done", None), ("todo", "TODO")])
 def test_a_todo_list_is_read_whole_and_filtered_here(
-        pkm_client, monkeypatch, status, page, reads):
+        pkm_client, monkeypatch, status, page):
     asked = []
     real = pkm_client.todos
 
@@ -229,7 +228,7 @@ def test_a_todo_list_is_read_whole_and_filtered_here(
 
     monkeypatch.setattr(pkm_client, "todos", _todos)
     workflows.list_todos(pkm_client, page=page, status=status)
-    assert asked == [{"status": read} for read in reads]
+    assert asked == [{"status": "open"}, {"status": "done"}]
 
 
 def test_a_padded_page_title_is_read_as_the_server_reads_it(
@@ -264,6 +263,47 @@ def test_a_todo_list_knows_the_topics_its_filters_would_lose(pkm_client):
     assert [i.uid for i in group.items] == ["topicwait1"]
     assert listed.payload.total == 1
     assert listed.topics[uid_of("topicwait1")] == "Home"
+
+
+def _seed_todos(pkm_client, rows: Sequence[tuple[str, str, str | None, str]],
+                batch: str) -> None:
+    """Todos as (page, uid, parent, text)."""
+    pkm_client.post_ops([
+        {"op": "create", "uid": uid, "page_title": page, "parent_uid": parent,
+         "order_idx": i, "text": text}
+        for i, (page, uid, parent, text) in enumerate(rows)],
+        batch_id=batch_id_of(batch))
+
+
+@pytest.mark.parametrize("status", ["open", "todo"])
+def test_a_finished_todo_passes_a_topic_to_the_open_ones_under_it(
+        pkm_client, status):
+    _seed_todos(pkm_client, [
+        ("TODO", "finished01", None, "{{DONE | topic: Garden}} dug"),
+        ("TODO", "underdone1", "finished01", "{{TODO}} rake"),
+        ("TODO", "openlead01", None, "{{TODO | topic: Home}} lead"),
+        ("TODO", "finished02", "openlead01", "{{DONE}} did"),
+        ("TODO", "underdone2", "finished02", "{{TODO}} loose"),
+    ], "finished-parents")
+    listed = workflows.list_todos(pkm_client, status=status)
+    assert {i.uid: listed.topics[i.uid] for g in listed.payload.groups
+            for i in g.items} == {
+        "underdone1": "Garden", "openlead01": "Home", "underdone2": "Home"}
+    garden = workflows.list_todos(pkm_client, status=status, topic="garden")
+    assert [i.uid for g in garden.payload.groups for i in g.items] == [
+        "underdone1"]
+
+
+@pytest.mark.parametrize("status, tag", [
+    ("open", "openspell1"), ("done", "donespell1")])
+def test_a_topic_is_spelled_as_on_the_first_page_whatever_the_status(
+        pkm_client, status, tag):
+    _seed_todos(pkm_client, [
+        ("Zoo Trips", "openspell1", None, "{{TODO | topic: work}} x"),
+        ("Allotment", "donespell1", None, "{{DONE | topic: WORK}} x"),
+    ], "spellings")
+    listed = workflows.list_todos(pkm_client, status=status)
+    assert listed.topics[uid_of(tag)] == "WORK"
 
 
 def _requests(monkeypatch, pkm_client) -> list[tuple[str, str]]:

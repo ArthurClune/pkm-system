@@ -123,8 +123,8 @@ has, or its lack of one, unless `--due` or `--topic` is given.
 `DATE` is `YYYY-MM-DD`, `today`, `tomorrow`, a weekday name (`friday` or `fri`:
 the next one, never today) or `none`, which clears the date.
 
-`NAME` loses the characters a marker cannot hold: `{ } [ ] | ` and the
-backtick.
+`NAME` loses the `#` of a tag and the characters a marker cannot hold:
+`{ } [ ] | `, the backtick and line breaks. `C#` keeps its `#`.
 
 A todo has a topic without being given one. It is the first of these that
 gives one:
@@ -136,7 +136,8 @@ gives one:
    `{{...}}` block gives none
 4. the title of its page, unless that is `TODO` or a daily note
 
-`Work`, `work` and `[[Work]]` are one topic.
+`Work`, `work`, `#Work` and `[[Work]]` are one topic, shown as the first page
+in title order spells it.
 
 `pkm todos` lists every todo that is not done. `--status` takes `todo`,
 `doing`, `waiting`, `done` or `open`, the default. `--due` keeps the todos due

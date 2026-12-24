@@ -60,7 +60,7 @@ FIXTURE = (Path(__file__).resolve().parents[2]
     # stripped as str.strip() does: U+0085 goes and U+FEFF stays
     ("\x85Work\x85", "Work"),
     ("\ufeffWork", "\ufeffWork"),
-    ("a\x85#b", "a\x85b"),
+    ("a\x85#b", "a b"),
     ("a\ufeff#b", "a\ufeff#b"),
 ])
 def test_a_line_names_a_topic(line, topic):

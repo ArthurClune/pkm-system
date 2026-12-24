@@ -89,6 +89,9 @@ TEXTS = (
     "{{TODO | topic: \ufeff}} x",
     "{{TODO | topic\x85: A}} x",
     "{{TODO | topic\ufeff: A}} x",
+    "{{TODO | topic: #Work}} x",
+    "{{TODO | topic: Home\u2028Garden}} x",
+    "{{TODO | topic: Home\rGarden}} x",
 )
 
 # names a caller asks for, where the two sides could clean them differently
@@ -103,6 +106,30 @@ NAMES = (
     "\x85a\xa0",
     "\ufeffa\ufeff",
     "a\r\nb",
+    "a\rb",
+    "a\x0bb",
+    "a\x0cb",
+    "a\x1cb",
+    "a\x1db",
+    "a\x1eb",
+    "a\x85b",
+    "a\u2028b",
+    "a\u2029b",
+    # these two break no line
+    "a\x1fb",
+    "a\u200bb",
+    "#Work",
+    "#[[Some Project]]",
+    "Chores #home (#garden) [#shed] a|#b",
+    "Learn C# and F#",
+    "# x",
+    "##Work",
+    "#",
+    "#[#a",
+    "a\x85#b",
+    "a\ufeff#b",
+    "a #\ufeffb",
+    "#\u2028b",
 )
 
 

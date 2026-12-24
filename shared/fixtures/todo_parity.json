@@ -1189,6 +1189,57 @@
       "without_due": "{{TODO | topic\ufeff: A}} x",
       "with_topic": "{{TODO | topic\ufeff: A | topic: Work}} x",
       "without_topic": "{{TODO | topic\ufeff: A}} x"
+    },
+    {
+      "text": "{{TODO | topic: #Work}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "#Work",
+      "with_state": {
+        "TODO": "{{TODO | topic: #Work}} x",
+        "DOING": "{{DOING | topic: #Work}} x",
+        "WAITING": "{{WAITING | topic: #Work}} x",
+        "DONE": "{{DONE | topic: #Work}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: #Work}} x",
+      "without_due": "{{TODO | topic: #Work}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | topic: Home\u2028Garden}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "Home\u2028Garden",
+      "with_state": {
+        "TODO": "{{TODO | topic: Home\u2028Garden}} x",
+        "DOING": "{{DOING | topic: Home\u2028Garden}} x",
+        "WAITING": "{{WAITING | topic: Home\u2028Garden}} x",
+        "DONE": "{{DONE | topic: Home\u2028Garden}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: Home\u2028Garden}} x",
+      "without_due": "{{TODO | topic: Home\u2028Garden}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
+    },
+    {
+      "text": "{{TODO | topic: Home\rGarden}} x",
+      "state": "TODO",
+      "due": null,
+      "topic": "Home\rGarden",
+      "with_state": {
+        "TODO": "{{TODO | topic: Home\rGarden}} x",
+        "DOING": "{{DOING | topic: Home\rGarden}} x",
+        "WAITING": "{{WAITING | topic: Home\rGarden}} x",
+        "DONE": "{{DONE | topic: Home\rGarden}} x",
+        "plain": "x"
+      },
+      "with_due": "{{TODO | due: 2026-12-25 | topic: Home\rGarden}} x",
+      "without_due": "{{TODO | topic: Home\rGarden}} x",
+      "with_topic": "{{TODO | topic: Work}} x",
+      "without_topic": "{{TODO}} x"
     }
   ],
   "topic_values": [
@@ -1230,7 +1281,99 @@
     },
     {
       "name": "a\r\nb",
-      "value": "a\r b"
+      "value": "a b"
+    },
+    {
+      "name": "a\rb",
+      "value": "a b"
+    },
+    {
+      "name": "a\u000bb",
+      "value": "a b"
+    },
+    {
+      "name": "a\fb",
+      "value": "a b"
+    },
+    {
+      "name": "a\u001cb",
+      "value": "a b"
+    },
+    {
+      "name": "a\u001db",
+      "value": "a b"
+    },
+    {
+      "name": "a\u001eb",
+      "value": "a b"
+    },
+    {
+      "name": "a\u0085b",
+      "value": "a b"
+    },
+    {
+      "name": "a\u2028b",
+      "value": "a b"
+    },
+    {
+      "name": "a\u2029b",
+      "value": "a b"
+    },
+    {
+      "name": "a\u001fb",
+      "value": "a\u001fb"
+    },
+    {
+      "name": "a\u200bb",
+      "value": "a\u200bb"
+    },
+    {
+      "name": "#Work",
+      "value": "Work"
+    },
+    {
+      "name": "#[[Some Project]]",
+      "value": "Some Project"
+    },
+    {
+      "name": "Chores #home (#garden) [#shed] a|#b",
+      "value": "Chores home (garden) shed a b"
+    },
+    {
+      "name": "Learn C# and F#",
+      "value": "Learn C# and F#"
+    },
+    {
+      "name": "# x",
+      "value": "# x"
+    },
+    {
+      "name": "##Work",
+      "value": "##Work"
+    },
+    {
+      "name": "#",
+      "value": "#"
+    },
+    {
+      "name": "#[#a",
+      "value": "a"
+    },
+    {
+      "name": "a\u0085#b",
+      "value": "a b"
+    },
+    {
+      "name": "a\ufeff#b",
+      "value": "a\ufeff#b"
+    },
+    {
+      "name": "a #\ufeffb",
+      "value": "a \ufeffb"
+    },
+    {
+      "name": "#\u2028b",
+      "value": "# b"
     }
   ]
 }

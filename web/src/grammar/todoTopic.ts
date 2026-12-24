@@ -18,10 +18,24 @@ function topicName(segment: string): string {
   return strip(segment.slice(segment.indexOf(":") + 1));
 }
 
-/** `name` as a marker can hold it, or null when nothing is left. */
+// What no option can hold, the "|" that separates them, and every character
+// Python's `str.splitlines` breaks at.
+const NOT_IN_TOPIC = /[{}[\]|`\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/g;
+
+/** `name` without each `#` that stands where the ref grammar lets a tag
+ * start, or would once the brackets go. */
+function withoutTagMarks(name: string): string {
+  const blank = (at: number) => strip(name[at] ?? "") === "";
+  return name.replace(/#/g, (mark, at: number) =>
+    (blank(at - 1) || "({}[]|`".includes(name[at - 1]))
+      && !blank(at + 1) && name[at + 1] !== "#" ? "" : mark);
+}
+
+/** `name` as a marker can hold it and without its tag marks, or null when
+ * nothing is left. */
 export function topicValue(name: string): string | null {
-  return strip(name.replace(/[{}[\]|`\n]/g, " ").replace(/ {2,}/g, " "))
-    || null;
+  return strip(withoutTagMarks(name).replace(NOT_IN_TOPIC, " ")
+    .replace(/ {2,}/g, " ")) || null;
 }
 
 export function topicOf(text: string): string | null {

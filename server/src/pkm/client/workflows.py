@@ -66,11 +66,11 @@ def list_todos(client: PkmClient, page: str | None = None,
                status: StatusFilter = "open", when: DueFilter | None = None,
                topic: Topic | None = None) -> TodoList:
     """The todos that pass every filter given. The server is asked for every
-    page's open todos, and the finished ones when those are wanted, since a
-    todo's topic can come from one that a filter drops."""
-    reads: list[StatusFilter] = ["open", "done"] if status == "done" else [
-        "open"]
-    everything = join_todos([client.todos(status=read) for read in reads])
+    page's todos, open and finished, since a todo's topic can come from one
+    that a filter drops. The web's list holds both too, so each todo has one
+    topic in both places."""
+    everything = join_todos(
+        [client.todos(status="open"), client.todos(status="done")])
     kept = everything
     if topic is not None:
         kept = filter_topic(

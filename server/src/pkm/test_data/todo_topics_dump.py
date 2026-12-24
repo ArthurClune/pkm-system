@@ -22,6 +22,8 @@ LINES = (
     ">  Work",
     "> > Work",
     "Work\nmore about it",
+    "Work\rmore",
+    "Work\u2028more",
     "\n\n Work\r\nmore",
     "[[Work]]",
     "[[Area/[[Nested]]]]",
@@ -108,7 +110,15 @@ LISTS: dict[str, tuple[Todo, ...]] = {
     "its own topic comes first": (
         Todo("tuid-a", "{{TODO | topic: Home}} x", "Shed Jobs", "Work"),
         Todo("tuid-b", "> {{[[TODO]] | due: 2026-12-25 | topic: a|b}} x"),
-        Todo("tuid-c", "{{TODO | topic: #Tag}} x"),
+    ),
+    "its own topic loses a tag mark, as a line does": (
+        Todo("tuid-a", "{{TODO | topic: #Work}} x"),
+        Todo("tuid-b", section="#Work"),
+        Todo("tuid-c", "{{TODO | topic: Learn C#}} x"),
+    ),
+    "a line separator typed in a marker reads as a space": (
+        Todo("tuid-a", "{{TODO | topic: Home\u2028Garden}} x"),
+        Todo("tuid-b", section="Home Garden"),
     ),
     "an empty topic is none": (
         Todo("tuid-a", "{{TODO | topic: }} x", section="Work"),
@@ -173,6 +183,12 @@ LISTS: dict[str, tuple[Todo, ...]] = {
         Todo("tuid-e", page="Garden"),
         Todo("tuid-f", section="ΟΔΟΣ"),
         Todo("tuid-g", section="οδος"),
+    ),
+    "the first spelling is by page title, whatever order the pages come in": (
+        Todo("tuid-a", page="\U0001f33b Garden", section="WORK"),
+        Todo("tuid-b", page="\uff21 Garden", section="work"),
+        Todo("tuid-c", page="Shed", section="Work"),
+        Todo("tuid-d", "{{DONE}} x", "Shed", "wORK"),
     ),
     "a loop of parents ends": (
         Todo("tuid-a", section="Work", parent="tuid-b"),

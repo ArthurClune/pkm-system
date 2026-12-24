@@ -170,6 +170,8 @@ const REACH: Reach = {
   // runs on 2026-11-11: a quarter of the lowest share for the four drawn
   // Fault labels, and for the Recovery labels, which the harness lease's
   // real timers decide, only at least one event per run.
+  // "Reload with batches left undelivered" was floored from one run on
+  // 2026-12-24, which reached it in 0.248 of the examples: a quarter of that.
   floors: {
     "BadBatch": 0.187,
     "BadBatch skipped: worker dead": 0.012,
@@ -274,6 +276,7 @@ const REACH: Reach = {
     "Recovery committed past its first deadline": 0.0004,
     "Recovery renewed": 0.0004,
     "Reload": 0.389,
+    "Reload with batches left undelivered": 0.062,
     "Reload connect timed, offline": 0.028,
     "Reload connect untimed": 0.203,
     "Reload of a dead worker": 0.028,

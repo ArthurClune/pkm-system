@@ -2407,7 +2407,8 @@ describe("ownership and StrictMode lifecycle", () => {
         const result = req.method === "init"
           ? { empty: true, cursor: seqOf(0), schemaMismatch: false,
               plainSpaceTitleCanonicalization: false, pendingBatches: [] }
-          : req.method === "pendingCount" ? 0 : null;
+          : req.method === "pendingCount" ? 0
+          : req.method === "pendingBatches" ? [] : null;
         queueMicrotask(() => this.onmessage?.({ data: { id: req.id, result } }));
       }
 

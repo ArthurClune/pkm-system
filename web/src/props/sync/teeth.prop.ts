@@ -7,7 +7,8 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { BatchId } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import { FIXTURE_PAGE } from "./arbitraries";
-import { startClient, type HarnessClient } from "./harnessClient";
+import { startClient, type HarnessClient,
+         type StartOptions } from "./harnessClient";
 import { checkQuiescent, CursorWatch, OracleError, type Expectation,
          type Invariant } from "./oracle";
 import { quiesce, QuiesceError } from "./quiesce";
@@ -35,8 +36,9 @@ afterEach(async () => {
   clients = [];
 });
 
-async function start(name: string, broken?: Broken): Promise<HarnessClient> {
-  const c = await startClient(name, server, broken);
+async function start(name: string, broken?: Broken,
+                     options?: StartOptions): Promise<HarnessClient> {
+  const c = await startClient(name, server, broken, undefined, options);
   clients.push(c);
   return c;
 }
@@ -578,6 +580,21 @@ test("conflict copies replay equal", async () => {
   expect(snap.blocks.some((blk) => blk.text.includes("[[conflict]]"))).toBe(true);
   const exp: Expectation = { good: new Map([["A", [a1]], ["B", [b1]]]), bad: new Set() };
   expect(await failures("conflict", checkQuiescent([a, b], server, exp))).toEqual([]);
+});
+
+test.each([
+  ["told of", false, []],
+  ["never told of", true, ["leftovers told"]],
+] as const)("a batch left by a reload and %s", async (label, hideLeftovers,
+                                                      caught) => {
+  const a = await start("A", undefined, { hideLeftovers });
+  a.offline();
+  const left = await a.edit(setText("pt_seed_1", "left by a reload"));
+  await a.reload();
+  await quiesce([a], server);
+  const exp: Expectation = { good: new Map([["A", [left]]]), bad: new Set() };
+  expect(await failures(label, checkQuiescent([a], server, exp)))
+    .toEqual(caught);
 });
 
 test("CursorWatch throws on a cursor that goes back", async () => {

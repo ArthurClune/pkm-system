@@ -54,7 +54,8 @@ import type { ConflictRecord, DeleteRecord, RenameRecord,
 
 export type Invariant =
   | "convergence" | "accounting" | "per-client order" | "desync/poison"
-  | "delete wins" | "conflict noise" | "lease held" | "serial replay";
+  | "delete wins" | "conflict noise" | "lease held"
+  | "leftovers told" | "serial replay";
 
 export class OracleError extends Error {
   override name = "OracleError";
@@ -286,6 +287,8 @@ export async function checkQuiescent(clients: HarnessClient[], server: ServerCon
       lane: conflictLane(clients, applied, exp.good),
     }))],
     ["lease held", await evaluate(() => leaseHeld(clients))],
+    ["leftovers told", await evaluate(async () =>
+      (await Promise.all(clients.map((c) => c.leftoverFindings()))).flat())],
     ["serial replay", await evaluate(() =>
       serialReplay(server, applied, faulted, committed, renames, deletes))],
   ];

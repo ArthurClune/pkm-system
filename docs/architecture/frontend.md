@@ -360,7 +360,7 @@ replayed over it, so a change shows before any request.
 
 | The feed hears of | Through | Because |
 |---|---|---|
-| this tab's batches, as the queue accepts them | `subscribeLocal` | `subscribe` leaves a tab's own batches out |
+| this tab's batches, as the queue accepts them, and first those an earlier page load left undelivered | `subscribeLocal` | `subscribe` leaves a tab's own batches out, and no server read holds an undelivered one |
 | other clients' batches | `subscribe` | |
 | a page renamed or deleted, and any other write that is no batch | `subscribeOtherWrites` | [only a nudge](write-path.md#post-commit-nudges) reports it, and does not say what changed, so the feed loads again |
 | a resync, every reconnect, and the first connection after a load that failed | `useResync`, `useSyncHealth` | news may have been missed. A reconnect can bring no resync, yet an answer the replica gave offline may lack a batch told just before the drop |

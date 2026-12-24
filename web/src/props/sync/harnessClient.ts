@@ -53,10 +53,11 @@ import { computeEditability, heldForPoison, type ReplicaMode, type SyncEvent,
          type SyncProblem } from "../../sync/syncState";
 import type { ReplicaDb } from "../../replica/db";
 import { getMeta } from "../../replica/meta";
+import { allBatches } from "../../replica/queue";
 import { serveRpc, toPortLike } from "../../replica/rpc";
 import { failingOnce, openRawTestDb } from "../../replica/testDb";
 import { buildHandlers, LEASE_EXPIRED } from "../../replica/workerHandlers";
-import type { OpQueue, PoisonEvent } from "../../sync/opQueue";
+import type { OpQueue, PoisonEvent, WriteTicket } from "../../sync/opQueue";
 import type { ReplicaSync } from "../../sync/replicaSync";
 import { createSyncSession, type SyncSession } from "../../sync/session";
 import { BAD_UID } from "./arbitraries";
@@ -200,6 +201,12 @@ export interface HarnessClient {
   /** Batches whose enqueue reply loseNextReply lost: a lane copy and a
    * durable row, across lives. */
   readonly lostReplyBatches: readonly BatchId[];
+  /** How many batches an earlier life left undelivered the current one's
+   * session told subscribeLocal of. */
+  leftoversTold(): number;
+  /** What was wrong with those tellings, across lives, and with how the
+   * current life's tickets for them ended: call at rest. */
+  leftoverFindings(): Promise<string[]>;
   /** The current life's session replica mode. */
   mode(): ReplicaMode;
   /** The current life's session problem: what the banner shows. */
@@ -233,6 +240,9 @@ interface LifeState {
   startAttempted: boolean;
   unsentInMemory: number;
   ended: boolean;
+  /** Told to subscribeLocal before the startup had finished, when no edit
+   * of this life's can have come. */
+  leftovers: { id: BatchId | undefined; ticket: WriteTicket }[];
 }
 
 /** One page load's instances. */
@@ -275,6 +285,8 @@ export interface StartOptions {
    * startup has finished. */
   connectAt?: number;
   firstStart?: FirstStart;
+  /** For the teeth: each life's session is told that nothing was left. */
+  hideLeftovers?: boolean;
 }
 
 /** `n` event-loop turns. */
@@ -320,7 +332,7 @@ function lifeDb(current: () => ReplicaDb): LifeDb {
 export async function startClient(
   name: string, server: ServerControl, broken?: Broken,
   transportOptions: TransportOptions = {},
-  { connectAt, firstStart = "ok" }: StartOptions = {},
+  { connectAt, firstStart = "ok", hideLeftovers = false }: StartOptions = {},
 ): Promise<HarnessClient> {
   const raw = await openRawTestDb();
   const db = raw.db;
@@ -344,6 +356,7 @@ export async function startClient(
   let loseArmed = false;
   let lostReplies = 0;
   const laneBatches: BatchId[] = [];
+  const leftoverFindings: string[] = [];
   const undeliveredAtDeath = new Set<BatchId>();
   const lostReplyBatches: BatchId[] = [];
   let deathLanePushes = 0;
@@ -353,6 +366,28 @@ export async function startClient(
   const retryBaseMs = firstStart === "ok" ? undefined : FAST_RETRY_MS;
   let disposed = false;
 
+  /** The stored batches still to be delivered, oldest first. */
+  const leftUndelivered = (): { id: BatchId; ops: string }[] => {
+    const stored = db.select("SELECT 1 AS n FROM sqlite_master WHERE " +
+      "type = 'table' AND name = 'pending_ops'", ["n"]).length > 0;
+    return !stored ? [] : allBatches(db)
+      .filter((b) => !b.poisoned
+        && !poisonIntents.some((e) => e.batch_id === b.batch_id))
+      .map((b) => ({ id: b.batch_id, ops: JSON.stringify(b.ops) }));
+  };
+
+  /** Runs `l`'s startup, by whose end every leftover has been told of. */
+  const startLife = async (l: Life): Promise<void> => {
+    const left = leftUndelivered();
+    await l.session.startup();
+    l.state.startupDone = true;
+    const told = l.state.leftovers.length;
+    // A worker that died before it answered had nothing to tell.
+    if (told === left.length || l.state.workerDead) return;
+    leftoverFindings.push(
+      `${name}: told of ${told} of the ${left.length} batches left`);
+  };
+
   const buildLife = (doors: TransportLife): Life => {
     lives += 1;
     // A page load mints a new client id; batch ids carry on across lives.
@@ -361,6 +396,7 @@ export async function startClient(
     const state: LifeState = {
       events: [], startupDone: false, failedMarkUnanswered: false,
       workerDead: false, startAttempted: false, unsentInMemory: 0, ended: false,
+      leftovers: [],
     };
     const handle = lifeDb(() => writeDb);
     const channel = new MessageChannel();
@@ -402,8 +438,15 @@ export async function startClient(
     // enqueues and marks, only replicaSync calls init, applyChanges,
     // applySnapshot and the recovery lease's calls, and only the runtime
     // asks for poisonedBatches.
+    let hiding = hideLeftovers;
     const sessionReplica: Replica = {
       ...replica,
+      // The session's own read of the leftovers is a life's first.
+      pendingBatches: async () => {
+        const hide = hiding;
+        hiding = false;
+        return hide ? [] : replica.pendingBatches();
+      },
       // A lost reply rejects on this side while the worker's write goes on.
       // Not with a write failure armed, whose INSERT would store nothing.
       enqueue: (ops, batchId) => {
@@ -543,7 +586,17 @@ export async function startClient(
         },
       },
     });
+    const left = leftUndelivered();
     const offs = [
+      session.actions.subscribeLocal(({ ticket, ops }) => {
+        if (state.startupDone) return;
+        const next = left[state.leftovers.length];
+        if (JSON.stringify(ops) !== next?.ops) {
+          leftoverFindings.push(`${name} life ${life}: told of ` +
+            `${JSON.stringify(ops)}, not of ${next?.id ?? "nothing"}`);
+        }
+        state.leftovers.push({ id: next?.id, ticket });
+      }),
       session.queue.onDesync((desync) => { desyncs.push(desync.error); }),
       session.queue.onPoison((event) => { poisoned.push(event.batch_id); }),
     ];
@@ -613,13 +666,12 @@ export async function startClient(
   const load = async (l: Life, at: number | undefined): Promise<void> => {
     landed = null;
     if (at === undefined) {
-      await l.session.startup();
-      l.state.startupDone = true;
+      await startLife(l);
       await goOnline(l);
       return;
     }
     let mountDone = false;
-    const mounted = l.session.startup().finally(() => {
+    const mounted = startLife(l).finally(() => {
       mountDone = true;
       l.state.startupDone = true;
     });
@@ -729,8 +781,7 @@ export async function startClient(
       life = buildLife(doors);
       if (offline) {
         landed = null;
-        await life.session.startup();
-        life.state.startupDone = true;
+        await startLife(life);
         goOffline(life);
       } else {
         await load(life, at);
@@ -744,6 +795,23 @@ export async function startClient(
     undeliveredAtDeath,
     deathLanePushes: () => deathLanePushes,
     lostReplyBatches,
+    leftoversTold: () => life.state.leftovers.length,
+    async leftoverFindings() {
+      const found = [...leftoverFindings];
+      // A dead worker's rows wait for the next life.
+      if (life.state.workerDead) return found;
+      for (const { id, ticket } of life.state.leftovers) {
+        const outcome = await Promise.race(
+          [ticket.delivered, ticks(1).then(() => null)]);
+        const want = id !== undefined && poisoned.includes(id)
+          ? "failed" : "delivered";
+        if (outcome?.status !== want) {
+          found.push(`${name}: the ticket of ${id ?? "a batch not left"} is ` +
+            `${outcome?.status ?? "open"}, not ${want}`);
+        }
+      }
+      return found;
+    },
     mode: () => life.session.replicaState().mode,
     problem: () => life.session.problem(),
     appliedVersion: () => replicaSyncOf(life.session).appliedVersion(),

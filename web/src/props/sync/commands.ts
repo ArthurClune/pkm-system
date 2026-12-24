@@ -37,7 +37,8 @@ import { uidOf, orderIdxOf, seqOf } from "../../test-helpers";
 export type ClientPort = Pick<HarnessClient,
   "name" | "writeFailArmed" | "unsentInMemory" | "online" | "offline" | "edit" | "pull"
   | "nudge" | "failNextWrite" | "loseNextReply" | "lostReplyArmed" | "reload"
-  | "connectLanded" | "cursor" | "killWorker" | "workerDead" | "canEdit" | "mode"
+  | "connectLanded" | "leftoversTold" | "cursor" | "killWorker" | "workerDead"
+  | "canEdit" | "mode"
   | "appliedVersion" | "hasStarted" | "lastPullJoin" | "problem" | "lifeEvents"
   | "heldForPoison" | "failNextMark" | "unmatchNextMark" | "discard"
   | "dieAtDiscovery">
@@ -389,6 +390,7 @@ export class Reload extends SyncCommand {
     w.count(m.dead[this.client] ? "Reload of a dead worker" : "Reload");
     if (this.dies) c.dieAtDiscovery(true);
     await c.reload(this.connectAt);
+    if (c.leftoversTold() > 0) w.count("Reload with batches left undelivered");
     m.dead[this.client] = c.workerDead();
     if (this.dies) {
       // A startup whose mark round failed never asked.

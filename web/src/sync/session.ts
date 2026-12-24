@@ -20,7 +20,7 @@ import { ReplicaUnusableError } from "../replica/errors";
 import { createClientRuntime } from "./clientRuntime";
 import { listeners } from "./listeners";
 import { createOutlineRepair } from "./outlineRepair";
-import { createOpQueue, type OpQueue, type OpQueueDeps,
+import { createOpQueue, type OpQueue, type OpQueueDeps, type QueuedWrite,
          type WriteTicket } from "./opQueue";
 import { createReconnectFlow } from "./reconnectFlow";
 import { createReplicaSync, ResetBlockedError, type ReplicaState,
@@ -30,11 +30,9 @@ import type { WsBatch, WsSeq } from "./socket";
 import { heldForPoison, transitionSync, type SyncEvent, type SyncProblem,
          type SyncState, type SyncStatus } from "./syncState";
 
-/** One write of this tab's, as `enqueue` was given it. */
-export interface LocalBatch {
-  ticket: WriteTicket;
-  ops: readonly BlockOp[];
-}
+/** One write of this tab's: as `enqueue` was given it, or as an earlier page
+ * load left it in the queue. */
+export type LocalBatch = QueuedWrite;
 
 /** Everything callable. One object for the session's whole lifetime: every
  * outline keeps it in the dependencies of its handlers, its edit runner and
@@ -62,9 +60,9 @@ export interface SyncActions {
                       replay: readonly OutlineReplayAction[]): void;
   /** Remote batches only — own echoes are filtered out here. */
   subscribe(fn: (batch: WsBatch) => void): () => void;
-  /** This tab's own batches, told once each as the queue accepts them. A
-   * batch an earlier page load left in the queue is not told: its delivery
-   * ends in a resync. */
+  /** This tab's own batches, told once each as the queue accepts them. Those
+   * an earlier page load left undelivered are told first, as the session
+   * starts: no server read holds them yet. */
   subscribeLocal(fn: (batch: LocalBatch) => void): () => void;
   /** The server changed by something other than a batch, from this client or
    * another: a page renamed or deleted, a pin, an asset deleted. It does not
@@ -291,6 +289,14 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     // and a second writer would turn that suppression into a stuck banner
     // (see opQueue's emitPending).
     if (replica !== null) void queue.refreshPending();
+    // Asked before the runtime starts, whose barrier keeps the queue from
+    // delivering any of them first. The outlines are not told: they track
+    // only the writes of outlines open now.
+    if (replica !== null) {
+      void queue.adoptLeftovers().then((writes) => {
+        if (live()) writes.forEach((write) => local.emit(write));
+      });
+    }
     if (runtime === null) {
       reportMode({ mode: "no-replica", error: NO_REPLICA });
       startupRun = Promise.resolve();

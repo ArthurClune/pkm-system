@@ -839,6 +839,32 @@ describe("the actions", () => {
     await session.actions.settled();
   });
 
+  test("subscribeLocal hears of the batches an earlier page load left, before "
+    + "any is delivered", async () => {
+    const replica = loggingReplica();
+    replica.rows.push(leftover(1), leftover(2));
+    const { session, server, outlines } = rig({ replica });
+    const seen: { batch: LocalBatch; posts: number }[] = [];
+    session.actions.subscribeLocal((batch) => {
+      seen.push({ batch, posts: server.posts.length });
+    });
+
+    const started = session.startup();
+    await session.onSocketStatus(true);
+    await started;
+
+    expect(seen.map(({ batch, posts }) => [batch.ops, posts]))
+      .toEqual([[leftover(1).ops, 0], [leftover(2).ops, 0]]);
+    expect(server.posts.map((p) => p.batch_id)).toEqual(["left-1", "left-2"]);
+    for (const { batch } of seen) {
+      await expect(batch.ticket.settled).resolves
+        .toMatchObject({ status: "persisted" });
+      await expect(batch.ticket.delivered).resolves
+        .toEqual({ status: "delivered" });
+    }
+    expect(outlines.track).not.toHaveBeenCalled();
+  });
+
   test("a throwing local listener stops neither the write nor the others",
   async () => {
     const { session } = rig();

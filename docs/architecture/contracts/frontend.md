@@ -56,7 +56,10 @@ decides when it runs (the last table below). These hold throughout:
   `section` it is shows the new text there, todo or not. Until the edit
   is delivered, nothing replaces it. After that, an answer that covers it does,
   or news of another device's edit. Two edits are not held to this: one to a todo whose page is not
-  known, and a `create` of a plain block, which is not kept.
+  known, and a `create` of a plain block, which is not kept. An edit an earlier
+  page load left in the queue counts from when the feed is told of it, as the
+  session starts. Its ticket names no page, so a block it made a todo is not
+  listed until the server has it.
 - With `wanted` false, no load in flight and nothing pending, the list is the
   server's. One thing can be old: an answer read without the finished todos
   does not name every finished todo above a listed one. Plain text typed over

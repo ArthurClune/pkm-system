@@ -28,11 +28,17 @@ const NOT_ALIAS = [
   "AND", "OR", "WHEN", "THEN", "ELSE", "END", "AS",
 ];
 
+const KEYWORDS = [...NOT_ALIAS].sort().join("|");
+
+// A `(` opens either a join of tables, whose first table is named right after
+// it, or a subquery, which has no table there.
+const TABLE = "(?:\\(\\s*)*(?!(?:SELECT|WITH|VALUES)\\b)(\\w+)";
+
 // The alias word is only consumed when it is not one of NOT_ALIAS: otherwise
 // an unaliased table directly followed by JOIN (`FROM blocks JOIN pages p`)
 // would swallow "JOIN" as a bogus alias and drop the real alias after it.
 const ALIASED = new RegExp(
-  `\\b(?:FROM|JOIN)\\s+(\\w+)(?:\\s+AS\\s+(\\w+)|\\s+(?!(?:${[...NOT_ALIAS].sort().join("|")})\\b)(\\w+))?`,
+  `\\b(?:FROM|JOIN)\\s+${TABLE}(?:\\s+AS\\s+(\\w+)|\\s+(?!(?:${KEYWORDS})\\b)(\\w+))?`,
   "gi");
 
 export function plannable(sql: string): boolean {

@@ -52,6 +52,12 @@ describe("aliases", () => {
     const sql = "SELECT * FROM blocks JOIN pages p ON p.title = blocks.page_title";
     expect(aliases(sql)).toEqual(new Map([["p", "pages"]]));
   });
+
+  test("sees into a parenthesised join but not a subquery", () => {
+    const sql = "SELECT c.uid FROM blocks c LEFT JOIN (refs r JOIN pages a ON a.id = r.t) " +
+      "ON r.src = c.uid JOIN (SELECT uid u FROM blocks) s ON s.u = c.uid";
+    expect(aliases(sql)).toEqual(new Map([["c", "blocks"], ["r", "refs"], ["a", "pages"]]));
+  });
 });
 
 async function memoryDb(): Promise<{ sqlite3: Sqlite3Like; raw: Oo1Exec & { pointer: number } }> {

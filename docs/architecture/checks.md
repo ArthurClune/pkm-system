@@ -171,6 +171,13 @@ Rules a change to the gate must keep:
   search counts are a best case.
   Metrics that stay noisy under these controls are classed `band` or
   `timing`.
+- `full_scans` counts the plan rows that read a whole table, and `index_scans`
+  (backend only) those that read a whole index (`sqlplan.py`). Neither sees a
+  `SEARCH` that matches most of its index, as `parent_uid IS NULL` does. Only
+  `vm_steps_k` rises for that.
+- **A new scenario's counts are recorded as they come, so a plan that is bad
+  from the start passes.** Read its `full_scans`, `index_scans` and
+  `vm_steps_k` before committing them.
 - `cache_key` (`fixture.py`, `build.py`, the DDL, the product source) decides
   when the cached fixture is rebuilt. `fixture_hash` (`fixture.py` only)
   decides comparability, so a schema or query change is measured rather than

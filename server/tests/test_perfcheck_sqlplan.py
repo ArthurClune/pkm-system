@@ -1,4 +1,4 @@
-from perfcheck.sqlplan import aliases, full_scans, plannable
+from perfcheck.sqlplan import aliases, full_scans, index_scans, plannable
 
 TABLES = {"blocks", "pages", "refs"}
 
@@ -39,7 +39,30 @@ def test_aliases_keeps_the_next_aliased_table_after_an_unaliased_one():
     assert aliases(sql) == {"p": "pages"}
 
 
+def test_aliases_sees_into_a_parenthesised_join_but_not_a_subquery():
+    sql = ("SELECT c.uid FROM blocks c LEFT JOIN (refs r JOIN pages a ON a.id = r.t) "
+           "ON r.src = c.uid JOIN (SELECT uid u FROM blocks) s ON s.u = c.uid")
+    assert aliases(sql) == {"c": "blocks", "r": "refs", "a": "pages"}
+
+
 def test_full_scans_resolves_aliased_rows():
     details = ["SCAN b", "SCAN p USING INDEX idx_p", "SCAN a", "SEARCH r USING INDEX r (src=?)"]
     names = {"b": "blocks", "p": "pages", "a": "anc", "r": "refs"}
     assert full_scans(details, TABLES, names) == ["SCAN b"]
+
+
+def test_index_scans_are_the_whole_index_rows_full_scans_leaves_out():
+    details = ["SCAN b", "SCAN p USING INDEX idx_p", "SCAN r USING COVERING INDEX r2",
+               "SCAN a USING INDEX x", "SCAN blocks_fts VIRTUAL TABLE INDEX 0:M1",
+               "SEARCH r USING INDEX r (src=?)", "SCAN CONSTANT ROW"]
+    names = {"b": "blocks", "p": "pages", "a": "anc", "r": "refs"}
+    assert index_scans(details, TABLES, names) == [
+        "SCAN p USING INDEX idx_p", "SCAN r USING COVERING INDEX r2"]
+    assert full_scans(details, TABLES, names) == ["SCAN b"]
+
+
+def test_a_search_that_matches_most_of_an_index_is_not_an_index_scan():
+    # `parent_uid IS NULL` plans as this search, though it visits every
+    # top-level block: only the VM step count sees its size
+    details = ["SEARCH c USING INDEX idx_blocks_parent (parent_uid=?)"]
+    assert index_scans(details, TABLES, {"c": "blocks"}) == []

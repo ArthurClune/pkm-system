@@ -381,13 +381,17 @@ chose ([SECURITY.md](../SECURITY.md#known-limitations)).
 when a block edited there links from one to the other. A cluster is
 whatever ends up joined, so nothing is stored and nothing is marked. Its
 offline twin is `clusterCore.ts`, held to it by `shim_parity.json`.
+An attribute's name (`Tags::`) is not a link here, though the tags after it
+are, because it says what kind of field a block is and not what the work is
+about.
 
 - **`BULK_PAGES`.** A minute that changed more pages than this is a rename or
   an import, and none of its blocks count. A page changed only that way is
   counted in `bulk_pages`, so that what is missing is always said.
 - **`HUB_LINKS`.** A page that more pages than this link to is a broad subject
   or a tag. It would join unrelated work into one cluster, so it joins nothing
-  and stays listed.
+  and stays listed. Links from daily notes are not counted, or a page mentioned
+  day after day would become a hub.
 - **Daily notes never join pages.** A day mentions everything its writer did.
   Its lines appear under each cluster they link to instead.
 

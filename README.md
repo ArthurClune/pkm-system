@@ -12,6 +12,8 @@ An outliner-style notes app:
 - **Nested blocks** with outliner editing, block references preserved from Roam
 - **`[[page links]]`, `#tags`, `Attr::` attributes** and namespace pages
   (`[[AWS/SCP]]`), with **backlinks** and **unlinked references** per page
+- **Todos** with due dates, statuses and topics, gathered on one page
+  ([Help](docs/keyboard.md#todos))
 - **Full-text search** (SQLite FTS5)
 - **`{{[[query]]}}` blocks** (`and`/`or`/`not` over page refs)
 - **Images and PDFs** stored and served locally, content-addressed

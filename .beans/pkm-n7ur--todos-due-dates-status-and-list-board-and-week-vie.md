@@ -5,14 +5,14 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-23T10:00:05Z
-updated_at: 2026-12-26T19:50:13Z
+updated_at: 2026-12-26T20:04:25Z
 parent: pkm-1aqj
 ---
 
 Agreed scope:
 
 - [x] A todo can carry a due date and a status (to do, doing, waiting, done)
-- [ ] Todos view with list, board and week, a quick-add line, and one-click dates for undated todos
+- [ ] Todos view with list, board and week, and one-click dates for undated todos (the quick-add line was dropped: see Progress)
 - [x] Daily note shows overdue and due-today items at the top; each todo stays in the block where it was written
 - [ ] Weekly review: undated todos one at a time, to schedule, keep or drop
 - [x] CLI and MCP: read by due date and status, set both on save, update and batch
@@ -26,9 +26,9 @@ Step 1 of the spec's order of building is done: the marker's due date and status
 
 Step 2 is done: the todo read by status on the server and offline, without the copies saved under a conflict header; due filters, dates and all four statuses in the CLI and the MCP tools; the batch `mark` command; and the assistant's approval card, which settles dates and shows the text a mark leaves. The architecture docs, docs/cli.md and the pkm skill cover steps 1 and 2; each later step updates them again. The rules are in docs/architecture/cli-and-mcp.md, "Todo dates" and "Writes, uids and missing pages".
 
-Step 3 is done: the Todos page as a list, with its add line and the overdue count in the nav, and the Due strip on today's and later days' notes. The strip can be folded, and stands still while a block is being edited. Every change made there has its own Undo. The rules are in docs/architecture/frontend.md, "Todos", and the cases in docs/architecture/contracts/frontend.md.
+Step 3 is done: the Todos page as a list and the overdue count in the nav, and the Due strip on today's and later days' notes. The strip can be folded, and stands still while a block is being edited. Every change made there has its own Undo. The rules are in docs/architecture/frontend.md, "Todos", and the cases in docs/architecture/contracts/frontend.md.
 
-A todo added without naming a page goes to the end of the `TODO` page, not to today's daily note.
+A todo added without naming a page goes to the end of the `TODO` page, not to today's daily note. The page's own quick-add line was built, then dropped when the page became a table by topic (pkm-7l49): `/todo` and Cmd-Enter are how a todo is added in the app.
 
 Left to build: the board, the week view and the weekly review.
 
@@ -42,6 +42,6 @@ Notes for the later steps:
 - The server finds todos by a partial index (pkm-lcp5). A new query over todos must use `marker_sql`, or it reads every block. The offline copy has no index and reads them all.
 - The checkbox of a doing or waiting todo is still named "TODO" to a screen reader.
 
-- The entry chunk is close to its budget (`initialEntryBytes` in `web/tooling/budgets.json`), so the next change to anything in it can fail `pnpm verify` for a reason that is not its own. It was raised once, to 602,000 bytes for pkm-fujh, and 210 were left. Decide before the board is built: move something out of the entry, or raise the budget on purpose.
+- The entry chunk has room under its budget (`initialEntryBytes` in `web/tooling/budgets.json`) since Help became a lazy chunk (pkm-7l49): 594,736 of 602,000 bytes on 2026-12-26. The Todos page is lazy too, and the board and the week should load the same way.
 - Cmd-Z undoes a change made from a list (pkm-fujh, done). A change the board makes through `useTodoWrites` should join the same history.
 - Follow-ups still open: pkm-40nw, pkm-nmlq, and from the Cmd-Z work pkm-1etf.

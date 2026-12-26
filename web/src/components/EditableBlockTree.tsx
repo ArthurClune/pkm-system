@@ -174,7 +174,7 @@ export function EditableBlockTree({ blocks, focus, selection = null, handlers,
   // the badge that opened it. Renders in fallback trees too -- read-only
   // navigation to a referencing block is fine even where editing isn't.
   const [refPopover, setRefPopover] = useState<{
-    uid: BlockUid; x: number; y: number;
+    uid: BlockUid; badge: Element;
   } | null>(null);
   // Both sets are memoised on what they are derived from, not rebuilt per
   // render: they are props of every row, so a fresh Set would re-render the
@@ -199,8 +199,8 @@ export function EditableBlockTree({ blocks, focus, selection = null, handlers,
                                 viewMode: EffectiveBlockView,
                                 trigger: HTMLElement) =>
     setMenu({ uid, x, y, viewMode, trigger }), []);
-  const openRefPopover = useCallback((uid: BlockUid, x: number, y: number) =>
-    setRefPopover({ uid, x, y }), []);
+  const openRefPopover = useCallback((uid: BlockUid, badge: Element) =>
+    setRefPopover({ uid, badge }), []);
 
   // When a block selection is active there is no focused textarea, so the tree
   // container itself takes focus and owns the keyboard (extend / copy / clear).
@@ -306,7 +306,7 @@ export function EditableBlockTree({ blocks, focus, selection = null, handlers,
       )}
       {refPopover && (
         <BlockRefBacklinksPopover uid={refPopover.uid}
-          x={refPopover.x} y={refPopover.y}
+          anchor={refPopover.badge}
           onClose={() => setRefPopover(null)} />
       )}
     </div>
@@ -376,7 +376,7 @@ function BlockStamp({ node, nowMs }: { node: BlockNode; nowMs: number }) {
  * on exactly the rows where it appears. */
 function RefCountBadge({ uid, count, onOpen }: {
   uid: BlockUid; count: number;
-  onOpen: (uid: BlockUid, x: number, y: number) => void;
+  onOpen: (uid: BlockUid, badge: Element) => void;
 }) {
   const label = count === 1 ? "1 reference" : `${count} references`;
   return (
@@ -385,8 +385,7 @@ function RefCountBadge({ uid, count, onOpen }: {
             onClick={(e) => {
               // never bubble into the row's click-to-edit
               e.stopPropagation();
-              const rect = e.currentTarget.getBoundingClientRect();
-              onOpen(uid, rect.left, rect.bottom + 4);
+              onOpen(uid, e.currentTarget);
             }}>
       {count}
     </button>
@@ -426,7 +425,7 @@ const EditableBlock = memo(function EditableBlock(
   refCounts?: Record<string, number>;
   onOpenMenu: (uid: BlockUid, x: number, y: number,
                viewMode: EffectiveBlockView, trigger: HTMLElement) => void;
-  onOpenRefPopover: (uid: BlockUid, x: number, y: number) => void;
+  onOpenRefPopover: (uid: BlockUid, badge: Element) => void;
 }) {
   const focused = !fallback && focus?.uid === node.uid;
   const isSelected = selected.has(node.uid);

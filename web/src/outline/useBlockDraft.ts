@@ -187,10 +187,11 @@ export function useBlockDraft(
   // 20% of a core at typing speed on a 300-block page). `heightAppliedRef`
   // and `heightTextRef` let the fallback pay for the reset only when the
   // content may have shrunk (textareaHeight.ts) and pay for the write only
-  // when the measured height actually differs.
+  // when the measured height actually differs. A layout effect, so that what
+  // is placed beside the block (useEditorPlacement) finds its new height.
   const heightAppliedRef = useRef<number | null>(null);
   const heightTextRef = useRef(draft);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el || supportsFieldSizing) return;
     const prevText = heightTextRef.current;

@@ -8,11 +8,6 @@ import { PopoverOpenContext } from "../contexts";
 import { Popover } from "../Popover";
 import { island } from "../tables/island";
 
-type Anchor = { x: number; y: number; above: number };
-
-/** Between the button and its popover. */
-const GAP = 4;
-
 /** What the popover's content can do. */
 export interface Opened {
   /** Closes it, giving the button the focus. A pick does this before it asks
@@ -40,7 +35,8 @@ export type Face = Pick<ButtonProps, "title" | "aria-describedby">
 export function PopoverButton({ face, ...content }: Content & { face: Face }) {
   const button = useRef<HTMLButtonElement>(null);
   const inside = useRef<HTMLDivElement>(null);
-  const [anchor, setAnchor] = useState<Anchor | null>(null);
+  /** The button, while its popover is open. */
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const dismiss = () => setAnchor(null);
   const close = () => {
     if (inside.current?.contains(document.activeElement)) {
@@ -68,9 +64,7 @@ export function PopoverButton({ face, ...content }: Content & { face: Face }) {
                   dismiss();
                   return;
                 }
-                const rect = e.currentTarget.getBoundingClientRect();
-                setAnchor({ x: rect.left, y: rect.bottom + GAP,
-                            above: rect.top - GAP });
+                setAnchor(e.currentTarget);
               }} />
       {anchor && (
         <ButtonPopover anchor={anchor} inside={inside} close={close}
@@ -83,7 +77,7 @@ export function PopoverButton({ face, ...content }: Content & { face: Face }) {
 function ButtonPopover(
   { anchor, inside, close, onKeyDown, onClose, dialog, children }:
   Content & {
-    anchor: Anchor; inside: RefObject<HTMLDivElement | null>;
+    anchor: HTMLButtonElement; inside: RefObject<HTMLDivElement | null>;
     close: () => void; onClose: () => void;
     onKeyDown: (e: KeyboardEvent) => void;
   },
@@ -96,7 +90,8 @@ function ButtonPopover(
     inside.current?.querySelector("button")?.focus({ preventScroll: true });
   }, [inside]);
   return (
-    <Popover label={dialog} {...anchor} onClose={onClose} remeasure={[note]}>
+    <Popover label={dialog} anchor={anchor} onClose={onClose}
+             remeasure={[note]}>
       {/* Focusable because WebKit focuses not a pressed button but its
           nearest focusable parent: without one, focus leaves the popover. */}
       <div ref={inside} {...island} className="popover-content" tabIndex={-1}

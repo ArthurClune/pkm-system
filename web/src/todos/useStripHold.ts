@@ -1,7 +1,8 @@
 // pattern: Imperative Shell
 // Whether a block is being edited in an outline, wherever that is, or a press
-// or a drag lasts: the due strip then stands still. Read from the page's
-// focus, since the outlines keep it to themselves.
+// or a drag lasts: the due strip then stands still, and so does the room under
+// the page (keyboardRoom.ts). Read from the page's focus, since the outlines
+// keep it to themselves.
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useDnd } from "../dnd/DndContext";
 import { isHeld, pressSign, stepHold, still, UNHELD, type Hold,
@@ -56,7 +57,8 @@ const heard: [string, (e: Event) => void][] = [
   ["focusin", focusIn], ["focusout", settle],
   ...PRESS_EVENTS.map((type): [string, typeof press] => [type, press])];
 
-function subscribe(listener: () => void): () => void {
+/** Tells `listener` of each change of `stripIsHeld`. */
+export function onStripHold(listener: () => void): () => void {
   if (listeners.size === 0) {
     hold = { ...UNHELD, editing: openEditor() !== null };
     for (const [type, on] of heard) window.addEventListener(type, on, true);
@@ -71,10 +73,11 @@ function subscribe(listener: () => void): () => void {
 }
 
 // Nothing is told to `hold` before the first strip subscribes.
-const read = () => listeners.size === 0 ? openEditor() !== null : isHeld(hold);
+export const stripIsHeld = () =>
+  listeners.size === 0 ? openEditor() !== null : isHeld(hold);
 
 export function useStripHold(): boolean {
-  const held = useSyncExternalStore(subscribe, read);
+  const held = useSyncExternalStore(onStripHold, stripIsHeld);
   // Files from outside the app press nothing on the page.
   const { drag } = useDnd();
   return held || drag?.kind === "files";

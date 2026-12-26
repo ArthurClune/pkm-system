@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { apiGet } from "../api/typedClient";
-import { uidOf } from "../test-helpers";
+import { anchorAt, popoverTop, uidOf } from "../test-helpers";
 import { BlockRefBacklinksPopover } from "./BlockRefBacklinksPopover";
 
 vi.mock("../api/typedClient", async (importOriginal) => {
@@ -45,18 +45,18 @@ function mockPopoverRect(width: number, height: number) {
 it("clamps a popover opened near the right/bottom edges into the viewport", async () => {
   mockPopoverRect(480, 300);
   mockApiGet.mockResolvedValueOnce({ groups: [] });
-  render(<BlockRefBacklinksPopover uid={UID} x={2000} y={1500}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(2000, 1500)}
                                    onClose={vi.fn()} />, { wrapper });
   await screen.findByText(/no.*references/i);
   const popover = screen.getByRole("dialog", { name: "References" });
   expect(popover.style.left).toBe(`${1024 - 480 - 12}px`);
-  expect(popover.style.top).toBe(`${768 - 300 - 12}px`);
+  expect(popoverTop(popover)).toBe(768 - 300 - 12);
 });
 
 it("keeps an in-viewport anchor position unchanged", async () => {
   mockPopoverRect(300, 150);
   mockApiGet.mockResolvedValueOnce({ groups: [] });
-  render(<BlockRefBacklinksPopover uid={UID} x={40} y={60}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(40, 60)}
                                    onClose={vi.fn()} />, { wrapper });
   await screen.findByText(/no.*references/i);
   const popover = screen.getByRole("dialog", { name: "References" });
@@ -70,7 +70,7 @@ it("fetches and renders referencing blocks", async () => {
     items: [{ uid: "uid_s1", text: "see ((uid_t1))", ancestors: [0] }],
     ancestor_texts: ["Parent"],
   }] });
-  render(<BlockRefBacklinksPopover uid={UID} x={10} y={20}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(10, 20)}
                                    onClose={vi.fn()} />, { wrapper });
   expect(await screen.findByText("Source Page")).toBeInTheDocument();
   expect(screen.getByText("Parent")).toBeInTheDocument();
@@ -80,14 +80,14 @@ it("fetches and renders referencing blocks", async () => {
 
 it("shows a verbose error when the fetch fails", async () => {
   mockApiGet.mockRejectedValueOnce(new Error("boom"));
-  render(<BlockRefBacklinksPopover uid={UID} x={0} y={0}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(0, 0)}
                                    onClose={vi.fn()} />, { wrapper });
   expect(await screen.findByText(/boom/)).toBeInTheDocument();
 });
 
 it("shows a stale-badge message when there are no references", async () => {
   mockApiGet.mockResolvedValueOnce({ groups: [] });
-  render(<BlockRefBacklinksPopover uid={UID} x={0} y={0}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(0, 0)}
                                    onClose={vi.fn()} />, { wrapper });
   expect(await screen.findByText(/no references.*badge may be stale/i)).toBeInTheDocument();
 });
@@ -95,7 +95,7 @@ it("shows a stale-badge message when there are no references", async () => {
 it("Escape closes", async () => {
   mockApiGet.mockResolvedValueOnce({ groups: [] });
   const onClose = vi.fn();
-  render(<BlockRefBacklinksPopover uid={UID} x={0} y={0}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(0, 0)}
                                    onClose={onClose} />, { wrapper });
   await screen.findByText(/no.*references/i);
   fireEvent.keyDown(document, { key: "Escape" });
@@ -105,7 +105,7 @@ it("Escape closes", async () => {
 it("outside mousedown closes", async () => {
   mockApiGet.mockResolvedValueOnce({ groups: [] });
   const onClose = vi.fn();
-  render(<BlockRefBacklinksPopover uid={UID} x={0} y={0}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(0, 0)}
                                    onClose={onClose} />, { wrapper });
   await screen.findByText(/no.*references/i);
   fireEvent.mouseDown(document.body);
@@ -118,7 +118,7 @@ it("navigates on Enter when the item itself is focused", async () => {
     items: [{ uid: "uid_s1", text: "mentions it here" }],
   }] });
   const onClose = vi.fn();
-  render(<BlockRefBacklinksPopover uid={UID} x={0} y={0}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(0, 0)}
                                    onClose={onClose} />, { wrapper });
   const item = await screen.findByRole("link", { name: "mentions it here" });
   fireEvent.keyDown(item, { key: "Enter" });
@@ -132,7 +132,7 @@ it("navigates to the referencing page and hash on click, and closes", async () =
     items: [{ uid: "uid_s1", text: "mentions it here" }],
   }] });
   const onClose = vi.fn();
-  render(<BlockRefBacklinksPopover uid={UID} x={0} y={0}
+  render(<BlockRefBacklinksPopover uid={UID} anchor={anchorAt(0, 0)}
                                    onClose={onClose} />, { wrapper });
   fireEvent.click(await screen.findByRole("link", { name: "mentions it here" }));
   expect(onClose).toHaveBeenCalled();

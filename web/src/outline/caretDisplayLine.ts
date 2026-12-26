@@ -42,6 +42,36 @@ export function measureCaretDisplayLine(
   if (pos <= 0) return { first: true, last: false };
   if (pos >= text.length) return { first: false, last: true };
 
+  const caret = caretInMirror(cs, text, pos);
+  if (caret === null) return null;
+  const half = lineHeight / 2;
+  return {
+    first: caret.top < half,
+    last: caret.textHeight - (caret.top + (caret.height || lineHeight)) < half,
+  };
+}
+
+/** The rendered line `pos` is in, in px from the textarea's top edge. Null
+ * if unmeasurable. */
+export function caretLineBox(
+  el: HTMLTextAreaElement, pos: number,
+): { top: number; bottom: number } | null {
+  const cs = getComputedStyle(el);
+  const lineHeight = parseFloat(cs.lineHeight);
+  const start = parseFloat(cs.paddingTop) || 0;
+  const end = el.clientHeight - (parseFloat(cs.paddingBottom) || 0);
+  if (!(lineHeight > 0) || end <= start) return null;
+  if (end - start <= lineHeight * 1.5) return { top: start, bottom: end };
+  if (pos >= el.value.length) return { top: end - lineHeight, bottom: end };
+  const caret = pos <= 0 ? { top: start }
+    : caretInMirror(cs, el.value, pos);
+  return caret && { top: caret.top, bottom: caret.top + lineHeight };
+}
+
+/** Where `pos` falls in `text` laid out as the textarea lays it out. */
+function caretInMirror(
+  cs: CSSStyleDeclaration, text: string, pos: number,
+): { top: number; height: number; textHeight: number } | null {
   const mirror = buildMirror(cs);
   const before = document.createTextNode(text.slice(0, pos));
   const marker = document.createElement("span");
@@ -50,15 +80,9 @@ export function measureCaretDisplayLine(
   mirror.append(before, marker, after);
   document.body.appendChild(mirror);
   try {
-    const markerTop = marker.offsetTop;
-    const markerHeight = marker.offsetHeight || lineHeight;
-    const totalHeight = mirror.scrollHeight;
-    const half = lineHeight / 2;
-    if (mirror.clientWidth <= 0 || totalHeight <= 0) return null;
-    return {
-      first: markerTop < half,
-      last: totalHeight - (markerTop + markerHeight) < half,
-    };
+    if (mirror.clientWidth <= 0 || mirror.scrollHeight <= 0) return null;
+    return { top: marker.offsetTop, height: marker.offsetHeight,
+             textHeight: mirror.scrollHeight };
   } finally {
     mirror.remove();
   }

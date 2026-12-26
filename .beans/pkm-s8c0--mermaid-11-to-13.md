@@ -3,9 +3,9 @@
 title: mermaid 11 to 13
 status: todo
 type: task
-priority: low
+priority: deferred
 created_at: 2026-12-22T11:29:46Z
-updated_at: 2026-12-22T11:29:46Z
+updated_at: 2026-12-26T19:56:45Z
 parent: pkm-tcca
 ---
 

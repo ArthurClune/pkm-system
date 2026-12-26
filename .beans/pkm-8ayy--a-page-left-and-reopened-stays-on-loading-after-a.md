@@ -3,9 +3,9 @@
 title: A page left and reopened stays on Loading after a rejected write's repair fails once
 status: todo
 type: bug
-priority: low
+priority: normal
 created_at: 2026-12-24T05:28:23Z
-updated_at: 2026-12-24T05:28:23Z
+updated_at: 2026-12-26T20:03:52Z
 ---
 
 ## Symptom

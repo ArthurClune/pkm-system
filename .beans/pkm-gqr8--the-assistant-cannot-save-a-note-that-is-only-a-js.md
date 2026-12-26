@@ -50,3 +50,7 @@ published schemas as they were. A test walks the published schemas and fails
 for any free-text argument, required or optional, that is still decoded.
 
 Rule: docs/architecture/cli-and-mcp.md, "The MCP tool surface".
+
+"Any refusal left names no type or validator" holds at the approval gate
+only. Through MCPServer a non-string is refused with the same words, and the
+SDK appends its own `[type=..., input_type=...]` text.

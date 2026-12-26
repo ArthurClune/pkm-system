@@ -150,11 +150,26 @@ def test_a_datetime_without_an_offset_is_read_by_its_own_day(
 @pytest.mark.parametrize("zone", [
     "UTC", "Europe/London", "America/New_York", "Pacific/Auckland"])
 def test_a_window_over_the_whole_calendar_is_listed(
-        london, edit, pkm_client, capsys, monkeypatch, zone):
+        london, edit, pkm_client, capsys, zone):
     """Neither end of `datetime`'s range has a local offset to work out."""
-    monkeypatch.setenv("TZ", zone)
-    time.tzset()
     edit(uid_of("zoneever"), "2026-03-28T12:00")
-    out = _cli(pkm_client, capsys, "changed", "--since", "0001-01-01",
-               "--until", "9999-12-31", "-p", "AI")
+    # a context of its own, so that it is undone before `london` is
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TZ", zone)
+        time.tzset()
+        out = _cli(pkm_client, capsys, "changed", "--since", "0001-01-01",
+                   "--until", "9999-12-31", "-p", "AI")
+    assert "new: zoneever" in out
+
+
+@pytest.mark.parametrize(("since", "until"), [
+    ("0001-01-01T00:00:00+14:00", "2027-01-01"),
+    ("2026-01-01", "9999-12-31T23:59:59-12:00"),
+])
+def test_a_bound_with_an_offset_at_an_end_of_the_calendar_is_shown(
+        london, edit, pkm_client, capsys, since, until):
+    """Such a bound is taken as given, so the display gets it out of range."""
+    edit(uid_of("zoneever"), "2026-03-28T12:00")
+    out = _cli(pkm_client, capsys, "changed", "--since", since,
+               "--until", until, "-p", "AI")
     assert "new: zoneever" in out

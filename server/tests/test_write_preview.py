@@ -1744,7 +1744,8 @@ def test_string_encoded_marks_run_with_their_dates():
     assert allowed == {"commands": [_cmd("mark", uid=_A, due="2026-12-25")]}
 
 
-_WORDS = "use YYYY-MM-DD, today, tomorrow, a weekday name or none"
+_WORDS = ("use YYYY-MM-DD, today, tomorrow, a weekday name or none, or "
+          "leave due out if you are not giving a date")
 
 
 @pytest.mark.parametrize("word", ["someday", "", "2026-02-30", "friday "])

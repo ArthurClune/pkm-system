@@ -4,12 +4,12 @@
 The card is the only thing between a prompt-injected model and a write
 to the user's notes, so it previews what the tool will receive, not what
 the model sent: each write tool's own MCPServer argument model parses the
-input first (MCPServer JSON-decodes every non-`str` argument, so
-`page: "null"` arrives as None and `allow_merge: "yes"` as True), and a
-batch's commands go through the same schema `apply_batch` applies. Input
-neither accepts is refused rather than previewed, and so is a key the
-argument model does not declare: the tool drops it, so a card row for it
-could only be a decoy beside the real target.
+input first (a string argument arrives as sent, `page: "null"` included,
+while `allow_merge: "yes"` arrives as True), and a batch's commands go
+through the same schema `apply_batch` applies. Input neither accepts is
+refused rather than previewed, and so is a key the argument model does not
+declare: the tool drops it, so a card row for it could only be a decoy
+beside the real target.
 
 `check_write` makes that check once per call. Everything after it takes
 the `CheckedWrite` it returns, so the uids the shell reads, the card and

@@ -6,6 +6,7 @@ import pytest
 from mcp import types
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.func_metadata import func_metadata
 
 from pkm.planning import BuildError
 from pkm.client.core import ApiError
@@ -16,7 +17,7 @@ from pkm.mcp.names import READ_TOOL_NAMES
 from pkm.contracts.ops import BatchId, BlockUid, text_hash
 from pkm.contracts.titles import RawTitle
 from pkm.render import RenderError, render_clusters
-from pkm.todo import TodoWordError
+from pkm.todo import TodoWordError, topic_value
 from pkm.todo_topics import topics_of
 from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
 
@@ -934,3 +935,64 @@ def test_without_require_expect_a_write_needs_no_expect(tools, pkm_client):
     tools.batch([{"command": "update",
                   "params": {"uid": uid, "text": "Again."}}])
     assert pkm_client.get_block(uid).block.text == "Again."
+
+
+_JSON_LOOKING = ['{"a": 1}', '[1, "two"]', "null"]
+
+
+def _optional_string_arguments() -> list[tuple[str, str]]:
+    """Every (tool, argument) the published schemas say is free text or
+    null. An enum is not free text."""
+    found = []
+    for tool in asyncio.run(mcp_server.build_server().list_tools()):
+        for name, schema in tool.input_schema["properties"].items():
+            kinds = schema.get("anyOf", [])
+            if {"type": "string"} in kinds and {"type": "null"} in kinds:
+                found.append((tool.name, name))
+    return found
+
+
+def test_no_optional_string_argument_is_read_as_json():
+    """MCPServer decodes a JSON-looking string for every argument not
+    annotated as plain str, `str | None` included: annotate a new optional
+    string argument `OptionalText`."""
+    arguments = _optional_string_arguments()
+    assert ("update_block", "text") in arguments
+    decoded = []
+    for short, name in arguments:
+        meta = func_metadata(getattr(mcp_tools, short))
+        for sent in _JSON_LOOKING:
+            if meta.pre_parse_json({name: sent}) != {name: sent}:
+                decoded.append((short, name, sent))
+        assert meta.pre_parse_json({name: None}) == {name: None}
+    assert decoded == [], "annotate these `OptionalText` (pkm.mcp.tools)"
+
+
+@pytest.mark.parametrize("text", _JSON_LOOKING)
+def test_update_block_through_mcpserver_saves_json_looking_text(
+        tools, pkm_client, text):
+    uid = tools.save_note("orig", page="AI").removeprefix("created ^")
+    server = mcp_server.build_server(["update_block"])
+    asyncio.run(server.call_tool("update_block", {"uid": uid, "text": text}))
+    assert pkm_client.get_block(uid).block.text == text
+
+
+@pytest.mark.parametrize("sent", _JSON_LOOKING)
+def test_save_note_through_mcpserver_takes_json_looking_strings_as_sent(
+        tools, pkm_client, sent):
+    # no page title can hold "["
+    page = "AI" if sent.startswith("[") else sent
+    server = mcp_server.build_server(["save_note"])
+    asyncio.run(server.call_tool(
+        "save_note", {"text": sent, "page": page, "todo": True,
+                      "topic": sent}))
+    block = pkm_client.get_page(page).blocks[-1]
+    assert block.text.endswith(f" {sent}")
+    assert f"topic: {topic_value(sent)}" in block.text
+
+
+def test_save_note_refuses_a_json_looking_parent_by_name(tools):
+    server = mcp_server.build_server(["save_note"])
+    with pytest.raises(ToolError, match="null"):
+        asyncio.run(server.call_tool(
+            "save_note", {"text": "t", "page": "AI", "parent": "null"}))

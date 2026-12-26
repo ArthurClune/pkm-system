@@ -13,6 +13,10 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Annotated
+
+from pydantic import WithJsonSchema, WrapValidator
+from pydantic_core import PydanticCustomError
 
 from pkm.client import api as client_api
 from pkm.client.api import PkmClient
@@ -49,6 +53,25 @@ DEFAULT_MAX_CHARS = 45_000
 # that declares nothing), so --max-chars stays at or under it.
 MAX_RESULT_CHARS = 100_000
 _max_chars = DEFAULT_MAX_CHARS
+
+
+def _as_sent(value: object, _: object) -> str | None:
+    if value is None or isinstance(value, str):
+        return value
+    raise PydanticCustomError(
+        "optional_text", "send this as a quoted string, or leave it out")
+
+
+# `str | None` for a tool argument. MCPServer JSON-decodes a string sent to
+# any argument not annotated `str`, so "null" or '{"a": 1}' would arrive as
+# something else. Pydantic reads this annotation as `str`, the type checkers
+# as `str | None`.
+if TYPE_CHECKING:
+    OptionalText = str | None
+else:
+    OptionalText = Annotated[
+        str, WrapValidator(_as_sent),
+        WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})]
 
 
 def _client() -> PkmClient:
@@ -131,8 +154,8 @@ def backlinks(title: RawTitle) -> str:
         title, _client().get_backlinks(title), _max_chars)
 
 
-def todos(page: str | None = None, due: str | None = None,
-          topic: str | None = None, status: StatusFilter = "open") -> str:
+def todos(page: OptionalText = None, due: OptionalText = None,
+          topic: OptionalText = None, status: StatusFilter = "open") -> str:
     """List todo blocks grouped by page; optionally one page. `status` is
     'todo', 'doing', 'waiting', 'done' or 'open' (the default: every status
     but done). `due` keeps only the todos that are 'overdue', due 'today',
@@ -159,8 +182,8 @@ def todos(page: str | None = None, due: str | None = None,
         "Narrow it with page=, topic=, due= or status=.")
 
 
-def changed_blocks(since: str, until: str | None = None,
-                   page: str | None = None, limit: int = 500) -> str:
+def changed_blocks(since: str, until: OptionalText = None,
+                   page: OptionalText = None, limit: int = 500) -> str:
     """List blocks whose edit time falls in [since, until), grouped by
     page, each line tagged new or edited. `since` and `until` are each
     either a 'YYYY-MM-DD' date (local midnight) or a full ISO datetime;
@@ -192,9 +215,9 @@ def current_work(days: WorkDays = 14) -> str:
         "Narrow it with a smaller days=.")
 
 
-def save_note(text: str, page: str | None = None,
-              parent: str | None = None, todo: bool = False,
-              due: str | None = None, topic: str | None = None) -> str:
+def save_note(text: str, page: OptionalText = None,
+              parent: OptionalText = None, todo: bool = False,
+              due: OptionalText = None, topic: OptionalText = None) -> str:
     """Create block(s). Multi-line `text` becomes an outline (2-space
     indent = nesting). A line beginning '# ', '## ' or '### ' becomes a
     real heading at that level (1-3) with the hashes stripped; '#Tag' (no
@@ -219,9 +242,9 @@ def save_note(text: str, page: str | None = None,
     return "\n".join(f"created ^{op.uid}" for op in save_ops)
 
 
-def update_block(uid: BlockUid, text: str | None = None,
-                 mark: TodoState | None = None, due: str | None = None,
-                 topic: str | None = None,
+def update_block(uid: BlockUid, text: OptionalText = None,
+                 mark: TodoState | None = None, due: OptionalText = None,
+                 topic: OptionalText = None,
                  expect: list[ExpectedBlock] | None = None) -> str:
     """Replace a block's text, or change it as a todo. Provide either
     `text`, or any of `mark` ('TODO', 'DOING', 'WAITING' or 'DONE'), `due`
@@ -286,8 +309,8 @@ def batch(commands: list[dict[str, object]],
                                       today=date.today()))
 
 
-def upload_asset(path: str, page: str | None = None,
-                 parent: str | None = None) -> str:
+def upload_asset(path: str, page: OptionalText = None,
+                 parent: OptionalText = None) -> str:
     """Upload a local file and link it from a page (default: today's
     daily note): images embed as ![](...), PDFs as the {{[[pdf]]}} macro,
     anything else as a plain link."""

@@ -1,21 +1,21 @@
 ---
 # pkm-gqr8
 title: update_block refuses new text that is only a JSON object, a list or null
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T13:46:00Z
-updated_at: 2026-12-26T19:52:35Z
+updated_at: 2026-12-26T20:19:19Z
 ---
 
 When the whole text the assistant passes to save_note is a JSON object, a JSON list or the word null, the MCP argument model decodes it before the tool sees it, so the approval gate refuses the write. The refusal message does not say why.
 
 Found while reviewing the approval card. It is older than the todo topics.
 
-- [ ] Such a text is saved as written
-- [ ] A test for each of the three, through the gate and through the MCP server
-- [ ] The same for the other optional string arguments (see below)
-- [ ] Any refusal left says what the caller should send, and names no type or validator
+- [x] Such a text is saved as written
+- [x] A test for each of the three, through the gate and through the MCP server
+- [x] The same for the other optional string arguments (see below)
+- [x] Any refusal left says what the caller should send, and names no type or validator
 
 
 ## Correction (2026-12-26)
@@ -32,3 +32,18 @@ Keep the text as sent. Wrapping it in a code block would change what was asked f
 `pre_parse_json` skips an argument whose annotation is `str`. Tried on a stand-in function: `Annotated[str, WrapValidator(...)]` that lets None through, with `WithJsonSchema` for string or null, keeps all three texts exactly, still takes a missing or null argument as None, and still refuses a number or an object.
 
 The other optional string arguments are decoded too. `save_note` with `page`, `parent` or `topic` set to the string `null` gets None, so a note for a page titled null would go to today's daily note.
+
+## Summary of Changes
+
+Observed: `update_block` refused new text that was only a JSON object or list
+("Input should be a valid string") and read `null` as no text; "null" sent as
+`save_note`'s page, parent or topic was dropped. The approval card did the same.
+
+Cause: MCPServer's `pre_parse_json` JSON-decodes a string sent to any argument
+not annotated plain `str`, and `str | None` is not.
+
+Every optional free-text argument of every tool is now annotated `OptionalText`
+(`server/src/pkm/mcp/tools.py`); a test walks the published schemas and fails
+for one that is still decoded. The published schemas are unchanged.
+
+Rule: docs/architecture/cli-and-mcp.md, "The MCP tool surface".

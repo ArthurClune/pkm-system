@@ -39,6 +39,12 @@ the approval panel read. The tools are plain `def`s, which `MCPServer` runs
 on worker threads, so two calls from one client can run at once: module
 state in `mcp/tools.py` is set before `run()` and only read after.
 
+An optional string argument of a tool is annotated `OptionalText`
+(`mcp/tools.py`), never `str | None`. `MCPServer` JSON-decodes a string sent
+to any argument not annotated `str`, so block text such as `null` or
+`{"a": 1}` would be lost or refused. The assistant's approval gate reads the
+arguments through the same model.
+
 | Tool | Kind | Does |
 |---|---|---|
 | `get_page` | read | a page as a `^uid`-annotated markdown outline; past the character budget, a shallower outline instead |

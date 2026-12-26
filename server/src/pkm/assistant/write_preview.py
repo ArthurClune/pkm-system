@@ -851,8 +851,7 @@ def _with_params(checked: CheckedWrite,
 def _arguments(short: str, tool_input: Mapping[str, object]
                ) -> dict[str, Any]:
     """The arguments write tool `short` receives for `tool_input`, less
-    those only the card sets. MCPServer first reads a string argument that is
-    JSON, such as "null", as the value it spells."""
+    those only the card sets, read as MCPServer reads them."""
     meta = _ARG_MODELS[short]
     model = meta.arg_model.model_validate(
         meta.pre_parse_json(dict(tool_input)))

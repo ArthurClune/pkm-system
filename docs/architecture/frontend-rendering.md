@@ -153,6 +153,13 @@ render. For a component, `lazyLoader` (`components/lazyComponent.ts`) is
 that cache and `useLazy` renders from it. Its `peek()` gives a mount after
 the load the component on its first render, not a placeholder for a frame.
 
+**A Retry that loads the chunk again is not enough in Safari.** It keeps a
+failed import, and fails every later one of that address without a request,
+until the document goes. So `useLazy`'s `retry` loads again, and if that fails
+too it calls `reloadIfSafe` (`cleanReload.ts`). That reloads the page only when
+the server answers, nothing is being typed, and no `beforeunload` guard says
+that a reload would lose something. Otherwise the error shows again.
+
 A block-level feature that only some pages use stays out of the entry
 chunk, whose size `budgets.json` caps (`initialEntryBytes`). An eager shell
 renders at once and the loaded component replaces it. `QueryBlock` shows

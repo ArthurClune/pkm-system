@@ -2,6 +2,7 @@
 // A component whose chunk loads on first use, so a page without one never
 // pays for it in the entry chunk.
 import { useEffect, useState } from "react";
+import { reloadIfSafe } from "../cleanReload";
 
 export interface Loader<T> {
   (): Promise<T>;
@@ -27,7 +28,11 @@ export type Lazy<T> =
 
 /** What `load` gave; nothing loads while `skip`. A mount after the load
  * has resolved starts with the value, so it renders the loaded component on
- * its first render instead of a placeholder for a frame. */
+ * its first render instead of a placeholder for a frame.
+ *
+ * `retry` loads again, and reloads the page if that fails too while the
+ * server answers: Safari keeps a failed import, and fails every later one of
+ * the same address without a request, until the document goes. */
 export function useLazy<T>(load: Loader<T>, skip = false): Lazy<T> {
   const [state, setState] = useState<Lazy<T>>(() => {
     const value = load.peek();
@@ -39,7 +44,8 @@ export function useLazy<T>(load: Loader<T>, skip = false): Lazy<T> {
     let live = true;
     load().then(
       (value) => { if (live) setState({ status: "ok", value }); },
-      (e: unknown) => {
+      async (e: unknown) => {
+        if (attempt > 0 && await reloadIfSafe(() => live)) return;
         if (!live) return;
         setState({ status: "error", message: String(e), retry: () => {
           setState({ status: "loading" });

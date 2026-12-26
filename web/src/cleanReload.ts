@@ -22,6 +22,24 @@ async function serverReachable(): Promise<boolean> {
   }
 }
 
+/** Whether a reload now would lose what someone wrote. What a reload loses,
+ * beforeunload listeners guard, so they are asked: iOS runs none of them in a
+ * home-screen app. A text being typed may have an unsaved last word. */
+function losesText(): boolean {
+  const typing = document.activeElement?.matches("input, textarea") ?? false;
+  return typing
+    || !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+}
+
+/** A plain reload, for what only a new document can fix. Does nothing, and
+ * resolves false, once `wanted` says no, or when the server does not answer
+ * or something would be lost. */
+export async function reloadIfSafe(wanted: () => boolean): Promise<boolean> {
+  if (!(await serverReachable()) || !wanted() || losesText()) return false;
+  location.reload();
+  return true;
+}
+
 async function dropServiceWorkers(): Promise<void> {
   // undefined outside a secure context
   const container = navigator.serviceWorker as ServiceWorkerContainer | undefined;

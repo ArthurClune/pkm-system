@@ -1,5 +1,10 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { HEALTH_PROBE_TIMEOUT_MS, cleanReload } from "./cleanReload";
+import { renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HEALTH_PROBE_TIMEOUT_MS, cleanReload,
+         reloadIfSafe } from "./cleanReload";
+import { dropDraft, resetDroppedDrafts } from "./outline/droppedDrafts";
+import { useUnloadGuard } from "./sync/unloadGuard";
+import { canonicalTitleOf } from "./test-mint";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -101,4 +106,60 @@ it("treats a health probe that never answers as unreachable", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe("reloadIfSafe", () => {
+  const wanted = () => true;
+
+  it("reloads in place, keeping the service worker and the caches",
+     async () => {
+    const s = stub();
+    expect(await reloadIfSafe(wanted)).toBe(true);
+    expect(s.location.reload).toHaveBeenCalledOnce();
+    expect(s.location.assign).not.toHaveBeenCalled();
+    expect(s.unregisterMock).not.toHaveBeenCalled();
+    expect(s.deleteMock).not.toHaveBeenCalled();
+  });
+
+  it("does nothing while the server does not answer", async () => {
+    const s = stub({ health: async () => { throw new TypeError("Failed"); } });
+    expect(await reloadIfSafe(wanted)).toBe(false);
+    expect(s.location.reload).not.toHaveBeenCalled();
+  });
+
+  it("does nothing once it is no longer wanted", async () => {
+    const s = stub();
+    expect(await reloadIfSafe(() => false)).toBe(false);
+    expect(s.location.reload).not.toHaveBeenCalled();
+  });
+
+  it("does nothing while a reload would lose a dropped draft", async () => {
+    const s = stub();
+    dropDraft({ pageTitle: canonicalTitleOf("Alpha"), text: "x",
+                notice: "refused" });
+    expect(await reloadIfSafe(wanted)).toBe(false);
+    resetDroppedDrafts();
+    expect(await reloadIfSafe(wanted)).toBe(true);
+    expect(s.location.reload).toHaveBeenCalledOnce();
+  });
+
+  it("does nothing while a reload would lose unsent edits", async () => {
+    const s = stub();
+    const guard = renderHook(({ unsent }) => useUnloadGuard(unsent),
+                             { initialProps: { unsent: 1 } });
+    expect(await reloadIfSafe(wanted)).toBe(false);
+    guard.rerender({ unsent: 0 });
+    expect(await reloadIfSafe(wanted)).toBe(true);
+    expect(s.location.reload).toHaveBeenCalledOnce();
+  });
+
+  it("does nothing while a text is being typed", async () => {
+    const s = stub();
+    const field = document.body.appendChild(document.createElement("textarea"));
+    field.focus();
+    expect(await reloadIfSafe(wanted)).toBe(false);
+    field.remove();
+    expect(await reloadIfSafe(wanted)).toBe(true);
+    expect(s.location.reload).toHaveBeenCalledOnce();
+  });
 });

@@ -10,19 +10,24 @@ web server imports these signatures (the
 assistant's write preview) without running an MCP server."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+import inspect
+from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from pathlib import Path
+from types import NoneType, UnionType
+from typing import Annotated, Union, get_args, get_origin
+
+from pydantic import TypeAdapter, WithJsonSchema, WrapValidator
+from pydantic_core import PydanticCustomError
 
 from pkm.client import api as client_api
 from pkm.client.api import PkmClient
-from pkm.changed import local_tz
-from pkm.client.local_day import local_day
 from pkm.client.workflows import (apply_batch, edit_block, list_todos,
                                   raw_page, save_blocks, upload_and_link)
 from pkm.contracts.ops import BlockUid, ExpectedBlock
 from pkm.contracts.responses import WorkDays
 from pkm.contracts.titles import RawTitle
+from pkm.local_time import local_day, local_time
 from pkm.todo import (StatusFilter, TodoState, given_due, given_topic,
                       parse_when)
 from pkm.render import (render_assets, render_backlinks_bounded,
@@ -175,7 +180,7 @@ def changed_blocks(since: str, until: str | None = None,
     Past a size limit the list is cut, says so, and says how to narrow it."""
     payload = _client().changed(since, until=until, page=page, limit=limit)
     return render_changed_bounded(
-        payload, local_tz(datetime.now().astimezone()), _max_chars,
+        payload, local_time, _max_chars,
         "Narrow it with a shorter window or page=.")
 
 
@@ -323,6 +328,40 @@ def search_assets(q: str, limit: int = 20) -> str:
     return render_assets(_client().search_assets(q, limit=limit))
 
 
+def _as_sent(annotation: object) -> object:
+    """`annotation`, or, for a string one (branded or not, or None), one that
+    MCPServer and pydantic take as sent, publishing the same schema."""
+    union = get_origin(annotation) in (Union, UnionType)
+    kinds = set(get_args(annotation)) if union else {annotation}
+    bases = kinds - {NoneType}
+    if {getattr(b, "__supertype__", b) for b in bases} != {str}:
+        return annotation
+    optional = NoneType in kinds
+
+    def check(value: object, _: object) -> str | None:
+        if isinstance(value, str) or (optional and value is None):
+            return value
+        raise PydanticCustomError(
+            "as_sent", "send this as a quoted string"
+            + (", or leave it out" if optional else ""))
+
+    return Annotated[str, WrapValidator(check),
+                     WithJsonSchema(TypeAdapter(annotation).json_schema())]
+
+
+def _read_strings_as_sent(tool: Callable[..., str]) -> None:
+    """MCPServer JSON-decodes a string sent to any argument not annotated
+    plain `str`, so a title of "null" or a block text of '{"a": 1}' would
+    arrive as something else. It, and the assistant's approval gate, read
+    the signature set here; type checkers read the declared one."""
+    signature = inspect.signature(tool, eval_str=True)
+    setattr(tool, "__signature__", signature.replace(parameters=[
+        p.replace(annotation=_as_sent(p.annotation))
+        for p in signature.parameters.values()]))
+
+
 TOOLS = (get_page, get_block, search, query, backlinks, todos,
          changed_blocks, current_work, save_note, update_block, batch, upload_asset,
          search_assets, rename_page)
+for _tool in TOOLS:
+    _read_strings_as_sent(_tool)

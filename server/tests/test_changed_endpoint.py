@@ -13,14 +13,15 @@ TZ = timezone.utc
 
 
 @pytest.fixture(autouse=True)
-def _utc_local_tz(monkeypatch):
+def _utc_local_tz():
     """The route resolves bare 'YYYY-MM-DD' bounds against the system's
-    local timezone (datetime.now().astimezone()). Pin it to UTC so this
-    file's bare-date fixtures/assertions don't depend on the machine
-    running the tests."""
-    monkeypatch.setenv("TZ", "UTC")
-    time.tzset()
-    yield
+    local timezone. Pin it to UTC so this file's bare-date
+    fixtures/assertions don't depend on the machine running the tests."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("TZ", "UTC")
+        time.tzset()
+        yield
+    # after the patch has put TZ back
     time.tzset()
 
 DAY0 = datetime(2026, 9, 22, 12, 0, tzinfo=TZ)   # before the window

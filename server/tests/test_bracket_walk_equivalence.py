@@ -220,22 +220,29 @@ def _unlink_cases(draw) -> tuple[str, Callable[[str], bool]]:
 
     text = draw(_texts(keys))
     tag_keys = [key for key in keys if key in _TAG_KEYS]
-    # An alias whose label holds a tag of a target drops the tag span
-    # collected before it. That is the only path on which the walk's span
-    # order shows in the output (`_noting_drops`). Unsteered, it was drawn
-    # in 2.4% of cases at worst over 60 runs, and in 1.4% in one full run.
-    if tag_keys and draw(st.integers(0, 3)) == 0:
-        key = draw(st.sampled_from(tag_keys))
+    if not tag_keys:
+        return text, is_target
+    # Two shapes that the draws above reach too seldom for a floor, put
+    # before half of these texts. An alias whose label holds a tag of a
+    # target drops the tag span collected before it: the only path on which
+    # the walk's span order shows in the output (`_noting_drops`). A run
+    # that matches nothing holds a tag on either side of a child run, so
+    # the walk has to come back to it after the child.
+    key = draw(st.sampled_from(tag_keys))
+    shape = draw(st.integers(0, 3))
+    if shape == 0:
         text = f"[x #{key}]([[{key}]]) {text}"
+    elif shape == 1:
+        text = f"[[x #{key} [[y]] #{key}]] {text}"
     return text, is_target
 
 
-@with_floors({"matched a run holding runs": 0.107,
-              "matched a nested run": 0.201,
-              "matched a tag in an opened run": 0.038,
-              "matched an aliased run": 0.199,
-              "alias dropped a span": 0.1,
-              "nested 20 or deeper": 0.118}, per="case")
+@with_floors({"matched a run holding runs": 0.081,
+              "matched a nested run": 0.172,
+              "matched a tag in an opened run": 0.057,
+              "matched an aliased run": 0.189,
+              "alias dropped a span": 0.099,
+              "nested 20 or deeper": 0.104}, per="case")
 @settings(max_examples=500, deadline=None)
 @given(_unlink_cases())
 def test_unlink_walk_matches_the_recursive_walk(case):

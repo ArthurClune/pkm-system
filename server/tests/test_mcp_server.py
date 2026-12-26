@@ -6,17 +6,18 @@ import pytest
 from mcp import types
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.func_metadata import func_metadata
 
 from pkm.planning import BuildError
 from pkm.client.core import ApiError
-from pkm.client.local_day import local_day
+from pkm.local_time import local_day, local_time
 from pkm.mcp import server as mcp_server
 from pkm.mcp import tools as mcp_tools
 from pkm.mcp.names import READ_TOOL_NAMES
 from pkm.contracts.ops import BatchId, BlockUid, text_hash
 from pkm.contracts.titles import RawTitle
 from pkm.render import RenderError, render_clusters
-from pkm.todo import TodoWordError
+from pkm.todo import TodoWordError, topic_value
 from pkm.todo_topics import topics_of
 from pkm.test_data.ids import batch_id_of, raw_title_of, uid_of
 
@@ -182,9 +183,7 @@ def test_query_backlinks_todos_changed_cut_at_the_budget(
 
 def test_list_tools_under_default_budget_are_unchanged(
         tools, pkm_client, monkeypatch):
-    from datetime import datetime
     from pkm import render
-    from pkm.changed import local_tz
     _seed_many_referencing_blocks(
         pkm_client, raw_title_of("mcpfit Source"), "mcpfit")
     target = raw_title_of("mcpfit Target")
@@ -199,7 +198,7 @@ def test_list_tools_under_default_budget_are_unchanged(
     assert out["changed_blocks"] == render.render_changed(
         pkm_client.changed("2000-01-01", until=None, page="mcpfit Source",
                            limit=500),
-        local_tz(datetime.now().astimezone()))
+        local_time)
     assert all("(Partial list:" not in o for o in out.values())
 
 
@@ -934,3 +933,106 @@ def test_without_require_expect_a_write_needs_no_expect(tools, pkm_client):
     tools.batch([{"command": "update",
                   "params": {"uid": uid, "text": "Again."}}])
     assert pkm_client.get_block(uid).block.text == "Again."
+
+
+_JSON_LOOKING = ['{"a": 1}', '[1, "two"]', "null"]
+
+
+def _admits_free_text(schema: dict[str, object]) -> bool:
+    """Whether the published schema takes a string of the caller's choosing.
+    An enum names its own values, and a list or object is meant to be
+    decoded."""
+    branches = schema.get("anyOf")
+    if isinstance(branches, list):
+        return any(_admits_free_text(b) for b in branches)
+    return schema.get("type") == "string" and "enum" not in schema
+
+
+def _free_text_arguments() -> list[tuple[str, str]]:
+    return [(tool.name, name)
+            for tool in asyncio.run(mcp_server.build_server().list_tools())
+            for name, schema in tool.input_schema["properties"].items()
+            if _admits_free_text(schema)]
+
+
+def test_no_free_text_argument_is_read_as_json():
+    """MCPServer decodes a JSON-looking string for every argument not
+    annotated as plain str: `str | None` and a brand included."""
+    arguments = _free_text_arguments()
+    assert {("update_block", "text"), ("get_page", "title"),
+            ("get_block", "uid")} <= set(arguments)
+    decoded = []
+    for short, name in arguments:
+        meta = func_metadata(getattr(mcp_tools, short))
+        for sent in _JSON_LOOKING:
+            if meta.pre_parse_json({name: sent}) != {name: sent}:
+                decoded.append((short, name, sent))
+    assert decoded == [], "see _read_strings_as_sent (pkm.mcp.tools)"
+
+
+@pytest.mark.parametrize(
+    "title", [raw_title_of("null"), raw_title_of('{"a": 1}')])
+def test_a_json_looking_title_is_read_and_renamed_through_mcpserver(
+        tools, pkm_client, title: RawTitle):
+    tools.save_note("kept here", page=title)
+    server = mcp_server.build_server()
+
+    def call(name: str, **args: object) -> str:
+        result = asyncio.run(server.call_tool(name, args))
+        assert isinstance(result, types.CallToolResult)
+        [content] = result.content
+        assert isinstance(content, types.TextContent)
+        return content.text
+
+    assert "kept here" in call("get_page", title=title)
+    call("backlinks", title=title)
+    call("rename_page", title=title, new_title="Renamed")
+    assert "kept here" in call("get_page", title="Renamed")
+    call("rename_page", title="Renamed", new_title=title)
+    assert "kept here" in call("get_page", title=title)
+
+
+@pytest.mark.parametrize(("name", "args"), [
+    ("get_page", {"title": "[1]"}),
+    ("rename_page", {"title": "[1]", "new_title": "Renamed"}),
+    ("rename_page", {"title": "AI", "new_title": "[1]"}),
+    *[("get_block", {"uid": sent}) for sent in _JSON_LOOKING + ["[1]"]],
+    *[("update_block", {"uid": sent, "text": "t"})
+      for sent in _JSON_LOOKING + ["[1]"]],
+])
+def test_a_json_looking_title_or_uid_nothing_has_is_refused_as_text(
+        tools, name, args):
+    server = mcp_server.build_server([name])
+    with pytest.raises(ToolError) as caught:
+        asyncio.run(server.call_tool(name, args))
+    assert "validation error" not in str(caught.value)
+
+
+@pytest.mark.parametrize("text", _JSON_LOOKING)
+def test_update_block_through_mcpserver_saves_json_looking_text(
+        tools, pkm_client, text):
+    uid = tools.save_note("orig", page="AI").removeprefix("created ^")
+    server = mcp_server.build_server(["update_block"])
+    asyncio.run(server.call_tool("update_block", {"uid": uid, "text": text}))
+    assert pkm_client.get_block(uid).block.text == text
+
+
+@pytest.mark.parametrize("sent", _JSON_LOOKING)
+def test_save_note_through_mcpserver_takes_json_looking_strings_as_sent(
+        tools, pkm_client, sent):
+    # no page title can hold "["
+    page = "AI" if sent.startswith("[") else sent
+    server = mcp_server.build_server(["save_note"])
+    asyncio.run(server.call_tool(
+        "save_note", {"text": sent, "page": page, "todo": True,
+                      "topic": sent}))
+    block = pkm_client.get_page(page).blocks[-1]
+    assert block.text.endswith(f" {sent}")
+    assert f"topic: {topic_value(sent)}" in block.text
+
+
+def test_save_note_refuses_a_json_looking_parent_by_name(tools):
+    server = mcp_server.build_server(["save_note"])
+    with pytest.raises(ToolError, match="null"):
+        asyncio.run(server.call_tool(
+            "save_note", {"text": "t", "page": "AI", "parent": "null"}))

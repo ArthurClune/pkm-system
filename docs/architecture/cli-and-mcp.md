@@ -39,6 +39,14 @@ the approval panel read. The tools are plain `def`s, which `MCPServer` runs
 on worker threads, so two calls from one client can run at once: module
 state in `mcp/tools.py` is set before `run()` and only read after.
 
+Every string argument of a tool reaches it as sent. `MCPServer` on its own
+JSON-decodes a string for any argument not annotated plain `str`, `str | None`
+and a brand such as `RawTitle` included, so a page titled `null` could not be
+read. `_read_strings_as_sent` (`mcp/tools.py`) rewrites the runtime signature
+of each function in `TOOLS`, which `MCPServer` and the assistant's approval
+gate both read. A tool is written with its ordinary annotations, and one left
+out of `TOOLS` keeps the decoding.
+
 | Tool | Kind | Does |
 |---|---|---|
 | `get_page` | read | a page as a `^uid`-annotated markdown outline; past the character budget, a shallower outline instead |
@@ -225,7 +233,16 @@ the rules for both shells, and takes today as an argument.
 | A new todo with no page goes on the page `TODO`, not today's daily note | todos added from anywhere are kept in one place, and adding one leaves the day's note alone |
 | Plain text made DONE gets no date | only an open todo is due |
 | An undated todo's "(written DAY)" comes after the `^uid` | copying all the text before the uid must not store it |
-| The "(written DAY)" day goes through `local_day`, not the `local_tz` offset `changed` uses | the block can be months old, and today's offset is an hour out across a clock change |
+| The "(written DAY)" day goes through `local_day`, by the zone's rules on the block's own day ([Local time](#local-time)) | the block can be months old |
+
+## Local time
+
+Every local time is converted by the zone's rules on its own date, through
+`local_time.py`: the bounds of a `changed` window (`/api/changed`), the times
+`pkm changed` and `changed_blocks` show, and a todo's "(written DAY)". Today's
+UTC offset (`datetime.now().astimezone().tzinfo`) is an hour out for any date
+on the other side of a clock change. The pure code takes the conversion as a
+function (`LocalInstant`, `LocalTime`, `LocalDay`).
 
 ## Todo topics
 

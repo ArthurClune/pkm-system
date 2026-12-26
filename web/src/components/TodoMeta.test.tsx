@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IsoDate } from "../api/brands";
 import { BlockEditContext } from "../contexts";
 import { tokenizeBlock } from "../grammar/tokenize";
+import { popoverTop } from "../test-helpers";
 import { isoDateOf as iso } from "../test-mint";
 import { quoteContent } from "./blockPresentation";
 import { InlineSegments } from "./InlineSegments";
@@ -148,9 +149,8 @@ describe("the chip where the block can be edited", () => {
           ? new DOMRect(0, 0, 278, 348) : new DOMRect(40, 700, 70, 18);
       });
     open("{{TODO | due: 2026-12-25}} task");
-    const { left, top } = dialog().style;
-    expect(left).toBe("40px");
-    expect(parseFloat(top) + 348).toBeLessThan(700);
+    expect(dialog().style.left).toBe("40px");
+    expect(popoverTop(dialog()) + 348).toBeLessThan(700);
     vi.restoreAllMocks();
   });
 

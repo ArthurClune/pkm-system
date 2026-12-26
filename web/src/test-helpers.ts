@@ -419,3 +419,26 @@ export function dragTransfer() {
     effectAllowed: "", dropEffect: "",
   };
 }
+
+/** An anchor on the page such that a popover fitting under it has its corner
+ * at `x`, `y`, and one that goes above it has its foot at `above`. The gap of
+ * 4 is Popover's. */
+export function anchorAt(x: number, y: number, above = y - 30): Element {
+  const anchor = document.body.appendChild(document.createElement("button"));
+  moveAnchor(anchor, x, y, above);
+  return anchor;
+}
+
+export function moveAnchor(anchor: Element, x: number, y: number,
+                           above = y - 30): void {
+  const rect = new DOMRect(x, above + 4, 20, y - above - 8);
+  anchor.getBoundingClientRect = () => rect;
+}
+
+/** Where jsdom would show a popover's top edge, whichever edge holds it. */
+export function popoverTop(popover: HTMLElement): number {
+  const { top, bottom } = popover.style;
+  return top !== "" ? parseFloat(top)
+    : document.documentElement.clientHeight - parseFloat(bottom || "0")
+      - popover.getBoundingClientRect().height;
+}

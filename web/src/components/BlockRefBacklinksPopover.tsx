@@ -12,8 +12,8 @@ import { Popover } from "../Popover";
 import { BacklinkGroupList } from "./BacklinkGroupList";
 import { showBacklinkGroups, type ShownBacklinkGroup } from "./groups";
 
-export function BlockRefBacklinksPopover({ uid, x, y, onClose }: {
-  uid: BlockUid; x: number; y: number; onClose: () => void;
+export function BlockRefBacklinksPopover({ uid, anchor, onClose }: {
+  uid: BlockUid; anchor: Element; onClose: () => void;
 }) {
   const navigate = useNavigate();
   const [groups, setGroups] = useState<ShownBacklinkGroup[] | null>(null);
@@ -34,7 +34,7 @@ export function BlockRefBacklinksPopover({ uid, x, y, onClose }: {
   }, [uid]);
 
   return (
-    <Popover label="References" x={x} y={y} onClose={onClose}
+    <Popover label="References" anchor={anchor} onClose={onClose}
              remeasure={[groups, error]}>
       {error !== null && <p className="error">Could not load references: {error}</p>}
       {error === null && groups === null && <p className="loading">Loading…</p>}

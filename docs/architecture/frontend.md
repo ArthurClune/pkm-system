@@ -297,16 +297,29 @@ files outside the new one ([contract](contracts/frontend.md#the-files-browser)).
 
 ### Popovers and menus
 
-Every anchored popover renders through `Popover.tsx`, `position: fixed` at its
-anchor. It measures after layout and clamps into the viewport
-(`clampPopoverPosition`), since an overflowing fixed element grows no
-scrollbar. While a keyboard or a pinch zoom hides part of the window
-(`windowIsCut`), it is placed in `visibleArea` instead, limited to that height
-with its focused field scrolled into sight. A resize of the visual viewport
-places it again. A pan does only when it hides the text field being typed in,
-or the popover would drift under the pointer. A popover that must not cover its
-anchor passes `above`: it is then placed by `placeUnderAnchor`, which flips it
-above the anchor where only that fits. The `remeasure` prop names values whose change resizes the content.
+Every anchored popover renders through `Popover.tsx`, `position: fixed` beside
+the element it is given as `anchor`. `placeUnderAnchor` puts it under the
+anchor, or above where only that fits, and clamps it into the viewport, since
+an overflowing fixed element grows no scrollbar. While a keyboard or a pinch
+zoom hides part of the window (`windowIsCut`), it is placed in `visibleArea`
+instead, limited to that height with its focused field scrolled into sight. It is
+held by the edge beside its anchor, `bottom` when it is above: an image that
+loads in it changes its height, and nothing places it again for that.
+
+**An open popover moves only for one of these, or it would drift under the
+pointer:**
+
+| Event | What it does |
+|---|---|
+| a scroll of the page, or of anything else around the anchor | goes with the anchor, placed at most once a frame |
+| a scroll of its own content | nothing |
+| the anchor scrolled out of sight | waits at the window's edge. It does not close or leave, since it may hold typed text, and iOS scrolls the page itself to show a focused field |
+| the anchor taken off the page, as by another device's edit | stays where it is, for the same reason |
+| a value in `remeasure` changed | placed again. The prop names the values that resize the content |
+| a resize of the visual viewport | placed again |
+| a pan of the visual viewport | placed again only when it hides the text field being typed in |
+| any other render | nothing |
+
 `Popover` and `BlockMenu` portal into `document.body`
 ([styling.md](styling.md#layout-invariants) says why). A portal moves the DOM
 node, not the React node, so a portalled surface stops its own clicks.

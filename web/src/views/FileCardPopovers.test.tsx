@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { apiGet } from "../api/typedClient";
 import { MISSING_BLOCK_TEXT } from "./filesCore";
 import { FileDescriptionPopover, FileRefsPopover } from "./FileCardPopovers";
-import { uidOf, canonicalTitleOf } from "../test-helpers";
+import { anchorAt, popoverTop, uidOf, canonicalTitleOf } from "../test-helpers";
 
 vi.mock("../api/typedClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/typedClient")>();
@@ -42,7 +42,7 @@ it("fetches block text and renders refs grouped by page", async () => {
     "tuid-a1": { text: "alpha mentions it", page_title: canonicalTitleOf("Alpha") },
     "tuid-b1": { text: "beta mentions it", page_title: canonicalTitleOf("Beta") },
   } });
-  render(<FileRefsPopover refs={REFS} x={10} y={20} onClose={vi.fn()} />,
+  render(<FileRefsPopover refs={REFS} anchor={anchorAt(10, 20)} onClose={vi.fn()} />,
          { wrapper });
   expect(await screen.findByText("alpha mentions it")).toBeInTheDocument();
   expect(screen.getByText("Alpha")).toBeInTheDocument();
@@ -57,7 +57,7 @@ it("navigates to the referencing block on click, and closes", async () => {
     "tuid-b1": { text: "beta mentions it", page_title: canonicalTitleOf("Beta") },
   } });
   const onClose = vi.fn();
-  render(<FileRefsPopover refs={REFS} x={0} y={0} onClose={onClose} />,
+  render(<FileRefsPopover refs={REFS} anchor={anchorAt(0, 0)} onClose={onClose} />,
          { wrapper });
   fireEvent.click(await screen.findByRole("link",
                                           { name: "alpha mentions it" }));
@@ -69,14 +69,14 @@ it("renders a placeholder row for a uid the endpoint omitted", async () => {
   mockApiGet.mockResolvedValueOnce({ block_ref_texts: {
     "tuid-a1": { text: "alpha mentions it", page_title: canonicalTitleOf("Alpha") },
   } });
-  render(<FileRefsPopover refs={REFS} x={0} y={0} onClose={vi.fn()} />,
+  render(<FileRefsPopover refs={REFS} anchor={anchorAt(0, 0)} onClose={vi.fn()} />,
          { wrapper });
   expect(await screen.findByText(MISSING_BLOCK_TEXT)).toBeInTheDocument();
 });
 
 it("falls back to page-title-only rows when the fetch fails", async () => {
   mockApiGet.mockRejectedValueOnce(new Error("boom"));
-  render(<FileRefsPopover refs={REFS} x={0} y={0} onClose={vi.fn()} />,
+  render(<FileRefsPopover refs={REFS} anchor={anchorAt(0, 0)} onClose={vi.fn()} />,
          { wrapper });
   expect(await screen.findByText(/could not load block text/i))
     .toBeInTheDocument();
@@ -87,7 +87,7 @@ it("falls back to page-title-only rows when the fetch fails", async () => {
 it("Escape and outside mousedown close the refs popover", async () => {
   mockApiGet.mockResolvedValue({ block_ref_texts: {} });
   const onClose = vi.fn();
-  render(<FileRefsPopover refs={REFS} x={0} y={0} onClose={onClose} />,
+  render(<FileRefsPopover refs={REFS} anchor={anchorAt(0, 0)} onClose={onClose} />,
          { wrapper });
   await screen.findAllByText(MISSING_BLOCK_TEXT);
   fireEvent.keyDown(document, { key: "Escape" });
@@ -102,7 +102,7 @@ it("navigates from a row whose block embeds the image (media inert)", async () =
   } });
   const onClose = vi.fn();
   render(<FileRefsPopover refs={[{ uid: uidOf("tuid-a1"), page_title: canonicalTitleOf("Alpha") }]}
-                          x={0} y={0} onClose={onClose} />, { wrapper });
+                          anchor={anchorAt(0, 0)} onClose={onClose} />, { wrapper });
   const img = await screen.findByRole("img");
   expect(screen.queryByRole("button", { name: /Expand image/ }))
     .not.toBeInTheDocument();
@@ -114,7 +114,7 @@ it("navigates from a row whose block embeds the image (media inert)", async () =
 it("shows the description without any fetch", () => {
   render(<FileDescriptionPopover label="Description"
                                  text="a bar chart of monthly revenue"
-                                 x={5} y={5} onClose={vi.fn()} />,
+                                 anchor={anchorAt(5, 5)} onClose={vi.fn()} />,
          { wrapper });
   expect(screen.getByRole("dialog", { name: "Description" }))
     .toHaveTextContent("a bar chart of monthly revenue");
@@ -127,9 +127,9 @@ it("clamps into the viewport like the block-ref popover", async () => {
     right: 480, bottom: 300, toJSON: () => ({}),
   } as DOMRect);
   render(<FileDescriptionPopover label="Description" text="wide"
-                                 x={2000} y={1500} onClose={vi.fn()} />,
+                                 anchor={anchorAt(2000, 1500)} onClose={vi.fn()} />,
          { wrapper });
   const popover = screen.getByRole("dialog", { name: "Description" });
   expect(popover.style.left).toBe(`${1024 - 480 - 12}px`);
-  expect(popover.style.top).toBe(`${768 - 300 - 12}px`);
+  expect(popoverTop(popover)).toBe(768 - 300 - 12);
 });

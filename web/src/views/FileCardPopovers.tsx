@@ -12,8 +12,8 @@ import { refGroups, refUidChunks } from "./filesCore";
 import type { AssetRefGroup } from "../components/groups";
 import type { AssetRef } from "./filesCore";
 
-export function FileRefsPopover({ refs, x, y, onClose }: {
-  refs: readonly AssetRef[]; x: number; y: number; onClose: () => void;
+export function FileRefsPopover({ refs, anchor, onClose }: {
+  refs: readonly AssetRef[]; anchor: Element; onClose: () => void;
 }) {
   const navigate = useNavigate();
   const [groups, setGroups] = useState<AssetRefGroup[] | null>(null);
@@ -42,7 +42,7 @@ export function FileRefsPopover({ refs, x, y, onClose }: {
   }, [refs]);
 
   return (
-    <Popover label="References" x={x} y={y} onClose={onClose}
+    <Popover label="References" anchor={anchor} onClose={onClose}
              remeasure={[groups, error]}>
       {error !== null && (
         <p className="error">Could not load block text: {error}</p>
@@ -61,11 +61,11 @@ export function FileRefsPopover({ refs, x, y, onClose }: {
   );
 }
 
-export function FileDescriptionPopover({ label, text, x, y, onClose }: {
-  label: string; text: string; x: number; y: number; onClose: () => void;
+export function FileDescriptionPopover({ label, text, anchor, onClose }: {
+  label: string; text: string; anchor: Element; onClose: () => void;
 }) {
   return (
-    <Popover label={label} x={x} y={y} onClose={onClose}
+    <Popover label={label} anchor={anchor} onClose={onClose}
              remeasure={[text]}>
       <p className="file-popover-text">{text}</p>
     </Popover>

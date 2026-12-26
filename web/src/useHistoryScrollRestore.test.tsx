@@ -11,6 +11,8 @@ import { PIN_QUIET_MS } from "./useScrollFlashTarget";
 // clamps to `maxY`, which stands for how tall the document currently is.
 let y = 0;
 let maxY = 10_000;
+/** How tall the banner stack is. */
+let banner = 0;
 let navigate: NavigateFunction;
 let restores: boolean;
 
@@ -27,10 +29,11 @@ class FakeResizeObserver {
 
 function Harness() {
   const main = useRef<HTMLElement>(null);
-  useHistoryScrollRestore(main);
+  const banners = useRef<HTMLDivElement>(null);
+  useHistoryScrollRestore(main, banners);
   restores = useRestoresHistoryScroll();
   navigate = useNavigate();
-  return <main ref={main} />;
+  return <><div data-banners="" ref={banners} /><main ref={main} /></>;
 }
 
 const mount = () => render(<BrowserRouter><Harness /></BrowserRouter>);
@@ -59,6 +62,11 @@ beforeEach(() => {
   FakeResizeObserver.live = [];
   y = 0;
   maxY = 10_000;
+  banner = 0;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: Element) {
+      return new DOMRect(0, 0, 0, this.hasAttribute("data-banners") ? banner : 0);
+    });
   Object.defineProperty(window, "scrollY", { configurable: true, get: () => y });
   vi.spyOn(window, "scrollTo").mockImplementation(
     ((_x: number, top: number) => { y = Math.min(top, maxY); }) as typeof window.scrollTo);
@@ -164,4 +172,32 @@ it("restores across a reload from sessionStorage", () => {
   mount(); // a fresh document: history.state survives, the module does not
   expect(restores).toBe(true);
   expect(y).toBe(250);
+});
+
+it("puts the text back whatever banner shows, then and now", () => {
+  mount();
+  const a = window.history.state as unknown;
+  userScroll(500);
+  act(() => { void navigate("/b"); });
+  const b = window.history.state as unknown;
+  banner = 28;
+  userScroll(328);
+
+  popTo(a, "/a");
+  expect(y).toBe(528);
+  banner = 0; // while the offset is still held
+  act(() => FakeResizeObserver.resize());
+  expect(y).toBe(500);
+  popTo(b, "/b");
+  expect(y).toBe(300);
+});
+
+it("shows a banner to a reader who was at the top", () => {
+  mount();
+  const a = window.history.state as unknown;
+  userScroll(0);
+  act(() => { void navigate("/b"); });
+  banner = 28;
+  popTo(a, "/a");
+  expect(y).toBe(0);
 });

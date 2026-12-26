@@ -10,6 +10,11 @@
 // Scrolls are not recorded while the offset is being re-applied: the clamp
 // to 0 would otherwise overwrite the very offset being restored.
 //
+// An offset is kept as if no banner showed. The banner stack is in the
+// page's flow above the pane, and "Offline" shows there on each load until
+// the socket is up, so the window's own offset for one place in the text
+// depends on when it is read.
+//
 // A scroll event is dispatched on the next frame, so the last scroll before
 // a back or forward in the same frame would arrive after the key has moved
 // and be dropped. The outgoing offset is therefore also recorded at
@@ -89,6 +94,9 @@ function record(key: string, y: number): void {
   map.set(key, y);
 }
 
+const heightOf = (el: RefObject<HTMLElement | null>): number =>
+  el.current?.getBoundingClientRect().height ?? 0;
+
 /** Only for tests: forget every recorded offset. */
 export function resetHistoryScroll(): void {
   offsets = null;
@@ -115,7 +123,9 @@ function restores(navigationType: NavigationType): boolean {
   return navigationType === "POP" && key !== null && store().has(key);
 }
 
-export function useHistoryScrollRestore(content: RefObject<HTMLElement | null>): void {
+export function useHistoryScrollRestore(
+  content: RefObject<HTMLElement | null>, banners: RefObject<HTMLElement | null>,
+): void {
   const location = useLocation();
   const navigationType = useNavigationType();
   const current = useRef<string | null>(null);
@@ -125,7 +135,8 @@ export function useHistoryScrollRestore(content: RefObject<HTMLElement | null>):
     const previous = window.history.scrollRestoration;
     window.history.scrollRestoration = "manual";
     const onScroll = () => {
-      if (!pinning.current && current.current) record(current.current, window.scrollY);
+      if (pinning.current || !current.current) return;
+      record(current.current, Math.max(0, window.scrollY - heightOf(banners)));
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("popstate", onScroll, true);
@@ -136,16 +147,16 @@ export function useHistoryScrollRestore(content: RefObject<HTMLElement | null>):
       window.removeEventListener("popstate", onScroll, true);
       window.removeEventListener("pagehide", persist);
     };
-  }, []);
+  }, [banners]);
 
   // A layout effect, so the key moves to the new entry in the commit that
   // renders it, before any scroll that commit causes is dispatched.
   useLayoutEffect(() => {
     const key = ensureEntryKey();
     current.current = key;
-    const target = navigationType === "POP" ? store().get(key) : undefined;
+    const kept = navigationType === "POP" ? store().get(key) : undefined;
     const pane = content.current;
-    if (target === undefined || !pane) return;
+    if (kept === undefined || !pane) return;
 
     pinning.current = true;
     let quietTimer: ReturnType<typeof setTimeout> | undefined;
@@ -158,6 +169,8 @@ export function useHistoryScrollRestore(content: RefObject<HTMLElement | null>):
       pinning.current = false;
     };
     const apply = () => {
+      // A reader at the top is shown the banner.
+      const target = kept > 0 ? kept + heightOf(banners) : 0;
       window.scrollTo(0, target);
       clearTimeout(quietTimer);
       // Not there yet (the entry is still loading): wait for the next resize.
@@ -165,8 +178,9 @@ export function useHistoryScrollRestore(content: RefObject<HTMLElement | null>):
     };
     const giveUpTimer = setTimeout(release, RESTORE_GIVE_UP_MS);
     observer?.observe(pane);
+    if (banners.current) observer?.observe(banners.current);
     for (const type of READER_INPUT) window.addEventListener(type, release, true);
     apply();
     return release;
-  }, [location, navigationType, content]);
+  }, [location, navigationType, content, banners]);
 }

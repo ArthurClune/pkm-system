@@ -32,7 +32,7 @@ from urllib.parse import quote
 import httpx2
 import pytest
 from fastapi import FastAPI
-from conftest import TEST_PASSWORD, make_config, seed_db
+from conftest import SEED_BLOCKS, TEST_PASSWORD, make_config, seed_db
 from fastapi.testclient import TestClient
 from hypothesis import currently_in_test_context, given, settings
 from hypothesis import event as _event
@@ -301,7 +301,10 @@ def rig(tmp_path_factory) -> Iterator[Rig]:
     yield Rig(app=app, config=config, cookie=login.cookies["pkm_session"], root=root)
 
 
-_KNOWN_UID = ("uid_", "seed_", "probe_")
+PROBE_UID = "probe_new1"
+_KNOWN_UIDS = frozenset([
+    *(row[0] for row in SEED_BLOCKS), PROBE_UID,
+    *(op["uid"] for op in _seed_ops("any") if op["op"] == "create")])
 
 
 def state(db_path: Path) -> dict[str, list[tuple]]:
@@ -321,7 +324,7 @@ def state(db_path: Path) -> dict[str, list[tuple]]:
             " FROM sidebar_entries ORDER BY id")
     finally:
         con.close()
-    minted = [b["uid"] for b in blocks if not b["uid"].startswith(_KNOWN_UID)]
+    minted = [b["uid"] for b in blocks if b["uid"] not in _KNOWN_UIDS]
     alias: dict[str, str] = {u: f"minted{i}" for i, u in enumerate(minted)}
 
     def stable(u: str | None) -> str | None:
@@ -371,7 +374,7 @@ Request = Callable[[str], tuple[str, str, object]]
 def _ops(x: str) -> tuple[str, str, object]:
     return "POST", "/api/ops", {"client_id": "props", "batch_id": "probe_batch1", "ops": [
         {"op": "create_page", "page_title": x},
-        {"op": "create", "uid": "probe_new1", "page_title": x, "parent_uid": None,
+        {"op": "create", "uid": PROBE_UID, "page_title": x, "parent_uid": None,
          "order_idx": 950, "text": "added"},
         {"op": "move", "uid": "seed_ment1", "page_title": x, "parent_uid": None,
          "order_idx": 960},

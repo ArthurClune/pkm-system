@@ -1,4 +1,4 @@
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import re
 
@@ -43,6 +43,10 @@ from pkm.contracts.ops import BlockUid
 from pkm.contracts.titles import CanonicalTitle
 
 TZ = timezone(timedelta(hours=1))
+
+
+def _wall(ms: int) -> datetime:
+    return datetime.fromtimestamp(ms / 1000, tz=TZ)
 
 
 def _node(uid: BlockUid, text, children=(), heading=None) -> BlockNode:
@@ -681,13 +685,12 @@ def _ms(dt) -> int:
 
 
 def test_render_changed_single_day_uses_hhmm():
-    from datetime import datetime
     since = _ms(datetime(2026, 9, 24, 0, 0, tzinfo=TZ))
     until = _ms(datetime(2026, 9, 25, 0, 0, tzinfo=TZ))
     when = _ms(datetime(2026, 9, 24, 9, 5, tzinfo=TZ))
     payload = _changed(since, until, total=1, created_at=when,
                        updated_at=when, status="new")
-    out = render_changed(payload, TZ)
+    out = render_changed(payload, _wall)
     assert out == (
         "## AI\n"
         "- [09:05] new: hello  ^tuid-b1\n"
@@ -696,24 +699,22 @@ def test_render_changed_single_day_uses_hhmm():
 
 
 def test_render_changed_multi_day_window_includes_date():
-    from datetime import datetime
     since = _ms(datetime(2026, 9, 20, 0, 0, tzinfo=TZ))
     until = _ms(datetime(2026, 9, 25, 0, 0, tzinfo=TZ))
     when = _ms(datetime(2026, 9, 24, 9, 5, tzinfo=TZ))
     payload = _changed(since, until, total=1, created_at=None,
                        updated_at=when, status="edited")
-    out = render_changed(payload, TZ)
+    out = render_changed(payload, _wall)
     assert "[2026-09-24 09:05] edited: hello  ^tuid-b1" in out
 
 
 def test_render_changed_truncation_shows_showing_n_of_m():
-    from datetime import datetime
     since = _ms(datetime(2026, 9, 24, 0, 0, tzinfo=TZ))
     until = _ms(datetime(2026, 9, 25, 0, 0, tzinfo=TZ))
     when = _ms(datetime(2026, 9, 24, 9, 5, tzinfo=TZ))
     payload = _changed(since, until, total=5, created_at=when,
                        updated_at=when, status="new")
-    out = render_changed(payload, TZ)
+    out = render_changed(payload, _wall)
     assert "(showing 1 of 5 total)" in out
 
 
@@ -901,7 +902,6 @@ def test_partial_list_clips_multiline_text():
 
 
 def test_bounded_changed_uses_payload_total():
-    from datetime import datetime
     when = _ms(datetime(2026, 9, 24, 9, 5, tzinfo=TZ))
     items = [ChangedItem(uid=uid_of(f"tuid-c{i:02d}"), text="c" * 300,
                          created_at=when, updated_at=when, status="new")
@@ -912,7 +912,7 @@ def test_bounded_changed_uses_payload_total():
                              items=items)],
         total=900, since=_ms(datetime(2026, 9, 24, 0, 0, tzinfo=TZ)),
         until=_ms(datetime(2026, 9, 25, 0, 0, tzinfo=TZ)))
-    out = render_changed_bounded(p, TZ, 1500, HINT)
+    out = render_changed_bounded(p, _wall, 1500, HINT)
     assert len(out) <= 1500
     assert "of 900 blocks" in out
     assert "- [09:05] new: " + "c" * 200 + " \u2026[clipped]  ^tuid-c00" in out
@@ -964,7 +964,6 @@ def test_partial_list_note_says_how_to_read_a_clipped_line():
 
 
 def test_bounded_changed_page_total_is_a_floor_when_route_limit_hit():
-    from datetime import datetime
     when = _ms(datetime(2026, 9, 24, 9, 5, tzinfo=TZ))
     groups = [ChangedGroup(
         page_id=page_id_of(n), page_title=canonical_title_of(f"P{n}"),
@@ -975,7 +974,7 @@ def test_bounded_changed_page_total_is_a_floor_when_route_limit_hit():
         groups=groups, total=900,
         since=_ms(datetime(2026, 9, 24, 0, 0, tzinfo=TZ)),
         until=_ms(datetime(2026, 9, 25, 0, 0, tzinfo=TZ)))
-    out = render_changed_bounded(p, TZ, 1500, HINT)
+    out = render_changed_bounded(p, _wall, 1500, HINT)
     assert re.search(r"of 900 blocks from \d+ of 3\+ pages", out)
 
 
@@ -1024,7 +1023,6 @@ def test_bounded_list_budget_is_tight_across_digit_growth():
 
 
 def test_bounded_changed_multi_day_window_keeps_date():
-    from datetime import datetime
     when = _ms(datetime(2026, 9, 24, 9, 5, tzinfo=TZ))
     items = [ChangedItem(uid=uid_of(f"tuid-c{i:02d}"), text="c" * 300,
                          created_at=when, updated_at=when, status="edited")
@@ -1035,18 +1033,17 @@ def test_bounded_changed_multi_day_window_keeps_date():
                              items=items)],
         total=5, since=_ms(datetime(2026, 9, 20, 0, 0, tzinfo=TZ)),
         until=_ms(datetime(2026, 9, 25, 0, 0, tzinfo=TZ)))
-    out = render_changed_bounded(p, TZ, 900, HINT)
+    out = render_changed_bounded(p, _wall, 900, HINT)
     assert "- [2026-09-24 09:05] edited: " in out
 
 
 def test_bounded_changed_that_fits_is_unchanged():
-    from datetime import datetime
     when = _ms(datetime(2026, 9, 24, 9, 5, tzinfo=TZ))
     p = _changed(_ms(datetime(2026, 9, 24, 0, 0, tzinfo=TZ)),
                  _ms(datetime(2026, 9, 25, 0, 0, tzinfo=TZ)), total=1,
                  created_at=when, updated_at=when, status="new")
-    full = render_changed(p, TZ)
-    assert render_changed_bounded(p, TZ, len(full), HINT) == full
+    full = render_changed(p, _wall)
+    assert render_changed_bounded(p, _wall, len(full), HINT) == full
 
 
 def test_bounded_backlinks_that_fit_are_unchanged():

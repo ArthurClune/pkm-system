@@ -9,12 +9,13 @@ from typing import NamedTuple
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from pkm.changed import ChangedWindowError, classify, local_tz, parse_window
+from pkm.changed import ChangedWindowError, classify, parse_window
 from pkm.contracts.responses import (
     ChangedPayload, QueryGroup, QueryPayload, QueryRecordsPayload,
     SearchBlockHit, SearchPageHit, SearchPayload, TitlesPayload, TodosPayload)
 from pkm.contracts.int64 import Int64
 from pkm.database import Db
+from pkm.local_time import local_instant
 from pkm.server.ancestors_db import fetch_parents, fetch_positions
 from pkm.server.auth import require_auth
 from pkm.server.conflict_notes import CONFLICT_PAGE, HEADER_START
@@ -218,7 +219,7 @@ def changed(since: str, until: str | None = None, page: str | None = None,
     more than once in the window shows only its latest edit time."""
     now = datetime.now().astimezone()
     try:
-        since_ms, until_ms = parse_window(since, until, now, local_tz(now))
+        since_ms, until_ms = parse_window(since, until, now, local_instant)
     except ChangedWindowError as e:
         raise HTTPException(status_code=400, detail=str(e))
     limit = max(1, min(limit, 2000))

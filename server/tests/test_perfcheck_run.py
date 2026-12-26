@@ -131,6 +131,9 @@ def test_merge_base_command_uses_branch_harness(tmp_path):
 
 def test_port_busy_fails_without_result(tmp_path):
     s = socket.socket()
+    # Without it, a bind also fails on a port a closed connection left in
+    # TIME_WAIT, which nothing holds.
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         s.bind(("127.0.0.1", run.FRONTEND_PORT))
         s.listen(1)

@@ -58,6 +58,8 @@ pytestmark = pytest.mark.proptest
 
 ACKED = ("after_ack", "before_ack", "never")
 ORDERS = (*ACKED, "unacked", "raises")
+# Who stops a turn: the user, or a dropped connection.
+VIAS = st.sampled_from(["user", "disconnect"])
 WRITE_TOOL = "mcp__pkm__save_note"
 # Loop passes for a step's effects to reach the consumer. The clock does
 # not move while a coroutine is ready, so no timer fires during them.
@@ -382,12 +384,22 @@ class TurnMachine(RuleBasedStateMachine):
         self.run(self.settle())
 
     @precondition(lambda self: self.live())
-    @rule(order=st.sampled_from(ORDERS), race=st.booleans(),
-          hold=st.booleans(), via=st.sampled_from(["user", "disconnect"]))
-    def stop(self, order: str, race: bool, hold: bool, via: str) -> None:
+    @rule(order=st.sampled_from(ORDERS), hold=st.booleans(), via=VIAS)
+    def stop(self, order: str, hold: bool, via: str) -> None:
         """The user's Stop (the stream stays open and ends on its own) or
         a dropped connection. `hold`: the interrupt is held while the
         clock passes the stall watchdog's deadline."""
+        self._stop(order, via, hold=hold and self.open_unparked())
+
+    # A rule of its own, since as a flag of `stop` its cases were too rare
+    # for their floors.
+    @precondition(lambda self: self.open_unparked() and not self.c().running)
+    @rule(order=st.sampled_from(ACKED), via=VIAS)
+    def stop_as_the_turn_finishes(self, order: str, via: str) -> None:
+        self._stop(order, via, race=True)
+
+    def _stop(self, order: str, via: str, *, race: bool = False,
+              hold: bool = False) -> None:
         assert self.turn is not None and self.cli is not None
         cli = self.cli
         turn = self.turn
@@ -397,10 +409,6 @@ class TurnMachine(RuleBasedStateMachine):
             order = self.stall_order
             event(f"{via} stop with the stall's interrupt {stalling} "
                   f"({order})")
-        race = race and self.open_unparked() and not cli.running
-        if race and order not in ACKED:
-            race = False
-        hold = hold and not race and self.open_unparked()
         if race:
             event("stop as the harness finished the turn")
         elif cli.parked:
@@ -733,106 +741,105 @@ class TurnMachine(RuleBasedStateMachine):
             assert (self.cid in self.service._entries) == self.alive
 
 
-# Floors: half the lowest share over 30 unseeded merge runs, 2026-11-10.
+# Floors: half the lowest share over 70 unseeded merge runs, 2026-12-26.
 # No floor, under five events in some run:
 #   "disconnect stop with the stall's interrupt draining (after_ack)"
 #   "disconnect stop with the stall's interrupt draining (never)"
+#   "disconnect stop with the stall's interrupt pending (after_ack)"
 #   "disconnect stop with the stall's interrupt pending (before_ack)"
 #   "disconnect stop with the stall's interrupt pending (never)"
 #   "disconnect stop with the stall's interrupt pending (raises)"
+#   "disconnect stop with the stall's interrupt pending (unacked)"
+#   "send after: stall after_ack, then a user stop"
 #   "send after: stall before_ack, then a user stop"
+#   "send after: stall never, then a user stop"
 #   "send after: stall raises, then a user stop"
+#   "send after: stall unacked, then a user stop"
 #   "user stop with the stall's interrupt draining (after_ack)"
 #   "user stop with the stall's interrupt draining (never)"
 #   "user stop with the stall's interrupt pending (after_ack)"
+#   "user stop with the stall's interrupt pending (before_ack)"
 #   "user stop with the stall's interrupt pending (never)"
 #   "user stop with the stall's interrupt pending (raises)"
-# No floor, under ten in some run, so half of it is noise:
-#   "disconnect stop after_ack (turn closed)"
-#   "disconnect stop with the stall's interrupt pending (after_ack)"
-#   "disconnect stop with the stall's interrupt pending (unacked)"
-#   "send after: stall after_ack, then a user stop"
-#   "send after: stall never, then a user stop"
-#   "send after: stall unacked, then a user stop"
-#   "stop with an allowed write running"
-#   "user stop before_ack (turn closed)"
-#   "user stop never (turn closed)"
-#   "user stop with the stall's interrupt pending (before_ack)"
 #   "user stop with the stall's interrupt pending (unacked)"
-# No floor, a run under half the lowest share is too likely:
-#   "disconnect stop never (turn closed)"
+# No floor, under twenty in some run, so a floor would ask for ten or fewer:
+#   "send after: stop after_ack"
 #   "send after: stop before_ack"
+#   "split stall never"
+#   "split stall unacked"
+#   "stop with an allowed write running"
 @merge_floors({
-    "consumer cancelled while query() is pending": 0.136,
+    "consumer cancelled while query() is pending": 0.141,
     "disconnect stop after_ack": 0.011,
-    "disconnect stop before_ack": 0.005,
-    "disconnect stop before_ack (turn closed)": 0.004,
-    "disconnect stop never": 0.005,
-    "disconnect stop raises": 0.011,
-    "disconnect stop unacked": 0.015,
-    "disconnect stop's interrupt held past the stall deadline": 0.027,
-    "harness dies between turns": 0.044,
-    "harness dies mid-turn": 0.049,
-    "harness eof between turns": 0.027,
-    "harness eof mid-turn": 0.026,
-    "send after a stop whose result came after the ack": 0.04,
-    "send after: finished": 0.08,
-    "send after: finished as a user stop landed": 0.008,
-    "send after: lost dies": 0.048,
-    "send after: lost eof": 0.025,
-    "send after: none": 0.16,
-    "send after: query cancelled": 0.09,
-    "send after: refused": 0.04,
+    "disconnect stop after_ack (turn closed)": 0.012,
+    "disconnect stop before_ack": 0.011,
+    "disconnect stop before_ack (turn closed)": 0.013,
+    "disconnect stop never": 0.008,
+    "disconnect stop never (turn closed)": 0.008,
+    "disconnect stop raises": 0.01,
+    "disconnect stop unacked": 0.006,
+    "disconnect stop's interrupt held past the stall deadline": 0.019,
+    "harness dies between turns": 0.05,
+    "harness dies mid-turn": 0.041,
+    "harness eof between turns": 0.025,
+    "harness eof mid-turn": 0.016,
+    "send after a stop whose result came after the ack": 0.027,
+    "send after: finished": 0.079,
+    "send after: finished as a user stop landed": 0.031,
+    "send after: lost dies": 0.04,
+    "send after: lost eof": 0.015,
+    "send after: none": 0.158,
+    "send after: query cancelled": 0.089,
+    "send after: refused": 0.05,
     "send after: stall after_ack": 0.045,
-    "send after: stall before_ack": 0.02,
-    "send after: stall never": 0.042,
-    "send after: stall raises": 0.042,
-    "send after: stall unacked": 0.039,
-    "send after: stop": 0.006,
-    "send after: stop after_ack": 0.005,
-    "send after: stop never": 0.012,
-    "send after: stop raises": 0.019,
-    "send after: stop unacked": 0.02,
-    "send after: user stop after_ack": 0.024,
-    "send after: user stop before it started": 0.1,
-    "send after: user stop before_ack": 0.01,
-    "send after: user stop never": 0.023,
-    "send after: user stop raises": 0.03,
-    "send after: user stop unacked": 0.03,
-    "send to a harness that died between turns": 0.04,
-    "split stall after_ack": 0.022,
-    "split stall before_ack": 0.009,
-    "split stall never": 0.007,
-    "split stall raises": 0.012,
-    "split stall unacked": 0.006,
-    "stall after_ack": 0.056,
-    "stall before_ack": 0.027,
-    "stall drain open": 0.019,
-    "stall interrupt pending": 0.164,
-    "stall never": 0.027,
-    "stall raises": 0.024,
-    "stall suspended by a parked confirm": 0.07,
-    "stall unacked": 0.021,
-    "stop as the harness finished the turn": 0.039,
-    "stop with a parked confirm": 0.046,
-    "turn finished": 0.167,
+    "send after: stall before_ack": 0.011,
+    "send after: stall never": 0.027,
+    "send after: stall raises": 0.03,
+    "send after: stall unacked": 0.022,
+    "send after: stop": 0.017,
+    "send after: stop never": 0.01,
+    "send after: stop raises": 0.01,
+    "send after: stop unacked": 0.01,
+    "send after: user stop after_ack": 0.022,
+    "send after: user stop before it started": 0.083,
+    "send after: user stop before_ack": 0.012,
+    "send after: user stop never": 0.025,
+    "send after: user stop raises": 0.028,
+    "send after: user stop unacked": 0.019,
+    "send to a harness that died between turns": 0.055,
+    "split stall after_ack": 0.016,
+    "split stall before_ack": 0.007,
+    "split stall raises": 0.007,
+    "stall after_ack": 0.047,
+    "stall before_ack": 0.015,
+    "stall drain open": 0.018,
+    "stall interrupt pending": 0.12,
+    "stall never": 0.016,
+    "stall raises": 0.015,
+    "stall suspended by a parked confirm": 0.045,
+    "stall unacked": 0.014,
+    "stop as the harness finished the turn": 0.124,
+    "stop with a parked confirm": 0.027,
+    "turn finished": 0.15,
     "user stop after_ack": 0.026,
-    "user stop after_ack (turn closed)": 0.004,
-    "user stop as the harness finished: the turn's own result": 0.014,
-    "user stop before the reserved turn starts": 0.699,
-    "user stop before_ack": 0.009,
-    "user stop never": 0.011,
-    "user stop raises": 0.018,
-    "user stop unacked": 0.017,
-    "user stop while query() is pending (after_ack)": 0.017,
-    "user stop while query() is pending (before_ack)": 0.016,
-    "user stop while query() is pending (never)": 0.009,
-    "user stop while query() is pending (raises)": 0.015,
-    "user stop while query() is pending (unacked)": 0.015,
-    "user stop with no turn open": 1.059,
-    "user stop's interrupt held past the stall deadline": 0.024,
-    "write allowed": 0.025,
-    "write declined": 0.058,
+    "user stop after_ack (turn closed)": 0.035,
+    "user stop as the harness finished: the turn's own result": 0.069,
+    "user stop before the reserved turn starts": 0.631,
+    "user stop before_ack": 0.011,
+    "user stop before_ack (turn closed)": 0.013,
+    "user stop never": 0.006,
+    "user stop never (turn closed)": 0.009,
+    "user stop raises": 0.012,
+    "user stop unacked": 0.007,
+    "user stop while query() is pending (after_ack)": 0.016,
+    "user stop while query() is pending (before_ack)": 0.015,
+    "user stop while query() is pending (never)": 0.013,
+    "user stop while query() is pending (raises)": 0.011,
+    "user stop while query() is pending (unacked)": 0.013,
+    "user stop with no turn open": 0.899,
+    "user stop's interrupt held past the stall deadline": 0.02,
+    "write allowed": 0.016,
+    "write declined": 0.056,
 }, "example")
 def test_turn_phase() -> None:
     run_state_machine_as_test(TurnMachine, settings=settings(

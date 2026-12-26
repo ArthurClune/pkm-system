@@ -16,16 +16,16 @@ from typing import get_args
 import httpx2
 from pydantic import BaseModel
 
-from pkm.changed import ChangedWindowError, local_tz, resolve_day
+from pkm.changed import ChangedWindowError, resolve_day
 from pkm.client import api as client_api
 from pkm.client.api import PkmClient
 from pkm.client.core import ApiError, CliConfig, ConfigError
-from pkm.client.local_day import local_day
 from pkm.client.workflows import (apply_batch, edit_block, list_todos,
                                   raw_page, save_blocks, upload_and_link)
 from pkm.contracts.ops import UID_RE
 from pkm.contracts.responses import BlockPayload, PagePayload, WorkDays
 from pkm.contracts.titles import as_raw_title
+from pkm.local_time import local_day, local_time
 from pkm.planning import BuildError
 from pkm.refs import canonical_daily_title
 from pkm.render import (RenderError, clip_depth, render_assets,
@@ -613,8 +613,7 @@ def cmd_changed(args: argparse.Namespace, client: PkmClient) -> int:
             until = until_date.isoformat()
     payload = client.changed(since, until=until, page=args.page,
                              limit=args.limit)
-    _emit(payload, render_changed(payload, local_tz(datetime.now().astimezone())),
-         args.json)
+    _emit(payload, render_changed(payload, local_time), args.json)
     return 0
 
 

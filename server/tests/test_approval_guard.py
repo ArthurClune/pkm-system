@@ -12,7 +12,7 @@ from datetime import date
 from typing import Self
 
 import pytest
-from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
+from claude_agent_sdk import PermissionResultAllow
 from fake_sdk_client import FakeSDKClient, make_engine, make_result
 from tool_runner import run_tool, sdk_tool_input
 
@@ -449,34 +449,13 @@ def test_a_topic_mark_writes_what_the_card_showed(overnight, pkm_client,
                    "topic": "[null"}),
     ("update_block", {"uid": _B4, "mark": "DONE", "topic": "[null"}),
 ])
-def test_a_topic_the_tool_would_drop_is_denied_with_no_card(
-        tmp_path, seeded_config, short, tool_input):
-    engine = make_engine(tmp_path,
-                         read_blocks=db_block_reader(seeded_config.db_path))
-
-    async def scenario():
-        conv = await engine.create_conversation(SYSTEM_PROMPT, "sonnet")
-
-        async def model_turn():
-            decision = await conv.can_use_tool(
-                f"mcp__pkm__{short}", tool_input, None)
-            FakeSDKClient.instances[0].feed(make_result())
-            return decision
-
-        task = asyncio.create_task(model_turn())
-        events = []
-        async for ev in conv.send("go"):
-            events.append(ev)
-            if isinstance(ev, ConfirmRequest):
-                conv.resolve_confirm(ev.confirm_id, False)
-        decision = await asyncio.wait_for(task, timeout=5)
-        await conv.close()
-        return events, decision
-
-    events, decision = asyncio.run(scenario())
-    assert not any(isinstance(ev, ConfirmRequest) for ev in events)
-    assert isinstance(decision, PermissionResultDeny)
-    assert "would not reach the tool" in decision.message
+def test_a_topic_left_as_null_is_written_as_the_card_showed(
+        overnight, pkm_client, short, tool_input):
+    overnight(short, tool_input)
+    texts = _page_texts(pkm_client, raw_title_of("AI"))
+    if short == "update_block":
+        texts = [pkm_client.get_block(_B4).block.text]
+    assert any("topic: null}}" in text for text in texts)
 
 
 @pytest.mark.parametrize("page", [{}, {"page": None}])

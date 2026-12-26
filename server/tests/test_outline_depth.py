@@ -71,16 +71,16 @@ def _live(config: Config, uid: BlockUid):
     return row
 
 
-def _count(config: Config, prefix: str) -> int:
+def _stored(config: Config, ops: list[dict]) -> int:
+    """How many of the blocks `ops` create are in the database. Each is
+    matched by its whole uid: a uid the server mints is random and can
+    begin with any prefix."""
     con = open_db(config.db_path)
     try:
-        row = con.select_one(
-            "SELECT COUNT(*) AS n FROM blocks WHERE substr(uid, 1, ?) = ?",
-            (len(prefix) + 1, f"{prefix}_"))
-        assert row is not None
-        return row["n"]
+        rows = con.select("SELECT uid FROM blocks")
     finally:
         con.close()
+    return len({row["uid"] for row in rows} & {op["uid"] for op in ops})
 
 
 def _height(nodes: list[dict]) -> int:
@@ -112,11 +112,12 @@ def test_a_create_chain_reaching_100_is_accepted_and_readable(client):
 
 
 def test_a_create_at_level_101_refuses_the_batch(client, seeded_config):
-    r = _ops(client, *_chain("ov", 101, DEEP))
+    chain = _chain("ov", 101, DEEP)
+    r = _ops(client, *chain)
     assert r.status_code == 400, r.text[:200]
     assert r.json()["detail"] == {"index": 100,
                                   "reason": _refusal(_uid("ov", 101), 101)}
-    assert _count(seeded_config, "ov") == 0
+    assert _stored(seeded_config, chain) == 0
 
 
 def test_a_batch_that_overflows_after_building_refuses_whole(
@@ -300,16 +301,18 @@ def test_a_diverged_delete_flattens_copies_below_the_cap(
     today = _today()
     # a 100-level chain, plus a second branch under level 98 that reaches
     # level 100 too
-    assert _ops(client, *_chain("fl", 100, today),
-                {"op": "create", "uid": "fl_side99", "page_title": today,
-                 "parent_uid": _uid("fl", 98), "order_idx": 1,
-                 "text": "side 99"},
-                {"op": "create", "uid": "fl_side100", "page_title": today,
-                 "parent_uid": "fl_side99", "order_idx": 0,
-                 "text": "side 100"}).status_code == 200
+    originals = [*_chain("fl", 100, today),
+                 {"op": "create", "uid": "fl_side99", "page_title": today,
+                  "parent_uid": _uid("fl", 98), "order_idx": 1,
+                  "text": "side 99"},
+                 {"op": "create", "uid": "fl_side100", "page_title": today,
+                  "parent_uid": "fl_side99", "order_idx": 0,
+                  "text": "side 100"}]
+    assert _ops(client, *originals).status_code == 200
+    assert _stored(seeded_config, originals) == 102
     r = _ops(client, _stale_delete(_uid("fl", 1)))
     assert r.status_code == 200, r.text[:200]
-    assert _count(seeded_config, "fl") == 0
+    assert _stored(seeded_config, originals) == 0
 
     placed = _placed(seeded_config, today)
     assert max(p.level for p in placed) == MAX_OUTLINE_DEPTH
@@ -411,13 +414,14 @@ def test_a_diverged_delete_under_a_header_at_99_lands_flat_beside_its_entry(
 
 def test_skipped_ops_are_not_judged(client, seeded_config):
     # judged, the cycle move would place the chain's bottom at level 200
-    r = _ops(client, *_chain("sk", 100, DEEP),
+    chain = _chain("sk", 100, DEEP)
+    r = _ops(client, *chain,
              {"op": "move", "uid": _uid("sk", 1),
               "parent_uid": _uid("sk", 100), "order_idx": 0})
     assert r.status_code == 200, r.text[:200]
     assert [(s["index"], s["reason"]) for s in r.json()["skipped"]] == [
         (100, "cycle")]
-    assert _count(seeded_config, "sk") == 100
+    assert _stored(seeded_config, chain) == 100
     assert _live(seeded_config, _uid("sk", 1))["parent_uid"] is None
     assert (_live(seeded_config, _uid("sk", 100))["parent_uid"]
             == _uid("sk", 99))

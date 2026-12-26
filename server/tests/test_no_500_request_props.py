@@ -104,11 +104,58 @@ def _op_labels(body: object) -> set[str]:
     return labels
 
 
+def _str_leaves(value: object) -> list[tuple[list[object], str]]:
+    """(path, text) of every str value in a JSON value, keys excluded."""
+    found: list[tuple[list[object], str]] = []
+    stack: list[tuple[list[object], object]] = [([], value)]
+    while stack:
+        path, item = stack.pop()
+        if isinstance(item, str):
+            found.append((path, item))
+        elif isinstance(item, dict):
+            stack.extend(([*path, k], v) for k, v in item.items())
+        elif isinstance(item, list):
+            stack.extend(([*path, i], v) for i, v in enumerate(item))
+    return found
+
+
+def _replaced(value: object, path: list[object], new: str) -> object:
+    if not path:
+        return new
+    head, *rest = path
+    if isinstance(value, dict):
+        return {**value, head: _replaced(value[head], rest, new)}
+    assert isinstance(value, list) and isinstance(head, int)
+    return [*value[:head], _replaced(value[head], rest, new), *value[head + 1:]]
+
+
+# The body fields a write stores as the user's own words.
+_STORED = {"text", "page_title", "title", "new_title"}
+# Too rare in `hostile_text` for a floor on a few hundred requests.
+_RARE = ["\x00", "x" * 300]
+
+
 @st.composite
-def requests(draw, routes: st.SearchStrategy[APIRoute],
-             loose_in: int) -> tuple[str, str, str, dict, set[str]]:
+def _with_rare(draw, body: object) -> object:
+    """`body` with a `_RARE` piece spliced into one title or text it holds,
+    if any."""
+    stored = [(path, text) for path, text in _str_leaves(body)
+              if path and path[-1] in _STORED]
+    if not stored:
+        return body
+    path, text = draw(st.sampled_from(stored))
+    at = draw(st.integers(0, len(text)))
+    return _replaced(body, path,
+                     text[:at] + draw(st.sampled_from(_RARE)) + text[at:])
+
+
+@st.composite
+def requests(draw, routes: st.SearchStrategy[APIRoute], loose_in: int,
+             rare_in: int | None = None
+             ) -> tuple[str, str, str, dict, set[str]]:
     """One request to a route `routes` draws; one in `loose_in` has
-    loosely typed values."""
+    loosely typed values, and one JSON body in `rare_in` a `_RARE` piece
+    in a title or text."""
     route = draw(routes)
     method = draw(st.sampled_from(sorted(route.methods or ())))
     loose = draw(st.integers(1, loose_in)) == 2
@@ -148,6 +195,8 @@ def requests(draw, routes: st.SearchStrategy[APIRoute],
                 labels.add("raw body")
             else:
                 body = draw(for_annotation(info.annotation, loose=loose))
+                if rare_in and draw(st.integers(1, rare_in)) == 2:
+                    body = draw(_with_rare(body))
                 labels |= value_labels(body) | _op_labels(body)
                 content = json.dumps(body).encode()
             headers["content-type"] = "application/json"
@@ -210,10 +259,10 @@ def test_no_route_answers_hostile_input_with_a_500(harness, data):
 # A rename answering 2xx has no floor here: it fell under five events, so
 # `test_a_successful_rename_leaves_every_read_serialisable` guarantees it.
 @with_floors({
-    "POST /api/ops -> 2xx": 0.039,
-    "flag on: POST /api/ops -> 2xx": 0.019, "flag on: POST /api/ops -> 4xx": 0.02,
-    "flag on: POST /api/page/{title:wholepath}/rename -> 4xx": 0.089, "input: NUL": 0.011,
-    "input: blank": 0.063, "input: lone surrogate": 0.046, "input: very long": 0.011,
+    "POST /api/ops -> 2xx": 0.033,
+    "flag on: POST /api/ops -> 2xx": 0.02, "flag on: POST /api/ops -> 4xx": 0.031,
+    "flag on: POST /api/page/{title:wholepath}/rename -> 4xx": 0.087, "input: NUL": 0.03,
+    "input: blank": 0.042, "input: lone surrogate": 0.054, "input: very long": 0.049,
 }, per="request")
 @settings(max_examples=200, deadline=None, suppress_health_check=_SUPPRESSED)
 @given(st.data())
@@ -228,7 +277,8 @@ def test_hostile_writes_leave_every_read_serialisable(harness, data):
                        st.sampled_from(renames), st.sampled_from(writes))
     _reset(harness, data)
     for _ in range(data.draw(st.integers(1, 4))):
-        _send_checked(harness, data.draw(requests(routes, loose_in=10)))
+        _send_checked(harness, data.draw(requests(routes, loose_in=10,
+                                                  rare_in=4)))
     for url in ("/api/sync/snapshot", "/api/sync/changes?since=0",
                 "/api/journal", "/api/sidebar"):
         response = harness.send("GET", url)
@@ -262,31 +312,6 @@ def test_a_successful_rename_leaves_every_read_serialisable(
         response = harness.send("GET", url)
         assert response.status_code == 200, (url, response.text[:300])
     check_every_row(harness.db_path)
-
-
-def _str_leaves(value: object) -> list[tuple[list[object], str]]:
-    """(path, text) of every str value in a JSON value, keys excluded."""
-    found: list[tuple[list[object], str]] = []
-    stack: list[tuple[list[object], object]] = [([], value)]
-    while stack:
-        path, item = stack.pop()
-        if isinstance(item, str):
-            found.append((path, item))
-        elif isinstance(item, dict):
-            stack.extend(([*path, k], v) for k, v in item.items())
-        elif isinstance(item, list):
-            stack.extend(([*path, i], v) for i, v in enumerate(item))
-    return found
-
-
-def _replaced(value: object, path: list[object], new: str) -> object:
-    if not path:
-        return new
-    head, *rest = path
-    if isinstance(value, dict):
-        return {**value, head: _replaced(value[head], rest, new)}
-    assert isinstance(value, list) and isinstance(head, int)
-    return [*value[:head], _replaced(value[head], rest, new), *value[head + 1:]]
 
 
 @st.composite

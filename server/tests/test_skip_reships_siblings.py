@@ -28,8 +28,11 @@ def _create(uid: BlockUid, idx, parent=None):
             "parent_uid": parent, "order_idx": idx, "text": f"text {uid}"}
 
 
+TOP_LEVEL = [uid_of(f"sib_s{i}") for i in range(1, 5)]
+
+
 def _seed_top_level(client):
-    _post(client, *(_create(uid_of(f"sib_s{i}"), (i - 1) * 10) for i in range(1, 5)))
+    _post(client, *(_create(uid, i * 10) for i, uid in enumerate(TOP_LEVEL)))
 
 
 def _latest_seq(client):
@@ -53,17 +56,19 @@ def _journalled_since(seeded_config, seq: SyncSeq):
 
 
 def _block_state(seeded_config):
-    """Every column of this test's blocks, plus the derived indexes a touch
-    must leave alone. (The skip's own daily-note entry is new, and is not
-    one of them.)"""
+    """Every column of the `TOP_LEVEL` blocks, plus the derived indexes a
+    touch must leave alone. (The skip's own daily-note entry is new, and is
+    not one of them.)"""
+    marks = ",".join("?" * len(TOP_LEVEL))
     con = open_db(seeded_config.db_path)
     try:
         blocks = [tuple(r.values()) for r in con.select(
-            "SELECT * FROM blocks WHERE uid LIKE 'sib\\_%' ESCAPE '\\'"
-            " ORDER BY uid")]
+            f"SELECT * FROM blocks WHERE uid IN ({marks}) ORDER BY uid",
+            TOP_LEVEL)]
         refs = [tuple(r.values()) for r in con.select(
             "SELECT src_block_uid, target_page_id, kind AS ref_kind FROM refs"
-            " WHERE src_block_uid LIKE 'sib\\_%' ESCAPE '\\' ORDER BY 1, 2, 3")]
+            f" WHERE src_block_uid IN ({marks}) ORDER BY 1, 2, 3",
+            TOP_LEVEL)]
         block_refs = [tuple(r.values()) for r in con.select(
             "SELECT * FROM block_refs ORDER BY 1, 2")]
         fts = [tuple(r) for r in read(con,

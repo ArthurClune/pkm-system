@@ -20,13 +20,12 @@ from pydantic_core import PydanticCustomError
 
 from pkm.client import api as client_api
 from pkm.client.api import PkmClient
-from pkm.changed import local_tz
-from pkm.client.local_day import local_day
 from pkm.client.workflows import (apply_batch, edit_block, list_todos,
                                   raw_page, save_blocks, upload_and_link)
 from pkm.contracts.ops import BlockUid, ExpectedBlock
 from pkm.contracts.responses import WorkDays
 from pkm.contracts.titles import RawTitle
+from pkm.local_time import local_day, local_time
 from pkm.todo import (StatusFilter, TodoState, given_due, given_topic,
                       parse_when)
 from pkm.render import (render_assets, render_backlinks_bounded,
@@ -198,7 +197,7 @@ def changed_blocks(since: str, until: OptionalText = None,
     Past a size limit the list is cut, says so, and says how to narrow it."""
     payload = _client().changed(since, until=until, page=page, limit=limit)
     return render_changed_bounded(
-        payload, local_tz(datetime.now().astimezone()), _max_chars,
+        payload, local_time, _max_chars,
         "Narrow it with a shorter window or page=.")
 
 

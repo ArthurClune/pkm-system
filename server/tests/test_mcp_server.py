@@ -10,7 +10,7 @@ from mcp.server.mcpserver.utilities.func_metadata import func_metadata
 
 from pkm.planning import BuildError
 from pkm.client.core import ApiError
-from pkm.client.local_day import local_day
+from pkm.local_time import local_day, local_time
 from pkm.mcp import server as mcp_server
 from pkm.mcp import tools as mcp_tools
 from pkm.mcp.names import READ_TOOL_NAMES
@@ -183,9 +183,7 @@ def test_query_backlinks_todos_changed_cut_at_the_budget(
 
 def test_list_tools_under_default_budget_are_unchanged(
         tools, pkm_client, monkeypatch):
-    from datetime import datetime
     from pkm import render
-    from pkm.changed import local_tz
     _seed_many_referencing_blocks(
         pkm_client, raw_title_of("mcpfit Source"), "mcpfit")
     target = raw_title_of("mcpfit Target")
@@ -200,7 +198,7 @@ def test_list_tools_under_default_budget_are_unchanged(
     assert out["changed_blocks"] == render.render_changed(
         pkm_client.changed("2000-01-01", until=None, page="mcpfit Source",
                            limit=500),
-        local_tz(datetime.now().astimezone()))
+        local_time)
     assert all("(Partial list:" not in o for o in out.values())
 
 

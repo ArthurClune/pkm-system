@@ -231,7 +231,16 @@ the rules for both shells, and takes today as an argument.
 | A new todo with no page goes on the page `TODO`, not today's daily note | todos added from anywhere are kept in one place, and adding one leaves the day's note alone |
 | Plain text made DONE gets no date | only an open todo is due |
 | An undated todo's "(written DAY)" comes after the `^uid` | copying all the text before the uid must not store it |
-| The "(written DAY)" day goes through `local_day`, not the `local_tz` offset `changed` uses | the block can be months old, and today's offset is an hour out across a clock change |
+| The "(written DAY)" day goes through `local_day`, by the zone's rules on the block's own day ([Local time](#local-time)) | the block can be months old |
+
+## Local time
+
+Every local time is converted by the zone's rules on its own date, through
+`local_time.py`: the bounds of a `changed` window (`/api/changed`), the times
+`pkm changed` and `changed_blocks` show, and a todo's "(written DAY)". Today's
+UTC offset (`datetime.now().astimezone().tzinfo`) is an hour out for any date
+on the other side of a clock change. The pure code takes the conversion as a
+function (`LocalInstant`, `LocalTime`, `LocalDay`).
 
 ## Todo topics
 

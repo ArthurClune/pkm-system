@@ -504,10 +504,10 @@ from it:
 
 | Event | Scrolls to the line |
 |---|---|
-| the editor opens, or the text is changed here | yes |
+| the editor opens, or the text is typed or picked here | yes |
 | the visual viewport resizes, as for a keyboard | only if the line was in sight before it |
 | a pinch zoom | no |
-| the text is changed by another device | no |
+| the text is changed by another device, or by undo and redo | no |
 | a scroll | no |
 
 While the bar is up, `--keyboard-room` adds the height of bar and keyboard to

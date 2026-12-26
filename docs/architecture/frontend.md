@@ -386,9 +386,11 @@ made from a list starts from the text the feed holds, so an older text shown
 there would be written back over the newer one.
 
 The feed loads as the app starts, when a view that shows it mounts, and when
-it is told of something the last answer may lack. It never loads because a
-load failed: a failing server would get a steady stream of requests. When
-exactly it loads, and what each batch does to the list, is in the
+it is told of something the last answer may lack. Because a load failed it
+loads at most once, and only while no load has landed: a failing server would
+otherwise get a steady stream of requests. That one more try is for a request
+that fails just after the connection came up, when nothing else would ask
+again. When exactly it loads, and what each batch does to the list, is in the
 [contract](contracts/frontend.md#the-todo-feed).
 
 `/api/todos` gives each page's todos in page order and sends no position, so

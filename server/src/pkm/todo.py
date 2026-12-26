@@ -246,7 +246,8 @@ def parse_due(word: str, today: datetime.date) -> Due:
     if day is None:
         raise TodoWordError(
             f"{echo(word)} is not a date: use YYYY-MM-DD, today, tomorrow, "
-            "a weekday name or none")
+            "a weekday name or none, or leave due out if you are not giving "
+            "a date")
     return day
 
 

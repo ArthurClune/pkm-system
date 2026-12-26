@@ -1,58 +1,56 @@
 # pattern: Functional Core
 """Parse a since/until change window and classify blocks as new or edited
 within it, for `GET /api/changed` (`pkm changed`). Pure: the
-clock ("now") and the local timezone are passed in by the caller, never
-read here, so the window math is exercised without mocking the system
-clock."""
+clock ("now") and the local zone are passed in by the caller, never read
+here, so the window math is exercised without mocking the system clock."""
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta, timezone, tzinfo
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 ChangeStatus = Literal["new", "edited"]
 
+# The instant a naive local wall-clock time names, by the zone's rules on
+# that date.
+LocalInstant = Callable[[datetime], datetime]
+
 
 class ChangedWindowError(ValueError):
     """An unparseable since/until bound, or since >= until."""
 
 
-def local_tz(now: datetime) -> tzinfo:
-    """`now`'s own tzinfo, so callers built on `datetime.now().astimezone()`
-    (whose `.tzinfo` is typed as optional even though it is never actually
-    None) have a plain `tzinfo` to pass around. Falls back to UTC in the
-    unreachable case where it is."""
-    return now.tzinfo if now.tzinfo is not None else timezone.utc
-
-
-def _parse_bound(value: str, tz: tzinfo, label: str) -> datetime:
+def _parse_bound(value: str, local: LocalInstant,
+                 label: str) -> datetime:
     if _DATE_RE.fullmatch(value):
         try:
             d = date.fromisoformat(value)
         except ValueError:
             raise ChangedWindowError(
                 f"{label}: not a valid date: {value!r}") from None
-        return datetime(d.year, d.month, d.day, tzinfo=tz)
+        return local(datetime(d.year, d.month, d.day))
     try:
         dt = datetime.fromisoformat(value)
     except ValueError:
         raise ChangedWindowError(
             f"{label}: expected YYYY-MM-DD or an ISO datetime,"
             f" got {value!r}") from None
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=tz)
+    return dt if dt.tzinfo is not None else local(dt)
 
 
 def parse_window(since: str, until: str | None, now: datetime,
-                 tz: tzinfo) -> tuple[int, int]:
+                 local: LocalInstant) -> tuple[int, int]:
     """(since_ms, until_ms), each an epoch-ms boundary of a [since, until)
     window. `since` is required; `until` defaults to `now`. Each bound is
-    either a bare date ('YYYY-MM-DD', local midnight in `tz`) or a full
-    ISO datetime (naive = local `tz`, aware = honoured as given). Raises
+    either a bare date ('YYYY-MM-DD', local midnight) or a full ISO
+    datetime (naive = local, aware = honoured as given). Raises
     ChangedWindowError on unparseable input or since >= until."""
-    since_dt = _parse_bound(since, tz, "since")
-    until_dt = _parse_bound(until, tz, "until") if until is not None else now
+    since_dt = _parse_bound(since, local, "since")
+    until_dt = (_parse_bound(until, local, "until")
+                if until is not None else now)
     since_ms = int(since_dt.timestamp() * 1000)
     until_ms = int(until_dt.timestamp() * 1000)
     if since_ms >= until_ms:

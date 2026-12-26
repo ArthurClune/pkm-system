@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date, datetime, tzinfo
+from datetime import date, datetime
 from typing import NamedTuple
 
 from pkm.contracts.ops import BlockUid
@@ -37,6 +37,8 @@ _SECTION_MARKER = re.compile(r"(#{1,3}) (.*)")
 RefMap = Mapping[BlockUid, BlockRefText]
 # epoch ms -> the reader's calendar day
 LocalDay = Callable[[int], date]
+# epoch ms -> the reader's wall clock
+LocalTime = Callable[[int], datetime]
 
 
 class RenderError(ValueError):
@@ -376,10 +378,6 @@ def render_clusters_bounded(payload: WorkClustersPayload, max_chars: int,
     return note(shown) + body
 
 
-def _local(ms: int, tz: tzinfo) -> datetime:
-    return datetime.fromtimestamp(ms / 1000, tz=tz)
-
-
 def _todo_notes(item: TodoItem, topic: str | None, day_of: LocalDay) -> str:
     """What follows a todo's uid: its topic, if it has one, and the day an
     undated one was written."""
@@ -428,21 +426,21 @@ def render_todos_bounded(payload: TodosPayload, topics: Topics,
                          max_chars, hint)
 
 
-def render_changed(payload: ChangedPayload, tz: tzinfo) -> str:
+def render_changed(payload: ChangedPayload, local_time: LocalTime) -> str:
     """Like render_groups, but each line carries the block's local
     updated_at (HH:MM, or 'YYYY-MM-DD HH:MM' when the window spans more
-    than one local day) and its new/edited status. `tz` is the caller's
-    local timezone -- passed in rather than read here, so this stays a
+    than one local day) and its new/edited status. `local_time` reads the
+    caller's clock -- passed in rather than read here, so this stays a
     pure function of its arguments."""
-    multi_day = (_local(payload.since, tz).date()
-                != _local(max(payload.until - 1, payload.since), tz).date())
+    multi_day = (local_time(payload.since).date()
+                != local_time(max(payload.until - 1, payload.since)).date())
     fmt = "%Y-%m-%d %H:%M" if multi_day else "%H:%M"
     lines: list[str] = []
     shown = 0
     for g in payload.groups:
         lines.append(f"## {g.page_title}")
         for item in g.items:
-            when = _local(item.updated_at, tz).strftime(fmt) \
+            when = local_time(item.updated_at).strftime(fmt) \
                 if item.updated_at is not None else "?"
             lines.append(f"- [{when}] {item.status}: {item.text}"
                         f"  ^{item.uid}")
@@ -455,19 +453,19 @@ def render_changed(payload: ChangedPayload, tz: tzinfo) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render_changed_bounded(payload: ChangedPayload, tz: tzinfo,
+def render_changed_bounded(payload: ChangedPayload, local_time: LocalTime,
                            max_chars: int, hint: str) -> str:
     """`render_groups_bounded` for `render_changed`; lines keep their
     time and status prefix, and the note counts against `payload.total`."""
-    full = render_changed(payload, tz)
+    full = render_changed(payload, local_time)
     if len(full) <= max_chars:
         return full
-    multi_day = (_local(payload.since, tz).date()
-                != _local(max(payload.until - 1, payload.since), tz).date())
+    multi_day = (local_time(payload.since).date()
+                != local_time(max(payload.until - 1, payload.since)).date())
     fmt = "%Y-%m-%d %H:%M" if multi_day else "%H:%M"
     groups = [(g.page_title,
                [_ListLine(i.text, i.uid, before=(
-                   f"[{_local(i.updated_at, tz).strftime(fmt) if i.updated_at is not None else '?'}]"
+                   f"[{local_time(i.updated_at).strftime(fmt) if i.updated_at is not None else '?'}]"
                    f" {i.status}: ")) for i in g.items])
               for g in payload.groups]
     returned = sum(len(g.items) for g in payload.groups)

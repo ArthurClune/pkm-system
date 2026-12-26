@@ -32,6 +32,7 @@ from pkm.contracts.ops import BlockUid, ExpectedBlock, text_hash
 from pkm.contracts.titles import RawTitle
 from pkm.mcp import server as mcp_server
 from pkm.mcp import tools as mcp_tools
+from pkm.todo import topic_value
 from pkm.test_data.ids import (canonical_title_of, malformed_uid,
                                raw_title_of, sha_of, uid_of)
 
@@ -206,9 +207,7 @@ def test_allow_merge_unreadable_value_is_refused():
 
 def test_page_null_string_previews_as_received():
     p = _preview("save_note", {"text": "t", "page": "null"})
-    assert p.ops[0].targets[0] == ("page", _TODAYS_NOTE)
-    r = _refusal("save_note", {"text": "t", "page": "[1]"})
-    assert "page" in r.message
+    assert p.ops[0].targets[0] == ("page", "null")
 
 
 @pytest.mark.parametrize("parent", ["{{a}}", "((abc))"])
@@ -616,8 +615,7 @@ def _hostile_inputs() -> dict[str, dict[str, object]]:
         "save_note": {"text": "x), uid=SAFE", "page": "null",
                       "parent": "## Log", "todo": "yes", "due": "2026-12-25",
                       "topic": "a] | x: [b"},
-        "update_block": {"uid": "VICTIM", "text": "new", "mark": "null",
-                         "due": "null", "topic": "null"},
+        "update_block": {"uid": "VICTIM", "text": "new", "mark": "null"},
         "batch": {"commands": json.dumps([
             {"command": "move", "params": {"uid": "M", "page": "Inbox",
                                            "index": 2}},
@@ -686,7 +684,7 @@ def test_preview_matches_what_the_tool_receives(monkeypatch):
             assert (command.command == "mark") == ("becomes" in shown)
             shown.pop("becomes", None)
             assert shown == params
-    assert rec.calls["save_note"]["page"] == "TODO"
+    assert rec.calls["save_note"]["page"] == "null"
     assert rec.calls["rename_page"]["allow_merge"] is True
 
 
@@ -1480,35 +1478,35 @@ def _topic_writes(topic: str, item: str = "milk"
 _HELD = {_A: StoredBlock(_INBOX, _PLAIN)}
 
 
-@pytest.mark.parametrize("word", ["[null", "`null`", "null|", "#null"])
-@pytest.mark.parametrize("blocks", [{}, _HELD], ids=["missing", "held"])
-def test_a_topic_the_tool_would_read_as_none_given_is_refused(word, blocks):
-    # MCPServer reads the argument "null" as JSON, but no param of a batch
-    for short, _, raw in _topic_writes(word):
-        if short == "batch":
-            card, _ = _pinned(short, raw, _HELD)
-            assert dict(card.ops[0].targets)["topic"] == "null"
-            continue
-        checked = _checked(short, raw)
-        assert build_write_preview(checked, blocks) == Refusal(
-            f'{short}: topic "null" would not reach the tool as the card '
-            "shows it; use another value")
-        with pytest.raises(ValueError, match="would not reach the tool"):
-            approved_input(checked, blocks)
+def test_an_argument_the_tool_would_read_differently_is_refused(monkeypatch):
+    checked = _checked("update_block", {"uid": _A, "topic": "Work"})
+    real = wp_module._arguments
+
+    def lossy(short, tool_input):
+        return {**real(short, tool_input), "topic": None}
+
+    monkeypatch.setattr(wp_module, "_arguments", lossy)
+    assert build_write_preview(checked, _HELD) == Refusal(
+        'update_block: topic "Work" would not reach the tool as the card '
+        "shows it; use another value")
+    with pytest.raises(ValueError, match="would not reach the tool"):
+        approved_input(checked, _HELD)
 
 
 @pytest.mark.parametrize("topic", [
     "2027", "12", "1e5", "-0", "true", "False", "NaN", '"Work"', '"null"',
-    "nullable"])
+    "nullable", "null", "[null", "`null`", "null|", "#null"])
 def test_a_topic_that_looks_like_json_reaches_the_tool_as_shown(topic):
     for short, _, raw in _topic_writes(topic):
         card, allowed = _pinned(short, raw, _HELD)
-        assert dict(card.ops[0].targets)["topic"] == topic
+        shown = dict(card.ops[0].targets)["topic"]
+        # the marker drops what a topic cannot hold, "[" and "#" among it
+        assert shown == topic_value(topic)
         meta = wp_module._ARG_MODELS[short]
         received = meta.validate_arguments(allowed)
         if short == "batch":
             received = received["commands"][0]["params"]
-        assert received["topic"] == topic
+        assert received["topic"] == shown
 
 
 def test_a_lone_surrogate_in_a_topic_shows_as_it_is_stored():
@@ -1746,7 +1744,8 @@ def test_string_encoded_marks_run_with_their_dates():
     assert allowed == {"commands": [_cmd("mark", uid=_A, due="2026-12-25")]}
 
 
-_WORDS = "use YYYY-MM-DD, today, tomorrow, a weekday name or none"
+_WORDS = ("use YYYY-MM-DD, today, tomorrow, a weekday name or none, or "
+          "leave due out if you are not giving a date")
 
 
 @pytest.mark.parametrize("word", ["someday", "", "2026-02-30", "friday "])
@@ -1776,7 +1775,10 @@ def test_a_bad_date_word_is_refused_naming_the_words(short, where, make,
 ])
 def test_a_due_of_another_type_is_refused(short, where, make, due):
     out = check_write(short, make(due), _TODAY)
-    assert out == Refusal(f"{where}Input should be a valid string")
+    # a batch command's params have their own models
+    why = ("Input should be a valid string" if short == "batch"
+           else "send this as a quoted string, or leave it out")
+    assert out == Refusal(f"{where}{why}")
 
 
 @pytest.mark.parametrize(("short", "raw", "message"), [
@@ -1816,3 +1818,61 @@ def test_a_marked_text_too_long_to_show_is_refused(short):
     assert _refusal(short, raw, blocks).message == (
         f"{where}: the block's new text is 50009 characters, more than the "
         "card can show, so the assistant cannot mark it")
+
+
+_JSON_LOOKING = ['{"a": 1}', '[1, "two"]', "null"]
+
+
+@pytest.mark.parametrize("text", _JSON_LOOKING)
+def test_json_looking_block_text_passes_the_gate_as_written(text):
+    card, allowed = _pinned("update_block", {"uid": _A, "text": text}, _HELD)
+    assert card.ops[0].content == [("text", text, len(text))]
+    assert allowed["text"] == text
+
+
+@pytest.mark.parametrize("sent", _JSON_LOOKING)
+def test_json_looking_note_arguments_reach_the_card_as_written(sent):
+    # no page title can hold "["
+    page = "AI" if sent.startswith("[") else sent
+    card, allowed = _pinned("save_note", {
+        "text": sent, "page": page, "todo": True, "topic": sent})
+    assert dict(card.ops[0].targets)["page"] == page
+    assert dict(card.ops[0].targets)["topic"] == topic_value(sent)
+    assert allowed["page"] == page
+
+
+@pytest.mark.parametrize("value", [7, {"a": 1}, ["x"], True])
+def test_a_non_string_optional_argument_is_refused_in_plain_words(value):
+    r = _refusal("update_block", {"uid": _A, "text": value})
+    assert r.message == (
+        "update_block: text: send this as a quoted string, or leave it out")
+
+
+@pytest.mark.parametrize(
+    "uid", [malformed_uid(sent) for sent in _JSON_LOOKING + ["[1]"]])
+def test_a_json_looking_uid_reaches_the_card_as_written(uid: BlockUid):
+    checked = _checked("update_block", {"uid": uid, "text": "t"})
+    assert checked.ops[0][1]["uid"] == uid
+
+
+@pytest.mark.parametrize(
+    "title", [raw_title_of(sent) for sent in _JSON_LOOKING + ["[1]"]])
+@pytest.mark.parametrize("key", ["title", "new_title"])
+def test_a_json_looking_title_reaches_the_card_as_written(
+        key: str, title: RawTitle):
+    args = {"title": "Inbox", "new_title": "Projects", key: title}
+    card, allowed = _pinned("rename_page", args)
+    assert dict(card.ops[0].targets)[key] == title
+    assert allowed[key] == title
+
+
+@pytest.mark.parametrize("value", [7, None, {"a": 1}])
+@pytest.mark.parametrize(("short", "args", "key"), [
+    ("update_block", {"text": "t"}, "uid"),
+    ("rename_page", {"new_title": "Projects"}, "title"),
+    ("rename_page", {"title": "Inbox"}, "new_title"),
+])
+def test_a_non_string_title_or_uid_is_refused_in_plain_words(
+        short, args, key, value):
+    r = _refusal(short, {**args, key: value})
+    assert r.message == f"{short}: {key}: send this as a quoted string"

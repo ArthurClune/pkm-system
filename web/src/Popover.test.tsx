@@ -320,24 +320,26 @@ describe("where less than the window can be seen", () => {
   it("shrinks to what is left, with the focused field in sight", () => {
     const view = stubVisualViewport();
     const dialog = () => screen.getByRole("dialog");
+    const room = (el: HTMLElement) =>
+      parseFloat(el.style.getPropertyValue("--popover-room"));
     // 300 tall, its field 240 down, as laid out at `top` and scrolled.
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
       function (this: Element) {
         if (this.tagName !== "INPUT") {
-          const limit = parseFloat((this as HTMLElement).style.maxHeight);
+          const limit = room(this as HTMLElement);
           return new DOMRect(0, 0, 300, Math.min(300, limit || Infinity));
         }
         return new DOMRect(10, 240 - dialog().scrollTop, 100, 30);
       });
     render(popover(anchorAt(40, 400), <input autoFocus />));
-    expect(dialog().style.maxHeight).toBe("");
+    expect(room(dialog())).toBeGreaterThan(300);
     expect(dialog().scrollTop).toBe(0);
     view.resize({ height: 200 });
     expect(placed().top).toBe("12px");
-    expect(dialog().style.maxHeight).toBe(`${200 - 24}px`);
+    expect(room(dialog())).toBe(200 - 24);
     expect(dialog().scrollTop).toBe(240 + 30 - (200 - 24));
     view.resize(view.whole);
-    expect(dialog().style.maxHeight).toBe("");
+    expect(room(dialog())).toBeGreaterThan(300);
     expect(placed().top).toBe("400px");
   });
 });

@@ -1,25 +1,11 @@
 // An open popover goes with its button as the page scrolls, whatever scrolls.
 import type { Locator, Page } from "@playwright/test";
 import type { RawTitle } from "../src/api/brands";
-import { expectOnScreen } from "./footOfPage";
-import { expect, test } from "./ownPage";
+import { expectOnScreen, fill, scrollBy } from "./footOfPage";
+import { expect, test, type Scratch } from "./ownPage";
 
 /** Between a button and its popover (Popover.tsx's GAP), and a rounding. */
 const BESIDE = 5;
-
-/** Gives `title` a block for each of `texts`; the first has the uid
- * `${stem}000`. */
-async function fill(page: Page, title: RawTitle, stem: string,
-                    texts: string[]) {
-  const response = await page.request.post("/api/ops", { data: {
-    client_id: "e2e-follow", batch_id: `follow-${stem}`,
-    ops: texts.map((text, i) => ({
-      op: "create", uid: stem + String(i).padStart(3, "0"), page_title: title,
-      parent_uid: null, order_idx: i, text,
-    })),
-  } });
-  expect(response.ok()).toBeTruthy();
-}
 
 /** Px between the popover and the nearer edge of its button; negative when
  * it covers it. */
@@ -35,9 +21,6 @@ async function expectBeside(button: Locator, popover: Locator) {
     return px >= 0 && px <= BESIDE;
   }, `${String(popover)} is beside its button`).toBe(true);
 }
-
-const scrollBy = (page: Page, by: number) =>
-  page.evaluate((px) => window.scrollBy(0, px), by);
 
 test.use({ viewport: { width: 1100, height: 760 } });
 
@@ -101,6 +84,8 @@ test("a block's references follow its badge, but not a scroll of their own",
     await badge.evaluate((el) => el.scrollIntoView({ block: "start" }));
     await badge.click();
     await expect(popover.locator(".backlink-item")).toHaveCount(30);
+    // Each row shows the block's own text once it has it, and grows by that.
+    await expect(popover.getByText("line 20")).toHaveCount(30);
     await expectBeside(badge, popover);
 
     const before = await popover.boundingBox();
@@ -142,6 +127,91 @@ test("references above their badge stay beside it as an image in them loads",
       await expectBeside(badge, popover);
     }
   });
+
+test.describe("references wider than what is left beside their badge", () => {
+  const LONG = "a reference with enough words in it to want the whole of the "
+    + "popover's width, and then some more";
+  let badge: Locator;
+  let popover: Locator;
+
+  async function openReferences(
+    page: Page, scratch: Scratch, own: RawTitle, texts: string[], y: number,
+  ) {
+    const stem = `pw${Date.now()}`;
+    await fill(page, own, stem, Array.from({ length: 60 },
+                                           (_, i) => `line ${i}`));
+    const source = await scratch.open("Follow ");
+    await fill(page, source, `${stem}s`,
+               texts.map((text) => `${text} ((${stem}020))`));
+    await page.goto(`/page/${encodeURIComponent(own)}`);
+    badge = page.locator(".block-ref-badge");
+    popover = page.getByRole("dialog", { name: "References" });
+    await badge.evaluate((el, to) => {
+      window.scrollBy(0, el.getBoundingClientRect().top - to);
+    }, y);
+    await badge.click();
+    await expect(popover.locator(".backlink-item")).toHaveCount(texts.length);
+    await expect(popover.getByText("line 20")).toHaveCount(texts.length);
+  }
+
+  test("keep their width and their place across as the page scrolls",
+    async ({ page, scratch, ownPage }) => {
+      await openReferences(page, scratch, ownPage.title,
+                           [LONG, LONG, LONG], 300);
+      const { x, width } = (await popover.boundingBox())!;
+      expect(x + width).toBeCloseTo(1100 - 12, 0);
+      expect(width).toBeCloseTo(480, 0);
+      const seen = await page.evaluate(async () => {
+        const el = document.querySelector(".block-ref-popover")!;
+        const lefts: number[] = [];
+        for (let i = 0; i < 6; i++) {
+          window.scrollBy(0, i % 2 ? 1 : -1);
+          await new Promise((done) => { setTimeout(done, 50); });
+          lefts.push(el.getBoundingClientRect().left);
+        }
+        return lefts;
+      });
+      expect(seen).toEqual(seen.map(() => x));
+    });
+
+  test("go to the side that has room for them at that width",
+    async ({ page, scratch, ownPage }) => {
+      await openReferences(page, scratch, ownPage.title,
+        Array.from({ length: 7 }, (_, i) => `mention ${i} of`), 470);
+      await expectBeside(badge, popover);
+    });
+
+  test("are beside their badge in every frame that is painted",
+    async ({ page, scratch, ownPage }) => {
+      await openReferences(page, scratch, ownPage.title, [LONG], 400);
+      const gaps = await page.evaluate(async () => {
+        const [button, box] = [".block-ref-badge", ".block-ref-popover"]
+          .map((q) => document.querySelector(q)!);
+        const read: number[] = [];
+        // Registered after the app's own, so its frame callback comes after.
+        window.addEventListener("scroll", () => requestAnimationFrame(() => {
+          read.push(box.getBoundingClientRect().top
+                    - button.getBoundingClientRect().bottom);
+        }), true);
+        for (let i = 0; i < 10; i++) {
+          window.scrollBy(0, 15);
+          await new Promise((done) => { requestAnimationFrame(done); });
+        }
+        return read;
+      });
+      expect(gaps.length).toBeGreaterThan(5);
+      expect(Math.max(...gaps)).toBeLessThanOrEqual(BESIDE);
+    });
+
+  test("stay on screen as they grow", async ({ page, scratch, ownPage }) => {
+    await openReferences(page, scratch, ownPage.title,
+      Array.from({ length: 7 }, (_, i) => `mention ${i} of`), 440);
+    await popover.locator(".backlink-item").first()
+      .evaluate((el: HTMLElement) => { el.style.height = "300px"; });
+    await expectOnScreen(popover);
+    await expectBeside(badge, popover);
+  });
+});
 
 test("a due date follows its chip as a sidebar scrolls",
   async ({ page, scratch, ownPage }) => {

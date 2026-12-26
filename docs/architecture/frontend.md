@@ -303,18 +303,21 @@ anchor, or above where only that fits, and clamps it into the viewport, since
 an overflowing fixed element grows no scrollbar. While a keyboard or a pinch
 zoom hides part of the window (`windowIsCut`), it is placed in `visibleArea`
 instead, limited to that height with its focused field scrolled into sight. It is
-held by the edge beside its anchor, `bottom` when it is above: an image that
-loads in it changes its height, and nothing places it again for that.
+held by the edge beside its anchor, `bottom` when it is above, and
+`--popover-room` limits its height to what there is on that side: an image that
+loads in it changes its height, and nothing places it again for that. `Popover`
+writes its place to the element itself. Rendered, it would be painted a frame
+behind its anchor on every scroll.
 
 **An open popover moves only for one of these, or it would drift under the
 pointer:**
 
 | Event | What it does |
 |---|---|
-| a scroll of the page, or of anything else around the anchor | goes with the anchor, placed at most once a frame |
+| a scroll of anything but its own content | goes with the anchor, placed at most once a frame |
 | a scroll of its own content | nothing |
 | the anchor scrolled out of sight | waits at the window's edge. It does not close or leave, since it may hold typed text, and iOS scrolls the page itself to show a focused field |
-| the anchor taken off the page, as by another device's edit | stays where it is, for the same reason |
+| the anchor taken off the page, as by another device's edit | stays where it is, since it may be being read. One rendered inside its anchor's own component, such as a todo's topic, goes with it |
 | a value in `remeasure` changed | placed again. The prop names the values that resize the content |
 | a resize of the visual viewport | placed again |
 | a pan of the visual viewport | placed again only when it hides the text field being typed in |

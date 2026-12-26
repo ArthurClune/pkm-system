@@ -18,6 +18,9 @@ const VIEWPORT_MARGIN = 12;
 /** Between the anchor and the popover. */
 const GAP = 4;
 
+/** Limits its height in styles.css. */
+const ROOM = "--popover-room";
+
 /** What a popover may be placed in. */
 function placingArea() {
   return windowIsCut() ? visibleArea()
@@ -68,11 +71,6 @@ export function Popover(
   children: React.ReactNode;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
-  // Held by the edge beside the anchor: an image that loads in it changes its
-  // height, and nothing places it again for that.
-  const [pos, setPos] =
-    useState<{ left: number; edge: "top" | "bottom"; at: number }>(
-      { left: 0, edge: "top", at: 0 });
   const [views, setViews] = useState(0);
 
   // Every resize, but of the pans only one that hides the field being typed
@@ -96,29 +94,44 @@ export function Popover(
   }, []);
 
   // Kept from when the anchor was last on the page. A change made elsewhere
-  // can take it off, and the popover then stays, with what was typed in it.
+  // can take it off, and the popover then stays where it is.
   const anchorRect = useRef<DOMRect | null>(null);
+  // Written to the element and not rendered: a render would show it a frame
+  // behind its anchor on every scroll.
   const place = useCallback((el: HTMLElement) => {
     if (anchor.isConnected || anchorRect.current === null) {
       anchorRect.current = anchor.getBoundingClientRect();
     }
     const { left, top, bottom } = anchorRect.current;
-    const { width, height } = el.getBoundingClientRect();
     const seen = placingArea();
+    const viewportHeight = seen.bottom - seen.top;
+    const scrolled = el.scrollTop;
+    // As the last placement left them, they would limit what is measured: a
+    // fixed box is no wider than what is right of its `left`.
+    el.style.left = "0";
+    el.style.removeProperty(ROOM);
+    const natural = el.getBoundingClientRect();
+    const { width } = natural;
+    const height = Math.min(natural.height,
+                            viewportHeight - 2 * VIEWPORT_MARGIN);
     const placed = placeUnderAnchor({
       anchor: { left: left - seen.left, top: top - seen.top,
                 bottom: bottom - seen.top },
-      width, height, viewportWidth: seen.width,
-      viewportHeight: seen.bottom - seen.top,
+      width, height, viewportWidth: seen.width, viewportHeight,
       margin: VIEWPORT_MARGIN, gap: GAP,
     });
-    const x = placed.x + seen.left;
     const y = placed.y + seen.top;
-    const edge = y + height <= top ? "bottom" : "top";
-    const at = edge === "top" ? y
-      : document.documentElement.clientHeight - y - height;
-    setPos((was) => (was.left === x && was.edge === edge && was.at === at
-      ? was : { left: x, edge, at }));
+    el.style.left = `${placed.x + seen.left}px`;
+    // Held by the edge beside the anchor: an image that loads in it changes
+    // its height, and nothing places it again for that.
+    const above = y + height <= top;
+    el.style.top = above ? "" : `${y}px`;
+    el.style.bottom = above
+      ? `${document.documentElement.clientHeight - y - height}px` : "";
+    const room = (above ? placed.y + height : viewportHeight - placed.y)
+      - VIEWPORT_MARGIN;
+    el.style.setProperty(ROOM, `${room}px`);
+    if (el.scrollTop !== scrolled) el.scrollTop = scrolled;
   }, [anchor]);
 
   // In the capture phase, since a scroll does not bubble and a sidebar scrolls
@@ -148,17 +161,8 @@ export function Popover(
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const cut = windowIsCut();
-    el.style.maxHeight = "";
-    if (cut) {
-      const { top, bottom } = visibleArea();
-      const room = bottom - top - 2 * VIEWPORT_MARGIN;
-      if (el.getBoundingClientRect().height > room) {
-        el.style.maxHeight = `${room}px`;
-      }
-      showFocused(el);
-    }
     place(el);
+    if (windowIsCut()) showFocused(el);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [place, views, ...remeasure]);
 
@@ -179,7 +183,7 @@ export function Popover(
   // PdfViewer.tsx documents), so callers keep their own containment.
   return createPortal(
     <div className="block-ref-popover" role="dialog" aria-label={label}
-         ref={ref} style={{ left: pos.left, [pos.edge]: pos.at }}>
+         ref={ref}>
       {children}
     </div>,
     document.body,

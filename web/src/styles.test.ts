@@ -876,7 +876,7 @@ describe("references popover", () => {
 
   test("caps its own height with a vertical scrollbar, never the page's horizontal", () => {
     const rule = ruleFor(".block-ref-popover");
-    expect(rule).toContain("max-height: 60vh;");
+    expect(rule).toContain("max-height: min(60vh, var(--popover-room, 60vh));");
     expect(rule).toContain("overflow-y: auto;");
   });
 

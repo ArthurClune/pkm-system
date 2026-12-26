@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T15:05:36Z
-updated_at: 2026-12-26T20:44:33Z
+updated_at: 2026-12-26T22:02:44Z
 ---
 
 Open any anchored popover (a todo's topic or date on the Todos page, a block's references, a file card's popover) and scroll the page. The popover stays where it was in the window while its button or badge scrolls away, so it ends up beside something else.
@@ -47,7 +47,10 @@ and could not have been seen to follow it. And a file card's popover opens under
 its badge, not at the pointer.
 
 Above its anchor a popover is held by its `bottom`, so that an image loading in it
-does not open a gap. A resize of the window places it again too.
+does not open a gap, and its height is limited to what there is on its side. A
+resize of the window places it again too. It is measured from the window's left
+edge, since a fixed box is no wider than what is right of it: measured where it
+stood, one near the right edge slid left and re-wrapped with each scroll.
 
 Rule: docs/architecture/frontend.md, "Popovers and menus". Tests:
 `web/e2e/popover-follow.spec.ts` and `web/src/Popover.test.tsx`.

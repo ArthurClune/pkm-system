@@ -2,6 +2,10 @@
 // through the API, opened in the browser and deleted after the test. Specs
 // write here instead of into today's journal, which every spec shares.
 //
+// A test that types ends with `waitForServerText`: a write that arrives after
+// the page is deleted is kept under a [[conflict]] note on today's journal,
+// where the specs that run next see it.
+//
 // `ownPage` logs in and opens one page before the test body. A spec that must
 // install routes or WebSocket handlers before the first load, or that logs in
 // itself, uses `scratch.open()` after its own login instead.

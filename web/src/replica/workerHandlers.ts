@@ -6,7 +6,7 @@ import type { BatchId, SyncSeq } from "../api/brands";
 import { INITIAL_SEQ, parseSyncSeq } from "../ids";
 import { newBatchId as freshBatchId } from "../uid";
 import type { Snapshot } from "./apply";
-import { applyChanges, applySnapshot } from "./apply";
+import { applyChanges, applySnapshot, takeOffRefused } from "./apply";
 import { splitAckedRows } from "./ackedRows";
 import { mergeCarriedRows } from "./carryMerge";
 import type { CarryStore } from "./carryStore";
@@ -655,7 +655,10 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
       return gate.run(() => withQueue(pendingCount));
     },
     async localApi(req) {
-      return gate.run(() => withQueue((d) => handleLocalApi(d, req, { newBatchId })));
+      return gate.run(() => withQueue((d) => {
+        takeOffRefused(d, req.nowMs);
+        return handleLocalApi(d, req, { newBatchId });
+      }));
     },
     async prepareRecovery(payload) {
       const expiresAtMs = Number(payload?.expiresAtMs);

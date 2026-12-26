@@ -25,8 +25,11 @@ export type Step =
   /** The replica is gone for good, and what an earlier page load left with
    * it. Not while a write made here is stored, which would go too. */
   | { kind: "lose" }
-  /** The oldest write reaches the server, which takes or refuses it. */
-  | { kind: "land"; refused: boolean }
+  /** The oldest write reaches the server, which takes or refuses it.
+   * `unmarked`: a stored one it refuses is not marked in the replica yet. */
+  | { kind: "land"; refused: boolean; unmarked?: boolean }
+  /** The mark lands. */
+  | { kind: "mark" }
   | { kind: "elsewhere"; command: Command }
   /** The batches other devices sent reach this one. */
   | { kind: "hear" }
@@ -34,8 +37,8 @@ export type Step =
   | { kind: "aside" }
   /** What a pull does from now on. */
   | { kind: "link"; pull: Link }
-  /** A pull finishes, late or not, and takes refused writes off the
-   * replica. */
+  /** A pull finishes, late or not, and with it the repair of a refused
+   * write that is marked. */
   | { kind: "pull" }
   /** Every view refetches. */
   | { kind: "refetch" }
@@ -72,7 +75,9 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: constant("lose") },
   { weight: 2, arbitrary: fc.record({
     kind: fc.constant("land" as const),
-    refused: fc.integer({ min: 0, max: 5 }).map((n) => n === 0) }) },
+    refused: fc.integer({ min: 0, max: 5 }).map((n) => n === 0),
+    unmarked: fc.boolean() }) },
+  { weight: 1, arbitrary: constant("mark") },
   { weight: 3, arbitrary: fc.record({
     kind: fc.constant("elsewhere" as const), command: commandArb }) },
   { weight: 3, arbitrary: constant("hear") },
@@ -139,14 +144,16 @@ const stormArb: fc.Arbitrary<Step[]> = fc.tuple(
 ]);
 
 /** The server refuses a stored write while a later one waits, and the page
- * is opened before a pull has taken the refused one off the replica. */
+ * is opened before its repair ends, or before it is marked. */
 const refusedArb: fc.Arbitrary<Step[]> = fc.tuple(
   commandArb, commandArb, fc.constantFrom<Link>("works", "hangs", "fails"),
-).map(([first, second, pull]) => [
+  fc.boolean(),
+).map(([first, second, pull, unmarked]) => [
   { kind: "write", command: first }, { kind: "store", memory: false },
   { kind: "write", command: second }, { kind: "store", memory: false },
-  { kind: "link", pull }, { kind: "land", refused: true },
-  { kind: "open", day: false }, { kind: "answer" },
+  { kind: "link", pull }, { kind: "land", refused: true, unmarked },
+  { kind: "open", day: false }, { kind: "answer" }, { kind: "mark" },
+  { kind: "answer" },
 ]);
 
 /** The server refuses a delete, and another device changes the block while

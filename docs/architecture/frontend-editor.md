@@ -111,14 +111,20 @@ is not applied: the page is read again. Once an outline is mounted every batch
 is applied, and one that its read already had shows older text until the next
 read.
 
+The replica leaves a batch the server refused off every page it answers with
+(`takeOffRefused`). It does not wait for the poison repair, because a repair
+that fails is tried again only on a reconnect, Retry or a reload. Nor does it
+withhold only the pages the batch names: a later batch can have moved a refused
+block to a page that the refused one does not name. While connected, a replica
+gives no answer until the batch is marked as refused, since only then can it
+tell.
+
 A write that is in memory only, or a replica that cannot answer, leaves no
-source for the page. While connected, a replica gives no answer as long as a
-batch the server refused may be on its rows, which is until the poison repair
-succeeds; one that fails is tried again only on a reconnect, Retry or a
-reload. Offline it answers all the same, refused batch included, because
-there is nothing else to read. A page with no source shows as loading until
-the writes settle, which offline means until reconnect. A journal day left
-`behind` shows its old blocks read-only meanwhile.
+source for the page. A page with no source shows as loading until the writes
+settle, which offline means until reconnect. A journal day left `behind` shows
+its old blocks read-only meanwhile. A repair holds the replica while it runs
+and can outlast a read, so its end sends the unanswered reads again
+(`retryPutOffReads`).
 
 Nothing may edit a tree that is not the page's, so the editor lease is granted
 only while it is `current`. `peekOutlineSession` answers null for an `unread`

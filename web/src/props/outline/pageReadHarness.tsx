@@ -6,9 +6,10 @@
 // each step the page on screen is judged.
 //
 // As in the queue, a refusal stops delivery: of a write in memory until the
-// outline repair has read the page again, of a stored one until its rows are
-// off the replica, which until then answers with them. A pull meanwhile ends
-// well and brings nothing.
+// outline repair has read the page again, of a stored one until the poison
+// repair ends. The replica leaves it off a page once it is marked, and shows
+// it until then. A pull meanwhile leaves its window to the repair, and brings
+// nothing.
 //
 // The writes an earlier page load left are stored from the start, and nothing
 // here knows of them until they are told of, which is when the replica can
@@ -28,8 +29,8 @@ import { substituteMissingDaily } from "../../outline/missingPage";
 import { acquireOutlineSession, captureActiveOutlineReads,
          forgetLeftoverWrites,
          isOutlineSessionActive, peekOutlineSession,
-         repairActiveOutlineSessions, trackActiveOutlineWrite,
-         trackLeftoverWrite, type OutlineLoader,
+         repairActiveOutlineSessions, retryPutOffReads,
+         trackActiveOutlineWrite, trackLeftoverWrite, type OutlineLoader,
          type OutlineSessionHandle } from "../../outline/outlineSessions";
 import { resetHistory } from "../../outline/undoManager";
 import { useOutline, type Outline } from "../../outline/useOutline";
@@ -52,11 +53,16 @@ export interface PageReadSeam {
   /** The replica answers with these of the writes it holds. */
   replicaHolds(writes: readonly BlockOp[][]): readonly BlockOp[][];
   catchUp: typeof catchUpReplica;
+  /** The replica gives no answer because of these. */
+  turnsAway(refused: readonly { marked: boolean }[]): boolean;
   forget(): void;
+  /** What the sync session calls as a poison repair starts and ends. */
+  retry(): void;
 }
 export const REAL_SEAM: PageReadSeam = {
   replicaHolds: (writes) => writes, catchUp: catchUpReplica,
-  forget: forgetLeftoverWrites,
+  turnsAway: (refused) => refused.some(({ marked }) => !marked),
+  forget: forgetLeftoverWrites, retry: retryPutOffReads,
 };
 
 interface Write {
@@ -100,7 +106,7 @@ interface Repair {
 }
 
 const LEAVES_REPAIR = new Set<Step["kind"]>([
-  "answer", "aside", "elsewhere", "hear", "link", "replica"]);
+  "answer", "aside", "elsewhere", "hear", "link", "mark", "replica"]);
 /** One the view had put off until the write settled, one of the repair's own
  * that a batch overtook, and the next. */
 const REPAIR_READS = 3;
@@ -157,8 +163,8 @@ class PageReads {
   private link: Link = "works";
   /** The replica's page without the writes on its rows. */
   private pulled: BlockNode[];
-  /** Refused writes still on the replica's rows. */
-  private refused: BlockOp[][] = [];
+  /** The stored writes whose repair has not ended. */
+  private refused: { ops: BlockOp[]; marked: boolean }[] = [];
   private anyRefused = false;
   private repair: Repair | null = null;
   /** One tick a step. A block is stamped with the time, so a write that
@@ -259,19 +265,24 @@ class PageReads {
     const caughtUp = await this.seam.catchUp({
       start: async () => {
         if (link === "hangs") await pulled();
-        else if (link === "works" && this.refused.length === 0) this.pull();
-        return link !== "fails";
+        if (link !== "works") return link !== "fails";
+        if (this.refused.length > 0) return false;
+        this.pull();
+        return true;
       },
       pulled,
-    }, () => this.refused.length > 0,
+    }, () => this.seam.turnsAway(this.refused),
     link === "hangs" ? async () => undefined : never);
     if (caughtUp === null) {
-      this.labels.add("the replica cannot answer");
-      this.labels.add("a refused write on the replica's rows");
+      this.labels.add("a refused write that is not marked");
       return { handled: false as const };
     }
+    if (this.refused.length > 0) {
+      this.labels.add("a page read before the repair of a refused write ends");
+    }
     const blocks = applyAll(this.pulled, [
-      ...this.refused, ...this.seam.replicaHolds(
+      ...this.refused.filter(({ marked }) => !marked).map(({ ops }) => ops),
+      ...this.seam.replicaHolds(
         this.waiting.filter(({ state }) => state === "stored")
           .map(({ ops }) => ops))]);
     await this.sent(source, caughtUp.behindUntil !== undefined);
@@ -282,8 +293,16 @@ class PageReads {
   private pull(): void {
     this.pulled = this.server;
     this.lacks = [];
-    this.refused = [];
+    this.refused = this.refused.filter(({ marked }) => !marked);
+    if (this.refused.length > 0) return;
     for (const done of this.pulls.splice(0)) done();
+    this.seam.retry();
+  }
+
+  private mark(): void {
+    if (this.refused.every(({ marked }) => marked)) return;
+    for (const write of this.refused) write.marked = true;
+    this.seam.retry();
   }
 
   private sent(source: Ask["source"], behind = false): Promise<void> {
@@ -364,12 +383,14 @@ class PageReads {
       });
   }
 
-  private land(refused: boolean): void {
+  private land(refused: boolean, unmarked = false): void {
     if (this.waiting.length === 0 || this.waiting[0].state === "storing" ||
         this.repair?.holds || this.refused.length > 0) return;
     const [write] = this.waiting.splice(0, 1);
     write.refused = refused;
-    if (refused && write.state === "stored") this.refused.push(write.ops);
+    if (refused && write.state === "stored") {
+      this.refused.push({ ops: write.ops, marked: false });
+    }
     this.anyRefused ||= refused;
     if (!refused) {
       this.server = applyAll(this.server, [write.ops]);
@@ -381,6 +402,7 @@ class PageReads {
     write.delivered.resolve(refused
       ? { status: "failed", error: new Error("refused") }
       : { status: "delivered" });
+    if (!unmarked) this.mark();
     if (refused && write.state === "memory") this.startRepair(true);
   }
 
@@ -496,7 +518,8 @@ class PageReads {
       case "deny": this.deny(); break;
       case "tell": this.tell(); break;
       case "lose": this.lose(); break;
-      case "land": this.land(step.refused); break;
+      case "land": this.land(step.refused, step.unmarked); break;
+      case "mark": this.mark(); break;
       case "elsewhere": this.elsewhere(step.command, at); break;
       case "open":
         if (this.view) break;
@@ -689,13 +712,13 @@ class PageReads {
         await this.step({ kind: "store", memory: false }, at);
       }
       if (!this.view) await this.step({ kind: "open", day: false }, at);
+      await this.step({ kind: "mark" }, at);
       await this.answerAll(at);
       const inMemory = this.waiting.some(({ state }) => state === "memory");
       if (inMemory) this.labels.add("a write in memory only");
       const answers = this.ready && !this.lost && !inMemory &&
         !this.labels.has("the replica cannot answer");
-      if (answers && this.refused.length === 0 && !this.canEdit() &&
-          this.pageHeld().length > 0) {
+      if (answers && !this.canEdit() && this.pageHeld().length > 0) {
         this.problem("read", "every write is stored, and the page cannot "
           + `be edited (${this.tree()})`);
       }
@@ -736,6 +759,7 @@ class PageReads {
     const judged = this.problems.length;
     await this.step({ kind: "tell" }, at);
     await this.step({ kind: "leave" }, at);
+    await this.step({ kind: "mark" }, at);
     await this.step({ kind: "pull" }, at);
     await this.answerAll(at);
     await this.landAll(at);

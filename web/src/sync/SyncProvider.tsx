@@ -11,7 +11,8 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState,
 import { apiFetch, setOfflineGateway } from "../api/client";
 import { attachActiveOutlineWriteReplay, forgetLeftoverWrites,
          repairActiveOutlineSessions, trackActiveOutlineWrite,
-         trackLeftoverWrite } from "../outline/outlineSessions";
+         retryPutOffReads, trackLeftoverWrite }
+  from "../outline/outlineSessions";
 import { createReplica, type Replica } from "../replica/client";
 import { toPortLike } from "../replica/rpc";
 import { clientId } from "./opQueue";
@@ -191,6 +192,7 @@ export function SyncProvider({ children, replica }: {
       forgetLeftovers: forgetLeftoverWrites,
       attachReplay: attachActiveOutlineWriteReplay,
       repairSessions: repairActiveOutlineSessions,
+      retryPutOffReads,
     },
     isMounted: () => mountedRef.current,
     report: {
@@ -226,7 +228,8 @@ export function SyncProvider({ children, replica }: {
         if (session.replicaState().mode !== "ready") return { handled: false };
         const sync = session.replicaSync;
         const caughtUp = opts?.caughtUp && sync !== null
-          ? await catchUpReplica(sync, () => session.queue.holds("poison"))
+          ? await catchUpReplica(
+            sync, () => session.queue.poisonMarkIntents().length > 0)
           : {};
         // The mode may have changed meanwhile.
         if (caughtUp === null || session.replicaState().mode !== "ready") {

@@ -152,6 +152,7 @@ function rig(options: RigOptions = {}) {
     trackLeftover: vi.fn<OutlineHooks["trackLeftover"]>(),
     forgetLeftovers: vi.fn<OutlineHooks["forgetLeftovers"]>(),
     attachReplay: vi.fn<OutlineHooks["attachReplay"]>(),
+    retryPutOffReads: vi.fn<OutlineHooks["retryPutOffReads"]>(),
     repairSessions: vi.fn<OutlineHooks["repairSessions"]>(
       options.repairSessions ?? (async (onStable) => {
         trace.log.push("repairSessions");
@@ -428,6 +429,36 @@ describe("the poison claim", () => {
     lease.resolve();
     await vi.waitFor(() => { expect(leases).toBe(2); });
     expect(session.queue.holds("poison")).toBe(false);
+  });
+});
+
+describe("a poison repair", () => {
+  test("has the outlines read again as it starts and when it fails or ends",
+  async () => {
+    let fails = true;
+    const replica = loggingReplica({
+      prepareRecovery: async () => {
+        if (fails) throw new Error("no lease");
+        return { token: "lease", batches: [...replica.rows] };
+      },
+    });
+    const { session, reported, outlines } = rig({
+      replica,
+      answer: () => { throw new ApiError(400, "/api/ops", "rejected"); },
+    });
+    const seen: string[] = [];
+    outlines.retryPutOffReads.mockImplementation(() => {
+      seen.push(reported.events.at(-1)!.type);
+    });
+    await session.startup();
+    await session.onSocketStatus(true);
+    session.actions.enqueue([op("cccccccc")]);
+    await vi.waitFor(() => {
+      expect(seen).toEqual(["repair-started", "repair-failed"]);
+    });
+    fails = false;
+    await session.actions.retryProblem();
+    expect(seen.slice(2)).toEqual(["repair-started", "repair-succeeded"]);
   });
 });
 

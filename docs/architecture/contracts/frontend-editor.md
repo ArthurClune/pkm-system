@@ -54,8 +54,9 @@ Where a page is read from (`readSource`), judged when the read is sent:
 | not current or may lack, and every waiting write is stored | the replica | |
 | not current or may lack, and a waiting write is not stored yet | none; the read is sent once it is stored | |
 | not current or may lack, and a waiting write is in memory | none; the read is sent once it settles | the replica lacks it |
-| the replica was asked and cannot answer (`handled: false`, or the call failed) | none; the read is sent once every write settles | |
-| the replica was asked while connected, and the queue holds `poison` | none, as for one that cannot answer | the refused batch may still be on its rows, and a pull can succeed without taking it off |
+| the replica was asked and cannot answer (`handled: false`, or the call failed) | none; the read is sent once every write settles, another write to the page is stored, or a poison repair starts, fails or ends (`retryPutOffReads`) | |
+| the replica was asked while connected, and a refused batch is not marked yet (`poisonMarkIntents`) | none, as for one that cannot answer | the replica would show it |
+| the replica was asked, and every refused batch is marked | the replica, without those batches and with what waits behind them (`takeOffRefused`) | |
 | a repair epoch | the server | a rejection pauses the queue, so the server holds none of the later writes, and each is replayed |
 
 Whether the replica's answer is behind, while connected (`catchUpReplica`):
@@ -65,6 +66,7 @@ Whether the replica's answer is behind, while connected (`catchUpReplica`):
 | the pull before it succeeds within `REFRESH_WAIT_MS` | no | |
 | that pull is still out then | yes | it succeeds, or if it fails, a later pull does |
 | that pull fails within the time | yes | a later pull succeeds |
+| that pull leaves its window to a poison repair | yes | a later pull succeeds |
 
 What the session does with the newest read's answer:
 
@@ -78,7 +80,7 @@ What the session does with the newest read's answer:
 | that, and the batches heard since do not concern the page | adopts it, and reads no more | |
 | that, but the answer is behind; it has blocks, and a write waits | adopts it, may lack | another read now would find the same |
 | that, but the answer is behind; it has blocks, and no write waits any more | adopts it, may lack; reads again at once | the server can now answer |
-| that, but the answer is behind and has no blocks, or is an error (a 404) | not shown; reads again once the replica has caught up or every write settles | the replica may not have heard of the page's blocks |
+| that, but the answer is behind and has no blocks, or is an error (a 404) | not shown; reads again once the replica has caught up, another write to the page is stored, or every write settles | the replica may not have heard of the page's blocks |
 | the answer shows a write an earlier page load left to be on the page, and was sent before that write was delivered | reads again | the answer may lack it |
 | not current; a server read was sent while a write waited (a journal day) | reads again | the answer may lack the write, or hold it |
 | `current`, lacks nothing, writes waiting | keeps its tree | |

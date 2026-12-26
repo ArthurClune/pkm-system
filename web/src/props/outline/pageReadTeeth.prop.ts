@@ -149,13 +149,20 @@ const MUTANTS: Record<string, Mutant> = {
   // `repair`: the reads it held up can all be answered during one.
   "a pull that hangs is waited for": {
     catches: ["read", "repair"],
-    seam: { ...REAL_SEAM, catchUp: (sync, holdsRefused) =>
-      REAL_SEAM.catchUp(sync, holdsRefused, never) },
+    seam: { ...REAL_SEAM, catchUp: (sync, unmarked) =>
+      REAL_SEAM.catchUp(sync, unmarked, never) },
   },
   "the replica answers with a refused write on its rows": {
     catches: ["shown"],
-    seam: { ...REAL_SEAM, catchUp: (sync, _, wait) =>
-      REAL_SEAM.catchUp(sync, () => false, wait) },
+    seam: { ...REAL_SEAM, turnsAway: () => false },
+  },
+  "the replica does not answer until the repair of a refused write ends": {
+    catches: ["read"],
+    seam: { ...REAL_SEAM, turnsAway: (refused) => refused.length > 0 },
+  },
+  "a read turned away is not sent again once the refused write is marked": {
+    catches: ["read"],
+    seam: { ...REAL_SEAM, retry: () => undefined },
   },
   "a batch that comes before the outline mounts is put on the read":
     swap(["shown"], (real) => ({

@@ -176,7 +176,7 @@ function isFit(state: OutlineState, token: ReadToken): boolean {
 
 /** A replica that is behind may not have heard of the page's blocks yet, so
  * an empty page from it says nothing. */
-const saysNothing = (blocks: BlockNode[], behind: boolean): boolean =>
+export const saysNothing = (blocks: BlockNode[], behind: boolean): boolean =>
   behind && blocks.length === 0;
 
 /** What to do with the newest read's answer for a view that has no page yet:

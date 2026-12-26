@@ -7,7 +7,7 @@ import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { EditableSidebarPanel } from "../components/EditableSidebarPanel";
 import { acquireOutlineSession, isOutlineSessionActive,
-         peekOutlineSession, repairActiveOutlineSessions,
+         peekOutlineSession, repairActiveOutlineSessions, retryPutOffReads,
          trackActiveOutlineWrite } from "../outline/outlineSessions";
 import { applyOps } from "../outline/tree";
 import { performUndo, resetHistory } from "../outline/undoManager";
@@ -643,6 +643,59 @@ describe("a page the replica cannot answer for", () => {
     expect(server.reads).toBe(1);
     expect(rows()).toHaveLength(3);
     expect(screen.getByRole("checkbox")).toBeChecked();
+  });
+
+  it("loads until the replica answers, though the writes still wait",
+     async () => {
+       const server = serve({ [NOTES]: notes() });
+       server.replica = false;
+       const { sync } = holdingSync();
+       await mountList(sync);
+       tick();
+       await open("open the page");
+       loading();
+       server.replica = true;
+       await act(async () => { retryPutOffReads(); await wait(); });
+       expect(rows()).toHaveLength(3);
+       expect(screen.getByRole("checkbox")).toBeChecked();
+     });
+
+  it("loads until a line is stored on it, if it was empty and behind",
+     async () => {
+       const server = serve({ [NOTES]: [] });
+       server.behind = { pages: { [NOTES]: [] }, until: new Promise(() => {}) };
+       const { sync } = holdingSync();
+       await mountList(sync);
+       act(() => { sync.enqueue([{ op: "delete", uid: MILK }],
+                                ["page", NOTES]); });
+       await open("open the page");
+       loading();
+       act(() => { sync.enqueue([
+         { op: "create", uid: uidOf("tuid-line"), parent_uid: null,
+           text: "line", order_idx: orderIdxOf(0), page_title: NOTES },
+       ], ["page", NOTES]); });
+       await wait();
+       expect(rows()).toEqual(["line"]);
+     });
+
+  it("lets a journal day be edited once the replica answers", async () => {
+    const server = serve({ [TODAY]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    await open("open the journal");
+    fireEvent.click(screen.getByText("intro"));
+    typeInto("my intro");
+    await open("back to the list");
+    server.replica = false;
+    await open("open the journal");
+    fireEvent.click(screen.getByText("last line"));
+    expect(screen.queryByRole("textbox")).toBeNull();
+
+    server.replica = true;
+    await act(async () => { retryPutOffReads(); await wait(); });
+    expect(rows()).toEqual(["my intro", "milk", "last line"]);
+    fireEvent.click(screen.getByText("last line"));
+    expect(screen.getByRole("textbox")).toHaveValue("last line");
   });
 
   it("loads in every view of the page until the writes settle", async () => {

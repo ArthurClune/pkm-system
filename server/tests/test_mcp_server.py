@@ -938,32 +938,74 @@ def test_without_require_expect_a_write_needs_no_expect(tools, pkm_client):
 _JSON_LOOKING = ['{"a": 1}', '[1, "two"]', "null"]
 
 
-def _optional_string_arguments() -> list[tuple[str, str]]:
-    """Every (tool, argument) the published schemas say is free text or
-    null. An enum is not free text."""
-    found = []
-    for tool in asyncio.run(mcp_server.build_server().list_tools()):
-        for name, schema in tool.input_schema["properties"].items():
-            kinds = schema.get("anyOf", [])
-            if {"type": "string"} in kinds and {"type": "null"} in kinds:
-                found.append((tool.name, name))
-    return found
+def _admits_free_text(schema: dict[str, object]) -> bool:
+    """Whether the published schema takes a string of the caller's choosing.
+    An enum names its own values, and a list or object is meant to be
+    decoded."""
+    branches = schema.get("anyOf")
+    if isinstance(branches, list):
+        return any(_admits_free_text(b) for b in branches)
+    return schema.get("type") == "string" and "enum" not in schema
 
 
-def test_no_optional_string_argument_is_read_as_json():
+def _free_text_arguments() -> list[tuple[str, str]]:
+    return [(tool.name, name)
+            for tool in asyncio.run(mcp_server.build_server().list_tools())
+            for name, schema in tool.input_schema["properties"].items()
+            if _admits_free_text(schema)]
+
+
+def test_no_free_text_argument_is_read_as_json():
     """MCPServer decodes a JSON-looking string for every argument not
-    annotated as plain str, `str | None` included: annotate a new optional
-    string argument `OptionalText`."""
-    arguments = _optional_string_arguments()
-    assert ("update_block", "text") in arguments
+    annotated as plain str: `str | None` and a brand included."""
+    arguments = _free_text_arguments()
+    assert {("update_block", "text"), ("get_page", "title"),
+            ("get_block", "uid")} <= set(arguments)
     decoded = []
     for short, name in arguments:
         meta = func_metadata(getattr(mcp_tools, short))
         for sent in _JSON_LOOKING:
             if meta.pre_parse_json({name: sent}) != {name: sent}:
                 decoded.append((short, name, sent))
-        assert meta.pre_parse_json({name: None}) == {name: None}
-    assert decoded == [], "annotate these `OptionalText` (pkm.mcp.tools)"
+    assert decoded == [], "see _read_strings_as_sent (pkm.mcp.tools)"
+
+
+@pytest.mark.parametrize(
+    "title", [raw_title_of("null"), raw_title_of('{"a": 1}')])
+def test_a_json_looking_title_is_read_and_renamed_through_mcpserver(
+        tools, pkm_client, title: RawTitle):
+    tools.save_note("kept here", page=title)
+    server = mcp_server.build_server()
+
+    def call(name: str, **args: object) -> str:
+        result = asyncio.run(server.call_tool(name, args))
+        assert isinstance(result, types.CallToolResult)
+        [content] = result.content
+        assert isinstance(content, types.TextContent)
+        return content.text
+
+    assert "kept here" in call("get_page", title=title)
+    call("backlinks", title=title)
+    call("rename_page", title=title, new_title="Renamed")
+    assert "kept here" in call("get_page", title="Renamed")
+    call("rename_page", title="Renamed", new_title=title)
+    assert "kept here" in call("get_page", title=title)
+
+
+@pytest.mark.parametrize(("name", "args"), [
+    ("get_page", {"title": "[1]"}),
+    ("rename_page", {"title": "[1]", "new_title": "Renamed"}),
+    ("rename_page", {"title": "AI", "new_title": "[1]"}),
+    *[("get_block", {"uid": sent}) for sent in _JSON_LOOKING + ["[1]"]],
+    *[("update_block", {"uid": sent, "text": "t"})
+      for sent in _JSON_LOOKING + ["[1]"]],
+])
+def test_a_json_looking_title_or_uid_nothing_has_is_refused_as_text(
+        tools, name, args):
+    server = mcp_server.build_server([name])
+    with pytest.raises(ToolError) as caught:
+        asyncio.run(server.call_tool(name, args))
+    assert "validation error" not in str(caught.value)
 
 
 @pytest.mark.parametrize("text", _JSON_LOOKING)

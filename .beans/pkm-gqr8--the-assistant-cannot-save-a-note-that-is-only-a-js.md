@@ -37,13 +37,16 @@ The other optional string arguments are decoded too. `save_note` with `page`, `p
 
 Observed: `update_block` refused new text that was only a JSON object or list
 ("Input should be a valid string") and read `null` as no text; "null" sent as
-`save_note`'s page, parent or topic was dropped. The approval card did the same.
+`save_note`'s page, parent or topic was dropped. A title or uid of those
+shapes did not arrive as text either, so a page titled `null` could not be read
+or renamed. The approval card did the same.
 
 Cause: MCPServer's `pre_parse_json` JSON-decodes a string sent to any argument
-not annotated plain `str`, and `str | None` is not.
+not annotated plain `str`; `str | None`, `RawTitle` and `BlockUid` are not.
 
-Every optional free-text argument of every tool is now annotated `OptionalText`
-(`server/src/pkm/mcp/tools.py`); a test walks the published schemas and fails
-for one that is still decoded. The published schemas are unchanged.
+`_read_strings_as_sent` (`server/src/pkm/mcp/tools.py`) rewrites the runtime
+signature of every tool in `TOOLS`, leaving the declared annotations and the
+published schemas as they were. A test walks the published schemas and fails
+for any free-text argument, required or optional, that is still decoded.
 
 Rule: docs/architecture/cli-and-mcp.md, "The MCP tool surface".

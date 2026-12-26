@@ -10,12 +10,14 @@ web server imports these signatures (the
 assistant's write preview) without running an MCP server."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+import inspect
+from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from types import NoneType, UnionType
+from typing import Annotated, Union, get_args, get_origin
 
-from pydantic import WithJsonSchema, WrapValidator
+from pydantic import TypeAdapter, WithJsonSchema, WrapValidator
 from pydantic_core import PydanticCustomError
 
 from pkm.client import api as client_api
@@ -52,25 +54,6 @@ DEFAULT_MAX_CHARS = 45_000
 # that declares nothing), so --max-chars stays at or under it.
 MAX_RESULT_CHARS = 100_000
 _max_chars = DEFAULT_MAX_CHARS
-
-
-def _as_sent(value: object, _: object) -> str | None:
-    if value is None or isinstance(value, str):
-        return value
-    raise PydanticCustomError(
-        "optional_text", "send this as a quoted string, or leave it out")
-
-
-# `str | None` for a tool argument. MCPServer JSON-decodes a string sent to
-# any argument not annotated `str`, so "null" or '{"a": 1}' would arrive as
-# something else. Pydantic reads this annotation as `str`, the type checkers
-# as `str | None`.
-if TYPE_CHECKING:
-    OptionalText = str | None
-else:
-    OptionalText = Annotated[
-        str, WrapValidator(_as_sent),
-        WithJsonSchema({"anyOf": [{"type": "string"}, {"type": "null"}]})]
 
 
 def _client() -> PkmClient:
@@ -153,8 +136,8 @@ def backlinks(title: RawTitle) -> str:
         title, _client().get_backlinks(title), _max_chars)
 
 
-def todos(page: OptionalText = None, due: OptionalText = None,
-          topic: OptionalText = None, status: StatusFilter = "open") -> str:
+def todos(page: str | None = None, due: str | None = None,
+          topic: str | None = None, status: StatusFilter = "open") -> str:
     """List todo blocks grouped by page; optionally one page. `status` is
     'todo', 'doing', 'waiting', 'done' or 'open' (the default: every status
     but done). `due` keeps only the todos that are 'overdue', due 'today',
@@ -181,8 +164,8 @@ def todos(page: OptionalText = None, due: OptionalText = None,
         "Narrow it with page=, topic=, due= or status=.")
 
 
-def changed_blocks(since: str, until: OptionalText = None,
-                   page: OptionalText = None, limit: int = 500) -> str:
+def changed_blocks(since: str, until: str | None = None,
+                   page: str | None = None, limit: int = 500) -> str:
     """List blocks whose edit time falls in [since, until), grouped by
     page, each line tagged new or edited. `since` and `until` are each
     either a 'YYYY-MM-DD' date (local midnight) or a full ISO datetime;
@@ -214,9 +197,9 @@ def current_work(days: WorkDays = 14) -> str:
         "Narrow it with a smaller days=.")
 
 
-def save_note(text: str, page: OptionalText = None,
-              parent: OptionalText = None, todo: bool = False,
-              due: OptionalText = None, topic: OptionalText = None) -> str:
+def save_note(text: str, page: str | None = None,
+              parent: str | None = None, todo: bool = False,
+              due: str | None = None, topic: str | None = None) -> str:
     """Create block(s). Multi-line `text` becomes an outline (2-space
     indent = nesting). A line beginning '# ', '## ' or '### ' becomes a
     real heading at that level (1-3) with the hashes stripped; '#Tag' (no
@@ -241,9 +224,9 @@ def save_note(text: str, page: OptionalText = None,
     return "\n".join(f"created ^{op.uid}" for op in save_ops)
 
 
-def update_block(uid: BlockUid, text: OptionalText = None,
-                 mark: TodoState | None = None, due: OptionalText = None,
-                 topic: OptionalText = None,
+def update_block(uid: BlockUid, text: str | None = None,
+                 mark: TodoState | None = None, due: str | None = None,
+                 topic: str | None = None,
                  expect: list[ExpectedBlock] | None = None) -> str:
     """Replace a block's text, or change it as a todo. Provide either
     `text`, or any of `mark` ('TODO', 'DOING', 'WAITING' or 'DONE'), `due`
@@ -308,8 +291,8 @@ def batch(commands: list[dict[str, object]],
                                       today=date.today()))
 
 
-def upload_asset(path: str, page: OptionalText = None,
-                 parent: OptionalText = None) -> str:
+def upload_asset(path: str, page: str | None = None,
+                 parent: str | None = None) -> str:
     """Upload a local file and link it from a page (default: today's
     daily note): images embed as ![](...), PDFs as the {{[[pdf]]}} macro,
     anything else as a plain link."""
@@ -345,6 +328,40 @@ def search_assets(q: str, limit: int = 20) -> str:
     return render_assets(_client().search_assets(q, limit=limit))
 
 
+def _as_sent(annotation: object) -> object:
+    """`annotation`, or, for a string one (branded or not, or None), one that
+    MCPServer and pydantic take as sent, publishing the same schema."""
+    union = get_origin(annotation) in (Union, UnionType)
+    kinds = set(get_args(annotation)) if union else {annotation}
+    bases = kinds - {NoneType}
+    if {getattr(b, "__supertype__", b) for b in bases} != {str}:
+        return annotation
+    optional = NoneType in kinds
+
+    def check(value: object, _: object) -> str | None:
+        if isinstance(value, str) or (optional and value is None):
+            return value
+        raise PydanticCustomError(
+            "as_sent", "send this as a quoted string"
+            + (", or leave it out" if optional else ""))
+
+    return Annotated[str, WrapValidator(check),
+                     WithJsonSchema(TypeAdapter(annotation).json_schema())]
+
+
+def _read_strings_as_sent(tool: Callable[..., str]) -> None:
+    """MCPServer JSON-decodes a string sent to any argument not annotated
+    plain `str`, so a title of "null" or a block text of '{"a": 1}' would
+    arrive as something else. It, and the assistant's approval gate, read
+    the signature set here; type checkers read the declared one."""
+    signature = inspect.signature(tool, eval_str=True)
+    setattr(tool, "__signature__", signature.replace(parameters=[
+        p.replace(annotation=_as_sent(p.annotation))
+        for p in signature.parameters.values()]))
+
+
 TOOLS = (get_page, get_block, search, query, backlinks, todos,
          changed_blocks, current_work, save_note, update_block, batch, upload_asset,
          search_assets, rename_page)
+for _tool in TOOLS:
+    _read_strings_as_sent(_tool)

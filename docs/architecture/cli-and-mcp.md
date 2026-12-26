@@ -39,11 +39,13 @@ the approval panel read. The tools are plain `def`s, which `MCPServer` runs
 on worker threads, so two calls from one client can run at once: module
 state in `mcp/tools.py` is set before `run()` and only read after.
 
-An optional string argument of a tool is annotated `OptionalText`
-(`mcp/tools.py`), never `str | None`. `MCPServer` JSON-decodes a string sent
-to any argument not annotated `str`, so block text such as `null` or
-`{"a": 1}` would be lost or refused. The assistant's approval gate reads the
-arguments through the same model.
+Every string argument of a tool reaches it as sent. `MCPServer` on its own
+JSON-decodes a string for any argument not annotated plain `str`, `str | None`
+and a brand such as `RawTitle` included, so a page titled `null` could not be
+read. `_read_strings_as_sent` (`mcp/tools.py`) rewrites the runtime signature
+of each function in `TOOLS`, which `MCPServer` and the assistant's approval
+gate both read. A tool is written with its ordinary annotations, and one left
+out of `TOOLS` keeps the decoding.
 
 | Tool | Kind | Does |
 |---|---|---|

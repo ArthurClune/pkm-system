@@ -1845,3 +1845,33 @@ def test_a_non_string_optional_argument_is_refused_in_plain_words(value):
     r = _refusal("update_block", {"uid": _A, "text": value})
     assert r.message == (
         "update_block: text: send this as a quoted string, or leave it out")
+
+
+@pytest.mark.parametrize(
+    "uid", [malformed_uid(sent) for sent in _JSON_LOOKING + ["[1]"]])
+def test_a_json_looking_uid_reaches_the_card_as_written(uid: BlockUid):
+    checked = _checked("update_block", {"uid": uid, "text": "t"})
+    assert checked.ops[0][1]["uid"] == uid
+
+
+@pytest.mark.parametrize(
+    "title", [raw_title_of(sent) for sent in _JSON_LOOKING + ["[1]"]])
+@pytest.mark.parametrize("key", ["title", "new_title"])
+def test_a_json_looking_title_reaches_the_card_as_written(
+        key: str, title: RawTitle):
+    args = {"title": "Inbox", "new_title": "Projects", key: title}
+    card, allowed = _pinned("rename_page", args)
+    assert dict(card.ops[0].targets)[key] == title
+    assert allowed[key] == title
+
+
+@pytest.mark.parametrize("value", [7, None, {"a": 1}])
+@pytest.mark.parametrize(("short", "args", "key"), [
+    ("update_block", {"text": "t"}, "uid"),
+    ("rename_page", {"new_title": "Projects"}, "title"),
+    ("rename_page", {"title": "Inbox"}, "new_title"),
+])
+def test_a_non_string_title_or_uid_is_refused_in_plain_words(
+        short, args, key, value):
+    r = _refusal(short, {**args, key: value})
+    assert r.message == f"{short}: {key}: send this as a quoted string"

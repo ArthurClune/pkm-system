@@ -1,11 +1,11 @@
 ---
 # pkm-i9ux
 title: An editor can close while a rejected edit is being repaired and another device adds its line
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-24T05:28:23Z
-updated_at: 2026-12-24T05:28:23Z
+updated_at: 2026-12-26T19:50:03Z
 ---
 
 ## Symptom
@@ -19,3 +19,8 @@ A batch sends a repair round once at most, so that a device that keeps writing c
 ## Checklist
 
 - [ ] Replay the batches heard since the read was asked for onto the answer that is taken, or keep the edited block until the next read
+
+
+## Reasons for Scrapping
+
+Arthur's ruling, 2026-12-26: needs a refused write, its repair and another device's edit within one page read. What was typed before the editor closes is saved.

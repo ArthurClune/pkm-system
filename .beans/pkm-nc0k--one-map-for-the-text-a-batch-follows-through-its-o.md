@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: low
 created_at: 2026-12-23T18:34:18Z
-updated_at: 2026-12-23T18:34:18Z
+updated_at: 2026-12-26T19:50:03Z
 ---
 
 `_TreeModel.texts` and `_TextModel.held` in `server/src/pkm/batch.py` both follow each block's text through a batch's planned ops: the first for the hash of a `delete`, the second for the text a `mark` changes. One map from uid to text would do, with the page title a `mark` needs kept beside it.

@@ -3,8 +3,9 @@
 title: Reloading /help while scrolled can land 28 px off
 status: todo
 type: bug
+priority: low
 created_at: 2026-12-24T14:34:38Z
-updated_at: 2026-12-24T14:34:38Z
+updated_at: 2026-12-26T19:50:03Z
 ---
 
 Reload `/help` while it is scrolled to a section. The page comes back at that section, but `window.scrollY` can be 28 px less than it was before the reload. Nothing is lost; the text sits slightly lower.

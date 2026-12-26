@@ -1,11 +1,11 @@
 ---
 # pkm-drfy
 title: Every delivered delete or move loads the todo list again
-status: todo
+status: scrapped
 type: task
 priority: low
 created_at: 2026-12-24T01:44:30Z
-updated_at: 2026-12-24T01:44:30Z
+updated_at: 2026-12-26T19:50:03Z
 parent: pkm-1aqj
 ---
 
@@ -20,3 +20,8 @@ If it shows:
 
 - [ ] Measure on a phone, online and offline
 - [ ] Decide, with the numbers here
+
+
+## Reasons for Scrapping
+
+Arthur's ruling, 2026-12-26: not a fault, and the server now finds todos by an index (pkm-lcp5). Reopen if outlining feels slow on a phone; it was not measured there.

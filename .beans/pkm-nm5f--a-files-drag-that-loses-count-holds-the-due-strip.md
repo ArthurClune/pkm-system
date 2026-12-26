@@ -1,11 +1,11 @@
 ---
 # pkm-nm5f
 title: A files drag that loses count holds the due strip still
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-24T01:44:30Z
-updated_at: 2026-12-24T01:44:30Z
+updated_at: 2026-12-26T19:50:03Z
 parent: pkm-1aqj
 ---
 
@@ -24,3 +24,8 @@ Seen in a test with made-up events. What a browser sends to a removed row was no
 End a files drag on a mouse move with no button down, as the hold does for a press. No mouse events come during a native drag.
 
 - [ ] A files drag ends when its last `dragleave` goes unheard
+
+
+## Reasons for Scrapping
+
+Arthur's ruling, 2026-12-26: needs the row under a files drag to be removed during the drag, and a drop, a block drag or a reload clears it.

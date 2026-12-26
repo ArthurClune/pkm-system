@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-23T10:00:05Z
-updated_at: 2026-12-24T01:44:38Z
+updated_at: 2026-12-26T19:50:13Z
 parent: pkm-1aqj
 ---
 
@@ -44,4 +44,4 @@ Notes for the later steps:
 
 - The entry chunk is close to its budget (`initialEntryBytes` in `web/tooling/budgets.json`), so the next change to anything in it can fail `pnpm verify` for a reason that is not its own. It was raised once, to 602,000 bytes for pkm-fujh, and 210 were left. Decide before the board is built: move something out of the entry, or raise the budget on purpose.
 - Cmd-Z undoes a change made from a list (pkm-fujh, done). A change the board makes through `useTodoWrites` should join the same history.
-- Follow-ups still open: pkm-rpxk, pkm-drfy, pkm-7sv6, pkm-40nw, pkm-nm5f, pkm-nmlq, and from the Cmd-Z work pkm-1etf and pkm-fe8s.
+- Follow-ups still open: pkm-40nw, pkm-nmlq, and from the Cmd-Z work pkm-1etf.

@@ -1,15 +1,34 @@
 ---
 # pkm-gqr8
-title: The assistant cannot save a note that is only a JSON object, a list or null
+title: update_block refuses new text that is only a JSON object, a list or null
 status: todo
 type: bug
+priority: normal
 created_at: 2026-12-24T13:46:00Z
-updated_at: 2026-12-24T13:46:00Z
+updated_at: 2026-12-26T19:52:35Z
 ---
 
 When the whole text the assistant passes to save_note is a JSON object, a JSON list or the word null, the MCP argument model decodes it before the tool sees it, so the approval gate refuses the write. The refusal message does not say why.
 
 Found while reviewing the approval card. It is older than the todo topics.
 
-- [ ] Such a text is saved as written, or the refusal says what is wrong and what to do
-- [ ] A test through the gate for each of the three
+- [ ] Such a text is saved as written
+- [ ] A test for each of the three, through the gate and through the MCP server
+- [ ] The same for the other optional string arguments (see below)
+- [ ] Any refusal left says what the caller should send, and names no type or validator
+
+
+## Correction (2026-12-26)
+
+The tool is `update_block`, not `save_note`. The SDK's `pre_parse_json` leaves an argument annotated as plain `str` alone, which `save_note`'s `text` is, and decodes one annotated `str | None`, which `update_block`'s is. Run through both argument models: `save_note` keeps all three texts as written. `update_block` refuses the object and the list with "Input should be a valid string", and reads `null` as no text given. JSON beside any other text, or in a code fence, is kept by both.
+
+It is the text of one block, never a page. The MCP server's own calls go through the same decoding, not only the assistant's.
+
+
+## Fix (2026-12-26)
+
+Keep the text as sent. Wrapping it in a code block would change what was asked for, and once decoded the original spacing is lost, so the fix has to come before the decoding either way.
+
+`pre_parse_json` skips an argument whose annotation is `str`. Tried on a stand-in function: `Annotated[str, WrapValidator(...)]` that lets None through, with `WithJsonSchema` for string or null, keeps all three texts exactly, still takes a missing or null argument as None, and still refuses a number or an object.
+
+The other optional string arguments are decoded too. `save_note` with `page`, `parent` or `topic` set to the string `null` gets None, so a note for a page titled null would go to today's daily note.

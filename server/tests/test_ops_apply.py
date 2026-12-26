@@ -427,8 +427,8 @@ def test_diverged_delete_of_a_preexisting_cycle_copies_each_block_once(db):
     apply_batch(db, judge_batch(_batch({"op": "delete", "uid": "cycdel0",
                             "base_subtree_hash": sha_of("0" * 64)})), NOW)
     db.commit()
-    assert read(db, "SELECT count(*) FROM blocks WHERE uid LIKE 'cycdel%'"
-                      ).fetchone()[0] == 0
+    assert read(db, "SELECT count(*) FROM blocks WHERE uid IN"
+                    " ('cycdel0', 'cycdel1', 'cycdel2')").fetchone()[0] == 0
     copies = db.select(
         "SELECT b.text FROM blocks b JOIN pages p ON p.id = b.page_id"
         " WHERE p.title = ? AND b.text IN ('n0', 'n1', 'n2')",

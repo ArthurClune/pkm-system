@@ -1,13 +1,11 @@
 // pattern: Imperative Shell
 // Title options for the [[ / # popup: debounced fetch behind the shared
 // stale-response guard (useStaleGuard, same as SearchBar), plus the dumb
-// popup list itself and its placement beside the block being edited.
-import { useEffect, useLayoutEffect, useRef, useState,
-         type Ref } from "react";
+// popup list itself.
+import { useEffect, useState, type Ref } from "react";
 import type { CanonicalTitle, RawTitle } from "../api/brands";
 import { apiGet } from "../api/typedClient";
 import type { SlashCommandName } from "../outline/slashCommands";
-import { placeByBlock } from "../placeByBlock";
 import { asRawTitle } from "../replica/titles";
 import { useStaleGuard } from "../useStaleGuard";
 
@@ -87,17 +85,4 @@ export function AutocompletePopup<R extends AcRow>(
       ))}
     </div>
   );
-}
-
-/** The list beside the block being edited. Placed on every render, since
- * filtering changes its height and typing can wrap the line above it. */
-export function BlockAutocompletePopup<R extends AcRow>(props: ListProps<R>) {
-  const ref = useRef<HTMLDivElement>(null);
-  const isAbove = useRef(false);
-  useLayoutEffect(() => {
-    isAbove.current = ref.current !== null
-      && placeByBlock(ref.current,
-                      { shorten: true, stayAbove: isAbove.current }) === "above";
-  });
-  return <AutocompletePopup ref={ref} {...props} />;
 }

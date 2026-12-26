@@ -1,14 +1,13 @@
 // The completion menu opens where it can be seen, and on a phone the line
 // being edited stays above the bar of editing keys.
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { rawTitleOf } from "../src/test-mint";
-import { expectLineClear, expectOnScreen, input, PHONE,
-         writeToTheFoot } from "./footOfPage";
+import { expectLineAboveBar, expectLineClear, expectOnScreen, input,
+         openKeyboard, PHONE, scrollBy, writeToTheFoot } from "./footOfPage";
 import { expect, test } from "./ownPage";
 
 const menu = (page: Page) => page.getByRole("listbox");
 const ROW = 29;
-const KEYBOARD = 336;
 
 /** The menu is whole, and touches the block it completes for. */
 async function expectBesideLine(page: Page) {
@@ -21,31 +20,24 @@ async function expectBesideLine(page: Page) {
   expect(gap).toBeLessThanOrEqual(2);
 }
 
+const LINE = 21;
+
+/** `popup` is whole and useful, and touches the line the caret is in. The
+ * caret is at the text's end, and the line may be in a longer block. */
+async function expectBesideCaret(page: Page, popup: Locator) {
+  await expectOnScreen(popup);
+  const box = (await popup.boundingBox())!;
+  const { y, height } = (await input(page).boundingBox())!;
+  const line = { top: y + height - LINE, bottom: y + height };
+  expect(box.height).toBeGreaterThan(4 * ROW);
+  const gap = Math.max(line.top - box.y - box.height, box.y - line.bottom);
+  expect(gap).toBeGreaterThanOrEqual(-6);
+  expect(gap).toBeLessThanOrEqual(6);
+}
+
 async function isAbove(page: Page) {
   return (await menu(page).boundingBox())!.y
     < (await input(page).boundingBox())!.y;
-}
-
-/** What an on-screen keyboard does on iOS: it takes the foot of the visual
- * viewport and leaves the window's own size alone. */
-async function openKeyboard(page: Page) {
-  await page.evaluate((taken) => {
-    const vv = window.visualViewport!;
-    Object.defineProperty(vv, "height",
-                          { get: () => window.innerHeight - taken });
-    vv.dispatchEvent(new Event("resize"));
-  }, KEYBOARD);
-}
-
-/** Every pixel of the line the caret is in, at the text's end, is above the
- * bar. */
-async function expectLineAboveBar(page: Page) {
-  await expect.poll(async () => {
-    const line = (await input(page).boundingBox())!;
-    const bar = (await page.locator(".keyboard-bar").boundingBox())!;
-    return bar.y - line.y - line.height;
-  }).toBeGreaterThanOrEqual(0);
-  expect((await input(page).boundingBox())!.y).toBeGreaterThan(0);
 }
 
 test.describe("wide", () => {
@@ -71,7 +63,7 @@ test.describe("wide", () => {
   test("a menu above its line stays there when it would fit under",
     async ({ page, ownPage: _ }) => {
       await writeToTheFoot(page, 300);
-      await page.evaluate((by) => window.scrollBy(0, by), 3 * ROW);
+      await scrollBy(page, 3 * ROW);
       await page.keyboard.type("/");
       expect(await isAbove(page)).toBe(true);
       await page.keyboard.type("tod");
@@ -86,6 +78,14 @@ test.describe("wide", () => {
       await page.keyboard.type("/");
       await expectBesideLine(page);
       expect(await isAbove(page)).toBe(false);
+    });
+
+  test("the / menu in a block that fills the window",
+    async ({ page, ownPage: _ }) => {
+      await page.getByText("Click to start writing…").click();
+      await input(page).fill("word ".repeat(1400));
+      await page.keyboard.type("/");
+      await expectBesideCaret(page, menu(page));
     });
 
   for (const trigger of ["[[", "#"]) {
@@ -167,5 +167,35 @@ test.describe("phone", () => {
       });
       await page.keyboard.type("/");
       await expectBesideLine(page);
+    });
+
+  for (const hidden of [30, 120, 330]) {
+    test(`the / menu when its line was ${hidden}px behind the bar`,
+      async ({ page, ownPage: _ }) => {
+        await writeToTheFoot(page, 300);
+        await openKeyboard(page);
+        await expectLineAboveBar(page);
+        await scrollBy(page, -hidden);
+        await page.keyboard.type("/");
+        await expectBesideLine(page);
+        await expectLineAboveBar(page);
+      });
+  }
+
+  test("the menu and the date picker in a block that fills what can be seen",
+    async ({ page, ownPage: _ }) => {
+      await page.getByText("Click to start writing…").click();
+      await input(page).fill("word ".repeat(400));
+      await openKeyboard(page);
+      await page.keyboard.type("x /");
+      await expectBesideCaret(page, menu(page));
+      const { y } = (await menu(page).boundingBox())!;
+      // On its line still, though what is left would fit beside the block.
+      await page.keyboard.type("date");
+      await expect(page.getByRole("option")).toHaveCount(1);
+      expect((await menu(page).boundingBox())!.y).toBeGreaterThan(y);
+      await page.keyboard.press("Enter");
+      await expectBesideCaret(page,
+                              page.getByRole("dialog", { name: "pick a date" }));
     });
 });

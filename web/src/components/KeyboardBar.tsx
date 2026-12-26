@@ -4,6 +4,7 @@
 // the focused BlockInput's call (outline/keyboardBar.ts has the key list).
 import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { setKeyboardRoom, takeKeyboardRoom } from "../keyboardRoom";
 import { KEYBOARD_BAR_KEYS, keyboardInset,
          type KeyboardBarKey } from "../outline/keyboardBar";
 
@@ -49,12 +50,8 @@ export function KeyboardBar({ onPress }: {
   onPress: (k: KeyboardBarKey) => void;
 }) {
   const inset = useKeyboardInset();
-  // Room to scroll the last line of a page or a sidebar clear of them both.
-  useLayoutEffect(() => {
-    const { style } = document.documentElement;
-    style.setProperty("--keyboard-room", `${inset + BAR_ROOM}px`);
-    return () => { style.removeProperty("--keyboard-room"); };
-  }, [inset]);
+  useLayoutEffect(takeKeyboardRoom, []);
+  useLayoutEffect(() => setKeyboardRoom(inset + BAR_ROOM), [inset]);
   return createPortal(
     <div className="keyboard-bar" role="toolbar" aria-label="Editing keys"
          style={{ bottom: inset }}>

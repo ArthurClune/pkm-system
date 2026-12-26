@@ -5,13 +5,10 @@
 // textarea never loses focus — BlockInput stays mounted and the pick can
 // ride the normal setText draft path, unlike /upload's focus-stealing native
 // dialog. Keyboard access there is Escape-to-close, handled by BlockInput.
-import { useLayoutEffect, useRef, useState, type MouseEvent,
-         type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import type { IsoDate } from "../api/brands";
 import { dateOfIso, isoDate, isoDateOrNull } from "../grammar/isoDate";
 import { calendarWeeks, monthLabel, WEEKDAY_HEADERS } from "../outline/calendar";
-import { placeByBlock, VIEWPORT_MARGIN } from "../placeByBlock";
-import { visibleArea } from "../visibleArea";
 import { quickDays } from "./dueLabel";
 
 type PickHandler =
@@ -87,27 +84,12 @@ export function DatePicker(props: {
   );
 }
 
-/** What a scroll to the popup leaves above it: the end of its block. */
-const LINE_ROOM = 40;
-
-/** The picker beside the block being edited. Where neither side has room it
- * is scrolled to: it cannot be shortened as a list can. */
+/** The picker in the frame BlockInput puts beside the block being edited. */
 export function DatePickerPopup(
-  props: { selected: IsoDate | null } & PickHandler,
+  { ref, ...props }: { selected: IsoDate | null; ref?: Ref<HTMLDivElement> }
+    & PickHandler,
 ): ReactNode {
   const [today] = useState(() => isoDate(new Date()));
-  const ref = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || placeByBlock(el) !== "neither" || !("scrollIntoView" in el)) {
-      return;
-    }
-    const seen = visibleArea();
-    el.style.scrollMarginTop = `${seen.top + LINE_ROOM}px`;
-    el.style.scrollMarginBottom =
-      `${document.documentElement.clientHeight - seen.bottom + VIEWPORT_MARGIN}px`;
-    el.scrollIntoView({ block: "nearest" });
-  }, []);
   return (
     // The buttons cancel their own mousedown; this covers the gaps.
     <div className="date-picker-popup" role="dialog" ref={ref}

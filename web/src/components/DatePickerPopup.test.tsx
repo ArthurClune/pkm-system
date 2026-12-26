@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { isoDateOf } from "../test-mint";
+import { placePicker } from "../placeByBlock";
 import { DatePicker, DatePickerPopup } from "./DatePickerPopup";
 
 const TODAY = isoDateOf("2026-07-29");
@@ -176,9 +177,12 @@ describe("DatePickerPopup", () => {
       <>
         {barTop !== undefined && <div className="keyboard-bar" />}
         <div>
+          <textarea />
           <DatePickerPopup kind="due" selected={TODAY} onPick={vi.fn()} />
         </div>
       </>);
+    placePicker(screen.getByRole("dialog"),
+                screen.getByRole<HTMLTextAreaElement>("textbox"));
     return screen.getByRole("dialog").style;
   }
 

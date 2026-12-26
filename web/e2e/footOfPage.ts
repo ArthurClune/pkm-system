@@ -2,6 +2,7 @@
 // the browser scrolls only far enough for the caret. For specs about what
 // opens beside that block, or covers it.
 import type { Locator, Page } from "@playwright/test";
+import type { RawTitle } from "../src/api/brands";
 import { expect } from "./ownPage";
 
 /** The user agent brings the keyboard bar. */
@@ -13,6 +14,53 @@ export const PHONE = {
 };
 
 export const input = (page: Page) => page.locator("textarea.block-input");
+
+/** Gives `title` a block for each of `texts`; the first has the uid
+ * `${stem}000`. */
+export async function fill(page: Page, title: RawTitle, stem: string,
+                           texts: string[]) {
+  await sendOps(page, stem, texts.map((text, i) => ({
+    op: "create", uid: stem + String(i).padStart(3, "0"), page_title: title,
+    parent_uid: null, order_idx: i, text,
+  })));
+}
+
+/** As another device would. `batch` is unique. */
+export async function sendOps(page: Page, batch: string, ops: object[]) {
+  const response = await page.request.post("/api/ops", { data: {
+    client_id: "e2e-elsewhere", batch_id: batch, ops,
+  } });
+  expect(response.ok()).toBeTruthy();
+}
+
+export const KEYBOARD = 336;
+
+/** What an on-screen keyboard does on iOS: it takes the foot of the visual
+ * viewport and leaves the window's own size alone. */
+export async function openKeyboard(page: Page, height = KEYBOARD) {
+  await page.evaluate((taken) => {
+    const vv = window.visualViewport!;
+    Object.defineProperty(vv, "height", {
+      configurable: true, get: () => window.innerHeight - taken });
+    vv.dispatchEvent(new Event("resize"));
+  }, height);
+}
+
+/** Every pixel of the line the caret is in, at the text's end, is above the
+ * bar. */
+export async function expectLineAboveBar(page: Page) {
+  await expect.poll(async () => {
+    const line = (await input(page).boundingBox())!;
+    const bar = (await page.locator(".keyboard-bar").boundingBox())!;
+    return bar.y - line.y - line.height;
+  }).toBeGreaterThanOrEqual(0);
+  expect((await input(page).boundingBox())!.y).toBeGreaterThan(0);
+}
+
+export const scrollBy = (page: Page, by: number) =>
+  page.evaluate((px) => window.scrollBy(0, px), by);
+
+export const scrollY = (page: Page) => page.evaluate(() => window.scrollY);
 
 /** Fills the empty page until less than `room` is left under the block. */
 export async function writeToTheFoot(page: Page, room: number) {

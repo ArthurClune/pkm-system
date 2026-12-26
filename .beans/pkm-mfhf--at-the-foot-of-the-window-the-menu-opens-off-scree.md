@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-23T13:06:33Z
-updated_at: 2026-12-26T20:20:26Z
+updated_at: 2026-12-26T22:02:44Z
 ---
 
 Two faults with one setting: the block being edited is at the foot of the window, which is where writing down a long page keeps it. The browser scrolls only far enough to show the caret.
@@ -42,21 +42,29 @@ typed was behind the bar of editing keys.
 scrolls to a caret only until it is in the window, not knowing that the fixed
 bar covers its foot.
 
-**Fix.** The date picker's placement is now `placeByBlock`, which the completion
-list uses too. The list is placed again on every render, stays on its side as it
-is filtered, and is shortened where neither side has room. `useCaretAboveBar`
-scrolls the caret's line clear of the bar after an edit or a resize of the
-visual viewport, and `--keyboard-room` gives the page's end room for that.
+**Fix.** `placeByBlock.ts` places the date picker and the completion list alike.
+The list is placed again on every render, stays on its side as it is filtered,
+and is shortened where neither side has room. In a block long enough to fill
+what can be seen, both go beside the caret's line. `useEditorPlacement` first
+scrolls that line clear of the bar and then places them. It scrolls after an
+edit made here, and after a resize of the visual viewport that hid the line,
+but not on a pinch zoom, on another device's edit, or once the reader has
+scrolled away. `--keyboard-room` gives the page's end room for that, and
+`keyboardRoom.ts` keeps it until no block is edited and no press lasts:
+otherwise a tap on another block near the page's end would be lost, since the
+page scrolled between the press and its click.
 
 `scroll-padding-bottom` was tried first. It works in Chromium and in desktop
 WebKit. In the iPhone simulator (iOS 26.5) it changed nothing: the page did not
 scroll to the caret at all, with it or without it.
 
 Rule: docs/architecture/frontend-editor.md, "Popups beside the block". Tests:
-`web/e2e/block-popup-position.spec.ts`.
+`web/e2e/block-popup-position.spec.ts` and `web/e2e/phone-keyboard.spec.ts`.
 
 **Still to check on a real iPhone**, since the on-screen keyboard cannot be
 simulated: write at the end of a long page, by Enter and by letting a line wrap,
 and see that the line stays just above the bar with no jump; type `/` there and
 see the whole list above the line; scroll away while the keyboard is up and see
-that the page stays where it was put.
+that the page stays where it was put; tap another block near a page's end with
+the keyboard up, and see that it opens at the first tap and the page does not
+move; pinch zoom, then scroll away, and see that the page is not pulled back.

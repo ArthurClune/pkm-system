@@ -45,7 +45,8 @@ from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
 from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK, ROW_CHARS,
                                     BlockRewrite, RewriteHistory, RewriteStep,
                                     StepKey, TextEditOutcome,
-                                    classify_text_edit, unlink_stale_text)
+                                    classify_text_edit, edits_current_text,
+                                    unlink_stale_text)
 from pkm.server.store import (BlankTitleError, fetch_page,
                               get_or_create_page, insert_block_rewrites,
                               reindex_refs_for_text, stale_titles)
@@ -611,7 +612,8 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
             (op.uid,))
         assert row is not None  # classify_skip covered the block's absence
         base = op.base_text_hash
-        history = replay.walk(db, op.uid, base)
+        history = (RewriteHistory() if edits_current_text(base, row["text"])
+                   else replay.walk(db, op.uid, base))
         # a replay matches titles the way the rename or delete did: under
         # plain-space titles `[[ Old ]]` is the page Old, and left linked
         # it re-creates the page

@@ -1616,6 +1616,76 @@ def test_chained_edits_replaying_a_rename_and_a_stale_unlink_over_a_conflict(
     assert client.get("/api/page/Paper").status_code == 404
 
 
+# --- an edit of the current text, whatever rows start from it -------------
+#
+# A user can type a block back to the text a rename or delete changed. The
+# rewrite's row still starts from that text, but an edit hashed on it is an
+# edit of what the block holds now, not one made before the rewrite.
+
+
+def _type(client, text: str):
+    r = _post(client, {"op": "update_text", "uid": "uid_b1", "text": text})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("edit", ["{{DONE}} " + STALE_BASE, STALE_EDIT,
+                                  STALE_BASE])
+def test_an_edit_of_text_typed_back_after_a_rename_applies_as_sent(
+        client, edit):
+    _rename(client, "AI", "Artificial Intelligence")
+    _type(client, STALE_BASE)
+
+    _stale_push(client, STALE_BASE, text=edit)
+
+    assert _ml_texts(client)[0] == edit
+    assert _conflicts(client) == []
+
+
+def test_an_edit_of_text_typed_back_after_a_delete_applies_as_sent(client):
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, STALE_BASE)
+
+    _stale_push(client, STALE_BASE)
+
+    assert _ml_texts(client)[0] == STALE_EDIT
+    assert _conflicts(client) == []
+
+
+def test_an_edit_of_text_the_server_rewrote_and_a_user_typed_back(client):
+    _rename(client, "AI", "Artificial Intelligence")
+    _stale_push(client, STALE_BASE)
+    _type(client, STALE_EDIT)
+
+    _stale_push(client, STALE_EDIT, text=STALE_EDIT + " and more")
+
+    assert _ml_texts(client)[0] == STALE_EDIT + " and more"
+    assert _conflicts(client) == []
+
+
+def test_an_edit_after_a_rename_and_its_undo_keeps_the_title_it_names(client):
+    # The rows lead from the current text round to itself, so replaying
+    # them would turn the title the user typed into the page's own.
+    _rename(client, "AI", "Machines")
+    _rename(client, "Machines", "AI")
+
+    _stale_push(client, STALE_BASE, text="Tags:: #AI not #Machines")
+
+    assert _ml_texts(client)[0] == "Tags:: #AI not #Machines"
+    assert _conflicts(client) == []
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_chained_edits_of_text_typed_back_apply_as_sent(client, one_batch):
+    _rename(client, "AI", "Artificial Intelligence")
+    _type(client, STALE_BASE)
+
+    _chained_push(client, STALE_BASE, STALE_EDIT, STALE_BASE,
+                  STALE_EDIT + " and more", one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == STALE_EDIT + " and more"
+    assert _conflicts(client) == []
+
+
 def _post_one_op(client, batch_id: BatchId, op):
     return client.post("/api/ops", json={
         "client_id": "t", "batch_id": batch_id, "ops": [op]})

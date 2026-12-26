@@ -578,6 +578,16 @@ class TextEditOutcome:
     blind: bool = field(compare=False)
 
 
+def edits_current_text(base_hash: Sha256Hex, current_text: str) -> bool:
+    """Whether an edit was made on the text the block holds now. Such an
+    edit predates no rewrite, whatever rows start from its base hash: a
+    user can type back the text a rename changed, or a second rename can
+    undo the first. Replaying those rows would change links the block
+    still has, so nothing is replayed (`classify_text_edit`) and the shell
+    reads no rows."""
+    return text_hash(current_text) == base_hash
+
+
 def classify_text_edit(
     text: str, base_hash: Sha256Hex, current_text: str,
     rewrites: Sequence[BlockRewrite] | RewriteHistory,
@@ -585,9 +595,14 @@ def classify_text_edit(
     allowance: int | None = None,
 ) -> TextEditOutcome:
     """Where the edit lands (`TextEditOutcome`). `rewrites` is the block's
-    rows, or the steps the batch keeps for it (`RewriteHistory`);
+    rows, or the steps the batch keeps for it (`RewriteHistory`), unused
+    when the edit is of the current text (`edits_current_text`);
     `allowance` is what is left of the batch's replay budget, None for no
     budget."""
+    if edits_current_text(base_hash, current_text):
+        return TextEditOutcome(
+            "identical" if text == current_text else "clean", text, (),
+            canonical, {}, 0, False)
     walked = replay(text, base_hash, rewrites, canonical,
                     allowance=allowance)
     steps, known, reads = walked.steps, walked.known, walked.reads

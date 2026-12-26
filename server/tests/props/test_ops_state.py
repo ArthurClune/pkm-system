@@ -54,7 +54,8 @@ def _hash_events(model: Model, ops: list[dict],
                  seen_seq: SyncSeq | None) -> list[str]:
     """How each hashed op's base hash compares with the block as the
     earlier ops in its batch leave it: matching, stale, absent, aimed at a
-    block that is gone, or the base of a recorded rewrite (a replay)."""
+    block that is gone, or the base of a recorded rewrite of a text the
+    block no longer holds (a replay)."""
     sim = copy.deepcopy(model)
     labels: list[str] = []
     for op in ops:
@@ -66,14 +67,14 @@ def _hash_events(model: Model, ops: list[dict],
                 label = "absent"
             elif uid not in sim.blocks:
                 label = "block gone"
-            elif kind == "update_text" and any(
-                    r.base_hash == base for r in sim.rewrites.get(uid, ())):
-                label = "replay"
             else:
                 current = (text_hash(sim.blocks[uid].text) if kind == "update_text"
                            else subtree_hash((u, sim.blocks[u].text)
                                              for u in sim.subtree(uid)))
-                label = "match" if base == current else "stale"
+                replays = kind == "update_text" and any(
+                    r.base_hash == base for r in sim.rewrites.get(uid, ()))
+                label = ("match" if base == current
+                         else "replay" if replays else "stale")
             labels.append(f"{kind} hash: {label}")
         sim.apply([op], seen_seq)
     return labels
@@ -239,6 +240,9 @@ class OpsMachine(RuleBasedStateMachine):
           recorded rewrite (a page delete's or a stale unlink's), hashed on
           it. The replay rewrites the edit, which then conflicts with the
           online write, and the replayed steps are recorded.
+          Then a user types that old text back, and the same edit arrives
+          again. It is now of the current text, so it applies as sent and
+          nothing is replayed.
         - "stale identical": the online write is `D w` for a deleted title
           D, and the edit, stale for every delete, is `[[D]] w` (or `#D w`,
           or `D:: w` against `` `D`:: w ``). Its unlink makes it identical
@@ -299,11 +303,12 @@ class OpsMachine(RuleBasedStateMachine):
             text = step.before
             if data.draw(st.booleans(), label="extend"):
                 text += " " + word
-            self._send([{"op": "update_text", "uid": uid,
-                         "text": data.draw(texts(UIDS), label="online")}],
-                       None)
-            self._send([{"op": "update_text", "uid": uid, "text": text,
-                         "base_text_hash": step.base_hash}], None)
+            for online in (data.draw(texts(UIDS), label="online"),
+                           step.before):
+                self._send([{"op": "update_text", "uid": uid,
+                             "text": online}], None)
+                self._send([{"op": "update_text", "uid": uid, "text": text,
+                             "base_text_hash": step.base_hash}], None)
             return
         uid = data.draw(st.sampled_from(live), label="block")
         title = data.draw(st.sampled_from(
@@ -577,57 +582,58 @@ class OpsMachine(RuleBasedStateMachine):
             assert block_refs.get(uid, set()) == set(parsed.block_refs), uid
 
 
-# Floors: half the lowest share over 30 unseeded merge runs, 2026-11-10.
+# Floors: half the lowest share over 30 unseeded merge runs, 2026-12-26.
 # No floor, under five events in some run:
 #   "delete page blocker: limit"
 #   "offline over the cap: first delete refused"
 #   "offline over the cap: second delete refused"
+#   "offline over the cap: two steps"
 #   "offline: a queued edit links a dropped title again"
 #   "text: astral at the length cap"
 #   "text: at the nesting limit"
+#   "text: nest hidden in code"
 #   "update_text replay: clean"
 #   "update_text replay: conflict"
 #   "update_text replay: identical"
 #   "update_text replay: identical, edit rewritten"
 # No floor, under ten in some run, so half of it is noise:
 #   "skip: page_deleted"
-#   "text: nest hidden in code"
 # No floor, a run under half the lowest share is too likely:
 #   "delete page blocker: attribute"
-#   "offline over the cap: two steps"
 #   "update_text replay: clean, edit rewritten"
 @merge_floors({
-    "batch: records a rewrite": 0.205,
-    "batch: stale": 0.696,
-    "delete hash: absent": 1.438,
-    "delete hash: block gone": 2.102,
-    "delete hash: match": 0.287,
-    "delete hash: stale": 0.289,
-    "delete page blocker: used_as_attribute": 0.098,
-    "delete page: 200": 0.79,
-    "delete page: 404": 1.081,
-    "delete page: 409": 0.27,
-    "kept texts": 1.747,
-    "offline over the cap: one step": 0.026,
-    "replay": 0.918,
-    "reuse": 0.972,
-    "seed: dense or empty": 0.033,
-    "seed: gapped": 0.367,
-    "skip: block_not_found": 15.415,
-    "skip: cycle": 0.146,
-    "skip: parent_not_found": 0.542,
-    "skip: text_limit": 0.049,
-    "status: 200": 3.706,
-    "status: 400": 0.496,
-    "text: past a limit": 0.031,
-    "update_text hash: absent": 1.956,
-    "update_text hash: block gone": 2.404,
-    "update_text hash: match": 0.34,
-    "update_text hash: replay": 0.276,
-    "update_text hash: stale": 0.411,
-    "update_text replay: conflict, edit rewritten": 0.098,
-    "update_text replay: over the length cap, gone titles unlinked": 0.049,
-    "update_text: identical after stale unlink": 0.085,
+    "batch: records a rewrite": 0.138,
+    "batch: stale": 0.555,
+    "delete hash: absent": 1.116,
+    "delete hash: block gone": 1.647,
+    "delete hash: match": 0.16,
+    "delete hash: stale": 0.189,
+    "delete page blocker: used_as_attribute": 0.081,
+    "delete page: 200": 0.748,
+    "delete page: 404": 1.351,
+    "delete page: 409": 0.232,
+    "kept texts": 1.302,
+    "offline over the cap: one step": 0.017,
+    "replay": 0.778,
+    "reuse": 1.197,
+    "seed: dense or empty": 0.026,
+    "seed: gapped": 0.397,
+    "skip: block_not_found": 11.075,
+    "skip: cycle": 0.135,
+    "skip: parent_not_found": 0.369,
+    "skip: text_limit": 0.045,
+    "status: 200": 3.577,
+    "status: 400": 0.432,
+    "text: past a limit": 0.035,
+    "update_text hash: absent": 1.73,
+    "update_text hash: block gone": 2.266,
+    "update_text hash: match": 0.529,
+    "update_text hash: replay": 0.202,
+    "update_text hash: stale": 0.374,
+    "update_text replay: conflict, edit rewritten": 0.047,
+    "update_text replay: over the length cap, gone titles unlinked": 0.045,
+    "update_text: current text a rewrite starts from": 0.047,
+    "update_text: identical after stale unlink": 0.058,
 }, "example")
 def test_ops() -> None:
     run_state_machine_as_test(OpsMachine, settings=settings(

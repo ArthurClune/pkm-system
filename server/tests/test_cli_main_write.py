@@ -794,6 +794,30 @@ def test_rename_prints_one_line(run, pkm_client):
     assert pkm_client.get_page("Papers Renamed").page.title == "Papers Renamed"
 
 
+@pytest.mark.parametrize(("argv", "stdin", "stored"), [
+    (("-D",), None, "{{DONE}} see [[Paper]]"),
+    (("see [[Paper]] too",), None, "see [[Paper]] too"),
+    (None, '[{"command": "mark", "params": {"uid": "%s", "mark": "DONE"}}]',
+     "{{DONE}} see [[Paper]]"),
+])
+def test_an_edit_keeps_a_link_typed_back_after_a_rename(
+        run, pkm_client, argv, stdin, stored):
+    uid = "uid_b6"
+    assert run("update", uid, "see [[Paper]]")[0] == 0
+    assert run("rename", "Paper", "Papers Renamed")[0] == 0
+    assert pkm_client.get_block(uid).block.text == "see [[Papers Renamed]]"
+    assert run("update", uid, "see [[Paper]]")[0] == 0
+
+    code, _, err = (run("batch", stdin=stdin % uid) if stdin
+                    else run("update", uid, *argv))
+
+    assert (code, err) == (0, "")
+    assert pkm_client.get_block(uid).block.text == stored
+    with pytest.raises(ApiError) as missing:
+        pkm_client.get_page("conflict")
+    assert missing.value.status == 404
+
+
 def test_rename_allow_merge_prints_merged_line(run, pkm_client):
     code, out, err = run("rename", "AI", "Machine Learning", "--allow-merge")
     assert code == 0

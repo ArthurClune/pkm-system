@@ -169,6 +169,13 @@ The client hashes its next edit from the text it sent, not the text the
 server wrote. So whenever the two differ the server records a rewrite chain
 from one to the other, and the next edit replays all of it.
 
+**An edit hashed on the block's current text replays nothing**
+(`replay_core.edits_current_text`), whatever rows start from that text. A
+user can type back what a rename changed, or a second rename can undo the
+first, and a replay would then change links the user means to keep. The hash
+cannot tell such an edit from one made before a rename of A to B and back. A
+stale edit of that kind that links B therefore re-creates B, empty.
+
 `delete` may carry `base_subtree_hash`. Order and nesting are not hashed,
 so a reorder does not diverge it. On a mismatch the delete still wins, after
 copying the subtree's text into a conflict entry.

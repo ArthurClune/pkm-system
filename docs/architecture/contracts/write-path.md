@@ -58,12 +58,14 @@ checking in this order:
 
 | Situation | Outcome |
 |---|---|
+| `base_text_hash` matches the block's current text (`replay_core.edits_current_text`), incoming text equals current | No-op. No row is read or replayed, whatever rows start from that hash |
+| `base_text_hash` matches the block's current text, incoming text differs | Clean apply of the incoming text. No row is read or replayed, as above |
 | `base_text_hash` matches a pre-rewrite snapshot of this block | The `block_rewrites` rows replay over the incoming text (`replay_core.replay`), which then meets the rows below |
 | A replay step is refused (`_replay_step`), or the walk reaches rows too costly to read | The block keeps its text; the edit as sent lands under a conflict header, and the ack lists the op as skipped (`text_limit`) |
 | Incoming text, replayed if any step was taken, equals current | No-op, even with a stale hash |
 | A step was taken and the replayed text is over a text limit | As a refused step: `text_limit` |
-| `hash(current) == base_text_hash` | Clean apply |
-| Hashes differ | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
+| `hash(current)` equals the hash the replay reached | Clean apply |
+| `hash(current)` differs from the hash the replay reached, or from `base_text_hash` when no step was taken | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
 
 `replay_core.RewriteHistory.walk` picks the steps a replay takes:
 

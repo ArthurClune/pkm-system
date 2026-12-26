@@ -597,6 +597,19 @@ def test_outcome_names_the_rewrite_paths_its_edits_took():
     assert out.kept_texts == ("online",) and m.blocks[B].text == "see Alpha x"
 
 
+def test_an_edit_of_text_typed_back_to_a_rewrites_base_replays_nothing():
+    m = deleted(blk(B, page="Beta", text="see [[Alpha]]"))
+    assert m.blocks[B].text == "see Alpha"
+    m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
+    rows = m.rewrite_rows()
+    out = m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]] x",
+                    "base_text_hash": text_hash("see [[Alpha]]")}])
+    assert m.blocks[B].text == "see [[Alpha]] x"
+    assert out.kept_texts == ()
+    assert m.rewrite_rows() == rows
+    assert out.paths == ("update_text: current text a rewrite starts from",)
+
+
 def test_stale_conflicting_edit_keeps_the_current_text():
     m = deleted(blk(B, page="Beta", text="current"))
     out = m.apply([{"op": "update_text", "uid": B, "text": "[[Alpha]] mine",

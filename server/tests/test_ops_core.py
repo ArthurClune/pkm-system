@@ -746,6 +746,18 @@ def test_classify_text_edit_conflict_with_rewrite_replay():
         "conflict", "note about [[New]] plus comment")
 
 
+def test_classify_text_edit_of_the_current_text_replays_nothing():
+    # The block reads as it did before the rename again, so the rename's
+    # row starts from its current text.
+    t0, t1 = "note about [[Old]]", "note about [[New]]"
+    rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "Old", "New"),)
+    for edit, kind in ((t0 + " plus comment", "clean"), (t0, "identical")):
+        outcome = classify_text_edit(edit, text_hash(t0), t0, rewrites,
+                                     normalize_title)
+        assert (outcome.kind, outcome.text, outcome.replayed) == (
+            kind, edit, ())
+
+
 # --- a replay that would carry an edit past a text limit ------------------
 #
 # The edit itself was judged at the batch's entry; what a recorded rename or

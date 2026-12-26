@@ -448,13 +448,6 @@ class Model:
                                 **dict(old.inlines)}.items())))
         steps.insert(0, step)
 
-    def _replay(self, uid: BlockUid, text: str,
-                base: str) -> tuple[str, str, list[Rewrite]]:
-        """contracts/write-path.md § Conflicts: a hashed edit made before
-        recorded rewrites of its block has them replayed onto its text
-        first."""
-        return replay_chain(self.rewrites.get(uid, ()), text, base)
-
     def _record_written(self, uid: BlockUid, sent: str, written: str,
                         stale: Collection[str],
                         replayed: Sequence[Rewrite]) -> None:
@@ -650,6 +643,14 @@ class Model:
             return
         unreplayed = text
         steps = self.rewrites.get(block.uid, ())
+        if base == text_hash(block.text):
+            # contracts/write-path.md § Conflicts, the two rows
+            # "`base_text_hash` matches the block's current text": no
+            # rewrite is replayed, whatever rows start from that hash.
+            if any(s.base_hash == base for s in steps):
+                self._paths.append(
+                    "update_text: current text a rewrite starts from")
+            steps = ()
         if replay_peak(steps, unreplayed, base) > TEXT_CAP:
             # contracts/write-path.md § Conflicts: a replay may not store
             # text past a limit. The edit lands, the block keeps its text. Every
@@ -676,7 +677,7 @@ class Model:
             skip("text_limit")
             kept.append(landed)
             return
-        text, base, replayed = self._replay(block.uid, text, base)
+        text, base, replayed = replay_chain(steps, text, base)
         kind = ("identical" if text == block.text else
                 "clean" if text_hash(block.text) == base else "conflict")
         if replayed:
@@ -695,11 +696,12 @@ class Model:
             self._record_written(block.uid, sent, text, stale, replayed)
             return
         if text_hash(block.text) != base:
-            # contracts/write-path.md § Conflicts, rows "Hashes differ" and
-            # "Block exists, hash mismatch": incoming wins, the overwritten text
-            # is kept.
+            # contracts/write-path.md § Conflicts, rows "`hash(current)`
+            # differs from the hash the replay reached" and "Block exists,
+            # hash mismatch": incoming wins, the overwritten text is kept.
             kept.append(block.text)
-        # Row "hash(current) == base_text_hash": clean apply.
+        # Row "`hash(current)` equals the hash the replay reached", or the
+        # row for an edit of the current text: clean apply.
         self._write(block, text)
         self._record_written(block.uid, sent, text, stale, replayed)
 

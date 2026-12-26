@@ -21,7 +21,7 @@ from pkm.assistant.claude_engine import ClaudeConversation
 from pkm.contracts.ops import BlockOp, BlockUid, MoveOp, UpdateTextOp, text_hash
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import RawTitle
-from pkm.server import ops_core
+from pkm.server import ops_apply, ops_core, replay_core
 from pkm.todo import Due, TodoState, Topic
 from props import test_planner_props
 from props.test_assistant_turn_props import TurnMachine
@@ -63,6 +63,18 @@ def test_ops_refuses_text_past_a_limit(monkeypatch: pytest.MonkeyPatch
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=600, stateful_step_count=30))),
         "status_matches_model")
+
+
+def test_ops_replays_nothing_over_the_current_text(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An edit of the text a block holds now replays the rewrites that
+    start from it, as an edit made before them does."""
+    for module in (replay_core, ops_apply):
+        monkeypatch.setattr(module, "edits_current_text",
+                            lambda base_hash, current_text: False)
+    expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
+        settings(TEETH, max_examples=600, stateful_step_count=30))),
+        "model_agrees", "deletes_agree")
 
 
 def test_planner_places_each_index(monkeypatch: pytest.MonkeyPatch) -> None:

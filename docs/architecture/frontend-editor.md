@@ -471,18 +471,35 @@ unmounts `BlockInput` and the picker with it.
 already a todo it writes nothing (`newTodo`). Typing on or Escape closes the
 picker and leaves the block as it is by then.
 
-`DatePickerPopup` goes above the block when it does not fit under it. Writing
-down a long page keeps the block at the foot of the window, because the
-browser scrolls only far enough for the caret. A picker under it would be out
-of sight. `visibleArea` (`visibleArea.ts`) measures the fit against the visual
-viewport and the top of `KeyboardBar`, since an on-screen keyboard shrinks
-nothing else. Where neither side fits, the picker stays under the block and is
-scrolled to, so it never covers what is being written.
-
 The checkbox and the chip sit inside a row whose click opens the editor, so
 each spreads `island` ([Tables](#tables)), as does the chip's popover. A ticked
 checkbox keeps the focus, so `isEditableTarget` does not count it as a text
 field: Cmd-Z there must undo the tick.
+
+### Popups beside the block
+
+Writing down a long page keeps the block at the foot of the window, because
+the browser scrolls only far enough for the caret. What opened under it would
+be out of sight. `placeByBlock` (`placeByBlock.ts`) therefore puts the
+completion list and `DatePickerPopup` above the block when only that fits. It
+never covers what is being written. It measures the fit in `visibleArea`
+(`visibleArea.ts`), since an on-screen keyboard shrinks only the visual
+viewport and `KeyboardBar` covers part of what is left.
+
+| | Completion list | `DatePickerPopup` |
+|---|---|---|
+| Placed | on every render, since filtering changes its height | once, as it opens |
+| Neither side fits | shortened to the taller side; it scrolls | stays under and is scrolled to |
+| Fits on both sides | stays above if it was, or it would change sides as it is filtered | goes under |
+
+**On a phone the caret's line is scrolled clear of the keyboard bar by
+`useCaretAboveBar`, not by CSS.** `scroll-padding-bottom` does it in desktop
+engines, so it passes every browser test here, but iOS Safari does not apply it
+to a caret. The hook runs on an edit and on a resize of the visual viewport.
+It must not run on a scroll, or nobody could scroll away from the line.
+While the bar is up, `--keyboard-room` adds the height of bar and keyboard to
+the foot of the page and of an overlaid sidebar. Without it their last line
+could not be scrolled that far.
 
 ### Page templates
 

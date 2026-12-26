@@ -35,10 +35,12 @@ import { PAGE_TEMPLATES } from "../templates/load";
 import { seedTemplateState } from "../templates/pageTemplates";
 import { titleForDate } from "../replica/daily";
 import { editorGone } from "../todos/useStripHold";
-import { AutocompletePopup, buildRows, useTitleOptions,
+import { useVisualResizes } from "../visibleArea";
+import { BlockAutocompletePopup, buildRows, useTitleOptions,
          type AcRow } from "./AutocompletePopup";
 import { DatePickerPopup } from "./DatePickerPopup";
 import { KeyboardBar } from "./KeyboardBar";
+import { useCaretAboveBar } from "./useCaretAboveBar";
 
 /** A keystroke as the policy reads it: key, modifiers and the measured
  * display-line flags. Selection, draft and popup state are read live. */
@@ -88,6 +90,10 @@ export function BlockInput({ node, cursor, handlers, readOnly,
     onUnmount: (selStart, selEnd) =>
       handlers.onInputUnmount(node.uid, selStart, selEnd),
   });
+  const onPhone = isPhoneUserAgent(navigator.userAgent);
+  // The render also places an open completion list again.
+  const resizes = useVisualResizes();
+  useCaretAboveBar(draft.ref, onPhone && !readOnly, [draft.text, resizes]);
   // From the draft, not node.text: the font changes as the closing fence
   // is typed, before the edit is saved.
   const codeClass = editsAsCode(draft.text) ? " code-input" : "";
@@ -428,7 +434,6 @@ export function BlockInput({ node, cursor, handlers, readOnly,
     }
     runDecision(decision, el, { preventDefault: () => {} });
   };
-  const onPhone = isPhoneUserAgent(navigator.userAgent);
 
   const uploadFiles = (files: File[]) => {
     void handlers.onFiles(node.uid, files);
@@ -480,7 +485,8 @@ export function BlockInput({ node, cursor, handlers, readOnly,
                 onCompositionStart={draft.onCompositionStart}
                 onCompositionEnd={draft.onCompositionEnd} />
       {!readOnly && (
-        <AutocompletePopup rows={acRows} selected={acSelected} onPick={pick} />
+        <BlockAutocompletePopup rows={acRows} selected={acSelected}
+                                onPick={pick} />
       )}
       {pickerOpen && (todo !== null
         ? <DatePickerPopup kind="due" selected={todo.due} onPick={pickDue} />

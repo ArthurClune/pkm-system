@@ -1,11 +1,13 @@
 // pattern: Imperative Shell
 // Title options for the [[ / # popup: debounced fetch behind the shared
 // stale-response guard (useStaleGuard, same as SearchBar), plus the dumb
-// popup list itself.
-import { useEffect, useState } from "react";
+// popup list itself and its placement beside the block being edited.
+import { useEffect, useLayoutEffect, useRef, useState,
+         type Ref } from "react";
 import type { CanonicalTitle, RawTitle } from "../api/brands";
 import { apiGet } from "../api/typedClient";
 import type { SlashCommandName } from "../outline/slashCommands";
+import { placeByBlock } from "../placeByBlock";
 import { asRawTitle } from "../replica/titles";
 import { useStaleGuard } from "../useStaleGuard";
 
@@ -64,13 +66,17 @@ export function buildRows(options: CanonicalTitle[],
   return rows;
 }
 
+interface ListProps<R extends AcRow> {
+  rows: R[]; selected: number; onPick: (row: R) => void;
+}
+
 export function AutocompletePopup<R extends AcRow>(
-  { rows, selected, onPick }: {
-    rows: R[]; selected: number; onPick: (row: R) => void;
+  { rows, selected, onPick, ref }: ListProps<R> & {
+    ref?: Ref<HTMLDivElement>;
   }) {
   if (rows.length === 0) return null;
   return (
-    <div className="ac-popup" role="listbox">
+    <div className="ac-popup" role="listbox" ref={ref}>
       {rows.map((row, i) => (
         <div key={`${row.isNew ? "new" : "t"}-${row.label}`} role="option"
              aria-selected={i === selected}
@@ -81,4 +87,17 @@ export function AutocompletePopup<R extends AcRow>(
       ))}
     </div>
   );
+}
+
+/** The list beside the block being edited. Placed on every render, since
+ * filtering changes its height and typing can wrap the line above it. */
+export function BlockAutocompletePopup<R extends AcRow>(props: ListProps<R>) {
+  const ref = useRef<HTMLDivElement>(null);
+  const isAbove = useRef(false);
+  useLayoutEffect(() => {
+    isAbove.current = ref.current !== null
+      && placeByBlock(ref.current,
+                      { shorten: true, stayAbove: isAbove.current }) === "above";
+  });
+  return <AutocompletePopup ref={ref} {...props} />;
 }

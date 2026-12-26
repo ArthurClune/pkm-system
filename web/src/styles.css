@@ -357,6 +357,8 @@ button { font: inherit; }
 
 /* == Layout and navigation == */
 .app-shell { display: flex; flex-direction: column; min-height: 100vh;
+  /* set while a phone's keyboard bar is up (KeyboardBar) */
+  padding-bottom: var(--keyboard-room, 0px);
   --app-banner-height: 0px; }
 .app-banner-stack { flex-shrink: 0; }
 .app { display: flex; flex: 1; min-height: 0; }
@@ -1656,6 +1658,7 @@ button.file-badge.status-failed:hover { color: var(--color-error); }
 @media (max-width: 900px) {
   .sidebar { position: fixed; right: 0; top: var(--app-banner-height);
     height: calc(100vh - var(--app-banner-height)); width: 340px;
+    padding-bottom: calc(16px + var(--keyboard-room, 0px));
     box-shadow: -4px 0 16px rgba(var(--shadow-rgb), 0.2);
     z-index: var(--z-sidebar-overlay); }
 }

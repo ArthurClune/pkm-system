@@ -1,10 +1,11 @@
 ---
 # pkm-zdlp
 title: Quote blocks show their > outside their own page
-status: todo
+status: completed
 type: bug
+priority: normal
 created_at: 2026-12-24T11:50:58Z
-updated_at: 2026-12-24T11:50:58Z
+updated_at: 2026-12-26T23:16:35Z
 ---
 
 A block starting with '> ' is drawn as a quote on its page and in a block reference. Elsewhere its text is tokenized whole, so the '> ' shows and there is no quote style.
@@ -13,6 +14,23 @@ Found by reading the code, not yet seen in the app: linked references (BacklinkG
 
 BlockRef and TodoRow take the prefix off with quoteContent first. A shared way to render another block's text would stop the next surface missing it.
 
-- [ ] Look at each surface in the app
-- [ ] Linked and unlinked references and query results draw a quote as a quote
-- [ ] Decide what a table cell and a table of contents entry should show
+- [x] Look at each surface in the app
+- [x] Linked and unlinked references and query results draw a quote as a quote
+- [x] Decide what a table cell and a table of contents entry should show
+
+
+## Summary of Changes
+
+Symptom: a block starting with `> ` showed the raw `> ` and no quote style in linked and unlinked references, query results (all three views), plain tables (cells and header), the table of contents and assistant replies. Also seen in the app and not listed above: Current Work's daily lines, the Files page's references, the block references popover, search results and breadcrumbs. A quoted todo showed its whole marker as text there (`> {{TODO | due: …}}`).
+
+Cause: each surface tokenized the stored text itself, and only the outline row, BlockRef and the todo lists took the prefix off first.
+
+Fix: `tokenizeBlock` returns one `quote` segment around a quoted block's content, so every surface that draws segments draws the quote, and the exhaustive switches (contents list, table header) do not compile without a case for it.
+
+Decided:
+- A table cell, a table header and a contents entry draw the quote (Arthur), in a compact form that keeps the row's height.
+- An attribute's value keeps its `>` (`Accuracy:: > 90%`), as on its page: only the start of a block makes a quote.
+- An assistant reply is cut at its quote lines first, or one that opens with a quote would be a quote to its end.
+- A table sorts a quoted cell by its words, since the `>` that put it first no longer shows.
+
+The rule is in docs/architecture/frontend-rendering.md, "Quotes"; the look in styling.md, "Layout invariants".

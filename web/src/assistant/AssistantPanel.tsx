@@ -10,6 +10,7 @@ import { answerFailed } from "./chatMachine";
 import { confirmHint, placeOf, type MarkerState } from "./confirmHint";
 import { elapsedLabel } from "./elapsed";
 import { stripCaretBlockRefs } from "./normalizeRefs";
+import { replyBlocks } from "./replyBlocks";
 import { useAssistant, type PendingConfirm } from "./useAssistant";
 import {
   formatTarget, quoteValue, type CurrentBlock, type PreviewOp, type WritePreview,
@@ -406,7 +407,9 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
               ) : (
                 <div key={i} className={`assistant-msg assistant-msg-${item.kind}`}>
                   {item.kind === "assistant" ? (
-                    <InlineSegments segments={tokenizeBlock(stripCaretBlockRefs(item.text))} />
+                    replyBlocks(stripCaretBlockRefs(item.text)).map((text, j) => (
+                      <InlineSegments key={j} segments={tokenizeBlock(text)} />
+                    ))
                   ) : (
                     item.text
                   )}

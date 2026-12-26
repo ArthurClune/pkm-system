@@ -209,3 +209,13 @@ describe("headerSegments", () => {
     expect(headerSegments(text)).toEqual(segs);
   });
 });
+
+describe("a quoted header", () => {
+  it("stays a quote with nothing interactive in it", () => {
+    expect(headerSegments("> Lab [[Glaze]] {{query: {and: [[A]]}}}")).toEqual([
+      { kind: "quote", children: [
+        { kind: "text", text: "Lab " }, { kind: "text", text: "Glaze" },
+        { kind: "text", text: " " },
+        { kind: "text", text: "{{query: {and: [[A]]}}}" }] }]);
+  });
+});

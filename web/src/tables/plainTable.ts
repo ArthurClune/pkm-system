@@ -5,7 +5,9 @@
 // table saves only a filter and a sort: `view` and `columns` are query
 // options.
 import type { BlockNode } from "../api/payloads";
-import { tokenizeBlock, type BlockSegment, type InlineSegment } from "../grammar/tokenize";
+import {
+  tokenizeBlock, type BlockSegment, type ContentSegment, type InlineSegment,
+} from "../grammar/tokenize";
 import { tableMacroOptions, type MacroOptions } from "../grammar/macroOptions";
 import {
   formatMacroOptions, normaliseMacroOptions, optionsRefusal,
@@ -86,26 +88,31 @@ export function planTableSave(text: string, next: MacroOptions):
  * `((uid))` rather than the referenced text, which only a component can
  * look up; that is also what an unresolved ref renders. */
 export function headerSegments(text: string): BlockSegment[] {
-  return tokenizeBlock(text).flatMap((seg): BlockSegment[] => {
-    switch (seg.kind) {
-      case "todo":
-        return [{ kind: "text", text: seg.done ? "[x]" : "[ ]" }];
-      case "todo-meta": {
-        const status = seg.state === "DOING" || seg.state === "WAITING"
-          ? ` ${seg.state.toLowerCase()}` : "";
-        const due = seg.due === null ? "" : ` ${seg.due}`;
-        return [{ kind: "text", text: status + due }];
-      }
-      case "query":
-        return [{ kind: "text", text: text.slice(seg.span[0], seg.span[1]) }];
-      case "code-block":
-        return [{ kind: "inline-code", code: seg.code }];
-      case "pdf-embed":
-        return [{ kind: "text", text: seg.href }];
-      default:
-        return inlineHeader(seg);
+  return tokenizeBlock(text).flatMap((seg): BlockSegment[] =>
+    seg.kind === "quote"
+      ? [{ kind: "quote", children: seg.children.flatMap(contentHeader) }]
+      : contentHeader(seg));
+}
+
+function contentHeader(seg: ContentSegment): ContentSegment[] {
+  switch (seg.kind) {
+    case "todo":
+      return [{ kind: "text", text: seg.done ? "[x]" : "[ ]" }];
+    case "todo-meta": {
+      const status = seg.state === "DOING" || seg.state === "WAITING"
+        ? ` ${seg.state.toLowerCase()}` : "";
+      const due = seg.due === null ? "" : ` ${seg.due}`;
+      return [{ kind: "text", text: status + due }];
     }
-  });
+    case "query":
+      return [{ kind: "text", text: seg.source }];
+    case "code-block":
+      return [{ kind: "inline-code", code: seg.code }];
+    case "pdf-embed":
+      return [{ kind: "text", text: seg.href }];
+    default:
+      return inlineHeader(seg);
+  }
 }
 
 function inlineHeader(seg: InlineSegment): InlineSegment[] {

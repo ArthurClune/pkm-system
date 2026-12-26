@@ -34,6 +34,8 @@ describe("compareCells", () => {
     expect(compareCells("#Zed", "apple", "asc")).toBeGreaterThan(0);
     expect(compareCells("ABC", "abc", "asc")).toBe(0);
     expect(compareCells("a2", "a10", "asc")).toBeLessThan(0);
+    expect(compareCells("> zinc", "apple", "asc")).toBeGreaterThan(0);
+    expect(compareCells("> 12", "3", "asc")).toBeGreaterThan(0);
   });
 
   it("ranks dates, then numbers, then text, then blanks", () => {

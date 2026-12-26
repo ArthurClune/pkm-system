@@ -19,7 +19,8 @@ function TocItems({ entries }: { entries: TocEntry[] }) {
                 // (EditableBlockTree); a click on an entry must navigate
                 // instead, so it never reaches that handler.
                 onClick={(e) => e.stopPropagation()}>
-            {entry.text}
+            {entry.quote
+              ? <span className="quote">{entry.text}</span> : entry.text}
           </Link>
           {entry.children.length > 0 && <TocItems entries={entry.children} />}
         </li>

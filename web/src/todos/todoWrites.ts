@@ -5,7 +5,7 @@
 
 import type { BlockUid, CanonicalTitle, IsoDate } from "../api/brands";
 import type { UpdateTextOp } from "../api/ops";
-import { quoteContent } from "../components/blockPresentation";
+import { quoteContent } from "../grammar/quote";
 import { dueLabel } from "../components/dueLabel";
 import { addDays } from "../grammar/isoDate";
 import { todoOf, toggleTodo, withDue, withTodoState } from "../grammar/todo";

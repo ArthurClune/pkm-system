@@ -35,6 +35,8 @@
 //   waiting not counted  only the lane arms the unload guard, so a batch the
 //                        replica has not stored yet does not (unload)
 //   guard never lifts    once armed, the unload guard stays (unload)
+//   recovery unheeded    the queue says it keeps up while a recovery holds
+//                        the replica (unload)
 import { afterEach, beforeEach, vi } from "vitest";
 import type { ClientRuntimeDeps } from "../../sync/clientRuntime";
 import type { BarrierOwner } from "../../sync/queueState";
@@ -60,6 +62,7 @@ const mutants = vi.hoisted(() => ({
   laneAheadNotTerminal: false,
   waitingNotCounted: false,
   guardStays: false,
+  recoveryUnheeded: false,
   inLeased: false,
   /** The batch the running leased flush delivers. */
   leasedBatch: null as string | null,
@@ -131,6 +134,8 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
           if (mutants.guardStays) return armed;
           return mutants.waitingNotCounted ? lane > 0 : queue.atRisk();
         },
+        keepsUp: () => queue.keepsUp() ||
+          (mutants.recoveryUnheeded && queue.holds("recovery") && !queue.atRisk()),
         holds: (o: BarrierOwner) => !mutants.holdsNothing && queue.holds(o),
         deliverLeased: async (...[batch, beforePost]: Parameters<typeof queue.deliverLeased>) => {
           mutants.inLeased = true;
@@ -203,6 +208,7 @@ const disarm = (): void => {
   mutants.laneAheadNotTerminal = false;
   mutants.waitingNotCounted = false;
   mutants.guardStays = false;
+  mutants.recoveryUnheeded = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -267,6 +273,10 @@ expectMutantsCaught({
     "an unload guard that never lifts asks with nothing to lose": {
       catches: ["unload"], disarm,
       arm: () => { mutants.guardStays = true; },
+    },
+    "a queue that keeps up under a recovery asks nothing about a draft": {
+      catches: ["unload"], disarm,
+      arm: () => { mutants.recoveryUnheeded = true; },
     },
   },
   arbs: [queueCommands],

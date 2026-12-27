@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: high
 created_at: 2026-12-27T00:30:21Z
-updated_at: 2026-12-27T16:38:21Z
+updated_at: 2026-12-27T18:04:12Z
 ---
 
 ## Symptom
@@ -41,3 +41,9 @@ Fix: the queue says when a batch is only in this tab (`atRisk`), and the guard a
 Rule: docs/architecture/sync-recovery.md, "The in-memory fallback lane", and its contract; docs/architecture/contracts/frontend-editor.md, "Drafts and commit points". Tests: web/e2e/early-typing.spec.ts, and the queue and draft property suites with a mutant for each side.
 
 A home-screen app on iOS runs no beforeunload listener, so nothing changes there: pkm-rbnt.
+
+## Round 2, after review
+
+Symptom: typing without a pause under the "Repairing local state" banner, then reloading, lost everything since the last half-second pause, unasked. Cause: the replica's mode stays ready while a recovery holds it, so the draft was sent to a worker that would not store it. `OpQueue.keepsUp` now says no while the `recovery` claim is held, and a draft and a sent batch are both judged by it. The `poison` claim does not count: it outlives a failed repair, and the replica stores as usual then.
+
+A sent batch is not always stored in WebKit: pkm-jt6q. A half-typed link can be saved when the page stays: pkm-iaop.

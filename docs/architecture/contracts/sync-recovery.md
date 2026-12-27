@@ -63,9 +63,14 @@ Attached, it asks unless the session keeps up (`SyncSession.keepsUp`):
 |---|---|
 | `ReplicaState.mode` is not `ready` | yes |
 | the lane holds an entry | yes |
+| a recovery holds the replica (the `recovery` claim), though the mode is `ready` | yes |
+| `poison` is held and `recovery` is not, as after a failed repair | as if it were not held: the replica stores as usual |
 | two or more batches wait for the replica | yes |
 | one batch waits, for `KEEPS_UP_MS` or longer | yes |
 | one batch waits, for less | no |
+
+A draft is asked about under the same rows, and also when any batch waits
+(`storesAtOnce`).
 
 ## What the UI shows
 

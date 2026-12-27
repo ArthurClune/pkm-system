@@ -441,7 +441,7 @@ sidebar panel) takes the editor lease already showing the last edit.
 `ensureRefPageThenOpen` (`Ctrl-O` over a `[[ref]]`) flushes before
 `POST /api/pages`. The `visibilitychange` flush covers tab hide. A reload
 flushes at `beforeunload`, while there is still time to send the draft to the
-replica. If it could not be stored, the browser asks instead
+replica. If something is in its way, the browser asks instead
 ([contract](contracts/frontend-editor.md#drafts-and-commit-points)).
 
 ### Keyboard policy

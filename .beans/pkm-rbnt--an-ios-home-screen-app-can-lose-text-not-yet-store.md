@@ -3,8 +3,9 @@
 title: An iOS home-screen app can lose text not yet stored, with no warning
 status: todo
 type: bug
+priority: normal
 created_at: 2026-12-27T16:38:11Z
-updated_at: 2026-12-27T16:38:11Z
+updated_at: 2026-12-27T18:04:12Z
 ---
 
 ## Symptom
@@ -28,3 +29,7 @@ Option 2 is the one that keeps the text. It changes the queue's startup, so it n
 
 - [ ] Reproduce on a device: type during a slow start, then close the app
 - [ ] Choose an option
+
+## One design for three beans
+
+Option 2 should also cure pkm-jt6q (WebKit loses text sent to the worker just before a reload) and could settle pkm-iaop (a half-typed link saved when the page stays). For pkm-jt6q it must also run at beforeunload or pagehide, and cover a batch that was sent and not answered. Whether WebKit keeps a localStorage write made that late has not been tried.

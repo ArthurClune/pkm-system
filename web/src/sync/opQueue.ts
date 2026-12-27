@@ -164,11 +164,12 @@ export interface OpQueue {
    * and gating on it would interrupt an ordinary offline reload that risks
    * nothing. */
   atRisk(): boolean;
-  /** Whether a reload that begins now loses nothing: the lane is empty, and
-   * at most one batch waits, for no longer than an ordinary write takes
-   * (KEEPS_UP_MS). The worker stores a batch it has been sent even as the
-   * page goes, but a second one is sent only once the first has its reply,
-   * and the page does not live that long. */
+  /** Whether a batch at risk is on its way to being stored, so that a
+   * reload need not ask: the lane is empty, no recovery holds the replica,
+   * and at most one batch waits, for no longer than an ordinary write takes
+   * (KEEPS_UP_MS). That one has been sent, and Chromium's worker stores it
+   * even as the page goes; WebKit's may not. A second is sent only once the
+   * first has its reply, and the page does not live that long. */
   keepsUp(): boolean;
   /** atRisk() changed. Emitted synchronously inside enqueue (see the
    * header). */
@@ -982,6 +983,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     onUnsentInMemory: unsentInMemory.add,
     atRisk,
     keepsUp: () => outbox.entries.length === 0
+      && !qstate.holders.has("recovery")
       && (unstored.length === 0 || (unstored.length === 1
         && performance.now() - unstored[0] < KEEPS_UP_MS)),
     onAtRisk: riskChanged.add,

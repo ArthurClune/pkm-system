@@ -39,7 +39,7 @@ import { createOutlineRepair } from "../../sync/outlineRepair";
 import { memReplica } from "../../sync/memReplica";
 import { createOpQueue, type DeliveryOutcome } from "../../sync/opQueue";
 import { batchIdOf, pendingRowIdOf, seqOf, uidOf } from "../../test-helpers";
-import { accepted, claimProblems, deliveryProblems, holders, initialModel, noteApplied,
+import { accepted, claimProblems, deliveryProblems, holders, initialModel, keepsUpProblems, noteApplied,
          notePoisonRelease, notePost, noteRepairDelete, noteSafe, releaseProblems,
          unloadProblems, type BatchInfo, type Mark, type Owner, type Persist,
          type Refusal } from "./queueModel";
@@ -542,7 +542,8 @@ export async function runQueueExample(
       if (ran) transcript.push(showCmd(c));
       await settle();
       for (const problem of [...claimProblems(model, queue.holds),
-                             ...unloadProblems(model, asks)]) {
+                             ...unloadProblems(model, asks),
+                             ...keepsUpProblems(model, queue.keepsUp())]) {
         if (!model.violations.includes(problem)) model.violations.push(problem);
       }
     }

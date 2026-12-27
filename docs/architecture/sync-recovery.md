@@ -51,11 +51,15 @@ reply that times out does not stop the worker storing the row later, and an
 unmarked row would go ahead of the whole lane.
 
 **A reload loses every batch the page has not yet sent to the replica, not
-only the lane.** The worker stores a batch it has been sent even as the page
-goes. But the queue sends the next only once the last is stored, and a
-replica still opening stores nothing. `useUnloadGuard` asks before such a
-reload, and stays silent for the moment every ordinary edit takes to be
+only the lane.** The queue sends a batch only once the last is stored, and a
+replica that is opening, or held by a recovery, stores nothing.
+`SyncSession.keepsUp` is the one judge of both. `useUnloadGuard` asks before such
+a reload, and stays silent for the moment every ordinary edit takes to be
 stored ([contract](contracts/sync-recovery.md#the-in-memory-fallback-lane)).
+
+That silence is a judgement, not a promise. Chromium's worker stores a batch
+it has been sent even as the page goes. WebKit can end the worker first, and
+a worker blocked for seconds can lose a draft in any browser.
 The header of `sync/unloadGuard.ts` gives the guard's limits, including the
 iOS standalone PWA, where it does not hold.
 

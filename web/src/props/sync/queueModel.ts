@@ -35,7 +35,9 @@
 //   unload    after every command settles, a reload asks first while a
 //             batch is only in this tab, and asks nothing once each batch is
 //             stored, delivered or refused. A stored row whose reply was
-//             lost may go either way until its lane copy is answered
+//             lost may go either way until its lane copy is answered. The
+//             queue keeps up when nothing is at risk and no recovery holds
+//             the replica, and not while one does or two batches wait
 import type { BatchId } from "../../api/brands";
 
 export type Owner = "startup" | "poison" | "recovery" | "lane";
@@ -166,6 +168,19 @@ export function unloadProblems(m: QueueModel, asks: boolean): string[] {
   }
   if (asks && m.tabOnly.size === 0 && m.untold.size === 0) {
     return ["unload: a reload asks with nothing to lose"];
+  }
+  return [];
+}
+
+/** After a command settles: whether the queue may say it keeps up. One
+ * batch at risk may go either way: that turns on how long it has waited. */
+export function keepsUpProblems(m: QueueModel, keepsUp: boolean): string[] {
+  if (keepsUp && m.recovery) return ["unload: keeps up while a recovery holds the replica"];
+  if (keepsUp && m.tabOnly.size > 1) {
+    return [`unload: keeps up with edits ${[...m.tabOnly].join(", ")} waiting`];
+  }
+  if (!keepsUp && !m.recovery && m.tabOnly.size === 0 && m.untold.size === 0) {
+    return ["unload: does not keep up with nothing to lose"];
   }
   return [];
 }

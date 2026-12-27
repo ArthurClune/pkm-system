@@ -46,6 +46,28 @@ function answerDialogs(page: Page, answer: "stay" | "leave"): string[] {
   return seen;
 }
 
+/** Refuses the page's next batch, so a repair starts, and holds the repair's
+ * snapshot, and with it the replica. The return value lets it go. */
+async function holdARepair(page: Page): Promise<() => void> {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let refused = false;
+  let asked = false;
+  await page.route("**/api/ops", async (route) => {
+    if (refused) return route.continue();
+    refused = true;
+    return route.fulfill({ status: 400, json: { detail: "refused" } });
+  });
+  await page.route("**/api/sync/snapshot*", async (route) => {
+    asked = true;
+    await held;
+    await route.continue().catch(() => undefined);
+  });
+  await page.keyboard.type(" refused");
+  await expect.poll(() => asked).toBe(true);
+  return release;
+}
+
 async function typeLine(page: Page, text: string) {
   await page.getByText("Click to start writing…").click();
   await page.keyboard.type(text);
@@ -112,3 +134,21 @@ for (const [how, reload] of Object.entries(RELOADS)) {
       expect(dialogs.length).toBeLessThanOrEqual(1);
     });
 }
+
+test("a reload asks about text typed while a repair holds the replica",
+  async ({ page, ownPage }) => {
+    await page.reload({ waitUntil: "networkidle" });
+    await typeLine(page, "a stored line");
+    await waitForServerText(page, ownPage.title, "a stored line");
+    const release = await holdARepair(page);
+    const dialogs = answerDialogs(page, "stay");
+    await expect(page.locator("textarea.block-input")).toBeFocused();
+    const text = ` typed in the repair ${Date.now()}`;
+    await page.keyboard.type(text);
+    await RELOADS["the browser's reload"](page);
+    await expect.poll(() => dialogs).toEqual(["beforeunload"]);
+    await expect(page.locator("textarea.block-input")).toHaveValue(new RegExp(text));
+    release();
+    await expect.poll(async () => (await page.request.get(
+      `/api/page/${encodeURIComponent(ownPage.title)}`)).text()).toContain(text);
+  });

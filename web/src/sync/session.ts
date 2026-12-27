@@ -73,8 +73,8 @@ export interface SyncActions {
   subscribeOtherWrites(fn: () => void): () => void;
   /** Resolves when all accepted writes have finished persistence. */
   settled(): Promise<void>;
-  /** Whether a write made now goes to the replica at once: it is ready, and
-   * no batch is ahead. The worker then stores it even if the page goes. */
+  /** Whether a write made now goes to the replica at once: the session
+   * keeps up, and no batch is ahead. */
   storesAtOnce(): boolean;
 }
 
@@ -407,6 +407,9 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     return chain;
   };
 
+  const keepsUp = (): boolean =>
+    replicaState.mode === "ready" && queue.keepsUp();
+
   const actions: SyncActions = {
     retryProblem: () => {
       // Which recovery this click means is a pure decision (retryPolicy.ts);
@@ -475,7 +478,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     subscribeLocal: local.add,
     subscribeOtherWrites: otherWrites.add,
     settled: () => queue.settled(),
-    storesAtOnce: () => replicaState.mode === "ready" && !queue.atRisk(),
+    storesAtOnce: () => keepsUp() && !queue.atRisk(),
   };
 
   return {
@@ -497,7 +500,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     status: () => status,
     replicaState: () => replicaState,
     problem: () => syncState.problem,
-    keepsUp: () => replicaState.mode === "ready" && queue.keepsUp(),
+    keepsUp,
     dispose: () => {
       if (disposed) return;
       disposed = true;

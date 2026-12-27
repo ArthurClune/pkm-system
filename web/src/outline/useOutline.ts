@@ -368,8 +368,8 @@ export function useOutline(
   }), [pageTitle, flushNow, setNotice]);
 
   // The page is about to go with a draft pending. Flushed here it is sent to
-  // the replica in time, unless the replica is not open or a batch is ahead;
-  // then the browser asks, and the draft is left as it is.
+  // the replica before the page goes, unless something is in its way
+  // (storesAtOnce); then the browser asks, and the draft is left as it is.
   draftAsksRef.current = () => {
     const unsaved =
       pendingTextOps(pendingRef.current, blocksRef.current, pageTitle);

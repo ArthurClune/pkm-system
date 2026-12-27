@@ -3,6 +3,7 @@ import type { BlockUid, RawTitle } from "../src/api/brands";
 import type { PagePayload } from "../src/api/payloads";
 import type { components } from "../src/api/types";
 import { rawTitleOf, uidOf } from "../src/test-mint";
+import { askAssistant } from "./askAssistant";
 import { expect, test } from "./fixtures";
 import { waitForServerText } from "./server-state";
 import { serverJson } from "./wireJson";
@@ -63,21 +64,18 @@ test("assistant panel: toggle, echo turn, confirm allow/deny", async ({ page }) 
   await expect(panel.getByLabel("model")).toBeEnabled();
 
   // echo turn
-  await askInput(panel).fill("hello there");
-  await askInput(panel).press("Enter");
+  await askAssistant(panel, "hello there");
   await expect(panel.getByText("echo: hello there")).toBeVisible();
   await expect(panel.getByLabel("model")).toBeDisabled();
 
   // confirm flow: deny
-  await askInput(panel).fill("please write");
-  await askInput(panel).press("Enter");
+  await askAssistant(panel, "please write");
   await expectDemoCard(panel, DEMO);
   await panel.getByRole("button", { name: "Deny" }).click();
   await expect(panel.getByText("Okay, not saving.")).toBeVisible();
 
   // confirm flow: allow
-  await askInput(panel).fill("please write");
-  await askInput(panel).press("Enter");
+  await askAssistant(panel, "please write");
   await expectDemoCard(panel, DEMO);
   await panel.getByRole("button", { name: "Allow" }).click();
   await expect(panel.getByText("Saved.")).toBeVisible();
@@ -182,8 +180,7 @@ test("Stop button cancels a hung turn and the conversation stays usable", async 
   const panel = page.getByRole("region", { name: "Assistant" });
   await expect(panel).toBeVisible();
 
-  await askInput(panel).fill("please hang");
-  await askInput(panel).press("Enter");
+  await askAssistant(panel, "please hang");
   const stopButton = panel.getByRole("button", { name: "Stop" });
   await expect(stopButton).toBeVisible();
   await stopButton.click();
@@ -191,8 +188,7 @@ test("Stop button cancels a hung turn and the conversation stays usable", async 
   await expect(panel.getByPlaceholder(/ask about your notes/i)).toBeEnabled();
 
   // the conversation is not wedged: a normal turn still works afterwards
-  await askInput(panel).fill("hello again");
-  await askInput(panel).press("Enter");
+  await askAssistant(panel, "hello again");
   await expect(panel.getByText("echo: hello again")).toBeVisible();
 });
 
@@ -234,8 +230,7 @@ test("the card shows the current text of the block an update targets", async ({ 
   } });
   expect(ops.ok()).toBeTruthy();
 
-  await askInput(panel).fill(`please update ${uid}`);
-  await askInput(panel).press("Enter");
+  await askAssistant(panel, `please update ${uid}`);
   await expect(card.locator(".assistant-confirm-action")).toHaveText("update block");
   await expect(card).toContainText(`current page: "${title}"`);
   await expect(card.locator(".assistant-confirm-current .assistant-confirm-length"))
@@ -244,8 +239,7 @@ test("the card shows the current text of the block an update targets", async ({ 
   await expect(panel.getByText("Not updating.")).toBeVisible();
   await expect(card).toHaveCount(0);
 
-  await askInput(panel).fill("please update nosuchuid99");
-  await askInput(panel).press("Enter");
+  await askAssistant(panel, "please update nosuchuid99");
   await expect(card.locator(".assistant-confirm-current"))
     .toHaveText("current text: no block has this uid");
   await panel.getByRole("button", { name: "Deny" }).click();

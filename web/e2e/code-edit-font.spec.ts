@@ -1,5 +1,6 @@
 import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
+import { leaveApp } from "./leaveApp";
 
 const PASSWORD = "e2e-pw";
 
@@ -21,6 +22,7 @@ const font = (el: Element) => {
 let title: string | null = null;
 
 test.afterEach(async ({ page }) => {
+  await leaveApp(page.context());
   if (title) await page.request.delete(`/api/page/${encodeURIComponent(title)}`);
   title = null;
 });

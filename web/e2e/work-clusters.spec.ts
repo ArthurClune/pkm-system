@@ -6,6 +6,7 @@ import type { BlockUid } from "../src/api/brands";
 import type { WorkClustersPayload } from "../src/api/payloads";
 import { canonicalTitleOf, pageIdOf, uidOf } from "../src/test-mint";
 import { expect, test } from "./ownPage";
+import { waitForServerText } from "./server-state";
 import { serverJson } from "./wireJson";
 
 const TODAY = "Click to start writing…";
@@ -71,14 +72,13 @@ test("offline, the page shows what the server would answer",
   await snapshot;
   await changes;
   const hydrated = page.waitForResponse("**/api/sync/changes*");
-  await scratch.open();
+  const title = await scratch.open();
   await hydrated;
   await expect(page.getByRole("button", { name: TODAY })).toBeEnabled();
-  const acked = page.waitForResponse("**/api/ops");
   await page.getByText(TODAY).click();
   await page.locator("textarea.block-input").fill("on its own");
   await page.locator("textarea.block-input").press("Escape");
-  await acked;
+  await waitForServerText(page, title, "on its own");
   const answer = await serverJson<WorkClustersPayload>(
     await page.request.get("/api/current-work/clusters"));
 

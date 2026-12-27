@@ -194,13 +194,14 @@ renders `NotFound`. `App.tsx` maps each route id to its view through `VIEWS`,
 which the compiler checks for completeness. TopBar and `useRouteTitle.ts`
 read the same array, so a route is labelled everywhere or nowhere.
 
-`/todos` and `/help` load on the first visit (`views/LazyPage.tsx`). Help
-(`help/HelpPage.tsx`) carries the whole of `docs/keyboard.md`, so in the entry
-chunk every word added there would count against
+`/todos`, `/help` and `/files` load on the first visit
+(`views/LazyPage.tsx`). Help (`help/HelpPage.tsx`) carries the whole of
+`docs/keyboard.md`, so in the entry chunk every word added there would count
+against
 [that chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches).
-No other code in the app may import that file or `help/`. The page renders it through
-`help/parseHelpMarkdown.ts`, which knows a narrow subset: a list or link there
-renders literally.
+No other code in the app may import that file or `help/`. The page renders it
+through `help/parseHelpMarkdown.ts`, which knows a narrow subset: a list or
+link there renders literally.
 
 Every pathname under `/page/` renders PageView by its prefix, because
 react-router's `*` matches no newline, U+2028 or U+2029. A title the fold

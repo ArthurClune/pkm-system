@@ -229,7 +229,7 @@ export default tseslint.config(
     files: [
       "src/components/PageTitle.test.tsx",
       "src/sync/SyncProvider.test.tsx",
-      "src/views/Files.test.tsx",
+      "src/views/FilesPage.test.tsx",
       "src/views/Settings.test.tsx",
     ],
     rules: {

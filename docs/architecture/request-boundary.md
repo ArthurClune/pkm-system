@@ -107,7 +107,7 @@ Nothing enforces these rules:
   meta tag on its own documents. Fetch writes, uploads and the WebSocket
   keep the real origin under it, but the no-cors form posts would send
   `Origin: null` and be refused: the export form in
-  `web/src/views/Files.tsx` and the assistant close beacon in
+  `web/src/views/FilesPage.tsx` and the assistant close beacon in
   `web/src/assistant/client.ts`.
 - A new hostname or Serve port needs its origin in `serve_origins`.
 - Every public route that takes a body is capped, so one added to

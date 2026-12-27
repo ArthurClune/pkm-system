@@ -46,6 +46,11 @@ export function clearNoticeIf(slots: NoticeSlots, kind: NoticeKind,
   return slots[kind] === text ? withNotice(slots, kind, null) : slots;
 }
 
+/** For an undo or redo of what was changed again since. `where` names the
+ * page when it is told on another. */
+export const nothingTo = (kind: "undo" | "redo", where?: string): string =>
+  `Nothing to ${kind}${where === undefined ? "" : ` on "${where}"`}: it has changed since.`;
+
 /** The copy notice's text; the copied text is never truncated. */
 export function copyFailedNotice(text: string): string {
   return `Copying failed. Select and copy it: ${text}`;

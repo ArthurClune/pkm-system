@@ -19,6 +19,8 @@ a change in behaviour edits the row here and the models together:
   undo history in `outline/undoManager.ts` against;
 - `web/src/props/outline/undoRun.ts`, which `undo.prop.ts` checks the replays
   of outline edits, and the read each is planned on, against;
+- `web/src/outline/carryEdit.props.test.ts`, which checks `carryEdit` against
+  every way that small texts with repeated words can be told apart;
 - `web/src/props/tables/model.ts`, which `viewState.prop.ts` checks
   `stepView` against;
 - `web/src/props/tables/queryModel.ts` and `queryFetch.ts`, which
@@ -336,7 +338,8 @@ it got there. A press takes the entry that came last to its stack.
 | The same for a redo | back on redo, since when it was there before; on neither if a change was made after the press | keep their places |
 | Either of these when a later press has taken the entry | stays where that press put it | |
 | A replay's turn comes and its change is as it would leave it, since the replay before it sent nothing | stays where it is; the replay does not run | |
-| A list change's replay finds nothing left to undo or redo | on neither | |
+| A list change's replay finds nothing left to undo or redo | on neither | keep their places |
+| An outline edit's replay finds one of its words changed again since | on neither | keep their places, those on redo made after it too: each is judged when it is replayed |
 | The server refuses a list's change, or all its parts | on neither | |
 
 A replay starts once the one before it is over, in the order of the presses.
@@ -364,10 +367,24 @@ splits them:
 | The block reads as the edit left it | the text from before the edit, exactly |
 | Other words were changed since | the edit's words go back, and the others stay as they are |
 | A word is already as the replay would make it | it stays |
+| A word that the edit changed was changed again since | `CHANGED_SINCE`: nothing is sent, and the block keeps the later text |
+| Words were put in at the gap between two words where the replay would put words in | the same, since nothing says which come first |
+| A word is there twice, and it is in doubt whether the one that the edit changed was changed again | the same |
+| A word is there twice, and it is in doubt which of the two an edit's words go beside | the same |
+| One text of a step with several is `CHANGED_SINCE` | none of the step is sent |
 | The page cannot be read | the recorded text, hashed on the text that the edit left. If the block has another by then, the server keeps a copy of it |
 | The block is gone | the recorded text, with no hash |
 | The caret | goes to the words it was at, wherever they are now |
 | A redo | as an undo, with before and after exchanged |
+
+Where `CHANGED_SINCE` is told, as "Nothing to undo: it has changed since." or
+"Nothing to redo: it has changed since.":
+
+| Case | The notice |
+|---|---|
+| The page has an outline open | in that outline |
+| It has none | in the page's outline, once the replay has brought the user there |
+| The next replay, pressed before this one was over, leads to another page | there and not here, as "Nothing to undo on "Page": it has changed since." |
 
 What a list's change does to its todo:
 

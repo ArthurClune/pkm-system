@@ -26,6 +26,9 @@
 // refused upload undo keeps the files. A page this tab cannot read is judged
 // without its tree: its depth is left to the server.
 //
+// A replay whose words were changed again since (CHANGED_SINCE) sends nothing
+// either, but its entry leaves the history: another try would do no better.
+//
 // A change made from a list of todos is in the same history, so that Cmd-Z
 // undoes what was done last. It says itself how it is replayed (ListEntry).
 import type { Sha256Hex, CanonicalTitle } from "../api/brands";
@@ -34,12 +37,13 @@ import type { BlockNode } from "../api/payloads";
 import { releaseAssets } from "../sync/assetRelease";
 import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { pagePath } from "../paths";
-import { planReplay, type PlannedReplay } from "./command";
+import { CHANGED_SINCE, planReplay, type PlannedReplay } from "./command";
 import type { FocusTarget } from "./edits";
 import { dropEntry, emptyHistory, recordEntry, restoreEntry, takeRedo,
          takeUndo, takeUndoOf, type BatchAnchors, type HistoryEntry,
          type HistoryState, type Undoable } from "./history";
 import { loadOutlineBlocks } from "./loadOutlineBlocks";
+import { nothingTo } from "./notices";
 import { substituteMissingDaily } from "./missingPage";
 import { peekOutlineSession } from "./outlineSessions";
 import { readOwnWrites } from "./readOwnWrites";
@@ -86,6 +90,9 @@ const hooks = new Map<CanonicalTitle, Set<OutlineHistoryHooks>>();
 // A refusal's notice for a page no outline showed when it was refused,
 // handed to the next outline that registers for that page.
 const pendingNotices = new Map<string, string>();
+// The page of a replay that found nothing left to do, while others pressed
+// after it are still to run and may lead to another page.
+let toldOn: { title: CanonicalTitle; kind: Kind } | null = null;
 let navigator: ((path: string) => void) | null = null;
 
 type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[] | null>;
@@ -296,6 +303,7 @@ export function resetHistory(): void {
   loadPage = defaultPageLoader;
   releaser = defaultReleaser;
   pendingNotices.clear();
+  toldOn = null;
   epoch++;
   chain = Promise.resolve();
   queued = 0;
@@ -342,7 +350,8 @@ const dropped = (why: string): Dispatched =>
 
 // Resolves with the dispatched write's delivery, never rejects: a dispatch
 // that throws, is dropped by a reset or is refused resolves "failed".
-// putBack runs when the depth cap or a text limit refuses the batch.
+// putBack runs when the depth cap or a text limit refuses the batch; one that
+// finds nothing left of its edit to replay leaves the history.
 function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
                   putBack: () => void): Promise<DeliveryOutcome> {
   const title = entry.pageTitle;
@@ -350,9 +359,16 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
     ? [entry.inverse, entry.anchors.inverse, entry.focusBefore]
     : [entry.ops, entry.anchors.ops, entry.focusAfter];
   let refused = false;
-  const onRefused = () => {
+  const onStopped = (refusal: Refusal): string => {
     refused = true;
-    putBack();
+    if (refusal !== CHANGED_SINCE) {
+      putBack();
+      return refusal;
+    }
+    state = dropEntry(state, entry);
+    if (toldOn !== null) pendingNotices.delete(toldOn.title);
+    if (queued > 0) toldOn = { title, kind };
+    return nothingTo(kind);
   };
   const sent = ({ delivered }: Dispatched): Dispatched => {
     if (!refused) made.set(entry, kind === "redo");
@@ -365,7 +381,7 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
     const handle = peekOutlineSession(title);
     if (handle) {
       return sent(dispatchWithSession(sync, handle, batch, anchors, title,
-                                      focus, onRefused)).delivered;
+                                      focus, onStopped)).delivered;
     }
   }
   const mine = epoch;
@@ -383,36 +399,39 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
       const handle = peekOutlineSession(title);
       const write = handle
         ? dispatchWithSession(sync, handle, batch, anchors, title, focus,
-                              onRefused)
+                              onStopped)
         : await dispatchUnmounted(sync, batch, anchors, title, focus,
-                                  onRefused, stale);
+                                  onStopped, stale);
       return stale() ? write : sent(write);
     } catch (e: unknown) {
       console.error("undo/redo dispatch failed", e);
       if (!stale()) putBack();
       return { delivered: failed(e) };
     } finally {
-      if (mine === epoch) queued--;
+      if (mine === epoch && --queued === 0) toldOn = null;
     }
   });
   chain = step.then(() => undefined);
   return step.then((s) => s.delivered);
 }
 
+type Refusal = NonNullable<PlannedReplay["refusal"]>;
+/** Settles the entry of a replay that sent nothing, and gives its notice. */
+type OnStopped = (refusal: Refusal) => string;
 type SessionHandle = NonNullable<ReturnType<typeof peekOutlineSession>>;
 
 function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
                              batch: BlockOp[], anchors: BatchAnchors,
                              title: CanonicalTitle, focus: FocusTarget | null,
-                             onRefused: () => void): Dispatched {
+                             onStopped: OnStopped): Dispatched {
   // The tree is read BEFORE enqueueing: planReplay re-keys and stamps the
   // batch against the tree as it is now.
   //
   // try/finally because the handle is acquired before sync.enqueue, which
   // throws on a disposed queue (opQueue.ts); a leaked refcount pins the
   // session for the rest of the tab's life.
-  // The write, or the notice of the refusal that stopped it.
-  let outcome: WriteTicket | string;
+  // The write, or what stopped it.
+  let outcome: WriteTicket | Refusal;
   let plan: PlannedReplay;
   try {
     plan = planReplay(handle.getSnapshot().blocks, batch, anchors, title,
@@ -427,8 +446,8 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
   } finally {
     handle.release();
   }
-  if (typeof outcome === "string") {
-    return refuse(title, plan.focus, onRefused, outcome);
+  if (typeof outcome !== "object") {
+    return refuse(title, plan.focus, onStopped(outcome));
   }
   settle(title, plan.focus);
   return outcome;
@@ -436,7 +455,7 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
 
 async function dispatchUnmounted(
   sync: HistoryDispatch, batch: BlockOp[], anchors: BatchAnchors,
-  title: CanonicalTitle, focus: FocusTarget | null, onRefused: () => void,
+  title: CanonicalTitle, focus: FocusTarget | null, onStopped: OnStopped,
   stale: () => boolean,
 ): Promise<Dispatched> {
   // No session holds the page's tree, so the page as the normal read returns
@@ -457,7 +476,7 @@ async function dispatchUnmounted(
   const handle = peekOutlineSession(title);
   if (handle) {
     return dispatchWithSession(sync, handle, batch, anchors, title, focus,
-                               onRefused);
+                               onStopped);
   }
   if (live === null) {
     console.warn("undo/redo could not read the page; sending it as recorded",
@@ -465,7 +484,7 @@ async function dispatchUnmounted(
   }
   const plan = planReplay(live, batch, anchors, title, focus);
   if (plan.refusal !== null) {
-    return refuse(title, plan.focus, onRefused, plan.refusal);
+    return refuse(title, plan.focus, onStopped(plan.refusal));
   }
   const write = sync.enqueue(plan.wireOps, ["page", title]);
   settle(title, plan.focus);
@@ -475,19 +494,28 @@ async function dispatchUnmounted(
 // Nothing applied or sent; the notice goes to the page's outlines, or waits
 // for the next one when none is mounted, and settle brings the user there.
 function refuse(title: CanonicalTitle, focus: FocusTarget | null,
-                onRefused: () => void, notice: string): Dispatched {
-  onRefused();
+                notice: string): Dispatched {
+  tell(title, notice);
+  settle(title, focus);
+  return { delivered: failed(new Error(notice)) };
+}
+
+function tell(title: CanonicalTitle, notice: string): void {
   const registered = hooks.get(title);
   if (registered) {
     registered.forEach((h) => h.showNotice(notice));
   } else {
     pendingNotices.set(title, notice);
   }
-  settle(title, focus);
-  return { delivered: failed(new Error(notice)) };
 }
 
 function settle(title: CanonicalTitle, focus: FocusTarget | null): void {
+  if (toldOn !== null && toldOn.title !== title) {
+    // The user is taken on from a page before they can have read its notice.
+    pendingNotices.delete(toldOn.title);
+    tell(title, nothingTo(toldOn.kind, toldOn.title));
+    toldOn = null;
+  }
   const registered = hooks.get(title);
   if (registered) {
     registered.forEach((h) => h.applyFocus(focus));

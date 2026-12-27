@@ -140,7 +140,7 @@ export function replayEntry(tree: BlockNode[], entry: HistoryEntry,
   const undoing = direction === "undo";
   const plan = planReplay(tree, undoing ? entry.inverse : entry.ops,
                           undoing ? entry.anchors.inverse : entry.anchors.ops, PAGE_TITLE);
-  if (plan.refusal !== null) throw new Error(`runner: replay refused (${plan.refusal})`);
+  if (plan.refusal !== null) throw new Error(`runner: replay refused (${String(plan.refusal)})`);
   if (plan.next === null) throw new Error("runner: a replay onto a tree left none");
   return { blocks: plan.next, ops: plan.resolved, wireOps: plan.wireOps };
 }

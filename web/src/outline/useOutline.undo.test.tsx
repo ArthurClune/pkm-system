@@ -179,10 +179,11 @@ it("run() records UNSTAMPED ops, so a redo hashes the current text", () => {
   // would carry the hash of "alpha" forever, and stampBaseTextHashes in
   // undoManager.dispatch would PRESERVE that stale hash (it only fills in an
   // undefined one) — so this redo would claim to be replacing "alpha" when the
-  // block really reads "two", and the server would land a spurious daily-note
-  // [[conflict]] header against another tab's edit. Driven through the handlers
-  // on purpose: recordHistory's argument is the thing under test, so an entry
-  // built by calling recordHistory() directly would prove nothing here.
+  // block really reads "alpha two", and the server would land a spurious
+  // daily-note [[conflict]] header against another tab's edit. Driven through
+  // the handlers on purpose: recordHistory's argument is the thing under test,
+  // so an entry built by calling recordHistory() directly would prove nothing
+  // here.
   const sync = makeSync();
   const outline = setup(sync, PAGE, ab());
   act(() => outline().handlers.onFocusBlock(uidOf("tuid-a"), 5));
@@ -193,15 +194,15 @@ it("run() records UNSTAMPED ops, so a redo hashes the current text", () => {
   // Another tab edits the same block between the undo and the redo. A local
   // edit would not do: recording one clears the redo stack.
   act(() => sync.emit({ client_id: clientIdOf("other"), ts: 1, ops: [
-    { op: "update_text", uid: uidOf("tuid-a"), text: "two" },
+    { op: "update_text", uid: uidOf("tuid-a"), text: "alpha two" },
   ] }));
-  expect(outline().blocks[0].text).toBe("two");
+  expect(outline().blocks[0].text).toBe("alpha two");
 
   act(() => { outline().handlers.onRedo(); });
 
   expect(sync.sent[sync.sent.length - 1][0]).toMatchObject({
-    op: "update_text", uid: "tuid-a", text: "one",
-    base_text_hash: sha256Hex("two"),
+    op: "update_text", uid: "tuid-a", text: "one two",
+    base_text_hash: sha256Hex("alpha two"),
   });
 });
 

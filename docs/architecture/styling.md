@@ -219,6 +219,9 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   `max-width` cap. The inner image resets to `max-width: 100%` so the caps do
   not multiply. The phone override back to full width must stay after those
   rules, because a media query adds no specificity.
+- **An outline's `edit` notice.** `.edit-notice` is sticky, since the block it
+  is about may be far down the page. No ancestor of it may set `overflow`. On
+  a phone it sits below the hamburger, which is fixed in the same corner.
 - **Floating toc.** `.toc-float` is `position: sticky` against the document's
   scroll, so no ancestor between it and the document may set `overflow`.
   The column and gap widths of `.outline-with-toc` are counted in

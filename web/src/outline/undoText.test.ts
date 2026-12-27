@@ -5,6 +5,7 @@ import type { BlockNode } from "../api/payloads";
 import { sha256Hex } from "../replica/sha256";
 import { block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf, uidOf,
          type SyncFake } from "../test-helpers";
+import { pagePath } from "../paths";
 import { planCommand } from "./command";
 import { openDraft } from "./draft";
 import { backspaceAtStart, splitBlock, type EditResult,
@@ -12,7 +13,8 @@ import { backspaceAtStart, splitBlock, type EditResult,
 import { acquireOutlineSession,
          type OutlineSessionHandle } from "./outlineSessions";
 import { historyIdle, performRedo, performUndo, recordHistory,
-         registerOutlineHistory, resetHistory, setHistoryPageLoader }
+         registerOutlineHistory, resetHistory, setHistoryNavigator,
+         setHistoryPageLoader }
   from "./undoManager";
 
 // One each, since a page's session outlives a test by its last write.
@@ -35,6 +37,7 @@ interface Open {
   sync: SyncFake;
   handle: OutlineSessionHandle;
   focus(): FocusTarget | null;
+  notices: string[];
   texts(): string[];
   /** Types `text` over a block, with `then` in the same step. */
   edit(text: string, then?: (b: BlockNode[]) => EditResult): void;
@@ -48,15 +51,16 @@ function open(...texts: string[]): Open {
     PAGE, texts.map((t, i) => at(i === 0 ? "tuid-a" : "tuid-b", t, i)));
   handle.setAuthoritativeLoader("editable", () => new Promise(() => undefined));
   let focus: FocusTarget | null = null;
+  const notices: string[] = [];
   const unregister = registerOutlineHistory(PAGE, {
     flushPending: () => true,
     applyFocus: (f) => { focus = f; },
-    showNotice: () => undefined,
+    showNotice: (notice) => { notices.push(notice); },
   });
   close = () => { unregister(); handle.release(); };
   const blocks = () => handle.getSnapshot().blocks;
   return {
-    sync, handle, focus: () => focus,
+    sync, handle, focus: () => focus, notices,
     texts: () => blocks().map((b) => b.text),
     edit: (text, then = noop) => {
       const pre = blocks();
@@ -169,6 +173,155 @@ describe("undo of a text changed since", () => {
         base_text_hash: sha256Hex("oat milk"), page_title: PAGE }]);
       expect(warned).toHaveBeenCalledOnce();
       warned.mockRestore();
+    });
+});
+
+const NO_UNDO = "Nothing to undo: it has changed since.";
+const NO_REDO = "Nothing to redo: it has changed since.";
+
+describe("undo of words that were changed again since", () => {
+  it("leaves the later text, says so and is over", () => {
+    const page = open("buy milk");
+    page.edit("buy oat milk");
+    page.elsewhere("buy goat milk");
+    const sent = page.sync.sent.length;
+    expect(performUndo(page.sync)).toBe(true);
+    expect(page.texts()).toEqual(["buy goat milk"]);
+    expect(page.notices).toEqual([NO_UNDO]);
+    expect(page.sync.sent).toHaveLength(sent);
+    expect(performUndo(page.sync)).toBe(false);
+    expect(performRedo(page.sync)).toBe(false);
+  });
+
+  it("does not stop the undo of the edit before it", () => {
+    const page = open("milk");
+    page.edit("milk now");
+    page.edit("oat milk now");
+    page.elsewhere("goat milk now");
+    performUndo(page.sync);
+    performUndo(page.sync);
+    expect(page.texts()).toEqual(["goat milk"]);
+    expect(page.notices).toEqual([NO_UNDO]);
+    performRedo(page.sync);
+    expect(page.texts()).toEqual(["goat milk now"]);
+    expect(performRedo(page.sync)).toBe(false);
+  });
+
+  it("holds for its redo, and leaves the edits after it to be redone", () => {
+    const page = open("milk");
+    page.edit("oat milk");
+    page.edit("oat milk now");
+    performUndo(page.sync);
+    performUndo(page.sync);
+    page.elsewhere("goat milk");
+    performRedo(page.sync);
+    expect(page.texts()).toEqual(["goat milk"]);
+    expect(page.notices).toEqual([NO_REDO]);
+    performRedo(page.sync);
+    expect(page.texts()).toEqual(["goat milk now"]);
+  });
+
+  it("does none of a split when its first half was changed there", () => {
+    const page = open("oat milk");
+    page.edit("oat milk", (b) => splitBlock(b, PAGE, A, 3, NEW));
+    page.elsewhere("oat flakes");
+    const after = page.texts();
+    performUndo(page.sync);
+    expect(page.texts()).toEqual(after);
+    expect(page.notices).toEqual([NO_UNDO]);
+  });
+
+  it("does none of a join when the joined words were changed", () => {
+    const page = open("oat", "milk");
+    page.edit("oat", (b) => backspaceAtStart(b, PAGE, B));
+    page.elsewhere("oatcake");
+    performUndo(page.sync);
+    expect(page.texts()).toEqual(["oatcake"]);
+    expect(page.notices).toEqual([NO_UNDO]);
+  });
+
+  it("is told on the page it brings the user to, when that was not open",
+    async () => {
+      const page = open("milk");
+      page.edit("milk now");
+      page.edit("oat milk now");
+      close();
+      await Promise.resolve();
+      let live = "goat milk now";
+      setHistoryPageLoader(async () => [at("tuid-a", live, 0)]);
+      const enqueue = page.sync.enqueue;
+      page.sync.enqueue = (ops, scope) => {
+        live = "goat milk";
+        return enqueue(ops, scope);
+      };
+      const paths: string[] = [];
+      const clear = setHistoryNavigator((p) => { paths.push(p); });
+      performUndo(page.sync);
+      performUndo(page.sync);
+      await historyIdle();
+      expect(page.sync.sent.at(-1)).toMatchObject([{ text: "goat milk" }]);
+      expect(page.sync.sent).toHaveLength(3);
+      expect(paths).toEqual([pagePath(PAGE), pagePath(PAGE)]);
+      const notices: string[] = [];
+      close = registerOutlineHistory(PAGE, { flushPending: () => true,
+        applyFocus: () => undefined, showNotice: (n) => notices.push(n) });
+      expect(notices).toEqual([NO_UNDO]);
+      clear();
+    });
+
+  it("is told on the page a press right after it leads to, by name",
+    async () => {
+      const other = canonicalTitleOf(`${PAGE} other`);
+      const entry = (title: typeof PAGE, from: string, to: string) => {
+        const pre = [at("tuid-a", from, 0)];
+        return planCommand(pre, { ...openDraft(A, from), text: to }, noop,
+                           title, null, []).entry!;
+      };
+      recordHistory(entry(other, "tea", "black tea"));
+      recordHistory(entry(PAGE, "milk", "oat milk"));
+      setHistoryPageLoader(async (title) =>
+        [at("tuid-a", title === PAGE ? "goat milk" : "black tea", 0)]);
+      const sync = makeSync();
+      performUndo(sync);
+      performUndo(sync);
+      await historyIdle();
+      const told = (title: typeof PAGE) => {
+        const notices: string[] = [];
+        registerOutlineHistory(title, { flushPending: () => true,
+          applyFocus: () => undefined,
+          showNotice: (n) => notices.push(n) })();
+        return notices;
+      };
+      expect(told(other)).toEqual(
+        [`Nothing to undo on "${PAGE}": it has changed since.`]);
+      // Not found there some other day.
+      expect(told(PAGE)).toEqual([]);
+    });
+
+  it("is told once, where the user ends up, when the next one is over too",
+    async () => {
+      const other = canonicalTitleOf(`${PAGE} other`);
+      const entry = (title: typeof PAGE, from: string, to: string) =>
+        planCommand([at("tuid-a", from, 0)], { ...openDraft(A, from), text: to },
+                    noop, title, null, []).entry!;
+      recordHistory(entry(other, "tea", "black tea"));
+      recordHistory(entry(PAGE, "milk", "oat milk"));
+      setHistoryPageLoader(async (title) =>
+        [at("tuid-a", title === PAGE ? "goat milk" : "green tea", 0)]);
+      const sync = makeSync();
+      performUndo(sync);
+      performUndo(sync);
+      await historyIdle();
+      const told = (title: typeof PAGE) => {
+        const notices: string[] = [];
+        registerOutlineHistory(title, { flushPending: () => true,
+          applyFocus: () => undefined,
+          showNotice: (n) => notices.push(n) })();
+        return notices;
+      };
+      expect(told(other)).toEqual([NO_UNDO]);
+      expect(told(PAGE)).toEqual([]);
+      expect(sync.sent).toEqual([]);
     });
 });
 

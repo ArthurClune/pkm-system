@@ -30,30 +30,68 @@ const wordsOf = (text: string): string[] => text.match(WORDS) ?? [];
  * change: comparing them takes the product of the two lengths. */
 const MAX_COMPARED = 1_000_000;
 
+/** What a word that both texts have counts for, where a space is 1. By the
+ * spaces, "milk now" could be "oat milk" with both of its words changed. */
+const WORD = 2_048;
+
+/** At [i * (b.length + 1) + j], the most that `a` from i and `b` from j share,
+ * in order, where a word counts for `wordCounts`. */
+function sharedFrom(a: readonly string[], b: readonly string[],
+                    wordCounts: number): Uint32Array {
+  const row = b.length + 1;
+  const shared = new Uint32Array((a.length + 1) * row);
+  for (let i = a.length - 1; i >= 0; i--) {
+    const counts = a[i].trim() === "" ? 1 : wordCounts;
+    for (let j = b.length - 1; j >= 0; j--) {
+      shared[i * row + j] = a[i] === b[j]
+        ? shared[(i + 1) * row + j + 1] + counts
+        : Math.max(shared[(i + 1) * row + j], shared[i * row + j + 1]);
+    }
+  }
+  return shared;
+}
+
+/** What became in `b` of the word at `i` of `a`. It is in doubt when it may be
+ * in two places, or in one or changed, with `b` as near to `a` either way. */
+function fateIn(a: readonly string[], b: readonly string[],
+): (i: number) => "kept" | "changed" | "in doubt" {
+  const [n, m] = [a.length, b.length];
+  // A space counts as much as a word here, which finds more to doubt.
+  const after = sharedFrom(a, b, 1);
+  const before = sharedFrom([...a].reverse(), [...b].reverse(), 1);
+  // The most they share before `i` and `j`, and after `i` from `next` on.
+  const shared = (i: number, j: number, next: number) =>
+    before[(n - i) * (m + 1) + m - j] + after[(i + 1) * (m + 1) + next];
+  return (i) => {
+    let [places, mayBeChanged] = [0, false];
+    for (let j = 0; j <= m; j++) {
+      if (shared(i, j, j) === after[0]) mayBeChanged = true;
+      if (a[i] === b[j] && shared(i, j, j + 1) + 1 === after[0]) places++;
+    }
+    if (places === 0) return "changed";
+    return places === 1 && !mayBeChanged ? "kept" : "in doubt";
+  };
+}
+
 /** What turns `a` into `b`. Where that can be told in two ways, as when one
  * of two equal words went, it is the later one. */
 function changesOf(a: readonly string[], b: readonly string[]): Change[] {
   let head = 0;
   const shorter = Math.min(a.length, b.length);
   while (head < shorter && a[head] === b[head]) head++;
+  // Only for size: it could take the earlier of two equal words from the end.
+  const long = (a.length - head) * (b.length - head) > MAX_COMPARED;
   let tail = 0;
-  while (tail < shorter - head
+  while (long && tail < shorter - head
          && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
   const [n, m] = [a.length - head - tail, b.length - head - tail];
   if (n === 0 && m === 0) return [];
   if (n * m > MAX_COMPARED) {
     return [{ start: head, end: head + n, toStart: head, toEnd: head + m }];
   }
-  // common[i][j]: the most words that a from i and b from j share, in order.
   const row = m + 1;
-  const common = new Uint32Array((n + 1) * row);
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      common[i * row + j] = a[head + i] === b[head + j]
-        ? common[(i + 1) * row + j + 1] + 1
-        : Math.max(common[(i + 1) * row + j], common[i * row + j + 1]);
-    }
-  }
+  const common = sharedFrom(a.slice(head, head + n), b.slice(head, head + m),
+                            WORD);
   const changes: Change[] = [];
   let [i, j] = [0, 0];
   while (i < n || j < m) {
@@ -92,6 +130,27 @@ const toSameWords = (x: Change, y: Change): boolean =>
 const atSamePlace = (x: Change, y: Change): boolean =>
   x.start === x.end && y.start === y.end && x.start === y.start;
 
+/** The stretches of old words, by how many words are before their ends, for
+ * which `changes` put in more words than they take. */
+function growths(old: readonly string[], to: readonly string[],
+                 changes: readonly Change[]): { from: number; until: number }[] {
+  const words = (t: readonly string[]) =>
+    t.filter((word) => word.trim() !== "").length;
+  const spans: { from: number; until: number; grows: number }[] = [];
+  for (const c of changes) {
+    const from = words(old.slice(0, c.start));
+    const taken = words(old.slice(c.start, c.end));
+    const grows = words(to.slice(c.toStart, c.toEnd)) - taken;
+    const last = spans.at(-1);
+    // Only a space between them is one change of the words.
+    if (last?.until === from) {
+      last.until += taken;
+      last.grows += grows;
+    } else spans.push({ from, until: from + taken, grows });
+  }
+  return spans.filter((span) => span.grows > 0);
+}
+
 const some = (mine: readonly Change[], others: readonly Change[],
               test: (x: Change, y: Change) => boolean): boolean =>
   mine.some((x) => others.some((y) => test(x, y)));
@@ -104,22 +163,47 @@ export function carryEdit(
 ): CarriedEdit | null {
   if (live === from || live === to) return { text: to, at: (o) => o };
   const [old, own, now] = [from, to, live].map(wordsOf);
-  // One that something else has made too is made once.
-  const unlike = (mine: Change[], others: Change[]) => others.filter((y) =>
-    !mine.some((x) => x.start === y.start && x.end === y.end
-      && wordsIn(own, x) === wordsIn(now, y)));
+  const alike = (x: Change, y: Change) => x.start === y.start
+    && x.end === y.end && wordsIn(own, x) === wordsIn(now, y);
   const mine = [changesOf(old, own), changesFromEnd(old, own)];
   const others = [changesOf(old, now), changesFromEnd(old, now)];
-  if (mine.some((m, i) =>
-    some(m, unlike(m, others[i]), atSamePlace))) return null;
-  const apart = mine.flatMap((m) => others.flatMap((o) => {
-    const rest = unlike(m, o);
-    return some(m, rest, toSameWords) || some(m, rest, atSamePlace) ? []
-      : [merged(old, own, now, m, rest)];
+  const readings = mine.flatMap((m) => others.map((o) => {
+    // One that both made is made once.
+    const rest = o.filter((y) => !m.some((x) => alike(x, y)));
+    return { m, rest, onlyMine: m.filter((x) => !o.some((y) => alike(x, y))) };
   }));
+  const carry = ({ m, rest }: typeof readings[number]) =>
+    merged(old, own, now, m, rest);
+  // Where both put words in at one gap between two words, nothing says which
+  // come first: the space there may be the one before them or after.
+  const last = old.filter((word) => word.trim() !== "").length - 1;
+  const sameGap = ({ onlyMine, rest }: typeof readings[number]) =>
+    growths(old, own, onlyMine).some((x) => growths(old, now, rest).some((y) =>
+      Math.max(x.from, y.from, 1) <= Math.min(x.until, y.until, last)));
+  if (readings.some((r) => some(r.m, r.rest, atSamePlace) || sameGap(r))
+      || disputed(old, now, readings.map((r) => r.onlyMine))
+      || disputed(old, own, readings.map((r) => r.rest))) return null;
+  const apart = readings.filter(({ m, rest }) => !some(m, rest, toSameWords))
+    .map(carry);
   // Told in two ways, it must come to one text, or this would be a guess.
   return apart.length > 0 && apart.every((c) => c.text === apart[0].text)
     ? apart[0] : null;
+}
+
+/** Whether `b` does not clearly have the words that `changes` are to, or it is
+ * in doubt where it has the words beside them, and so where they are. */
+function disputed(a: readonly string[], b: readonly string[],
+                  changes: readonly (readonly Change[])[]): boolean {
+  if (a.length * b.length > MAX_COMPARED) return false;
+  const fate = fateIn(a, b);
+  const isWord = (i: number) => a[i].trim() !== "";
+  const places = a.map((_, i) => i).filter(isWord);
+  return changes.flat().some((x) => {
+    const beside = [places.filter((i) => i < x.start).at(-1),
+                    places.find((i) => i >= x.end)];
+    return places.some((i) => i >= x.start && i < x.end && fate(i) !== "kept")
+      || beside.some((i) => i !== undefined && fate(i) === "in doubt");
+  });
 }
 
 function merged(

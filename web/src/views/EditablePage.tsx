@@ -9,6 +9,7 @@ import { FloatingTocContext, TocFloatRoomContext } from "../contexts";
 import { useDnd } from "../dnd/DndContext";
 import { useDropZone } from "../dnd/useDropZone";
 import type { DropTarget } from "../outline/dnd";
+import type { NoticeKind } from "../outline/notices";
 import { selectionDragUids } from "../outline/blockSelection";
 import { subtreeHeight } from "../outline/depthCap";
 import { isOutlineEditorActive } from "../outline/outlineSessions";
@@ -18,6 +19,9 @@ import { DismissibleNotice } from "../components/DismissibleNotice";
 import { useOutline } from "../outline/useOutline";
 import { PAGE_TEMPLATES } from "../templates/load";
 import { templateFor } from "../templates/pageTemplates";
+
+const NOTICE_CLASSES: Partial<Record<NoticeKind, string>> =
+  { copy: "copy-notice", edit: "edit-notice" };
 
 /** One editable outline (a page body or a journal day).
  *
@@ -175,7 +179,7 @@ export function EditablePage({ title, initial, stamps = false, refCounts, reveal
          {...(ownsEditor && !outline.readOnly ? zoneProps : {})}>
       {ownsEditor && outline.notices.map((notice) => (
         <DismissibleNotice key={notice.kind} tone={notice.tone}
-                           className={notice.kind === "copy" ? "copy-notice" : undefined}
+                           className={NOTICE_CLASSES[notice.kind]}
                            onDismiss={() => outline.dismissNotice(notice.kind)}>
           {notice.text}
         </DismissibleNotice>

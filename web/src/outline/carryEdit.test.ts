@@ -40,6 +40,12 @@ describe("carryEdit", () => {
     expect(text("a X c Z", "a Y c W", "a Y d Z")).toBe("a Y d W");
   });
 
+  it("puts words in beside others where the order is plain", () => {
+    expect(text("milk", "oat milk", "milk now")).toBe("oat milk now");
+    expect(text("buy milk", "buy oat milk", "please buy milk now"))
+      .toBe("please buy oat milk now");
+  });
+
   it("takes back two parts of one edit", () => {
     expect(text("one X three Y five", "one two three four five",
                 "one X THREE Y five")).toBe("one two THREE four five");
@@ -54,6 +60,11 @@ describe("carryEdit", () => {
     ["another word of the same link", "[[new name]]", "[[old name]]",
      "[[new title]]"],
     ["all of it", "oat milk", "milk", "tea"],
+    ["another part of a sentence without spaces", "\u660e\u65e5\u725b\u4e73\u3092\u8cb7\u3046",
+     "\u725b\u4e73\u3092\u8cb7\u3046", "\u660e\u65e5\u725b\u4e73\u3092\u98f2\u3080"],
+    // "the" may be the old one, now first, or a new one in place of "a".
+    ["what may be the word, which is there twice", "a the c", "a this c",
+     "the that c"],
     ["what tells which of two places a word goes to", "b c ", "b b c ",
      "a a"],
   ])("gives nothing when something else changed %s", (_, from, to, live) => {

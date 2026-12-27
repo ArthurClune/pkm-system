@@ -146,8 +146,7 @@ test("and its redo leave what another device wrote in the same block",
     await page.keyboard.press("Escape");
     await rewrite(page, mine, `buy oat milk ${mine}`);
     await waitForServerText(page, ownPage.title, `buy oat milk ${mine}`);
-    const [block] = (await serverJson<PagePayload>(await page.request.get(
-      `/api/page/${encodeURIComponent(ownPage.title)}`))).blocks;
+    const [block] = await blocksOf(page, ownPage.title);
     await elsewhere(page, `${mine}-1`, [{ op: "update_text", uid: block.uid,
       text: `buy oat milk ${mine} today` }]);
     await expect(texts).toHaveText(`buy oat milk ${mine} today`);
@@ -157,4 +156,64 @@ test("and its redo leave what another device wrote in the same block",
     await page.keyboard.press("ControlOrMeta+Shift+z");
     await waitForServerText(page, ownPage.title, `buy oat milk ${mine} today`);
     expect(await conflictCopies(page, ownPage.title)).toEqual([]);
+  });
+
+const NOTHING = "Nothing to undo: it has changed since.";
+
+/** The page's first blocks, as the server has them. */
+async function blocksOf(page: Page, title: RawTitle) {
+  return (await serverJson<PagePayload>(await page.request.get(
+    `/api/page/${encodeURIComponent(title)}`))).blocks;
+}
+
+test("leaves words that another device changed again, and says so",
+  async ({ page, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    const texts = page.locator(".block-text");
+    await page.getByText("Click to start writing…").click();
+    await page.locator("textarea.block-input").fill(`${mine} buy milk`);
+    await page.keyboard.press("Escape");
+    await rewrite(page, mine, `${mine} buy milk now`);
+    await rewrite(page, mine, `${mine} buy oat milk now`);
+    await waitForServerText(page, ownPage.title, `${mine} buy oat milk now`);
+    const [block] = await blocksOf(page, ownPage.title);
+    await elsewhere(page, `${mine}-1`, [{ op: "update_text", uid: block.uid,
+      text: `${mine} buy goat milk now` }]);
+    await expect(texts).toHaveText(`${mine} buy goat milk now`);
+
+    // Twice, quickly: only the first finds its words changed.
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByText(NOTHING)).toBeInViewport();
+    await waitForServerText(page, ownPage.title, `${mine} buy goat milk`);
+    expect(await conflictCopies(page, ownPage.title)).toEqual([]);
+  });
+
+test("says so on the page it goes to, and in sight of a block far down it",
+  async ({ page, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    await elsewhere(page, mine, Array.from({ length: 60 }, (_, i) => ({
+      op: "create", uid: uidOf(`${mine}b${i}`), page_title: ownPage.title,
+      parent_uid: null, order_idx: i,
+      text: i === 59 ? `${mine} milk` : `line ${i}` })));
+    await rewrite(page, mine, `${mine} oat milk`);
+    await waitForServerText(page, ownPage.title, `${mine} oat milk`);
+    await page.locator("#left-nav").getByRole("link", { name: /^Todos/ })
+      .click();
+    await expect(page.locator(".todos-page")).toBeVisible();
+    await elsewhere(page, `${mine}-1`, [{ op: "update_text",
+      uid: uidOf(`${mine}b59`), text: `${mine} goat milk` }]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page).toHaveURL(new RegExp(encodeURIComponent(ownPage.title)));
+    await expect(page.getByText(NOTHING)).toBeInViewport();
+
+    // With the block in sight, and so the top of the page out of it.
+    await rewrite(page, mine, `${mine} soya milk`);
+    await waitForServerText(page, ownPage.title, `${mine} soya milk`);
+    await elsewhere(page, `${mine}-2`, [{ op: "update_text",
+      uid: uidOf(`${mine}b59`), text: `${mine} rice milk` }]);
+    await expect(page.locator(".block-text", { hasText: `${mine} rice milk` }))
+      .toBeInViewport();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByText(NOTHING)).toBeInViewport();
   });

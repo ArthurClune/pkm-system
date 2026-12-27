@@ -14,6 +14,10 @@
 // IME_COMMIT_WINDOW_MS. Every other Enter splits the block, and Escape
 // blurs it, flushing the draft.
 //
+// And from contracts/frontend-editor.md § The undo history: an undo with
+// nothing written since the edit puts back the text from before it. With
+// something written since, it takes back no word of that.
+//
 // The server here is the one block's text, applying what the editor sends in
 // order. A send whose base hash is not the server's text is a conflict.
 import * as fc from "fast-check";
@@ -79,13 +83,28 @@ export const draftCommandArb: fc.Arbitrary<DraftCommand> = fc.oneof(
   { weight: 3, arbitrary: keyCommandArb() },
 );
 
+/** An edit, a text from elsewhere over it, then its undo: by chance alone
+ * these seldom come in a row. */
+const undoOverLaterArb: fc.Arbitrary<DraftCommand[]> = fc.record({
+  ch: fc.constantFrom("a" as const, "b" as const),
+  text: fc.constantFrom(...LANDED),
+}).map(({ ch, text }) => [{ k: "refocus" }, { k: "type", ch },
+  { k: "tick", ms: 600 }, { k: "remote", text }, { k: "undo" }]);
+
 export const draftExampleArb = fc.record({
   start: fc.constantFrom<string>("", "ab"),
-  commands: fc.array(draftCommandArb, { minLength: 1, maxLength: 24 }),
+  commands: fc.array(fc.oneof(
+    { weight: 30, arbitrary: draftCommandArb.map((command) => [command]) },
+    { weight: 1, arbitrary: undoOverLaterArb },
+  ), { minLength: 1, maxLength: 24 }).map((moves) => moves.flat()),
 });
 export type DraftExample = { start: string; commands: DraftCommand[] };
 
 export interface Pending { text: string; base: string }
+
+/** The block's text before a batch and after it, and between its two edits
+ * when it sent a draft first: a word of the draft is the batch's own too. */
+export interface Made { before: string; between: string; after: string }
 
 export interface DraftModel {
   /** What the server holds for the block. */
@@ -93,8 +112,8 @@ export interface DraftModel {
   pending: Pending | null;
   /** A remote edit or replay landed while the pending draft was. */
   landedUnderDraft: boolean;
-  /** Each undoable batch's text before it, newest last. */
-  undo: string[];
+  /** The undoable batches, newest last. */
+  undo: Made[];
   now: number;
   due: number | null;
   /** What the textarea shows; it moves only by an edit while composing. */
@@ -155,6 +174,30 @@ export function afterEdit(m: DraftModel, text: string): DraftModel {
 export function afterLanded(m: DraftModel, text: string): DraftModel {
   return { ...m, server: text,
            landedUnderDraft: m.landedUnderDraft || m.pending !== null };
+}
+
+/** What is wrong with `result` as the undo of `made` in a block that read
+ * `live`, or null. Which of the edit's words are taken back from a text that
+ * something else changed is undoRun.ts's to say. */
+export function undoProblem(made: Made, live: string,
+                            result: string): string | null {
+  const said = (what: string) =>
+    `undo: of ${JSON.stringify(made)} in ${JSON.stringify(live)}: ${what}, the `
+      + `server holds ${JSON.stringify(result)}`;
+  if (live === made.after) {
+    return result === made.before ? null : said("expected the text before it");
+  }
+  const [before, own, now, then] = [
+    made.before, `${made.between} ${made.after}`, live, result,
+  ].map((text) => new Set(text.split(/\s+/).filter(Boolean)));
+  if ([...now].some((word) => !own.has(word) && !then.has(word))) {
+    return said("a word written since is gone");
+  }
+  if ([...then].some((word) => !now.has(word)
+      && (!before.has(word) || own.has(word)))) {
+    return said("a word is back that the edit did not take out");
+  }
+  return null;
 }
 
 type TextOp = Extract<BlockOp, { op: "update_text" }>;

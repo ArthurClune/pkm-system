@@ -114,8 +114,13 @@ export function planCommand(
            focus: result.focus };
 }
 
+/** Why a replay sends nothing when words that it would change were changed
+ * again since. Unlike a refusal's notice, trying again would do no better. */
+export const CHANGED_SINCE = Symbol("changed since");
+
 export interface PlannedReplay {
-  refusal: string | null;
+  /** A notice, for one that can be made once there is room for it. */
+  refusal: string | typeof CHANGED_SINCE | null;
   /** As it applies to `live` (resolveAnchors). */
   resolved: BlockOp[];
   /** The focus it was given, at the words it was at. */
@@ -134,8 +139,12 @@ export function planReplay(live: BlockNode[] | null, batch: readonly BlockOp[],
                            focus: FocusTarget | null = null): PlannedReplay {
   // Placements and texts are resolved before stamping, so the hashes cover the
   // ops that actually ship (history.ts states the anchor rules).
-  const { ops: resolved, carets } =
-    resolveAnchors(live, pageTitle, batch, anchors);
+  const batchNow = resolveAnchors(live, pageTitle, batch, anchors);
+  if (batchNow === null) {
+    return { refusal: CHANGED_SINCE, resolved: [], focus, next: live,
+             wireOps: [] };
+  }
+  const { ops: resolved, carets } = batchNow;
   const moved = focus && carets.get(focus.uid);
   const focusNow = moved
     ? { ...focus, cursor: moved(focus.cursor) } : focus;

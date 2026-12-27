@@ -143,22 +143,26 @@ export interface ResolvedBatch {
  * last), keeping its recorded key when that already does, and keeping it too
  * when the anchor is no longer among the target parent's children. Each text
  * edit is made on the text the block has. Ops are resolved in sequence, each
- * against the tree the ones before it leave. */
+ * against the tree the ones before it leave. Null when one of the texts was
+ * changed again where the edit changed it: the later words stay, and a step
+ * is made whole or not at all. */
 export function resolveAnchors(live: BlockNode[] | null,
                                pageTitle: CanonicalTitle,
                                batch: readonly BlockOp[],
-                               anchors: BatchAnchors): ResolvedBatch {
+                               anchors: BatchAnchors): ResolvedBatch | null {
   const carets = new Map<BlockUid, CarriedEdit["at"]>();
   if (!anchors.some((a) => a)) return { ops: [...batch], carets };
   const tree = live && cloneTree(live);
-  const ops = batch.map((op, i) => {
+  const ops: BlockOp[] = [];
+  for (const [i, op] of batch.entries()) {
     const anchor = anchors[i] ?? null;
     let resolved = op;
     if (op.op === "update_text") {
       const node = tree && findNode(tree, op.uid);
       if (anchor && "was" in anchor) {
-        const carried = node && carryEdit(anchor.was, op.text, node.text);
-        if (carried) {
+        if (node) {
+          const carried = carryEdit(anchor.was, op.text, node.text);
+          if (!carried) return null;
           resolved = { ...op, text: carried.text };
           carets.set(op.uid, carried.at);
         } else if (!tree) {
@@ -172,8 +176,8 @@ export function resolveAnchors(live: BlockNode[] | null,
       resolved = anchoredOp(tree, pageTitle, op, anchor);
     }
     if (tree) applyOpInPlace(tree, resolved, pageTitle);
-    return resolved;
-  });
+    ops.push(resolved);
+  }
   return { ops, carets };
 }
 

@@ -352,7 +352,8 @@ Every ref a text holds is judged, so a block already holding a refused one
 refuses edits that keep it.
 
 A refusal shows in the outline's one `edit` notice (`outline/notices.ts`
-says what clears it). A refused keystroke leaves the textarea as it was, with
+says what clears it), which stays in view on a long page
+([styling.md](styling.md#layout-invariants)). A refused keystroke leaves the textarea as it was, with
 the caret where the refused insertion began (`refusedEditCaret`). The draft
 still ships, unless its own titles are refused
 ([refused drafts](#refused-drafts)). A refused undo or redo keeps its entry
@@ -372,7 +373,14 @@ A list, a query cell or another device may have written to the block since, and
 its recorded text would undo that too. So a text edit is made again on the text
 the block has by then (`carryEdit`), as a list's change is. It goes by whole
 words, with a link as one word: by letters, two changes to one word would make
-a word that nobody wrote.
+a word that nobody wrote. Text written without spaces, as Japanese is, is one
+word up to the next space.
+
+Where the edit's own words were changed again since, the later text stays and
+the user is told that there is nothing to undo. No part of such a step is made:
+half an undone split would leave its words twice or not at all. The entry leaves
+the history, since trying again would do no better and it would stand before
+every older one.
 
 Replays run one at a time in keypress order, and some must first read a page
 or a block. **Such a read must hold this tab's own writes that are still on

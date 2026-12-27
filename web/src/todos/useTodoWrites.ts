@@ -18,6 +18,7 @@ import type { BlockOp } from "../api/ops";
 import type { BlockNode, PagePayload } from "../api/payloads";
 import { apiGet, replicaGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
+import { nothingTo } from "../outline/notices";
 import { peekOutlineSession,
          type WaitingWrite } from "../outline/outlineSessions";
 import { readOwnWrites } from "../outline/readOwnWrites";
@@ -39,9 +40,6 @@ import { leaveEditor } from "./useStripHold";
 
 type Kind = "undo" | "redo";
 const NAMES = { undo: "Undo", redo: "Redo" } as const;
-
-const nothingTo = (kind: Kind) =>
-  `Nothing to ${kind}: it has changed since.`;
 
 /** Shows a notice, and gives what takes it down. */
 type Show = (message: string, undo?: () => void) => () => void;

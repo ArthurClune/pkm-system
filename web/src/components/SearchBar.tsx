@@ -183,23 +183,25 @@ export function SearchBar() {
   };
 
   return (
-    <div className="search-field" ref={wrapRef}>
-      <span className="search-field-icon"><SearchIcon /></span>
-      <input ref={inputRef} className="search-field-input top-bar-search-input"
-             placeholder="Search…"
-             aria-label="Search" value={query}
-             onFocus={() => setOpen(true)}
-             onChange={(e) => {
-               setOpen(true);
-               setCreateError(null);
-               setQuery(e.target.value);
-             }}
-             onKeyDown={onKeyDown} />
-      {/* must directly follow the input: the CSS hides it via `+` when the
-        * input is focused or holds text */}
-      <kbd className="top-bar-search-hint" aria-hidden="true">
-        {IS_MAC ? "⌘U" : "Ctrl+U"}
-      </kbd>
+    <div className="top-bar-search" ref={wrapRef}>
+      <div className="search-field">
+        <span className="search-field-icon"><SearchIcon /></span>
+        <input ref={inputRef} className="search-field-input top-bar-search-input"
+               placeholder="Search…"
+               aria-label="Search" value={query}
+               onFocus={() => setOpen(true)}
+               onChange={(e) => {
+                 setOpen(true);
+                 setCreateError(null);
+                 setQuery(e.target.value);
+               }}
+               onKeyDown={onKeyDown} />
+        {/* must directly follow the input: the CSS hides it via `+` when the
+          * input is focused or holds text */}
+        <kbd className="top-bar-search-hint" aria-hidden="true">
+          {IS_MAC ? "⌘U" : "Ctrl+U"}
+        </kbd>
+      </div>
       {open && displayRows.length > 0 && (
         <ul className="search-results">
           {createError !== null && (

@@ -725,7 +725,7 @@ describe("focused search stays inside narrow phone viewports", () => {
   // Desktop's fixed 220px/320px growth is untouched -- only the
   // phone breakpoint gets a shrinkable field. jsdom can't lay out flexbox, so
   // the actual "stays on screen" claim is Playwright's job
-  // (e2e/search-viewport.spec.ts); this only pins the declarations down.
+  // (e2e/search-results-viewport.spec.ts); this only pins the declarations.
   test("desktop keeps its fixed focused width", () => {
     const topBar = ruleFor(".top-bar-search-input");
     expect(topBar).toContain("width: 220px;");
@@ -733,11 +733,11 @@ describe("focused search stays inside narrow phone viewports", () => {
   });
 
   test("the phone breakpoint lets the search field shrink instead of overflowing", () => {
-    // .search-field is the flex item that actually overflowed: with no
-    // min-width override a flex item won't shrink below its content's
-    // (here, the 320px-wide focused input's) size, so min-width: 0 is what
-    // lets the flex algorithm actually squeeze it down to what's left.
-    expect(mediaRulesFor("(max-width: 600px)", ".search-field"))
+    // With no min-width override a flex item won't shrink below its content's
+    // (here, the 320px-wide focused input's) size. The input is one itself,
+    // inside the field, so it needs the same.
+    expect(mediaRulesFor("(max-width: 600px)",
+                         ".search-field, .top-bar-search-input"))
       .toContain("min-width: 0;");
   });
 

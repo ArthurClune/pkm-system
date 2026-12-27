@@ -92,7 +92,8 @@ type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[] | null>;
 const defaultPageLoader: PageLoader =
   (title) =>
     readOwnWrites([title], (source) => loadOutlineBlocks(
-      title, substituteMissingDaily, source, () => undefined));
+      title, substituteMissingDaily, source, () => undefined),
+      (blocks, write) => write.putOn(title, blocks));
 let loadPage: PageLoader = defaultPageLoader;
 // Dispatches that had to wait for a page read, in keypress order.
 let chain: Promise<void> = Promise.resolve();

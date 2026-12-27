@@ -961,6 +961,45 @@ describe("Cmd-Z", () => {
       expect(local).toHaveBeenCalled();
     });
 
+  it("goes by its own waiting write, which the server lacks",
+    async () => {
+      const { sync, server } = await mount(PAGES);
+      await tick(0);
+      await wait(1000);
+      deliverAs(sync, server, undelivered());
+      // No todo any more, so the list knows nothing of it.
+      const plain = [update("milk", "{{DONE}} milk")];
+      act(() => {
+        sync.enqueue([{ ...plain[0], op: "update_text" }], ["page", ALPHA]);
+      });
+      const asked = server.asked.length;
+      await press();
+      await wait(2000);
+      expect(server.asked.slice(asked)).toContain("/api/block-refs");
+      expect(sync.sent.at(-1)).toEqual(plain);
+      expect(notice()).toMatch(/^Nothing to undo/);
+    });
+
+  it("knows a todo that its own waiting write made",
+    async () => {
+      const { sync, server } = await mount(PAGES);
+      await tick(0);
+      await wait(1000);
+      server.pages.set(ALPHA, []);
+      deliverAs(sync, server, undelivered(), undelivered());
+      act(() => {
+        sync.enqueue([{ op: "create", uid: A, page_title: ALPHA,
+          parent_uid: null, order_idx: orderIdxOf(0),
+          text: "{{DONE}} oat milk" }], ["page", ALPHA]);
+      });
+      await wait(1000);
+      const asked = server.asked.length;
+      await press();
+      expect(server.asked.slice(asked)).toEqual([]);
+      expect(sync.sent.at(-1)).toEqual(
+        [update("{{TODO}} oat milk", "{{DONE}} oat milk")]);
+    });
+
   it("does not take a todo for gone that this device has not heard of",
     async () => {
       const { sync, server } = await mount(PAGES);

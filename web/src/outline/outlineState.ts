@@ -395,7 +395,7 @@ function applyBatch(state: OutlineState, ops: readonly BlockOp[],
   };
 }
 
-function replayActions(
+export function replayActions(
   blocks: BlockNode[],
   actions: readonly OutlineReplayAction[],
   title: RawTitle,

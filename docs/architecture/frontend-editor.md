@@ -370,11 +370,15 @@ A query cell's edit is not in it ([Tables](#tables)).
 
 Replays run one at a time in keypress order, and some must first read a page
 or a block. **Such a read must hold this tab's own writes that are still on
-their way** (`readOwnWrites`), so it asks the replica while there are any. A
-hash of older text would come back as a conflict with the user's own change. A
-block that a late replica lacks may only not have reached it, so the server is
-asked once the writes are delivered. Offline such a block counts as gone, since
-nothing knows better.
+their way** (`readOwnWrites`). A hash of older text would come back as a
+conflict with the user's own change. The replica has the writes, so it is asked
+while there are any. A second tab has no replica, so there they are put on the
+server's answer. No replay waits for them to be delivered, or Cmd-Z would seem
+dead on a slow link.
+
+A block that a late replica lacks may only not have reached it, so the server
+is asked for it too. Offline such a block counts as gone, since nothing knows
+better.
 
 An entry changes stacks at the keypress, not when its replay ends,
 so the next press takes the next entry. The

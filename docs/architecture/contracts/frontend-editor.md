@@ -17,6 +17,8 @@ a change in behaviour edits the row here and the models together:
   (`draft.prop.ts`) checks the real editor against;
 - `web/src/props/todos/historyRun.ts`, which `history.prop.ts` checks the
   undo history in `outline/undoManager.ts` against;
+- `web/src/props/outline/undoRun.ts`, which `undo.prop.ts` checks the replays
+  of outline edits, and the read each is planned on, against;
 - `web/src/props/tables/model.ts`, which `viewState.prop.ts` checks
   `stepView` against;
 - `web/src/props/tables/queryModel.ts` and `queryFetch.ts`, which
@@ -340,6 +342,19 @@ it got there. A press takes the entry that came last to its stack.
 A replay starts once the one before it is over, in the order of the presses.
 The Undo of a notice that says the server refused an undo is not a press: it
 sends that undo again at once and moves no entry.
+
+What an outline edit's replay is planned on and hashed against. "Waiting"
+writes are this tab's, to the page and not yet delivered or refused:
+
+| Case | The page as |
+|---|---|
+| A session holds the page | the session has it |
+| None does, and no write is waiting | the server has it |
+| None does, every waiting write is stored, and the replica can answer | the replica has it |
+| None does, and one is in memory only, or no replica can answer | the server has it, with the waiting writes put on it in their order. The replay does not wait for them to be delivered |
+| The same, and one is refused before the server answers | the same without that write |
+| The same, and one is delivered before the server answers | the same with that write, since the answer may be from before it |
+| A write is made while the page is read | read again |
 
 What a list's change does to its todo:
 

@@ -27,6 +27,7 @@ import {
   judgeAnswer,
   mayTakeTemplate,
   readSource,
+  replayActions,
   reserveAuthoritativeRead,
   saysNothing,
   scopeContainsTitle,
@@ -1179,13 +1180,29 @@ export function forgetLeftoverWrites(): void {
   }
 }
 
+export interface WaitingWrite {
+  ticket: WriteTicket;
+  ops: readonly BlockOp[];
+  /** The page `title` with the write on it. */
+  putOn(title: RawTitle, blocks: BlockNode[]): BlockNode[];
+}
+
 /** This tab's writes that are not delivered yet and may be to any of
- * `titles`: every leftover may. */
-export function writesWaitingOn(titles: readonly RawTitle[]): WriteTicket[] {
+ * `titles`, in the order the server will take them: every leftover may. */
+export function writesWaitingOn(titles: readonly RawTitle[]): WaitingWrite[] {
   return [
-    ...[...leftovers].map((w) => w.ticket),
-    ...[...unresolvedWrites.values()].map((w) => w.ticket).filter((t) =>
-      titles.some((title) => scopeContainsTitle(t.scope, title))),
+    ...[...leftovers].map(({ ticket, ops }): WaitingWrite => ({
+      ticket, ops,
+      putOn: (title, blocks) =>
+        replayActions(blocks, [{ type: "ops", ops }], title),
+    })),
+    ...[...unresolvedWrites.values()].filter(({ ticket }) =>
+      titles.some((title) => scopeContainsTitle(ticket.scope, title)))
+      .map((write): WaitingWrite => ({
+        ticket: write.ticket, ops: write.ops,
+        putOn: (title, blocks) =>
+          replayActions(blocks, replayFor(write, title), title),
+      })),
   ];
 }
 

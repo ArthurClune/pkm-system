@@ -15,10 +15,11 @@
 import { useCallback, useEffect } from "react";
 import type { BlockUid, CanonicalTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
-import type { BlockNode } from "../api/payloads";
+import type { BlockNode, PagePayload } from "../api/payloads";
 import { apiGet, replicaGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
-import { peekOutlineSession } from "../outline/outlineSessions";
+import { peekOutlineSession,
+         type WaitingWrite } from "../outline/outlineSessions";
 import { readOwnWrites } from "../outline/readOwnWrites";
 import { findNode } from "../outline/tree";
 import { dropHistory, flushOutlineDrafts, isOutlineMounted, recordHistory,
@@ -94,6 +95,21 @@ function sessionBlocks(title: CanonicalTitle): BlockNode[] {
   }
 }
 
+type BlockTexts = Pick<PagePayload, "block_ref_texts">;
+
+/** The blocks' texts once the server has `write`. A todo that it creates is
+ * not among them, but the feed has that one's text. */
+function withWrite(answer: BlockTexts, { ops }: WaitingWrite): BlockTexts {
+  const texts = { ...answer.block_ref_texts };
+  for (const op of ops) {
+    if (op.op === "delete") delete texts[op.uid];
+    else if (op.op === "update_text" && op.uid in texts) {
+      texts[op.uid] = { ...texts[op.uid], text: op.text };
+    }
+  }
+  return { block_ref_texts: texts };
+}
+
 /** Sets the stored text of each block in `texts`, null for one that is
  * gone. */
 async function readTexts(
@@ -102,7 +118,7 @@ async function readTexts(
 ): Promise<void> {
   for (const some of chunks(blocks, UIDS_PER_READ)) {
     const args = { query: { uids: some.map((b) => b.uid).join(",") } };
-    const found = await readOwnWrites(some.map((b) => b.title),
+    const found = await readOwnWrites<BlockTexts>(some.map((b) => b.title),
       async (source) => {
         if (source === "server") return apiGet("/api/block-refs", args);
         let behind = false;
@@ -113,7 +129,7 @@ async function readTexts(
         // Offline nothing knows better.
         const lacks = some.some((b) => !local?.block_ref_texts[b.uid]);
         return behind && lacks ? null : local;
-      });
+      }, withWrite);
     for (const { uid } of some) {
       texts.set(uid, found?.block_ref_texts[uid]?.text ?? null);
     }

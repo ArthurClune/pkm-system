@@ -1,0 +1,105 @@
+// Cmd-Z on a text that something else changed after the edit it undoes: a
+// write of this tab's that is still on its way, a list, or another device.
+import type { Page } from "@playwright/test";
+import type { SearchPayload } from "../src/api/payloads";
+import type { RawTitle } from "../src/api/brands";
+import { sha256Hex } from "../src/replica/sha256";
+import { rawTitleOf, uidOf } from "../src/test-mint";
+import { leaveApp } from "./leaveApp";
+import { expect, test } from "./ownPage";
+import { waitForServerText } from "./server-state";
+import { serverJson } from "./wireJson";
+
+const seeded: RawTitle[] = [];
+const queryBlocks: string[] = [];
+
+/** Another client's batch. */
+async function elsewhere(page: Page, id: string, ops: object[]) {
+  const res = await page.request.post("/api/ops", { data: {
+    client_id: "e2e-undo-text", batch_id: `e2e-undo-text-${id}`, ops,
+  } });
+  expect(res.ok()).toBeTruthy();
+}
+
+// The query block goes first: the server refuses to delete a page that a
+// query macro names.
+test.afterEach(async ({ page }) => {
+  if (seeded.length > 0) await leaveApp(page.context());
+  for (const uid of queryBlocks.splice(0)) {
+    await elsewhere(page, `rm-${uid}`, [{ op: "delete", uid }]);
+  }
+  for (const title of seeded.splice(0)) {
+    const gone =
+      await page.request.delete(`/api/page/${encodeURIComponent(title)}`);
+    expect(gone.ok(), `delete ${title}: ${gone.status()}`).toBeTruthy();
+  }
+});
+
+/** The copies of a text on `title` that a conflict left. */
+async function conflictCopies(page: Page, title: RawTitle) {
+  const res = await page.request.get(
+    `/api/search?q=${encodeURIComponent(title)}`);
+  return (await serverJson<SearchPayload>(res)).blocks
+    .filter((b) => b.snippet.includes("[[conflict]]"));
+}
+
+async function rewrite(page: Page, from: string, to: string) {
+  await page.locator(".block-text", { hasText: from }).click();
+  await page.locator("textarea.block-input").fill(to);
+  await page.keyboard.press("Escape");
+}
+
+test("in a second tab, on a slow link, takes in the tab's own waiting write",
+  async ({ page: first, context, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    const [tag, record] =
+      [rawTitleOf(`e2e tag ${mine}`), rawTitleOf(`e2e record ${mine}`)];
+    seeded.push(record, tag);
+    queryBlocks.push(`${mine}q`);
+    const line = (id: string, title: RawTitle, at: number, text: string) => ({
+      op: "create", uid: uidOf(`${mine}${id}`), page_title: title,
+      parent_uid: null, order_idx: at, text });
+    await elsewhere(first, mine, [
+      line("a", record, 0, `Type:: [[${tag}]]`),
+      line("b", record, 1, "Status:: Unread"),
+      line("q", ownPage.title, 0, `{{query: {and: [[${tag}]]}}}`)]);
+
+    // The first tab has this device's copy of the notes, so this one has no
+    // copy to ask.
+    const page = await context.newPage();
+    await page.goto(`/page/${encodeURIComponent(ownPage.title)}`);
+    await expect(page.getByText("Working online only")).toBeVisible();
+    const table = page.locator(".query-block table.data-table");
+    await table.getByRole("link", { name: record }).click();
+    await expect(page.locator("h1.page-title")).toHaveText(record);
+    await rewrite(page, "Unread", "Status:: Unread soon");
+    await waitForServerText(page, record, "Status:: Unread soon");
+    await page.goBack();
+
+    const sent: object[] = [];
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/ops", async (route) => {
+      sent.push(
+        ...(route.request().postDataJSON() as { ops: object[] }).ops);
+      await held;
+      await route.continue();
+    });
+    await table.getByRole("cell", { name: "Unread soon" }).click();
+    const editor = page.locator("textarea.cell-editor");
+    await editor.fill("Read soon");
+    await editor.press("Enter");
+    await expect.poll(() => sent.length).toBe(1);
+    await page.keyboard.press("ControlOrMeta+z");
+
+    // It is made, and goes to the record's page, before the link lets
+    // anything through.
+    await expect(page).toHaveURL(new RegExp(encodeURIComponent(record)));
+    release();
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent[1]).toMatchObject(
+      { base_text_hash: sha256Hex("Status:: Read soon") });
+    await expect(page.locator(".block-row")).toHaveCount(2);
+    await waitForServerText(page, record, "Status:: Unread");
+    expect(await conflictCopies(page, record)).toEqual([]);
+  });

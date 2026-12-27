@@ -1,10 +1,11 @@
 ---
 # pkm-qjel
 title: A stale edit unlinks the wrong page when a deleted page had taken its name
-status: todo
+status: completed
 type: bug
+priority: normal
 created_at: 2026-12-27T03:10:41Z
-updated_at: 2026-12-27T03:10:41Z
+updated_at: 2026-12-27T15:17:41Z
 ---
 
 A block's link to a live page becomes plain text when an offline device's edit arrives. The page was renamed while the device was away, and another page then took its old name and was deleted.
@@ -34,3 +35,13 @@ The block then reads `see A and A x`; expected `see [[C]] and A x`. The link to 
 - The rows recorded for the device's next queued edit start from the sent text and change with it.
 - A link typed back after the delete, whose page is then renamed, would follow the rename. Today it goes plain and the text is kept as a conflict, unless the edit adds a link to the same page.
 - `own_edits_never_conflict` in `server/tests/props/test_ops_state.py` allows a copy when a link the sender kept went plain, or when the sender swapped a link for one that went plain. With this fixed the first should not happen, and that allowance can go.
+
+## Summary of Changes
+
+- Symptom: an offline edit's link to a renamed page went plain, `see A and A x`, when another page had taken the old name and been deleted. In two cases no conflict copy was kept.
+- Cause: the stale unlink made every deleted title plain before the replay, though in the text sent the title could mean a page renamed since.
+- Each deleted title in a hashed edit now has one owner (`replay_core.followed_titles`, `stale_unlink_titles`): the replay, when the block's rewrites or the page's age show that the link was not to the page deleted, and the stale unlink otherwise. The rows recorded for the next queued edit name only what the stale unlink made plain.
+- A merge into a page the block linked already records that too, in a `retitle` row from the title to itself, so a link typed back is not lost unseen in the merged ones.
+- A link typed back whose page is then renamed follows the rename.
+- Rule: docs/architecture/write-path.md § Conflicts, with the cases in docs/architecture/contracts/write-path.md § Conflicts and contracts/backend.md § Database.
+- `own_edits_never_conflict` now fails when a link the sender kept goes plain, with a copy or without.

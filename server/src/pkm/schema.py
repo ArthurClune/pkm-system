@@ -213,7 +213,9 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 -- What a rename, merge, the title migration or a page delete did to one
 -- block's text: the sha256 of that text before and after, plus what moved.
 -- `kind` says what old_title/new_title mean:
---   retitle  old_title -> new_title (rename, merge, title migration)
+--   retitle  old_title -> new_title (rename, merge, title migration); the
+--            two are equal for a title the block linked before a merge
+--            moved another page's links to it
 --   unlink   old_title = the deleted page's title, new_title = ''
 --   inline   old_title = the target block uid, new_title = the copied text
 -- The allowed values are enforced by SQLite's CHECK and the RewriteKind type.

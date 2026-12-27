@@ -451,17 +451,19 @@ class OpsMachine(RuleBasedStateMachine):
         self.kept = {outcome.rewrite(t)[0] for t in self.kept}
         return r.status_code
 
-    def _rename_page(self, old: RawTitle, new: RawTitle) -> int:
+    def _rename_page(self, old: RawTitle, new: RawTitle,
+                     merge: bool = False) -> int:
         """`POST /api/page/{old}/rename`, which `typed_back` calls: no rule
-        draws a rename."""
+        draws a rename or a merge."""
         assert self.app is not None
         others = _untracked_texts(self.app, "")
         self.clock.shift(timedelta(seconds=1))
         r = self.app.client.post(f"/api/page/{old}/rename",
-                                 json={"new_title": new})
-        status = self.model.rename_page(old, new)
+                                 json={"new_title": new,
+                                       "allow_merge": merge})
+        status = self.model.rename_page(old, new, merge)
         assert r.status_code == status, r.text
-        event(f"rename page: {r.status_code}")
+        event(f"{'merge' if merge else 'rename'} page: {r.status_code}")
         if r.status_code == 200:
             assert _untracked_texts(self.app, "") == {
                 u: retitle(t, {old: new}) for u, t in others.items()}
@@ -709,37 +711,37 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
                              edit: Edit, was: str, now: str) -> None:
     """`edit` takes a block from `was` to `now`. If nobody typed in it since
     the edit's device last held its text or sent an edit, it leaves no
-    conflict copy, under a new header or an old one, but for two cases:
-    - a link its sender kept went plain;
-    - its sender took out a link and put in one that went plain. The server
-      cannot tell that from the loss of a link typed back to a page another
-      was merged into.
+    conflict copy, under a new header or an old one, but for one case: its
+    sender took out a link and put in one that went plain. The server
+    cannot tell that from the loss of a link typed back to a page another
+    was merged into. A link the block held and the sender kept never goes
+    plain, copy or no copy.
     Renames and page deletes since then are no conflict. Stated without the
     model's rules, which could repeat a mistake in the server's, and by the
     links' places, since a count cannot tell a link the sender took out from
     one the edit cost the block."""
-    if after.keys() <= before.keys():
-        return
     old, new = carried(edit.base, was), carried(edit.sent, now)
     taken = [] if edit.dropped is None else [old.pop(edit.dropped)]
-    kept_goes_plain = any(link_counts(a) and not link_counts(b)
-                          for a, b in zip(old, new))
+    assert all(link_counts(b) for a, b in zip(old, new) if link_counts(a)), (
+        edit, was, now)
+    if after.keys() <= before.keys():
+        return
     added = list(zip(edit.sent.split(" "), new))[len(old):]
     swapped = any(map(link_counts, taken)) and any(
         link_counts(a) and not link_counts(b) for a, b in added)
-    assert kept_goes_plain or swapped, (edit, was, now)
+    assert swapped, (edit, was, now)
 
 
 # What `typed_back` draws its turns from.
 TURNS = ("rename", "delete", "restore", "take name", "type", "rename",
-         "restore", "take name", "edit")
+         "restore", "take name", "lend name", "merge", "edit")
 
 
 def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
     """One block on Alpha, which links other pages and a block of Beta's,
-    while those pages are renamed and deleted, users type back any text the
-    block has held, and devices send queues of one to three edits. A
-    queue's first edit is hashed on any text the block has held or a device
+    while those pages are renamed, merged and deleted, users type back any
+    text the block has held, and devices send queues of one to three edits.
+    A queue's first edit is hashed on any text the block has held or a device
     has sent, each later one on the edit before it, so its replay can start
     from the current text, meet it part-way or never meet it. A queue's
     `seen_seq` is the journal head its text goes with, any other, or absent,
@@ -813,6 +815,16 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
                     raw_title_of(data.draw(st.sampled_from(pages),
                                            label="old")),
                     raw_title_of(data.draw(st.sampled_from(gone), label="new")))
+            elif turn == "merge" and len(live) > 1:
+                target = raw_title_of(data.draw(st.sampled_from(pages),
+                                                label="target"))
+                source = raw_title_of(data.draw(st.sampled_from(
+                    [t for t in pages if t != target]), label="merged"))
+                if data.draw(st.booleans(), label="typed back first"):
+                    machine._delete_page(target)
+                    push([{"op": "update_text", "uid": block, "text": now}],
+                         None)
+                machine._rename_page(source, target, merge=True)
             elif turn == "take name" and len(live) > 1:
                 # another page takes the name of one deleted
                 taken = data.draw(st.sampled_from(pages), label="taken")
@@ -822,6 +834,17 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
                 if taken not in machine.model.pages:
                     machine._rename_page(raw_title_of(other),
                                          raw_title_of(taken))
+            elif turn == "lend name" and len(live) > 1 and gone:
+                # a page is renamed, then another takes its name and is
+                # deleted under it
+                lent = raw_title_of(data.draw(st.sampled_from(pages),
+                                              label="lent"))
+                borrower = raw_title_of(data.draw(st.sampled_from(
+                    [t for t in pages if t != lent]), label="borrower"))
+                machine._rename_page(lent, raw_title_of(data.draw(
+                    st.sampled_from(gone), label="new")))
+                machine._rename_page(borrower, lent)
+                machine._delete_page(lent)
             elif turn == "restore" and live and gone:
                 # a delete undone by typing the text back, then a rename
                 page = raw_title_of(data.draw(st.sampled_from(pages),
@@ -872,7 +895,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
                              own=edits[i] if current or i > 0 else None)
                         settle()
             settle()
-            if turn in ("type", "restore", "edit"):
+            if turn in ("type", "restore", "merge", "edit"):
                 typed_over = len(offline)
             now = machine.model.blocks[block].text
             if now not in held:
@@ -883,32 +906,36 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
         machine.teardown()
 
 
-# Floors: half the lowest share over 60 unseeded merge runs, 2026-12-27.
-# The last label came later, and has 30.
+# Floors: half the lowest share over 70 unseeded merge runs, 2026-12-27.
 # No floor, under ten events in some run:
+#   "update_text replay: clean"
+#   "update_text replay: conflict"
+#   "update_text replay: identical"
+#   "update_text: a merge hides a link typed back"
+#   "update_text: a page back under its name owns a deleted title"
+#   "update_text: a page has a deleted one's name"
 #   "update_text: identical after stale unlink"
+#   "update_text: records a rewrite a newer one hides"
 @merge_floors({
-    "batch: records a rewrite": 0.176,
-    "batch: stale": 0.314,
-    "delete page: 200": 0.695,
-    "kept texts": 0.137,
-    "rename page: 200": 0.932,
-    "status: 200": 1.389,
-    "update_text hash: absent": 0.439,
-    "update_text hash: match": 0.419,
-    "update_text hash: replay": 0.471,
-    "update_text hash: stale": 0.031,
-    "update_text replay: clean": 0.048,
-    "update_text replay: clean, edit rewritten": 0.063,
-    "update_text replay: conflict": 0.031,
-    "update_text replay: conflict, edit rewritten": 0.013,
-    "update_text replay: ends part-way, at the current text": 0.067,
-    "update_text replay: identical": 0.054,
-    "update_text replay: identical, edit rewritten": 0.147,
-    "update_text: a page has a deleted one's name": 0.013,
-    "update_text: a stale unlink drops a link typed back": 0.044,
-    "update_text: current text a rewrite starts from": 0.042,
-    "update_text: records a rewrite a newer one hides": 0.01,
+    "batch: records a rewrite": 0.139,
+    "batch: stale": 0.324,
+    "delete page: 200": 0.709,
+    "kept texts": 0.066,
+    "merge page: 200": 0.054,
+    "rename page: 200": 0.906,
+    "status: 200": 1.273,
+    "update_text hash: absent": 0.389,
+    "update_text hash: match": 0.353,
+    "update_text hash: replay": 0.421,
+    "update_text hash: stale": 0.028,
+    "update_text replay: clean, edit rewritten": 0.118,
+    "update_text replay: conflict, edit rewritten": 0.024,
+    "update_text replay: ends part-way, at the current text": 0.069,
+    "update_text replay: identical, edit rewritten": 0.221,
+    "update_text: a delete owns a deleted title": 0.13,
+    "update_text: a rename owns a deleted title": 0.047,
+    "update_text: a stale unlink drops a link typed back": 0.008,
+    "update_text: current text a rewrite starts from": 0.03,
 }, "example")
 def test_typed_back() -> None:
     settings(max_examples=examples("typed_back"))(

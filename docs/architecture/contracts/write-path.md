@@ -63,10 +63,31 @@ checking in this order:
 | Incoming text, replayed if any step was taken, equals current | No-op, even with a stale hash |
 | A step was taken and the replayed text is over a text limit | As a refused step: `text_limit` |
 | `hash(current)` equals the hash the replay reached, or `base_text_hash` when no step was taken | Clean apply |
-| The same, but [the batch's stale unlink](#stale-batches) costs the block a link (`drops_retyped_link`): it made a title plain that no replayed delete unlinks, and the current text has more links to that title than the replayed text, under the name the replayed renames gave it | Incoming wins; the overwritten text lands under a conflict header |
-| The same, but a replayed delete unlinks that title too | Clean apply: the current text's links to the title came from a page renamed to it since |
-| The same, but the edit adds as many links to that title as the unlink costs | Clean apply; the lost link is kept nowhere |
+| The same, but the batch's stale unlink made plain a title the edit's base may have linked (the table below), and the current text links it (`drops_retyped_link`) | Incoming wins; the overwritten text lands under a conflict header, however many links to the title the edit adds |
+| The same, but the base had no link to the title, and the current text has more links to it than the replayed text, under the name the later steps gave it | Incoming wins; the overwritten text lands under a conflict header |
+| The same, but a later replayed delete unlinks that title | Clean apply: the current text's links to the title came from another page renamed to it since |
 | `hash(current)` differs from the hash the replay reached, or from `base_text_hash` when no step was taken | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
+
+In a [stale batch](#stale-batches) the stale unlink runs before the replay,
+and a hashed edit's link to a deleted title goes to one of them. The first
+replayed step to name the title says whether the edit's base linked it
+(`replay_core.followed_titles`):
+
+| First step to name the deleted title | The base's link to it |
+|---|---|
+| renames or merges its page away, or deletes it | had one |
+| merges a page into it, the block linking it already ([the row that says so](backend.md#database)) | had one |
+| renames a page to it, or merges one into it, with no such row | had none |
+| none | may have had one |
+
+| The base's link, followed through every step | Owner of the edit's links to the title (`stale_unlink_titles`) | Reason |
+|---|---|---|
+| none | the stale unlink | the edit added the link, to the page deleted |
+| a step unlinks it | the replay: they go plain | |
+| ends at another title, which a page holds | the replay: they follow it | the page was renamed, and another deleted under its old name; or the link was typed back and that page renamed |
+| ends at another title, which no page holds (`store.live_titles`) | the stale unlink | the page went after a user typed over the block, so no row says so, and the links would re-create it |
+| ends at the title, the block links it now, and its page is older than the title's last delete (`store.older_pages`) | the replay, which leaves them | the page was renamed away and back, and another had the title when it was deleted |
+| ends at the title, otherwise | the stale unlink | the title has no page, or one a user made by typing the link back |
 
 `replay_core.RewriteHistory.walk` picks the steps a replay takes:
 
@@ -98,8 +119,9 @@ as a `block_rewrites` chain (`RecordRewrite`), built by
 | equals the sent text, or no stale unlink or replay touched it | none | |
 | parked under a conflict header instead of written (a skip, an `over_limit` edit) | none | |
 | differs from the sent text by a stale unlink, then replayed steps | one group per pass that changed the text, each hashed from the text before it to the text after it, chained from `text_hash(sent)` | the client hashes its next edit from the text it sent |
-| a stale unlink's pass | an `unlink` row per stale title whose unlink alone changes the sent text (`replay_core.stale_titles_linked`) | |
+| a stale unlink's pass | an `unlink` row per title the stale unlink owns and the sent text links (`replay_core.stale_titles_linked`) | |
 | a replayed step's pass | the step whole: every title and copy it holds, not only what the sent text moved | a ref or link the next edit adds back must still get its copy or lose its link |
+| the same, the step's row for [a merge's target the block linked already](backend.md#database) | recorded only when the text before the pass links the title | the row says the text had a link of its own, and the sender may have taken it out |
 | the chain does not replay from `text_hash(sent)` to the written text | none | the rows a later edit replays must make the text the server wrote |
 | a row already stored, its step the newest from its hash | not written again (`ops_apply.BatchReplay.recorded`) | the same edit sent again would multiply the rows |
 | a row already stored, behind a newer step from the same hash that leads elsewhere | written again, so its step is the newest | the walk takes the newest step, and the client's next edit must follow this one |
@@ -171,7 +193,9 @@ pruned.
 |---|---|
 | `create_page` for a stale title | dropped, not reported; the replica removes its page (`dropStrandedLocalPages`) |
 | top-level `create` / `move` with a stale `page_title` | skipped as `stale_page` (a `SkipKind`), reported `page_deleted` (a `SkipReason`) ([above](#missing-targets)) |
-| text linking a stale title | the links become plain text (`replay_core.unlink_stale_text`) |
+| a `create`'s or hashless `update_text`'s text linking a stale title | the links become plain text (`replay_core.unlink_stale_text`) |
+| a hashed `update_text`'s text, the same | the links become plain text, but for those [the replay owns](#conflicts) |
+| a hashed `update_text` that lands `over_limit`, or whose block is gone | every link to a stale title becomes plain text |
 | a leading `Title::` naming a stale title | fenced in place, `` `X`:: v `` (`unlink.defuse_attribute`), so it indexes no ref; the unlink replay defuses too |
 | a link the unlink's passes leave | fenced by `unlink_stale_refs`, its title in backticks inside its brackets (``[[`a[`]]``, `` #`T` ``) |
 

@@ -85,6 +85,10 @@ class RewriteStep:
     retitles: dict[str, RawTitle]
     unlinked: set[str]
     inlines: dict[str, str]
+    # titles the rename moved a link to that the block linked already: a
+    # `retitle` row from the title to itself. A replay changes nothing for
+    # one; it says whose link it was (`stale_unlink_titles`).
+    kept: set[RawTitle] = field(default_factory=set)
     key_parts: tuple[frozenset[object], ...] | None = field(
         default=None, init=False, repr=False, compare=False)
     records: StepRecords | None = field(
@@ -106,6 +110,7 @@ def _step_records(step: RewriteStep) -> StepRecords:
     """`StepRecords` for `step`, built once per step."""
     if step.records is None:
         records = (*(("retitle", o, n) for o, n in step.retitles.items()),
+                   *(("retitle", t, t) for t in sorted(step.kept)),
                    *(("unlink", t, "") for t in sorted(step.unlinked)),
                    *(("inline", u, t) for u, t in step.inlines.items()))
         step.records = StepRecords(
@@ -120,10 +125,14 @@ class StepTitles:
     A step can hold a title per link of a megabyte, so this is built once
     per step (`_derive`), never per op that replays it: `unlinked`, its
     deleted titles canonical; `gone`, those and its renamed-away titles
-    canonical, which an `over_limit` landing makes plain; `copies`, its
-    inlined copy per uid."""
+    canonical, which an `over_limit` landing makes plain; `linked`, those
+    and its `kept` titles, every title the block is known to have linked
+    before the step; `made`, the titles its renames moved links to;
+    `copies`, its inlined copy per uid."""
     unlinked: frozenset[str]
     gone: frozenset[str]
+    linked: frozenset[str]
+    made: frozenset[str]
     copies: Mapping[BlockUid, str]
 
 
@@ -134,9 +143,12 @@ def _derive(step: RewriteStep, canonical: Callable[[str], str]) -> StepTitles:
     # is keyed by uid; a key that is no uid never matches a `((ref))`.
     copies = {uid: copy for key, copy in step.inlines.items()
               if (uid := parse_block_uid(key)) is not None}
+    gone = unlinked | {canonical(title) for title in step.retitles}
     return StepTitles(
         unlinked=unlinked,
-        gone=unlinked | {canonical(title) for title in step.retitles},
+        gone=gone,
+        linked=gone | {canonical(title) for title in step.kept},
+        made=frozenset(canonical(title) for title in step.retitles.values()),
         copies=copies)
 
 
@@ -173,7 +185,11 @@ def _rewrite_steps(rewrites: Sequence[BlockRewrite]) -> list[RewriteStep]:
         elif record.kind == "inline":
             step.inlines[record.old_text] = record.new_text
         elif record.kind == "retitle":
-            step.retitles[record.old_text] = as_raw_title(record.new_text)
+            new_title = as_raw_title(record.new_text)
+            if record.old_text == record.new_text:
+                step.kept.add(new_title)
+            else:
+                step.retitles[record.old_text] = new_title
     return steps
 
 
@@ -303,7 +319,8 @@ class RewriteHistory:
                 step = RewriteStep(step.base_hash, step.after_hash,
                                    {**step.retitles, **older.retitles},
                                    step.unlinked | older.unlinked,
-                                   {**step.inlines, **older.inlines})
+                                   {**step.inlines, **older.inlines},
+                                   step.kept | older.kept)
             group[pair] = step
 
 
@@ -581,7 +598,8 @@ class TextEditOutcome:
     `reads` is what its steps spent from the batch's
     `MAX_BATCH_REPLAY_WORK`, which an `over_limit` may also have run out;
     `blind` an `over_limit` whose walk met rows too costly to read
-    (`over_limit_landing_text`)."""
+    (`over_limit_landing_text`); `unlinked` the deleted titles the stale
+    unlink made plain before the replay (`stale_unlink_titles`)."""
     kind: TextEditKind
     text: str
     replayed: tuple[RewriteStep, ...] = field(compare=False)
@@ -589,6 +607,72 @@ class TextEditOutcome:
     known: Mapping[StepKey, str] = field(compare=False)
     reads: int = field(compare=False)
     blind: bool = field(compare=False)
+    unlinked: frozenset[CanonicalTitle] = field(compare=False)
+
+
+@dataclass(frozen=True)
+class StaleLinks:
+    """An edit's links to titles deleted after its batch's `seen_seq`:
+    `sent`, its text as sent; `titles`, those the text links; `older`, those
+    of the deleted titles a page made before the delete holds now, so not
+    the page deleted."""
+    sent: str
+    titles: frozenset[CanonicalTitle]
+    older: AbstractSet[CanonicalTitle]
+
+
+def followed_titles(
+    titles: AbstractSet[CanonicalTitle], steps: Sequence[RewriteStep],
+    canonical: Callable[[str], str],
+) -> dict[CanonicalTitle, str | None]:
+    """Of the deleted `titles` an edit links, those the edit's base linked
+    too, each with the title the replay of `steps` takes the link to, None
+    when a step unlinks it. The first step to name a title says so:
+
+    - it renames or unlinks the title, or kept the block's own link to it
+      (`RewriteStep.kept`): the block linked the title then;
+    - it renames another page to the title: the block had no link to it, so
+      the edit added one. The title is left out.
+
+    One no step names may be either, and maps to itself."""
+    followed: dict[CanonicalTitle, str | None] = {}
+    pending = titles
+    for step in steps:
+        named = _derived(step, canonical)
+        followed.update((title, title) for title in pending & named.linked)
+        pending = pending - named.linked - named.made
+        for title, now in followed.items():
+            if now is not None:
+                now = canonical(step.retitles.get(now, now))
+                followed[title] = None if now in named.unlinked else now
+    followed.update((title, title) for title in pending)
+    return followed
+
+
+def stale_unlink_titles(
+    stale: StaleLinks, followed: Mapping[CanonicalTitle, str | None],
+    current_text: str, live: AbstractSet[str],
+    canonical: Callable[[str], str],
+) -> frozenset[CanonicalTitle]:
+    """The deleted titles of `stale` whose links the stale unlink makes
+    plain before the replay. It leaves those of the `followed_titles` that
+    the page deleted did not have:
+
+    - one a step unlinks, or takes to another title that a page holds
+      (`live`). With no such page, the one renamed has gone since a user
+      typed over the block, and the link would make it again, empty;
+    - one that ends at its own title, which the block links and an `older`
+      page holds: a page renamed away and back, while another had the name
+      and was deleted. A page made since the delete is one a user typed
+      back, and an edit from before the delete does not mean that one."""
+    back = {title for title, now in followed.items() if now == title}
+    held = set(stale_titles_linked(current_text, back & stale.older,
+                                   canonical))
+    return frozenset(
+        title for title in stale.titles
+        if title not in held and (
+            title not in followed or title in back or (
+                (now := followed[title]) is not None and now not in live)))
 
 
 def drops_retyped_link(
@@ -599,16 +683,19 @@ def drops_retyped_link(
     """Whether the stale unlink costs the block a link someone typed back
     after the page's delete: the user who sent the edit did not take it
     out, so its loss may not be silent. `unlinked` is the titles it made
-    plain, followed here through the replayed renames.
+    plain (`stale_unlink_titles`).
 
-    A title a replayed delete unlinks too is left out: the device's text is
-    from before that delete, so the current text's links to the title came
-    later, from a page renamed to it. Links are counted, since the one lost
-    can read the same as one the edit keeps, after a merge. So a link the
-    edit adds to the same page hides a lost one: the counts are those of an
-    edit that lost nothing, and it applies clean."""
+    A title the edit's base linked (`followed_titles`) is lost if the
+    current text links it at all, however many links to it the edit adds.
+    One a page was renamed to is counted, since the edit keeps that page's
+    links: more in the current text can mean a link lost to a merge whose
+    rows do not say the block linked the title already. One a replayed
+    delete unlinks after that is left out: the current text's links to it
+    came later still, from another page renamed to it."""
     if not unlinked:
         return False
+    own = {now for now in followed_titles(unlinked, steps, canonical).values()
+           if now is not None}
     titles: set[str] = set(unlinked)
     for step in steps:
         titles = {canonical(step.retitles.get(t, t)) for t in titles}
@@ -618,7 +705,9 @@ def drops_retyped_link(
         return Counter(title for raw in linked_titles(text)
                        if (title := canonical(normalize_title(raw))) in titles)
 
-    return bool(links(current_text) - links(replayed_text))
+    kept = links(replayed_text)
+    return any(title in own or count > kept[title]
+               for title, count in links(current_text).items())
 
 
 def classify_text_edit(
@@ -626,22 +715,28 @@ def classify_text_edit(
     rewrites: Sequence[BlockRewrite] | RewriteHistory,
     canonical: Callable[[str], str],
     allowance: int | None = None,
-    unlinked: AbstractSet[CanonicalTitle] = frozenset(),
+    unlinked: frozenset[CanonicalTitle] = frozenset(),
+    sent: str | None = None,
 ) -> TextEditOutcome:
     """Where the edit lands (`TextEditOutcome`). `rewrites` is the block's
     rows, or the steps the batch keeps for it (`RewriteHistory`);
     `allowance` is what is left of the batch's replay budget, None for no
-    budget. `unlinked` is the deleted titles the batch's stale unlink made
-    plain in `text`: an edit that would apply clean is a conflict when that
-    drops a link someone typed back (`drops_retyped_link`)."""
+    budget. `text` is the edit as `unlink_stale_text` left it. The replay
+    starts from there, or, when it owns some of the links that made plain,
+    from `sent`, the edit as sent, with only the titles in `unlinked` made
+    plain (`stale_unlink_titles`). An edit that would apply clean is a
+    conflict when that drops a link someone typed back
+    (`drops_retyped_link`)."""
     current = text_hash(current_text)
-    walked = replay(text, base_hash, rewrites, canonical, current,
+    unreplayed = text if sent is None else unlink_stale_refs(
+        sent, lambda raw: canonical(normalize_title(raw)) in unlinked)
+    walked = replay(unreplayed, base_hash, rewrites, canonical, current,
                     allowance=allowance)
     steps, known, reads = walked.steps, walked.known, walked.reads
 
     def outcome(kind: TextEditKind, landed: str) -> TextEditOutcome:
         return TextEditOutcome(kind, landed, steps, canonical, known, reads,
-                               walked.blind)
+                               walked.blind, unlinked)
 
     if walked.text is None:
         return outcome("over_limit", text)
@@ -689,17 +784,18 @@ def rewrite_chain(
     rename and copy it holds, not only what `sent` moved. The client's
     next edit is hashed on `sent` and replays these rows: a ref or link it
     adds back, which `sent` had dropped, must still get its copy or lose
-    its link. Writing them is charged to the batch's budget (`_charged`).
+    its link. Only its `kept` titles depend on the text: one the text no
+    longer links is a link the sender took out, not the block's own. Writing
+    them is charged to the batch's budget (`_charged`).
 
     `known` is the steps the classification replayed. The chain starts
-    from the text the classification did (the stale unlink is the one
-    `unlink_stale_text` made), so its steps are those, from the same texts,
-    and are looked up rather than replayed; the check that the rows replay
-    to `written` looks them up too, and the stale unlink by the key its
-    rows rebuild. Given `known`, a step that is not found leaves no rows,
-    since its work was never counted against the batch's budget (bar a
-    step over empty text, which costs nothing). Without it, every step is
-    replayed."""
+    from the text the classification did (`stale_titles` are those it made
+    plain), so its steps are those, from the same texts, and are looked up
+    rather than replayed; the check that the rows replay to `written` looks
+    them up too, and the stale unlink by the key its rows rebuild. Given
+    `known`, a step that is not found leaves no rows, since its work was
+    never counted against the batch's budget (bar a step over empty text,
+    which costs nothing). Without it, every step is replayed."""
     memo = dict(known or {})
     allowance = None if known is None else 0
     rows: list[BlockRewrite] = []
@@ -730,7 +826,15 @@ def rewrite_chain(
         after_text, _ = _cached_step(text, step, canonical, memo, allowance)
         if after_text is None:
             return ()
-        record(after_text, _step_records(step).records)
+        records = _step_records(step).records
+        if step.kept:
+            linked = {canonical(normalize_title(raw))
+                      for raw in linked_titles(text)}
+            records = tuple(
+                (kind, old, new) for kind, old, new in records
+                if kind != "retitle" or old != new
+                or canonical(old) in linked)
+        record(after_text, records)
     if text != written or not rows:
         return ()
     # what the next edit will actually do: replay the recorded rows, newest

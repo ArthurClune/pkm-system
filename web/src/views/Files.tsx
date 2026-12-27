@@ -51,7 +51,7 @@ function FileCard({ item, checked, onToggle, onCopy }: {
   const [broken, setBroken] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [popover, setPopover] = useState<
-    { kind: "refs" | "status"; x: number; y: number } | null>(null);
+    { kind: "refs" | "status"; anchor: Element } | null>(null);
   const thumbRef = useRef<HTMLButtonElement>(null);
   const closeOverlay = useCallback(() => setExpanded(false), []);
   const overlayError = useCallback(() => {
@@ -99,7 +99,7 @@ function FileCard({ item, checked, onToggle, onCopy }: {
                   onClose={closePdf} />
       )}
       {popover?.kind === "refs" && (
-        <FileRefsPopover refs={item.refs} x={popover.x} y={popover.y}
+        <FileRefsPopover refs={item.refs} anchor={popover.anchor}
                          onClose={() => setPopover(null)} />
       )}
       {popover?.kind === "status" && (
@@ -108,7 +108,7 @@ function FileCard({ item, checked, onToggle, onCopy }: {
             ? "Description error" : "Description"}
           text={(item.status === "failed"
             ? item.describe_error : item.description) ?? ""}
-          x={popover.x} y={popover.y}
+          anchor={popover.anchor}
           onClose={() => setPopover(null)} />
       )}
       <span className="file-name" title={item.filename}>
@@ -123,14 +123,14 @@ function FileCard({ item, checked, onToggle, onCopy }: {
                   className={`file-badge status-${item.status}`}
                   title={item.describe_error ?? undefined}
                   onClick={(e) => setPopover(
-                    { kind: "status", x: e.clientX, y: e.clientY })}>
+                    { kind: "status", anchor: e.currentTarget })}>
             {item.status}
           </button>
         )}
         {item.refs.length ? (
           <button type="button" className="file-badge linked"
                   onClick={(e) => setPopover(
-                    { kind: "refs", x: e.clientX, y: e.clientY })}>
+                    { kind: "refs", anchor: e.currentTarget })}>
             {`${item.refs.length} ref${item.refs.length === 1 ? "" : "s"}`}
           </button>
         ) : (

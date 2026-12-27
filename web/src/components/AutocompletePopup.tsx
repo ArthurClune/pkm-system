@@ -2,7 +2,7 @@
 // Title options for the [[ / # popup: debounced fetch behind the shared
 // stale-response guard (useStaleGuard, same as SearchBar), plus the dumb
 // popup list itself.
-import { useEffect, useState } from "react";
+import { useEffect, useState, type Ref } from "react";
 import type { CanonicalTitle, RawTitle } from "../api/brands";
 import { apiGet } from "../api/typedClient";
 import type { SlashCommandName } from "../outline/slashCommands";
@@ -64,13 +64,17 @@ export function buildRows(options: CanonicalTitle[],
   return rows;
 }
 
+interface ListProps<R extends AcRow> {
+  rows: R[]; selected: number; onPick: (row: R) => void;
+}
+
 export function AutocompletePopup<R extends AcRow>(
-  { rows, selected, onPick }: {
-    rows: R[]; selected: number; onPick: (row: R) => void;
+  { rows, selected, onPick, ref }: ListProps<R> & {
+    ref?: Ref<HTMLDivElement>;
   }) {
   if (rows.length === 0) return null;
   return (
-    <div className="ac-popup" role="listbox">
+    <div className="ac-popup" role="listbox" ref={ref}>
       {rows.map((row, i) => (
         <div key={`${row.isNew ? "new" : "t"}-${row.label}`} role="option"
              aria-selected={i === selected}

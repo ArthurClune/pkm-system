@@ -5,13 +5,10 @@
 // textarea never loses focus — BlockInput stays mounted and the pick can
 // ride the normal setText draft path, unlike /upload's focus-stealing native
 // dialog. Keyboard access there is Escape-to-close, handled by BlockInput.
-import { useLayoutEffect, useRef, useState, type MouseEvent,
-         type ReactNode } from "react";
+import { useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import type { IsoDate } from "../api/brands";
 import { dateOfIso, isoDate, isoDateOrNull } from "../grammar/isoDate";
 import { calendarWeeks, monthLabel, WEEKDAY_HEADERS } from "../outline/calendar";
-import { placeUnderAnchor } from "../popoverPosition";
-import { visibleArea } from "../visibleArea";
 import { quickDays } from "./dueLabel";
 
 type PickHandler =
@@ -87,56 +84,15 @@ export function DatePicker(props: {
   );
 }
 
-/** Distance kept between the popup and the edges of what is visible. */
-const VIEWPORT_MARGIN = 12;
-/** What a scroll to the popup leaves above it: the end of its block. */
-const LINE_ROOM = 40;
-
-/** The picker beside the block being edited: under it, or above it when only
- * that fits. Where neither does it stays under, so it never covers the
- * block, and is scrolled to. */
+/** The picker in the frame BlockInput puts beside the block being edited. */
 export function DatePickerPopup(
-  props: { selected: IsoDate | null } & PickHandler,
+  { ref, ...props }: { selected: IsoDate | null; ref?: Ref<HTMLDivElement> }
+    & PickHandler,
 ): ReactNode {
   const [today] = useState(() => isoDate(new Date()));
-  const ref = useRef<HTMLDivElement | null>(null);
-  // Offsets from the block; `top` undefined leaves the stylesheet's "under".
-  const [place, setPlace] =
-    useState<{ left: number; top?: number; scroll?: boolean }>({ left: 0 });
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el?.parentElement) return;
-    const { width, height } = el.getBoundingClientRect();
-    const block = el.parentElement.getBoundingClientRect();
-    const seen = visibleArea();
-    const pos = placeUnderAnchor({
-      anchor: { left: block.left - seen.left, top: block.top - seen.top,
-                bottom: block.bottom - seen.top },
-      width, height, viewportWidth: seen.width,
-      viewportHeight: seen.bottom - seen.top,
-      margin: VIEWPORT_MARGIN, gap: 0,
-    });
-    const top = pos.y + seen.top;
-    setPlace({
-      left: pos.x + seen.left - block.left,
-      top: top + height <= block.top ? top - block.top : undefined,
-      scroll: top + height > block.top && top < block.bottom,
-    });
-  }, []);
-  // After the commit that applied `left`, so it cannot scroll sideways.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!place.scroll || !el || !("scrollIntoView" in el)) return;
-    const seen = visibleArea();
-    el.style.scrollMarginTop = `${seen.top + LINE_ROOM}px`;
-    el.style.scrollMarginBottom =
-      `${document.documentElement.clientHeight - seen.bottom + VIEWPORT_MARGIN}px`;
-    el.scrollIntoView({ block: "nearest" });
-  }, [place]);
   return (
     // The buttons cancel their own mousedown; this covers the gaps.
     <div className="date-picker-popup" role="dialog" ref={ref}
-         style={{ left: place.left, top: place.top }}
          aria-label={props.kind === "due" ? "due date" : "pick a date"}
          onMouseDown={(e) => e.preventDefault()}>
       <DatePicker today={today} press="keep-focus" {...props} />

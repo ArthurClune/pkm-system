@@ -39,6 +39,7 @@ import { AutocompletePopup, buildRows, useTitleOptions,
          type AcRow } from "./AutocompletePopup";
 import { DatePickerPopup } from "./DatePickerPopup";
 import { KeyboardBar } from "./KeyboardBar";
+import { useEditorPlacement } from "./useEditorPlacement";
 
 /** A keystroke as the policy reads it: key, modifiers and the measured
  * display-line flags. Selection, draft and popup state are read live. */
@@ -76,6 +77,7 @@ export function BlockInput({ node, cursor, handlers, readOnly,
     text: node.text,
     cursor,
     onEdit: (text, holdFlush) => {
+      placement.edited();
       if (holdFlush) handlers.onDraftChange(node.uid, text, true);
       else handlers.onDraftChange(node.uid, text);
     },
@@ -88,6 +90,8 @@ export function BlockInput({ node, cursor, handlers, readOnly,
     onUnmount: (selStart, selEnd) =>
       handlers.onInputUnmount(node.uid, selStart, selEnd),
   });
+  const onPhone = isPhoneUserAgent(navigator.userAgent);
+  const placement = useEditorPlacement(draft.ref, onPhone && !readOnly);
   // From the draft, not node.text: the font changes as the closing fence
   // is typed, before the edit is saved.
   const codeClass = editsAsCode(draft.text) ? " code-input" : "";
@@ -428,7 +432,6 @@ export function BlockInput({ node, cursor, handlers, readOnly,
     }
     runDecision(decision, el, { preventDefault: () => {} });
   };
-  const onPhone = isPhoneUserAgent(navigator.userAgent);
 
   const uploadFiles = (files: File[]) => {
     void handlers.onFiles(node.uid, files);
@@ -480,11 +483,14 @@ export function BlockInput({ node, cursor, handlers, readOnly,
                 onCompositionStart={draft.onCompositionStart}
                 onCompositionEnd={draft.onCompositionEnd} />
       {!readOnly && (
-        <AutocompletePopup rows={acRows} selected={acSelected} onPick={pick} />
+        <AutocompletePopup rows={acRows} selected={acSelected}
+                           onPick={pick} ref={placement.list} />
       )}
       {pickerOpen && (todo !== null
-        ? <DatePickerPopup kind="due" selected={todo.due} onPick={pickDue} />
-        : <DatePickerPopup kind="link" selected={null} onPick={pickLink} />)}
+        ? <DatePickerPopup kind="due" selected={todo.due} onPick={pickDue}
+                           ref={placement.picker} />
+        : <DatePickerPopup kind="link" selected={null} onPick={pickLink}
+                           ref={placement.picker} />)}
       {!readOnly && onPhone && <KeyboardBar onPress={pressBarKey} />}
     </div>
   );

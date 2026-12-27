@@ -471,18 +471,52 @@ unmounts `BlockInput` and the picker with it.
 already a todo it writes nothing (`newTodo`). Typing on or Escape closes the
 picker and leaves the block as it is by then.
 
-`DatePickerPopup` goes above the block when it does not fit under it. Writing
-down a long page keeps the block at the foot of the window, because the
-browser scrolls only far enough for the caret. A picker under it would be out
-of sight. `visibleArea` (`visibleArea.ts`) measures the fit against the visual
-viewport and the top of `KeyboardBar`, since an on-screen keyboard shrinks
-nothing else. Where neither side fits, the picker stays under the block and is
-scrolled to, so it never covers what is being written.
-
 The checkbox and the chip sit inside a row whose click opens the editor, so
 each spreads `island` ([Tables](#tables)), as does the chip's popover. A ticked
 checkbox keeps the focus, so `isEditableTarget` does not count it as a text
 field: Cmd-Z there must undo the tick.
+
+### Popups beside the block
+
+Writing down a long page keeps the block at the foot of the window, because
+the browser scrolls only far enough for the caret. What opened under it would
+be out of sight. `placeByBlock.ts` therefore puts the completion list and
+`DatePickerPopup` above the block when only that fits. It never covers the line
+being typed. It measures the fit in `visibleArea` (`visibleArea.ts`), since an
+on-screen keyboard shrinks only the visual viewport and `KeyboardBar` covers
+part of what is left.
+
+| | Completion list | `DatePickerPopup` |
+|---|---|---|
+| Placed | on every render, since filtering changes its height | once, as it opens |
+| The block leaves too little room beside it, as a long one can | beside the caret's line, over other lines of the block. It stays by the line until it closes | beside the caret's line |
+| Neither side of the line fits | shortened to the taller side; it scrolls | stays under and is scrolled to |
+| Fits on both sides | stays above if it was, or it would change sides as it is filtered | goes under |
+
+**One effect, in `useEditorPlacement`, scrolls the caret's line clear of a
+phone's keyboard bar and then places the popup.** Placed first, the popup would
+be carried off by that scroll. The scroll is not left to CSS:
+`scroll-padding-bottom` does it in desktop engines, so it passes every browser
+test here, but iOS Safari does not apply it to a caret.
+
+The line is scrolled to only in these cases, or a reader could not scroll away
+from it:
+
+| Event | Scrolls to the line |
+|---|---|
+| the editor opens, or the text is typed or picked here | yes |
+| the visual viewport resizes, as for a keyboard | only if the line was in sight before it |
+| a pinch zoom | no |
+| the text is changed by another device, or by undo and redo | no |
+| a scroll | no |
+
+While the bar is up, `--keyboard-room` adds the height of bar and keyboard to
+the foot of the page and of an overlaid sidebar. Without it their last line
+could not be scrolled that far. Taking the room away can scroll the page, so
+`keyboardRoom.ts` keeps it while
+[the due strip is held](contracts/frontend.md#the-due-strips-rows). A press ends
+the editing before its click has landed, and the click must land where it was
+aimed.
 
 ### Page templates
 

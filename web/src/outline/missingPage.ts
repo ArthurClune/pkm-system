@@ -5,10 +5,14 @@ import type { CanonicalTitle, PageId, RawTitle } from "../api/brands";
 import type { PagePayload } from "../api/payloads";
 import { dailyTitle } from "../replica/daily";
 
-/** A sentinel, not a real page id: an offline replica mints its own
- * negative ids (`getOrCreateLocalPage`), so this can collide with one.
- * No consumer keys on a stand-in payload's `page.id`. */
-const MISSING_PAGE_ID = -1 as PageId;
+/** No page has it: the server's ids are positive, and those of the pages this
+ * device has made and the server has not told it of are negative
+ * (`getOrCreateLocalPage`), which `madeHere` tells them by. */
+const MISSING_PAGE_ID = 0 as PageId;
+
+/** Whether this device made the page, and has not heard of it from the server
+ * since. */
+export const madeHere = ({ page }: PagePayload): boolean => page.id < 0;
 
 /** Decides what a failed page read means. `status` is the HTTP status the
  * read failed with, or null when the failure was not an HTTP error at all

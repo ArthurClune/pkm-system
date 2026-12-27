@@ -53,6 +53,8 @@
 //    the hook loading, and starts when the session says so;
 //  * an answer the session cannot show (judgeAnswer) starts another read or
 //    puts it off;
+//  * a read that failed shows its error, and starts again when the session
+//    says so: not every surface refetches on a resync;
 //  * cleanup bumps the generation, releases readiness, removes the parent
 //    controller, cancels the outstanding token, removes the loader and
 //    releases the session — in that order, so cancellation can never elect
@@ -65,6 +67,7 @@ import type { MissingPagePolicy } from "./missingPage";
 import { useSyncActions } from "../sync/SyncProvider";
 import {
   acquireOutlineSession,
+  type BehindUntil,
   type OutlineSessionHandle,
   type ParentReadiness,
   type ReadToken,
@@ -126,6 +129,10 @@ export function useOutlinePageLoad(
       previous.handle.cancelAuthoritativeRead(previous.token);
     }
     const again = () => load(source, handle);
+    const fail = (error: unknown) => {
+      setErrorState({ title, message: String(error) });
+      cancelPutOffRef.current = handle.whenToldAgain(again);
+    };
     const from = handle.readSource();
     if (from === null) {
       cancelPutOffRef.current = handle.whenReadable(again);
@@ -157,10 +164,10 @@ export function useOutlinePageLoad(
         .catch((winnerError: unknown) => {
           if (seq !== seqRef.current) return;
           if (readRef.current === read) readRef.current = null;
-          setErrorState({ title, message: String(winnerError) });
+          fail(winnerError);
         });
     }
-    let behindUntil: Promise<void> | null = null;
+    let behindUntil: BehindUntil = false;
     const putOff = () => {
       if (seq === seqRef.current) {
         cancelPutOffRef.current = handle.whenAnswerable(again, behindUntil);
@@ -211,9 +218,7 @@ export function useOutlinePageLoad(
           readRef.current = null;
         }
         if (seq !== seqRef.current) return;
-        if (source !== "parent" && owned) {
-          setErrorState({ title, message: String(e) });
-        }
+        if (source !== "parent" && owned) fail(e);
       });
   }, [title, key]);
 

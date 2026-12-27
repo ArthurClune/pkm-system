@@ -2139,7 +2139,7 @@ describe("offline and cold start", () => {
     const dropped = pulls();
     await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({ local: true });
     expect(pullsAtAsk[2]).toBe(dropped);
-    expect(onBehind).toHaveBeenCalledTimes(1);
+    expect(onBehind).toHaveBeenLastCalledWith("offline");
     unmount();
   });
 
@@ -2161,7 +2161,7 @@ describe("offline and cold start", () => {
     fetchMock.mockImplementationOnce(() => pull.promise);
     const answered = vi.fn();
     const caughtUp = vi.fn();
-    void replicaFetch("/api/page/X", (until) => { void until.then(caughtUp); })
+    void replicaFetch("/api/page/X", (until) => { void Promise.resolve(until).then(caughtUp); })
       .then(answered);
     await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS - 1);
     expect(answered).not.toHaveBeenCalled();
@@ -2200,7 +2200,8 @@ describe("offline and cold start", () => {
     unmount();
   });
 
-  test("a replica that may still show a refused batch answers no read", async () => {
+  test("a replica answers once a refused batch is marked, repaired or not",
+  async () => {
     let repairable = true;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -2219,7 +2220,9 @@ describe("offline and cold start", () => {
         : null;
       return { pending: 1, batchId };
     };
+    let markable = false;
     replica.markPoisoned = async () => {
+      if (!markable) throw new Error("the mark failed");
       queued = false;
       return { pending: 0, matched: true };
     };
@@ -2231,15 +2234,23 @@ describe("offline and cold start", () => {
     const onBehind = () => undefined;
     await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({});
 
-    // its repair cannot reach the server, though a pull still ends well
+    // Until the mark lands, the replica cannot tell the batch was refused.
     repairable = false;
     await act(async () => {
       await sync.enqueue([{ op: "delete", uid: uidOf("tuid-u1") }]).settled;
     });
     await vi.waitFor(() => { expect(sync.problem).toMatchObject({
-      kind: "rejected-batch", repair: "failed",
+      kind: "rejected-batch", repair: "mark-failed",
     }); });
     await expect(replicaFetch("/api/page/X", onBehind)).resolves.toBeNull();
+
+    // Its repair cannot reach the server.
+    markable = true;
+    await act(async () => { await sync.retryProblem(); });
+    await vi.waitFor(() => { expect(sync.problem).toMatchObject({
+      kind: "rejected-batch", repair: "failed",
+    }); });
+    await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({});
     unmount();
   });
 

@@ -4,8 +4,8 @@
 // made in exactly one place — missingPage.ts states the policy, this fetches
 // and applies it — because these loaders, not the view-level guards, are what
 // repair epochs and post-settlement catch-up reads actually hit.
-import { ApiError } from "../api/client";
-import { apiGet, replicaGet } from "../api/typedClient";
+import { ApiError, type OnBehind } from "../api/client";
+import { replicaGet, serverGet } from "../api/typedClient";
 import type { RawTitle } from "../api/brands";
 import type { BlockNode, PagePayload } from "../api/payloads";
 import type { MissingPagePolicy } from "./missingPage";
@@ -20,16 +20,16 @@ export const statusOf = (error: unknown): number | null =>
  * cannot answer. `onBehind` as for client.ts's replicaFetch. */
 export const readPage = (
   title: RawTitle, source: ReadSource,
-  onBehind: (until: Promise<void>) => void,
+  onBehind: OnBehind,
 ): Promise<PagePayload | null> => source === "replica"
   ? replicaGet(onBehind, "/api/page/{title}", { path: { title } })
-  : apiGet("/api/page/{title}", { path: { title } });
+  : serverGet(onBehind, "/api/page/{title}", { path: { title } });
 
 export async function loadOutlineBlocks<Title extends RawTitle>(
   title: Title,
   missingPage: MissingPagePolicy<Title>,
   source: ReadSource,
-  onBehind: (until: Promise<void>) => void,
+  onBehind: OnBehind,
 ): Promise<BlockNode[] | null> {
   try {
     return (await readPage(title, source, onBehind))?.blocks ?? null;

@@ -50,9 +50,10 @@ export function EditablePage({ title, initial, stamps = false, refCounts, reveal
   onRevealed?: () => void;
   /** Search create or a followed link opened this page: once the outline is
    * editable, an empty page with a template seeds it, as the start-writing
-   * click does. `onSeedTemplateHandled` then fires, seeded or not, so the
-   * host drops the marker and no later mount (reload, back, a re-shown
-   * sidebar) seeds again. */
+   * click does, unless it may lack blocks (outlineState's mayTakeTemplate).
+   * `onSeedTemplateHandled` then fires, seeded or not, so the host drops the
+   * marker and no later mount (reload, back, a re-shown sidebar) seeds
+   * again. */
   seedTemplate?: boolean;
   onSeedTemplateHandled?: () => void;
   /** Float the first {{toc}} beside the outline while App reports room
@@ -117,7 +118,8 @@ export function EditablePage({ title, initial, stamps = false, refCounts, reveal
     if (!canReveal && !editorWaiting) return;
     seededRef.current = true;
     if (canReveal && blocksRef.current.length === 0
-        && templateFor(title, PAGE_TEMPLATES) !== null) {
+        && templateFor(title, PAGE_TEMPLATES) !== null
+        && session?.mayTakeTemplate()) {
       createFirstBlock();
     }
     onSeedTemplateHandled?.();

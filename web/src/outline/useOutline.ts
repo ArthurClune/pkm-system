@@ -16,7 +16,7 @@ import { assetMarkdown, uploadAsset } from "../sync/assets";
 import { useSyncActions, useSyncEditability } from "../sync/SyncProvider";
 import { newUid } from "../uid";
 import { PAGE_TEMPLATES } from "../templates/load";
-import { firstBlockTexts } from "../templates/pageTemplates";
+import { firstBlockTexts, NO_TEMPLATES } from "../templates/pageTemplates";
 import { FIRST_ORDER_IDX, orderIdxPlus } from "./orderIdx";
 import type { DropTarget, OutlineDndApi } from "./dnd";
 import { planCommand } from "./command";
@@ -720,7 +720,9 @@ export function useOutline(
   const createFirstBlock = useCallback(() => {
     run((b) => {
       if (b.length > 0) return { blocks: b, ops: [], focus: null };
-      const seeds = firstBlockTexts(pageTitle, PAGE_TEMPLATES)
+      const templates = sessionRef.current?.mayTakeTemplate()
+        ? PAGE_TEMPLATES : NO_TEMPLATES;
+      const seeds = firstBlockTexts(pageTitle, templates)
         .map((text) => ({ uid: newUid(), text }));
       const ops: BlockOp[] = seeds.map(({ uid, text }, i) => ({
         op: "create", uid, page_title: pageTitle, parent_uid: null,

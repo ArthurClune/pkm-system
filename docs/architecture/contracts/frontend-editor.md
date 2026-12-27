@@ -37,11 +37,17 @@ reason that belongs to one row sits in that row.
 "Waiting" writes are the page's tickets not yet settled. One is "stored" once
 its `settled` says `persisted`, and "in memory" once it says `failed`. One that
 an earlier page load left counts from when the session finds that it is on the
-page, and goes before the others.
+page, and goes before the others. It is on the page when an op names the page,
+a block of the tree or of an answer, a block this tab took off the tree, or a
+block of a leftover already found. A block is taken off by a delete
+(`deletedBy`) or by a drag to another page (`draggedOff`), of it or of one above
+it.
 
 A tree is "not current" when `OutlineState.tree` is `unread` or `behind`, and
-"may lack" something while `OutlineState.mayLack` is set. A replica's answer is
-"behind" when `replicaFetch` calls `onBehind` for it. A batch "concerns" a
+"may lack" something while `OutlineState.mayLack` is set. An answer is "late"
+or "offline" as its read's `onBehind` was told, with a promise or with
+`"offline"`, and "behind" when it is either. A tab "knows of a block" while
+`OutlineState.lacksKnown` is set or the tree has blocks. A batch "concerns" a
 page when an op's `page_title` is the page's title, or its `uid` is a block of
 the answer.
 
@@ -54,17 +60,23 @@ Where a page is read from (`readSource`), judged when the read is sent:
 | not current or may lack, and every waiting write is stored | the replica | |
 | not current or may lack, and a waiting write is not stored yet | none; the read is sent once it is stored | |
 | not current or may lack, and a waiting write is in memory | none; the read is sent once it settles | the replica lacks it |
-| the replica was asked and cannot answer (`handled: false`, or the call failed) | none; the read is sent once every write settles | |
-| the replica was asked while connected, and the queue holds `poison` | none, as for one that cannot answer | the refused batch may still be on its rows, and a pull can succeed without taking it off |
+| the replica was asked and cannot answer (`handled: false`, or the call failed) | none; the read is sent once every write settles, another write to the page is stored, a poison repair starts, fails or ends, or the socket goes or comes back (`retryPutOffReads`) | |
+| the replica was asked while connected, and a refused batch is not marked yet (`poisonMarkIntents`) | none, as for one that cannot answer | the replica would show it |
+| the replica was asked, and every refused batch is marked | the replica, without those batches and with what waits behind them (`takeOffRefused`) | |
 | a repair epoch | the server | a rejection pauses the queue, so the server holds none of the later writes, and each is replayed |
 
-Whether the replica's answer is behind, while connected (`catchUpReplica`):
+Whether the replica's answer is behind (`replicaFetch`, `catchUpReplica`):
 
 | Case | Behind? | It has caught up when |
 |---|---|---|
+| asked while the socket is known to be down, and still down when it answers | offline, and so is a server read (`serverGet`) | |
+| asked then, and the socket is back when it answers | the answer is dropped and the read sent again | |
+| asked while connected, late by a row below, and the socket is known to be down when it answers | the answer is dropped and the replica asked again, for an answer that is offline | the pull may have ended since the page was read, and nothing would read it again |
 | the pull before it succeeds within `REFRESH_WAIT_MS` | no | |
-| that pull is still out then | yes | it succeeds, or if it fails, a later pull does |
-| that pull fails within the time | yes | a later pull succeeds |
+| that pull is still out then | late | it succeeds, or if it fails, a later pull does |
+| that pull fails within the time | late | a later pull succeeds |
+| that pull leaves its window to a poison repair | late | a later pull succeeds |
+| a server read, of a page or of the journal, gets no answer while the socket counts as connected, and the replica answers instead (`apiFetch`) | offline | |
 
 What the session does with the newest read's answer:
 
@@ -77,14 +89,21 @@ What the session does with the newest read's answer:
 | that, and another device's batch that concerns the page was heard since | adopts it, may lack; reads again at once | the answer may lack the batch |
 | that, and the batches heard since do not concern the page | adopts it, and reads no more | |
 | that, but the answer is behind; it has blocks, and a write waits | adopts it, may lack | another read now would find the same |
-| that, but the answer is behind; it has blocks, and no write waits any more | adopts it, may lack; reads again at once | the server can now answer |
-| that, but the answer is behind and has no blocks, or is an error (a 404) | not shown; reads again once the replica has caught up or every write settles | the replica may not have heard of the page's blocks |
+| that, but the answer is offline; no write waits | adopts it, blocks or none, may lack | nothing better can be had until the reconnect, whose refetch reads again |
+| that, but the answer is late; it has blocks, and no write waits any more | adopts it, may lack; reads again at once | the server can now answer |
+| that, but the answer is late and has no blocks, or is an error (a 404) | not shown; reads again once the replica has caught up, another write to the page is stored, every write settles, or the socket goes or comes back | the replica may not have heard of the page's blocks |
+| that, but the answer is offline and has no blocks; a write waits, and this tab knows of no block | adopts it, may lack | the replica is all there is to ask |
+| that, and this tab knows of a block | not shown; reads again as for a late one | the page may not be empty, and would look it |
 | the answer shows a write an earlier page load left to be on the page, and was sent before that write was delivered | reads again | the answer may lack it |
 | not current; a server read was sent while a write waited (a journal day) | reads again | the answer may lack the write, or hold it |
 | `current`, lacks nothing, writes waiting | keeps its tree | |
 | `current`, lacks nothing, no write waiting, the revision unchanged | adopts it | |
+| `current`, whether it may lack or not; the answer is late or offline and holds every waiting write, none was made or refused since, the revision is unchanged, and no write an earlier page load left waits | keeps its tree, which now may lack | the tree has every batch its outline heard, and the replica may not: its page could take away a line someone is typing in |
+| that, but a write an earlier page load left waits; every block of the tree that the answer lacks is one those writes, applied to the tree, take off it | adopts it, blocks or none, may lack | only the replica has the write |
+| that, but the answer lacks another block of the tree | keeps its tree, which now may lack | the block came after the replica's last pull |
+| any of the three, and the answer is late and no write waits any more | reads again at once as well | the server can now answer |
 | `current`, lacks nothing, no write waiting, the revision moved | reads again | a batch the answer may lack moved it |
-| `current`, may lack; the answer holds every waiting write, none was made or refused since, and the revision is unchanged | adopts it, by the rows for not current | |
+| `current`, may lack, and by none of the rows above; the answer holds every waiting write, none was made or refused since, and the revision is unchanged | adopts it, by the rows for not current | |
 | `current`, may lack; a write was made or refused since, or the revision moved | keeps its tree, and reads again | the answer would undo what was typed or heard |
 | the tree shows a refused write, and a batch is heard that changes nothing on it | the batch counts as heard by the reads that are out, and the revision stays | the batch may be for a block that write deleted, which the answer has |
 | a 404 the missing-page policy turns into a page | as the empty page it gives | |
@@ -97,10 +116,14 @@ What a repair epoch does with the answer to a page's read:
 | nothing changed here since it was sent, and no batch that moved the tree or concerns the page was heard | adopts it, with the waiting writes replayed | |
 | this tab changed the page since | reads again | the answer lacks the change |
 | a write was delivered or refused since | reads again | the answer may lack it, and nothing replays it now. Only a refusal by the server holds up delivery |
+| the answer is offline, and a waiting write was stored since it was sent, other than one that an earlier page load left | reads again | the replica may be asked long after the read is sent, so its answer may or may not have the write |
 | only such a batch was heard since, and it is the page's first read in this epoch | reads again | |
 | only such a batch was heard since, and the page was read before in this epoch | adopts it, may lack | batches can come faster than reads, and delivery waits for the epoch |
 | a write an earlier page load left moves a block here from another page | adopts it, may lack | the write does not carry the block's content |
 | a batch changes a page the epoch has repaired | keeps it as repaired | |
+| the answer is offline | adopts it, may lack, and replays only from the first waiting write that was not stored when it was sent. One that an earlier page load left counts as stored | the replica applied the stored ones before that, and one applied again can bring back a block a later one deleted |
+| the answer is offline and has no blocks once the writes above are replayed, a write waits, this tab knows of a block, and the tree is not `current` | takes the page as repaired; the tree stays as it was; reads again as for a late one | the epoch must end, and the page may not be empty |
+| that, and the tree is `current` | takes the page as repaired; keeps its tree, the refused write with it, which now may lack; it can still be edited | someone may be typing in it |
 | the epoch ends, and a page may lack something | reads that page | |
 
 What a view does on `reload`:
@@ -110,15 +133,74 @@ What a view does on `reload`:
 | it shows the page | takes only the answer to its own read | the session shows any other |
 | it shows no page yet | takes the answer to whichever read of the page is newest | a read the session starts replaces the view's own |
 
+What a view whose own read failed does (`whenToldAgain`), a page and a sidebar
+panel alike:
+
+| Case | The view | Reason |
+|---|---|---|
+| nothing happens | shows the error, and reads no more | a failing server would get a steady stream of requests |
+| the socket goes or comes back, or a poison repair starts, fails or ends (`retryPutOffReads`) | reads again | |
+| a repair epoch ends, whether it read the page or failed | reads again | the epoch's answer has blocks and no page, so it cannot be shown |
+| that read fails too, and the view has never had the page | shows the error, and waits again | |
+| it has had the page, as one in the main pane that a resync read again | shows its old blocks, read-only, while it reads | their outline reads the page for the session, and that read takes the place of the view's |
+| it has had the page, and the read for the session fails too | keeps the old blocks, read-only, with "Could not load" and "Try again". The button or a resync reads again, and a change of the socket does not | the view's own read did not fail, so it is not registered |
+
 What else asks for a read:
 
 | Case | The session | Reason |
 |---|---|---|
 | a write an earlier page load left is found to be on the page, and the tree is `current` | may lack; reads at once | the tree came from the server, which may lack it |
+| the replica is lost while writes an earlier page load left wait (`forgetLeftoverWrites`) | counts each as refused, on the page or not | a read that is out may bring the page with it |
 | a write an earlier page load left is refused, and the session has not found it on the page | counts it as one of the page's that was refused | the replica may have shown the page with it, and a block it deleted is not there to tell by |
+| that, or the replica is lost, while a request for days of the journal is out, and its answer has a page that had no session when it was sent (`captureActiveOutlineReads`) | reads that page instead of taking the answer | as above |
 | a batch moves in a block the `current` tree does not hold | may lack; reads at once | the batch does not carry the block's content |
 | a batch that concerns the page is heard while the tree is `current` and no outline has mounted on it yet | does not apply it; may lack; reads at once | the read just adopted may have it, with what came after it |
-| a replica that answered while behind has caught up | reads, whatever was read meanwhile | the same replica answers a server read that fails while connected, and does not say it is behind |
+| a replica that answered late has caught up, and the tree is not `current` or may lack | reads | |
+| that, and the tree is `current` and lacks nothing | reads nothing | the page was read in full meanwhile |
+
+When a page is read again with nothing else asking for it (`scheduleRetry`).
+That is one whose tree is `current` and may lack something, or one that is not
+`current` after a repair because no server could be reached:
+
+| Case | The session | Reason |
+|---|---|---|
+| no read is out or put off, and none of the rows below holds | reads after each of `RETRY_DELAYS_MS` in turn | the read that was to bring the rest failed, or reached no server |
+| the last of `RETRY_DELAYS_MS` has passed | reads no more | |
+| a row of the table above asks for a read, the last waiting write settles, or the socket goes or comes back (`retryPutOffReads`) | starts again from the first delay | |
+| the page is read in full | stops | |
+| the socket is known to be down | stops until it is back | the replica has the last word |
+| the last outline goes | stops | the tree is `behind`, and the next view reads it |
+| a repair epoch runs | stops | the epoch's end reads the page |
+| the replica's late answer still waits for its pull, and a write waits | waits for either to end | another read now would find the same |
+
+Whether an empty page takes its template (`mayTakeTemplate`), on the
+"Click to start writing…" click and for `seedTemplate` alike:
+
+| Case | Template? | Reason |
+|---|---|---|
+| not `current` | no | |
+| `current`, lacks nothing | yes | |
+| may lack, and none of the rows below holds | no | another device may have put blocks on it |
+| may lack; a view's own read was answered offline with a page this device made and has not heard of from the server (a negative page id, `missingPage.ts::madeHere`) | yes | no other device can have written on it |
+| that, and `lacksKnown` is set | no | another device made a page of that title too |
+| that, and the tree was kept since when the replica answered with a block it lacks | no | another device may have put the block there |
+| that, and the answer of a repair, of the journal or of a read the session started was adopted since | no | those bring blocks and no page id |
+| a page this device made, as above, and none of the three rows above holds; while its read was out a pull brought another device's page of that title | yes | nothing tells the tab of the pull |
+
+One that is refused gives the click a single empty block, and `seedTemplate`
+writes nothing. The marker is dropped either way, so a template refused is not
+written later.
+
+What moves `lacksKnown`:
+
+| Case | `lacksKnown` |
+|---|---|
+| a batch that concerns the page is heard while the tree is not `current`, or before an outline has mounted on it | set |
+| a batch moves in a block the `current` tree does not hold | set |
+| an answer is adopted that lacks a batch heard since it was sent | set |
+| an answer that is behind is adopted, and lacks a block the tree had | set |
+| an answer that is behind is adopted otherwise | unchanged |
+| any other answer is adopted | cleared |
 
 What moves `tree`:
 
@@ -127,6 +209,7 @@ What moves `tree`:
 | a view's read is adopted | `current` |
 | a read the session started is adopted | `current` if it was already, or an outline is mounted; else `behind` |
 | the last outline, or the last view, goes | `current` becomes `behind`; `unread` stays |
+| a repair's answer is offline and not shown | unchanged |
 | the last waiting write settles | unchanged; one read is asked for |
 
 What the page shows:
@@ -134,6 +217,7 @@ What the page shows:
 | Case | Shown | Can it be edited? |
 |---|---|---|
 | `unread` | "Loading…" | no |
+| a view's own read failed | the error, until the view reads again | no |
 | `unread` or `behind`, and the session's own read failed | "Could not load", with "Try again" | no |
 | `behind`, on a journal day | its old blocks | no |
 | `behind`, on a page or a sidebar panel opened again | "Loading…" | no |

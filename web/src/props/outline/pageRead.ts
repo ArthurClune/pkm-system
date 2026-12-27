@@ -25,17 +25,26 @@ export type Step =
   /** The replica is gone for good, and what an earlier page load left with
    * it. Not while a write made here is stored, which would go too. */
   | { kind: "lose" }
-  /** The oldest write reaches the server, which takes or refuses it. */
-  | { kind: "land"; refused: boolean }
+  /** The oldest write reaches the server, which takes or refuses it.
+   * `unmarked`: a stored one it refuses is not marked in the replica yet. */
+  | { kind: "land"; refused: boolean; unmarked?: boolean }
+  /** The mark lands. */
+  | { kind: "mark" }
   | { kind: "elsewhere"; command: Command }
   /** The batches other devices sent reach this one. */
   | { kind: "hear" }
   /** Another device changes other pages, and its batch arrives. */
   | { kind: "aside" }
-  /** What a pull does from now on. */
+  /** What a pull does from now on. `offline`: the socket is known to be
+   * down, so nothing comes or goes, and every read is the replica's. */
   | { kind: "link"; pull: Link }
-  /** A pull finishes, late or not, and takes refused writes off the
-   * replica. */
+  /** Requests to the server fail from now on, or no longer do, though the
+   * socket counts as connected. */
+  | { kind: "reach"; ok: boolean }
+  /** Long enough for any wait before a read is tried again. */
+  | { kind: "wait" }
+  /** A pull finishes, late or not, and with it the repair of a refused
+   * write that is marked. */
   | { kind: "pull" }
   /** Every view refetches. */
   | { kind: "refetch" }
@@ -47,10 +56,13 @@ export type Step =
   | { kind: "leave" }
   | { kind: "replica"; ready: boolean };
 
-export type Link = "works" | "hangs" | "fails";
+export type Link = "works" | "hangs" | "fails" | "offline";
 
 export interface PageReadExample {
   start: BlockNode[];
+  /** This device made the page, and the server first tells it so with the
+   * first pull. Another one may have made it too. */
+  mine: boolean;
   /** What an earlier page load changed, stored and left undelivered. */
   left: Command[];
   steps: Step[];
@@ -72,14 +84,20 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: constant("lose") },
   { weight: 2, arbitrary: fc.record({
     kind: fc.constant("land" as const),
-    refused: fc.integer({ min: 0, max: 5 }).map((n) => n === 0) }) },
+    refused: fc.integer({ min: 0, max: 5 }).map((n) => n === 0),
+    unmarked: fc.boolean() }) },
+  { weight: 1, arbitrary: constant("mark") },
   { weight: 3, arbitrary: fc.record({
     kind: fc.constant("elsewhere" as const), command: commandArb }) },
   { weight: 3, arbitrary: constant("hear") },
   { weight: 2, arbitrary: fc.record({
     kind: fc.constant("link" as const),
-    pull: fc.constantFrom<Link>("works", "works", "hangs", "fails") }) },
+    pull: fc.constantFrom<Link>(
+      "works", "works", "hangs", "fails", "offline") }) },
   { weight: 1, arbitrary: constant("pull") },
+  { weight: 1, arbitrary: fc.record({
+    kind: fc.constant("reach" as const), ok: fc.boolean() }) },
+  { weight: 1, arbitrary: constant("wait") },
   { weight: 2, arbitrary: constant("aside") },
   { weight: 1, arbitrary: constant("refetch") },
   { weight: 4, arbitrary: fc.record({
@@ -107,6 +125,49 @@ const lateArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
     { kind: "answer" }, { kind: "link", pull: "works" }, { kind: "pull" },
     { kind: "write", command: second }, { kind: "answer" },
   ]);
+
+/** The page is emptied, and opened again while a pull hangs because the
+ * network has gone; then the socket is known to be down. Another device may
+ * put a line on the page before, and the pull end before the read does. */
+const droppedArb: fc.Arbitrary<Step[]> = fc.record({
+  theirs: fc.boolean(), command: commandArb, day: fc.boolean(),
+  rows: fc.integer({ min: 1, max: 4 }), pulled: fc.boolean(),
+}).map(({ theirs, command, day, rows, pulled }) => [
+  { kind: "open", day: false }, { kind: "answer" },
+  ...Array.from({ length: rows }, (): Step[] => [
+    { kind: "write", command: { kind: "deleteSel", row: 0, span: 8 } },
+    { kind: "store", memory: false },
+  ]).flat(),
+  { kind: "leave" }, { kind: "link", pull: "hangs" }, { kind: "open", day },
+  ...theirs ? [{ kind: "elsewhere", command }, { kind: "hear" }] as Step[] : [],
+  { kind: pulled ? "pull" : "answer" }, { kind: "link", pull: "offline" },
+  { kind: "answer" }, { kind: "answer" },
+]);
+
+/** The page is read, for the first time or on screen, while the server cannot
+ * be reached. Another device has changed it, and its batch may be here, or
+ * come while the read is out. */
+const unreachedArb: fc.Arbitrary<Step[]> = fc.record({
+  first: fc.boolean(), day: fc.boolean(),
+  // A line it adds is what a template would be put above.
+  command: fc.oneof(commandArb, fc.record({
+    kind: fc.constant("split" as const), row: fc.nat({ max: 8 }),
+    caret: fc.nat(),
+  })),
+  heard: fc.constantFrom("no", "before", "during"),
+  waits: fc.integer({ min: 0, max: 4 }),
+}).map(({ first, command, day, heard, waits }): Step[] => [
+  ...first ? [{ kind: "leave" }] as Step[]
+    : [{ kind: "open", day }, { kind: "answer" }] as Step[],
+  { kind: "elsewhere", command }, { kind: "reach", ok: false },
+  ...heard === "before" ? [{ kind: "hear" }] as Step[] : [],
+  first ? { kind: "open", day } : { kind: "refetch" },
+  ...heard === "during" ? [{ kind: "hear" }] as Step[] : [],
+  { kind: "answer" },
+  ...Array.from({ length: waits },
+                (): Step[] => [{ kind: "wait" }, { kind: "answer" }]).flat(),
+  { kind: "reach", ok: true }, { kind: "wait" }, { kind: "answer" },
+]);
 
 /** A new line, typed in and put under the one above it, waits; another
  * device deletes the one above; the page is opened again. */
@@ -139,14 +200,16 @@ const stormArb: fc.Arbitrary<Step[]> = fc.tuple(
 ]);
 
 /** The server refuses a stored write while a later one waits, and the page
- * is opened before a pull has taken the refused one off the replica. */
+ * is opened before its repair ends, or before it is marked. */
 const refusedArb: fc.Arbitrary<Step[]> = fc.tuple(
   commandArb, commandArb, fc.constantFrom<Link>("works", "hangs", "fails"),
-).map(([first, second, pull]) => [
+  fc.boolean(),
+).map(([first, second, pull, unmarked]) => [
   { kind: "write", command: first }, { kind: "store", memory: false },
   { kind: "write", command: second }, { kind: "store", memory: false },
-  { kind: "link", pull }, { kind: "land", refused: true },
-  { kind: "open", day: false }, { kind: "answer" },
+  { kind: "link", pull }, { kind: "land", refused: true, unmarked },
+  { kind: "open", day: false }, { kind: "answer" }, { kind: "mark" },
+  { kind: "answer" },
 ]);
 
 /** The server refuses a delete, and another device changes the block while
@@ -178,10 +241,17 @@ const leftArb: fc.Arbitrary<Step[]> = fc.boolean().map((day) => [
 ]);
 
 /** The replica is lost before or after a page has been read with the writes an
- * earlier page load left on it. */
-const lostArb: fc.Arbitrary<Step[]> = fc.tuple(fc.boolean(), fc.boolean()).map(
-  ([day, first]) => {
+ * earlier page load left on it, or while it is. */
+const lostArb: fc.Arbitrary<Step[]> = fc.tuple(
+  fc.boolean(), fc.boolean(), fc.integer({ min: 0, max: 2 }),
+).map(
+  ([day, first, during]) => {
     const open: Step[] = [{ kind: "open", day }, { kind: "answer" }];
+    if (during === 0) {
+      return [{ kind: "leave" }, { kind: "tell" }, { kind: "reach", ok: false },
+              { kind: "open", day: true }, { kind: "lose" },
+              { kind: "answer" }, { kind: "answer" }];
+    }
     return first ? [{ kind: "tell" }, { kind: "lose" }, ...open]
       : [{ kind: "tell" }, ...open, { kind: "lose" }, { kind: "answer" }];
   });
@@ -196,25 +266,141 @@ const deniedArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
     { kind: "write", command: second }, { kind: "deny" }, { kind: "answer" },
   ]);
 
-export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
+/** Offline, the replica refuses a write, and one that waits behind it is stored
+ * while the repair reads the page. The socket is back before the replica
+ * answers, but the server is not, so the replica is asked again. */
+const outrunArb: fc.Arbitrary<Step[]> = fc.tuple(
+  commandArb, fc.oneof(commandArb, fc.record({
+    kind: fc.constant("moveUp" as const), row: fc.nat({ max: 8 }) })),
+).map(([first, second]) => [
+  { kind: "open", day: false }, { kind: "answer" }, { kind: "reach", ok: false },
+  { kind: "link", pull: "offline" },
+  { kind: "write", command: first }, { kind: "write", command: second },
+  { kind: "deny" }, { kind: "store", memory: false },
+  { kind: "link", pull: "works" }, { kind: "answer" }, { kind: "answer" },
+  { kind: "answer" },
+]);
+
+/** Nothing happens to the page but what an earlier page load left, which this
+ * tab is told of as the network goes. */
+const leftOfflineArb: fc.Arbitrary<Step[]> = fc.record({
+  first: fc.boolean(), day: fc.boolean(),
+}).map(({ first, day }): Step[] => {
+  const open: Step[] = [{ kind: "open", day }, { kind: "answer" }];
+  const told: Step[] = [{ kind: "tell" }, { kind: "link", pull: "offline" }];
+  return [...first ? [...open, ...told] : [...told, ...open],
+          { kind: "answer" }, { kind: "answer" }];
+});
+
+/** A page stays this device's own only until the first pull, so the server may
+ * be out of reach from the start. */
+const mixedArb: fc.Arbitrary<Step[]> = fc.tuple(fc.oneof(
+  { weight: 4, arbitrary: fc.constant<Step[]>([]) },
+  { weight: 1, arbitrary: unreachedArb },
+), fc.array(fc.oneof(
+  { weight: 12, arbitrary: stepArb.map((step) => [step]) },
+  { weight: 1, arbitrary: visitArb },
+  { weight: 1, arbitrary: lateArb },
+  { weight: 1, arbitrary: orphanArb },
+  { weight: 1, arbitrary: droppedArb },
+  { weight: 1, arbitrary: unreachedArb },
+  { weight: 1, arbitrary: stormArb },
+  { weight: 1, arbitrary: refusedArb },
+  { weight: 1, arbitrary: undeletedArb },
+  { weight: 1, arbitrary: lateBatchArb },
+  { weight: 1, arbitrary: leftArb },
+  { weight: 1, arbitrary: lostArb },
+  { weight: 1, arbitrary: deniedArb },
+  { weight: 1, arbitrary: outrunArb },
+), { minLength: 1, maxLength: 16, size: "max" }))
+  .map(([first, parts]) => [...first, ...parts.flat()]);
+
+/** What an earlier page load left takes every line off the page, which goes on
+ * screen from the server before this tab is told of it. */
+const leftEmptyArb: fc.Arbitrary<PageReadExample> = fc.record({
   start: treeArb,
-  left: fc.oneof(fc.constant<Command[]>([]),
-                 fc.array(commandArb, { minLength: 1, maxLength: 3 })),
-  steps: fc.array(fc.oneof(
-    { weight: 12, arbitrary: stepArb.map((step) => [step]) },
-    { weight: 1, arbitrary: visitArb },
-    { weight: 1, arbitrary: lateArb },
-    { weight: 1, arbitrary: orphanArb },
-    { weight: 1, arbitrary: stormArb },
-    { weight: 1, arbitrary: refusedArb },
-    { weight: 1, arbitrary: undeletedArb },
-    { weight: 1, arbitrary: lateBatchArb },
-    { weight: 1, arbitrary: leftArb },
-    { weight: 1, arbitrary: lostArb },
-    { weight: 1, arbitrary: deniedArb },
-  ), { minLength: 1, maxLength: 16, size: "max" }).map((parts) => parts.flat()),
+  mine: fc.boolean(),
+  left: fc.constant<Command[]>([{ kind: "deleteSel", row: 0, span: 8 },
+                                { kind: "deleteSel", row: 0, span: 8 }]),
+  steps: fc.oneof(leftOfflineArb, fc.tuple(leftArb, mixedArb)
+    .map(([first, then]) => [...first, ...then])),
   edit: commandArb,
 });
+
+const anyPageArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb,
+  mine: fc.boolean(),
+  left: fc.oneof(fc.constant<Command[]>([]),
+                 fc.array(commandArb, { minLength: 1, maxLength: 3 })),
+  steps: fc.oneof({ weight: 19, arbitrary: mixedArb },
+                  { weight: 1, arbitrary: leftOfflineArb }),
+  edit: commandArb,
+});
+
+/** An earlier page load moved a line up, and this tab deletes it before it
+ * hears so, just as the network goes. */
+const leftMovedArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb, mine: fc.boolean(),
+  row: fc.nat({ max: 8 }), edit: commandArb,
+  then: fc.oneof(fc.constant<Step[]>([]), mixedArb),
+}).map(({ start, mine, row, then, edit }) => ({
+  start, mine, edit, left: [{ kind: "moveUp", row }],
+  steps: [
+    { kind: "open", day: false }, { kind: "answer" },
+    { kind: "write", command: { kind: "deleteSel", row, span: 0 } },
+    { kind: "store", memory: false }, { kind: "tell" },
+    { kind: "link", pull: "offline" }, { kind: "answer" }, ...then,
+  ],
+}));
+
+/** This device made the page, which another one has made too, and hears of a
+ * line there while it reads its own with the server out of reach. */
+const madeTwiceArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb,
+  mine: fc.constant(true),
+  left: fc.constant<Command[]>([]),
+  steps: fc.record({
+    row: fc.nat({ max: 8 }), caret: fc.nat(), day: fc.boolean(),
+    then: mixedArb,
+  }).map(({ row, caret, day, then }): Step[] => [
+    { kind: "reach", ok: false }, { kind: "open", day },
+    { kind: "elsewhere", command: { kind: "split", row, caret } },
+    { kind: "hear" }, { kind: "answer" }, ...then,
+  ]),
+  edit: commandArb,
+});
+
+/** Another device adds a line that no pull has brought, and the one the
+ * replica has is deleted here. Then it refuses a write, with no server to
+ * repair the page from. */
+const strandedArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb.map(([line]) => [{ ...line, children: [] }]),
+  mine: fc.boolean(),
+  left: fc.constant<Command[]>([]),
+  steps: fc.record({
+    caret: fc.nat(), day: fc.boolean(), text: fc.string(),
+    row: fc.nat({ max: 1 }),
+    gone: fc.constantFrom<Step>({ kind: "link", pull: "offline" },
+                                { kind: "reach", ok: false }),
+    then: mixedArb,
+  }).map(({ caret, day, text, row, gone, then }): Step[] => [
+    { kind: "open", day }, { kind: "answer" }, { kind: "link", pull: "hangs" },
+    { kind: "elsewhere", command: { kind: "split", row: 0, caret } },
+    { kind: "hear" },
+    { kind: "write", command: { kind: "deleteSel", row, span: 0 } },
+    { kind: "store", memory: false }, gone,
+    { kind: "write", command: { kind: "type", row: 0, text } },
+    { kind: "deny" }, { kind: "answer" }, ...then,
+  ]),
+  edit: commandArb,
+});
+
+export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.oneof(
+  { weight: 28, arbitrary: anyPageArb },
+  { weight: 1, arbitrary: leftEmptyArb },
+  { weight: 1, arbitrary: madeTwiceArb },
+  { weight: 1, arbitrary: strandedArb },
+  { weight: 1, arbitrary: leftMovedArb });
 
 export const applyAll = (tree: BlockNode[],
                          batches: readonly (readonly BlockOp[])[]) =>
@@ -286,7 +472,7 @@ function ancestorsOf(nodes: readonly BlockNode[], uid: BlockUid): string[] {
   return [];
 }
 
-const uidsOf = (nodes: readonly BlockNode[]): string[] =>
+export const uidsOf = (nodes: readonly BlockNode[]): BlockUid[] =>
   nodes.flatMap((n) => [n.uid, ...uidsOf(n.children)]);
 
 /** The blocks of `page` as uid and text, without those in `touched` and all
@@ -322,9 +508,9 @@ export function pageOf(tree: readonly BlockNode[]): string {
 }
 
 export function showPageRead(
-  { start, left, steps, edit }: PageReadExample,
+  { start, mine, left, steps, edit }: PageReadExample,
 ): string {
-  return ["counterexample", `start\n${pageOf(start)}`,
+  return ["counterexample", `start\n${pageOf(start)}`, `mine ${mine}`,
           `left ${JSON.stringify(left)}`, "steps",
           ...steps.map((step, i) => `  ${i} ${JSON.stringify(step)}`),
           `edit ${JSON.stringify(edit)}`].join("\n");

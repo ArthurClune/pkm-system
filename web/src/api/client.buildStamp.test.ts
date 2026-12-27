@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { apiDownload, apiFetch, defaultUnauthorizedHandler, setOfflineGateway,
-         setUnauthorizedHandler } from "./client";
+import {
+  apiDownload, apiFetch, defaultUnauthorizedHandler, setUnauthorizedHandler,
+} from "./client";
+import { setOfflineGateway } from "./offlineGateway";
 import { noteServedBuild } from "../staleBuild";
 
 vi.mock("../staleBuild", () => ({ noteServedBuild: vi.fn() }));

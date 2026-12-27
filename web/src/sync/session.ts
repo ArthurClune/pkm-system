@@ -112,6 +112,9 @@ export interface OutlineHooks {
                replay: readonly OutlineReplayAction[]): void;
   /** outlineRepair's repairSessions. */
   repairSessions(onStable: () => void): Promise<void>;
+  /** A read that had no answer may have one now: the replica has let a
+   * refused batch go, or offline is all there is to ask. */
+  retryPutOffReads(): void;
 }
 
 /** Each is called only while the session is live. */
@@ -164,6 +167,11 @@ export interface SyncSession {
   dispose(): void;
 }
 
+/** A repair starts once its batches are marked, and holds the replica until it
+ * ends: a read may have been turned away before, or have timed out during. */
+const POISON_REPAIR_EVENTS: ReadonlySet<SyncEvent["type"]> =
+  new Set(["repair-started", "repair-succeeded", "repair-failed"]);
+
 export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   const { replica, clientId, outlines, report } = deps;
   let disposed = false;
@@ -192,6 +200,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     for (const effect of transition.effects) {
       if (effect.type === "bump-resync") report.resync();
     }
+    if (POISON_REPAIR_EVENTS.has(event.type)) outlines.retryPutOffReads();
   };
 
   // Every mode writer reports here, so each report is folded with the mode it
@@ -384,7 +393,10 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
         : firstConnect(initialPending);
       everConnected = true;
     }
-    if (live()) report.status(status);
+    if (live()) {
+      report.status(status);
+      outlines.retryPutOffReads();
+    }
     return chain;
   };
 

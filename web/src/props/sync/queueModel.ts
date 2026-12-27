@@ -32,6 +32,12 @@
 //   release   once quiescent, the queue holds no owner; a run cut off before
 //             quiescence names each owner the queue holds and the model
 //             does not
+//   unload    after every command settles, a reload asks first while a
+//             batch is only in this tab, and asks nothing once each batch is
+//             stored, delivered or refused. A stored row whose reply was
+//             lost may go either way until its lane copy is answered. The
+//             queue keeps up when nothing is at risk and no recovery holds
+//             the replica, and not while one does or two batches wait
 import type { BatchId } from "../../api/brands";
 
 export type Owner = "startup" | "poison" | "recovery" | "lane";
@@ -61,6 +67,10 @@ export interface QueueModel {
    * goes when that repair (or a later one) deletes its row. */
   releaseWithRepair: boolean;
   lane: boolean;
+  /** Edits, by enqueue position, that exist only in this tab. */
+  tabOnly: Set<number>;
+  /** Edits safe by now that the queue was never told are. */
+  untold: Set<number>;
   batches: Map<BatchId, BatchInfo>;
   /** First applications, in server order. */
   applied: BatchId[];
@@ -70,7 +80,7 @@ export interface QueueModel {
 export function initialModel(): QueueModel {
   return {
     startup: false, recovery: false, poison: new Set(), releaseWithRepair: false,
-    lane: false,
+    lane: false, tabOnly: new Set(), untold: new Set(),
     batches: new Map(), applied: [], violations: [],
   };
 }
@@ -142,6 +152,37 @@ const OWNERS: readonly Owner[] = ["startup", "poison", "recovery", "lane"];
 export function claimProblems(m: QueueModel, holds: (o: Owner) => boolean): string[] {
   return holders(m).filter((o) => !holds(o))
     .map((o) => `claim: the model holds ${o}, the queue does not`);
+}
+
+/** Edit `idx` is stored, delivered or refused. `told`: the queue heard. */
+export function noteSafe(m: QueueModel, idx: number, told: boolean): void {
+  m.tabOnly.delete(idx);
+  if (told) m.untold.delete(idx);
+  else m.untold.add(idx);
+}
+
+/** After a command settles: whether a reload would ask. */
+export function unloadProblems(m: QueueModel, asks: boolean): string[] {
+  if (!asks && m.tabOnly.size > 0) {
+    return [`unload: edit ${[...m.tabOnly].join(", ")} only in this tab, and a reload asks nothing`];
+  }
+  if (asks && m.tabOnly.size === 0 && m.untold.size === 0) {
+    return ["unload: a reload asks with nothing to lose"];
+  }
+  return [];
+}
+
+/** After a command settles: whether the queue may say it keeps up. One
+ * batch at risk may go either way: that turns on how long it has waited. */
+export function keepsUpProblems(m: QueueModel, keepsUp: boolean): string[] {
+  if (keepsUp && m.recovery) return ["unload: keeps up while a recovery holds the replica"];
+  if (keepsUp && m.tabOnly.size > 1) {
+    return [`unload: keeps up with edits ${[...m.tabOnly].join(", ")} waiting`];
+  }
+  if (!keepsUp && !m.recovery && m.tabOnly.size === 0 && m.untold.size === 0) {
+    return ["unload: does not keep up with nothing to lose"];
+  }
+  return [];
 }
 
 /** After quiescing: the queue holds no owner the model has let go. */

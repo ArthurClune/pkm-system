@@ -7,6 +7,8 @@
 // flush that sends nothing while a remote edit landed), and then the
 // textarea keeps showing stale text. The property must name that `adopt`,
 // or `pending` when a keystroke on the stale text reaches the outline first.
+// A second mutant takes storage to keep up always, so an unload with the
+// replica behind flushes the draft into memory and asks nothing (`unload`).
 //
 // And two undos of a text that something else changed since: one that puts
 // the text from before the edit back over it, and one that puts that beside
@@ -16,7 +18,7 @@ import * as carrying from "../../outline/carryEdit";
 import type { OutlineHandlers } from "../../outline/handlers";
 import { expectMutantsCaught, type MutantCase } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
-import { runDraftExample, type DraftSeam } from "./draftHarness";
+import { REAL_SEAM, runDraftExample, type DraftSeam } from "./draftHarness";
 import { draftExampleArb, type DraftExample } from "./draftModel";
 
 captureFaultWarnings("outline draft teeth");
@@ -75,6 +77,10 @@ interface DraftMutant extends MutantCase { seam?: () => DraftSeam }
 const MUTANTS: Record<string, DraftMutant> = {
   "a textarea that keeps its own dirty flag":
     { catches: ["adopt", "pending"], seam: ownDirtyFlag },
+  "an unload that takes storage to keep up": {
+    catches: ["unload"],
+    seam: () => ({ ...REAL_SEAM, storesAtOnce: () => true }),
+  },
   "an undo that wins over a later text": carryMutant((to) => to),
   "an undo that puts the earlier text beside a later one":
     carryMutant((to, live) => `${live} ${to}`),

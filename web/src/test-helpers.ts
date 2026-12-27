@@ -348,6 +348,7 @@ export function makeSync(status: SyncStatus = "connected",
       return () => { otherWriteSubs.delete(fn); };
     },
     settled: () => Promise.resolve(),
+    storesAtOnce: () => true,
     sent,
     tickets,
     emit: (batch) => subs.forEach((fn) => fn(batch)),

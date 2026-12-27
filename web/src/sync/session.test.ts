@@ -476,6 +476,69 @@ describe("a poison repair", () => {
   });
 });
 
+describe("whether a reload is safe", () => {
+  /** What the unload guard and a draft each ask. */
+  const answers = (session: SyncSession) => ({
+    keepsUp: session.keepsUp(), storesAtOnce: session.actions.storesAtOnce(),
+  });
+  const SAFE = { keepsUp: true, storesAtOnce: true };
+  const ASKS = { keepsUp: false, storesAtOnce: false };
+
+  /** Connected with a repair under way: the server refuses the first batch. */
+  async function repairing(prepareRecovery: Replica["prepareRecovery"]) {
+    const made = rig({
+      replica: loggingReplica({ prepareRecovery }),
+      answer: () => { throw new ApiError(400, "/api/ops", "rejected"); },
+    });
+    await made.session.startup();
+    await made.session.onSocketStatus(true);
+    expect(answers(made.session)).toEqual(SAFE);
+    made.session.actions.enqueue([op("cccccccc")]);
+    return made;
+  }
+
+  test("not until the replica is ready, with nothing queued", async () => {
+    const { session } = rig();
+    expect(session.queue.atRisk()).toBe(false);
+    expect(answers(session)).toEqual(ASKS);
+    await session.startup();
+    expect(session.replicaState().mode).toBe("ready");
+    expect(answers(session)).toEqual(SAFE);
+  });
+
+  test("with one batch just sent, for that batch but not for a draft",
+  async () => {
+    const { session } = rig({
+      replica: loggingReplica({ enqueue: () => new Promise(() => undefined) }),
+    });
+    await session.startup();
+    session.actions.enqueue([op("aaaaaaaa")]);
+    expect(answers(session)).toEqual({ keepsUp: true, storesAtOnce: false });
+  });
+
+  test("not while a recovery holds the replica, whose mode stays ready",
+  async () => {
+    const { session } = await repairing(() => new Promise(() => undefined));
+    await vi.waitFor(() => {
+      expect(session.queue.holds("recovery")).toBe(true);
+    });
+    expect(session.queue.atRisk()).toBe(false);
+    expect(session.replicaState().mode).toBe("ready");
+    expect(answers(session)).toEqual(ASKS);
+  });
+
+  test("again once a repair has failed: poison is held, the replica is not",
+  async () => {
+    const { session, reported } =
+      await repairing(async () => { throw new Error("no lease"); });
+    await vi.waitFor(() => {
+      expect(reported.events.at(-1)!.type).toBe("repair-failed");
+    });
+    expect(session.queue.holds("poison")).toBe(true);
+    expect(answers(session)).toEqual(SAFE);
+  });
+});
+
 describe("later connects", () => {
   test("a later connect retries the poison repair, then the outline repair, then drains",
   async () => {

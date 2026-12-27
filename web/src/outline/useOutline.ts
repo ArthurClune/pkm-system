@@ -14,6 +14,7 @@ import { findOpTitleViolation, linkedTitleRefusal,
          titleRefusalNotice } from "../replica/titles";
 import { assetMarkdown, uploadAsset } from "../sync/assets";
 import { useSyncActions, useSyncEditability } from "../sync/SyncProvider";
+import { guardUnload } from "../sync/unloadGuard";
 import { newUid } from "../uid";
 import { PAGE_TEMPLATES } from "../templates/load";
 import { firstBlockTexts, NO_TEMPLATES } from "../templates/pageTemplates";
@@ -125,19 +126,22 @@ export function useOutline(
   const draftSelectionRef =
     useRef<{ uid: BlockUid; start: number; end: number } | null>(null);
   const draftEndListenersRef = useRef(new Set<() => void>());
+  // This outline's key in the unload guard, and in droppedDrafts.ts's.
+  const [unloadOwner] = useState(() => Symbol("outline"));
+  // Set each render, below, once flushNow exists.
+  const draftAsksRef = useRef<() => boolean>(() => false);
   const endDraft = useCallback(() => {
     pendingRef.current = null;
     draftSelectionRef.current = null;
+    guardUnload(unloadOwner, null);
     for (const listener of [...draftEndListenersRef.current]) listener();
-  }, []);
+  }, [unloadOwner]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The notice a refused draft showed, cleared once a flush gets past it.
   const draftNoticeRef = useRef<string | null>(null);
   // Set each render to releaseUnshownDraft below, for the session
   // subscription, which is wired once per page.
   const releaseUnshownRef = useRef(() => {});
-  // This outline's key in droppedDrafts.ts's unload guard.
-  const [unloadOwner] = useState(() => Symbol("outline"));
   /** Tell the unload guard whether the pending draft holds a refused title:
    * a reload would lose it, since run() will not save it. */
   const markRefusedPending = useCallback(() => {
@@ -363,6 +367,18 @@ export function useOutline(
     showNotice: (text) => setNotice("edit", text),
   }), [pageTitle, flushNow, setNotice]);
 
+  // The page is about to go with a draft pending. Flushed here it is sent to
+  // the replica before the page goes, unless something is in its way
+  // (storesAtOnce); then the browser asks, and the draft is left as it is.
+  draftAsksRef.current = () => {
+    const unsaved =
+      pendingTextOps(pendingRef.current, blocksRef.current, pageTitle);
+    if (unsaved.length === 0) return false;
+    if (!sync.storesAtOnce()) return true;
+    flushNow();
+    return false;
+  };
+
   // A hidden tab can be killed without blur ever firing: flush the draft as
   // soon as the tab hides.
   useEffect(() => {
@@ -478,6 +494,7 @@ export function useOutline(
     onDraftStart: (uid, shown) => {
       if (!flushOtherDraft(uid)) return false;
       pendingRef.current = openDraft(uid, shown);
+      guardUnload(unloadOwner, () => draftAsksRef.current());
       markRefusedPending();
       return true;
     },
@@ -676,7 +693,7 @@ export function useOutline(
     onRefusedEdit: (notice) => setNotice("edit", notice),
     onCopyNotice: (text) => setNotice(
       "copy", text === null ? null : copyFailedNotice(text)),
-  }), [run, edit, flushNow, flushOtherDraft, markRefusedPending, pageTitle,
+  }), [run, edit, flushNow, flushOtherDraft, markRefusedPending, unloadOwner, pageTitle,
       selection, sync, confirm, uploadAndPlace, setNotice]);
 
   const dnd = useMemo<OutlineDndApi>(() => ({

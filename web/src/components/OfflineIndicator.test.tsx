@@ -26,6 +26,7 @@ function syncWith(overrides: Partial<Sync>): Sync {
     subscribeLocal: () => () => undefined,
     subscribeOtherWrites: () => () => undefined,
     settled: () => Promise.resolve(),
+    storesAtOnce: () => true,
     ...overrides,
   };
 }

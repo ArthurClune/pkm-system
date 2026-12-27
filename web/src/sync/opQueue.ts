@@ -16,7 +16,9 @@
 // listener folds and reports there, which no queue call re-enters.
 // settleCommitted emits onSkipped synchronously, for a sync payload
 // replicaSync has just applied. All are sound only because the method is
-// reached from effects and async paths, never from a render. Any other
+// reached from effects and async paths, never from a render. enqueue emits
+// onAtRisk synchronously, so that a reload right behind it is guarded; its
+// one listener attaches a DOM listener and sets no state. Any other
 // synchronous emission needs the same check.
 import { ApiError } from "../api/client";
 import type { BatchId, ClientId, SyncSeq } from "../api/brands";
@@ -151,12 +153,27 @@ export interface OpQueue {
    * replica itself and sets its own copy of the count silently disables the
    * re-emit suppression on that number (see emitPending). */
   refreshPending(): Promise<number>;
-  /** Ops that exist ONLY in this tab's memory (the fallback lane) — never a
-   * durable replica row, which survives a reload fine. This is the gate a
-   * beforeunload guard must use: onPending also counts durable rows, and
-   * gating on it would interrupt an ordinary offline reload that risks
-   * nothing. */
+  /** Ops retained in the fallback lane — never a durable replica row, which
+   * survives a reload fine. It is what the banners name, so it leaves out a
+   * batch still waiting for the replica: every edit is one for a moment. */
   onUnsentInMemory(fn: (n: number) => void): () => void;
+  /** Whether a reload now would lose a batch: one waiting for the replica to
+   * store it (all of them, while the replica is still opening), or one in
+   * the lane. False once each is stored, delivered or refused. This is the
+   * gate a beforeunload guard must use: onPending also counts durable rows,
+   * and gating on it would interrupt an ordinary offline reload that risks
+   * nothing. */
+  atRisk(): boolean;
+  /** Whether a batch at risk is on its way to being stored, so that a
+   * reload need not ask: the lane is empty, no recovery holds the replica,
+   * and at most one batch waits, for no longer than an ordinary write takes
+   * (KEEPS_UP_MS). That one has been sent, and Chromium's worker stores it
+   * even as the page goes; WebKit's may not. A second is sent only once the
+   * first has its reply, and the page does not live that long. */
+  keepsUp(): boolean;
+  /** atRisk() changed. Emitted synchronously inside enqueue (see the
+   * header). */
+  onAtRisk(fn: () => void): () => void;
   /** One of this queue's own replica calls met a session-fatal error: the
    * replica is gone for the session. Emitted once, when the availability
    * latch sets, so the death is heard at the queue's first failed call
@@ -204,6 +221,9 @@ export interface OpQueue {
     batches: readonly { batch_id: BatchId; skipped: readonly SkippedOp[] }[],
   ): void;
 }
+
+/** Well over an ordinary write, which takes tens of milliseconds at most. */
+const KEEPS_UP_MS = 100;
 
 let nextTicket = 1;
 
@@ -263,6 +283,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   const skipped = listeners<void>();
   const pending = listeners<number>();
   const unsentInMemory = listeners<number>();
+  const riskChanged = listeners<void>();
   const poisonMarkFailed = listeners<PoisonMarkFailure>();
   const poison = listeners<PoisonEvent>();
   const poisonMarkUnmatched = listeners<void>();
@@ -320,6 +341,15 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   // stuck until it happens to change again.
   let lastPending: number | null = null;
   let lastUnsent: number | null = null;
+  // When each batch whose persist has not finished was enqueued, oldest first.
+  const unstored: number[] = [];
+  let lastAtRisk = false;
+  const atRisk = (): boolean => unstored.length > 0 || outbox.entries.length > 0;
+  const emitAtRisk = (): void => {
+    if (atRisk() === lastAtRisk) return;
+    lastAtRisk = !lastAtRisk;
+    riskChanged.emit(undefined);
+  };
   const emitPending = (): void => {
     const total = totalPending();
     const unsent = outbox.entries.length;
@@ -331,6 +361,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       lastUnsent = unsent;
       unsentInMemory.emit(unsent);
     }
+    emitAtRisk();
   };
 
   /** The one way to move the durable count: assignment and publication in a
@@ -872,7 +903,17 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
           kick();
         }
       };
-      persistChain = persistChain.then(persist, persist);
+      const store = async (): Promise<void> => {
+        try {
+          await persist();
+        } finally {
+          unstored.shift();
+          emitAtRisk();
+        }
+      };
+      unstored.push(performance.now());
+      emitAtRisk();
+      persistChain = persistChain.then(store, store);
       return ticket(scope, outcome, delivered);
     },
     async adoptLeftovers() {
@@ -940,6 +981,12 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       return totalPending();
     },
     onUnsentInMemory: unsentInMemory.add,
+    atRisk,
+    keepsUp: () => outbox.entries.length === 0
+      && !qstate.holders.has("recovery")
+      && (unstored.length === 0 || (unstored.length === 1
+        && performance.now() - unstored[0] < KEEPS_UP_MS)),
+    onAtRisk: riskChanged.add,
     onUnavailable: unavailable.add,
     onPoisonMarkFailed: poisonMarkFailed.add,
     onPoison: poison.add,

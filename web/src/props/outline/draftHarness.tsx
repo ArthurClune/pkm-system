@@ -32,6 +32,8 @@ const ATTRIBUTE = "Local copy:: [notes.zip]";
  * textarea sees. `treeText` reads the block's text in the outline now. */
 export interface DraftSeam {
   wrapHandlers(h: OutlineHandlers, treeText: () => string): OutlineHandlers;
+  /** What the outline hears of storage, given the truth. */
+  storesAtOnce?(real: boolean): boolean;
 }
 export const REAL_SEAM: DraftSeam = { wrapHandlers: (h) => h };
 
@@ -82,7 +84,9 @@ export async function runDraftExample(example: DraftExample,
     new Response(JSON.stringify({ detail: "not found" }), { status: 404 })));
   resetHistory();
   const title = canonicalTitleOf(`Draft Props ${++pageCount}`);
-  const sync = makeSync();
+  const storage = { behind: false };
+  const sync = makeSync("connected", { storesAtOnce: () =>
+    seam.storesAtOnce?.(!storage.behind) ?? !storage.behind });
   const outlineRef: { current: Outline | null } = { current: null };
   const labels: string[] = [];
   const problems: string[] = [];
@@ -101,10 +105,11 @@ export async function runDraftExample(example: DraftExample,
     for (const [i, command] of example.commands.entries()) {
       const mark = sync.sent.length;
       const step = await apply(command, model, outlineRef, title, sync.emit,
-                               labels);
+                               labels, storage);
       await settle();
       const sent = sync.sent.slice(mark);
       const found = check(step, sent, outlineRef.current!, labels);
+      if (step.unload !== undefined) found.problems.unshift(step.unload);
       model = found.model;
       if (found.problems.length > 0) {
         problems.push(...found.problems.map(
@@ -147,6 +152,8 @@ interface Step {
   undone: Made | null;
   /** A keydown the IME owns: it must send and split nothing. */
   imeOwned?: boolean;
+  /** What an unload got wrong about asking. */
+  unload?: string;
   /** An Escape the IME does not own: the block must leave edit mode. */
   escapes?: boolean;
 }
@@ -166,7 +173,8 @@ async function apply(command: DraftCommand, model: DraftModel,
                      outlineRef: { current: Outline | null },
                      title: CanonicalTitle,
                      emit: ReturnType<typeof makeSync>["emit"],
-                     labels: string[]): Promise<Step> {
+                     labels: string[],
+                     storage: { behind: boolean }): Promise<Step> {
   const idle: Step = { model, flush: null, conflictAllowed: false,
                        then: "nothing", undone: null };
   const ta = textarea();
@@ -265,6 +273,20 @@ async function apply(command: DraftCommand, model: DraftModel,
       return flushStep({ ...model, composing: false, endedAt: null }, labels,
                        "nothing");
     }
+    case "unload": {
+      const unsaved = flushSend(model) !== null;
+      const asks = unsaved && command.behind;
+      if (asks) labels.push("unload-asks");
+      else if (unsaved) labels.push("unload-flushes");
+      else if (model.pending !== null) labels.push("unload-nothing-to-lose");
+      storage.behind = command.behind;
+      const event = new Event("beforeunload", { cancelable: true });
+      act(() => { window.dispatchEvent(event); });
+      storage.behind = false;
+      const step = unsaved && !asks ? flushStep(model, labels, "nothing") : idle;
+      return event.defaultPrevented === asks ? step
+        : { ...step, unload: `unload: asked ${event.defaultPrevented}, want ${asks}` };
+    }
     case "refocus": {
       if (ta !== null) {
         labels.push("skip");
@@ -299,7 +321,7 @@ async function apply(command: DraftCommand, model: DraftModel,
       const ended = { ...model, composing: false,
                       endedAt: model.now - command.gapMs };
       return apply(command.key, { ...ended, display: shown(ended) },
-                   outlineRef, title, emit, labels);
+                   outlineRef, title, emit, labels, storage);
     }
     case "key": {
       if (ta === null) {

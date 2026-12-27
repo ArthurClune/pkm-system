@@ -112,6 +112,31 @@ it("falls back to the shim when fetch fails before the socket notices", async ()
   await expect(apiFetch("/api/page/X")).resolves.toEqual({ local: true });
 });
 
+describe("an apiFetch with onOffline", () => {
+  const local = (offline: () => boolean) => setOfflineGateway({
+    offline, handle: async () => ({ handled: true, status: 200, body: "here" }),
+  });
+
+  it("tells of an answer the replica gave for the server", async () => {
+    local(() => true);
+    const onOffline = vi.fn();
+    await expect(apiFetch("/api/page/X", undefined, { onOffline }))
+      .resolves.toBe("here");
+    expect(onOffline).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the server if the network is back before that", async () => {
+    let asked = 0;
+    local(() => asked++ === 0);
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify("server"))));
+    const onOffline = vi.fn();
+    await expect(apiFetch("/api/page/X", undefined, { onOffline }))
+      .resolves.toBe("server");
+    expect(onOffline).not.toHaveBeenCalled();
+  });
+});
+
 describe("replicaFetch", () => {
   const caughtUp = () => { throw new Error("it had caught up"); };
   const answering = (result: GatewayResult, offline = false) => {
@@ -132,10 +157,41 @@ describe("replicaFetch", () => {
 
   it("does not try to catch up offline", async () => {
     const handle = answering({ handled: true, status: 200, body: {} }, true);
-    await replicaFetch("/api/page/X", caughtUp);
+    const onBehind = vi.fn();
+    await replicaFetch("/api/page/X", onBehind);
     expect(handle).toHaveBeenCalledExactlyOnceWith(
       "/api/page/X", undefined, { caughtUp: false });
+    expect(onBehind).toHaveBeenCalledExactlyOnceWith("offline");
   });
+
+  it("tells that there is no server if it went while the replica was asked",
+     async () => {
+       let offline = false;
+       setOfflineGateway({ offline: () => offline, handle: async () => {
+         offline = true;
+         return { handled: true, status: 200, body: { a: 1 },
+                  behindUntil: new Promise(() => undefined) };
+       } });
+       const onBehind = vi.fn();
+       await expect(replicaFetch("/api/page/X", onBehind))
+         .resolves.toEqual({ a: 1 });
+       expect(onBehind).toHaveBeenCalledExactlyOnceWith("offline");
+     });
+
+  it("asks again if the network is back before the replica answers",
+     async () => {
+       let offline = true;
+       const handle = vi.fn(async (): Promise<GatewayResult> => {
+         const a = offline ? 1 : 2;
+         offline = false;
+         return { handled: true, status: 200, body: { a } };
+       });
+       setOfflineGateway({ offline: () => offline, handle });
+       await expect(replicaFetch("/api/page/X", caughtUp))
+         .resolves.toEqual({ a: 2 });
+       expect(handle).toHaveBeenLastCalledWith(
+         "/api/page/X", undefined, { caughtUp: true });
+     });
 
   it("is null when the replica cannot answer", async () => {
     await expect(replicaFetch("/api/page/X", caughtUp)).resolves.toBeNull();

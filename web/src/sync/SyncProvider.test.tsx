@@ -2139,7 +2139,7 @@ describe("offline and cold start", () => {
     const dropped = pulls();
     await expect(replicaFetch("/api/page/X", onBehind)).resolves.toEqual({ local: true });
     expect(pullsAtAsk[2]).toBe(dropped);
-    expect(onBehind).toHaveBeenCalledTimes(1);
+    expect(onBehind).toHaveBeenLastCalledWith("offline");
     unmount();
   });
 
@@ -2161,7 +2161,7 @@ describe("offline and cold start", () => {
     fetchMock.mockImplementationOnce(() => pull.promise);
     const answered = vi.fn();
     const caughtUp = vi.fn();
-    void replicaFetch("/api/page/X", (until) => { void until.then(caughtUp); })
+    void replicaFetch("/api/page/X", (until) => { void Promise.resolve(until).then(caughtUp); })
       .then(answered);
     await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS - 1);
     expect(answered).not.toHaveBeenCalled();

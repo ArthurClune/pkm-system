@@ -35,7 +35,8 @@ export type Step =
   | { kind: "hear" }
   /** Another device changes other pages, and its batch arrives. */
   | { kind: "aside" }
-  /** What a pull does from now on. */
+  /** What a pull does from now on. `offline`: the socket is known to be
+   * down, so nothing comes or goes, and every read is the replica's. */
   | { kind: "link"; pull: Link }
   /** A pull finishes, late or not, and with it the repair of a refused
    * write that is marked. */
@@ -50,7 +51,7 @@ export type Step =
   | { kind: "leave" }
   | { kind: "replica"; ready: boolean };
 
-export type Link = "works" | "hangs" | "fails";
+export type Link = "works" | "hangs" | "fails" | "offline";
 
 export interface PageReadExample {
   start: BlockNode[];
@@ -83,7 +84,8 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 3, arbitrary: constant("hear") },
   { weight: 2, arbitrary: fc.record({
     kind: fc.constant("link" as const),
-    pull: fc.constantFrom<Link>("works", "works", "hangs", "fails") }) },
+    pull: fc.constantFrom<Link>(
+      "works", "works", "hangs", "fails", "offline") }) },
   { weight: 1, arbitrary: constant("pull") },
   { weight: 2, arbitrary: constant("aside") },
   { weight: 1, arbitrary: constant("refetch") },
@@ -112,6 +114,23 @@ const lateArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
     { kind: "answer" }, { kind: "link", pull: "works" }, { kind: "pull" },
     { kind: "write", command: second }, { kind: "answer" },
   ]);
+
+/** The page is emptied, and opened again while a pull hangs because the
+ * network has gone; then the socket is known to be down. Another device may
+ * put a line on the page before. */
+const droppedArb: fc.Arbitrary<Step[]> = fc.record({
+  theirs: fc.boolean(), command: commandArb, day: fc.boolean(),
+  rows: fc.integer({ min: 1, max: 4 }),
+}).map(({ theirs, command, day, rows }) => [
+  { kind: "open", day: false }, { kind: "answer" },
+  ...Array.from({ length: rows }, (): Step[] => [
+    { kind: "write", command: { kind: "deleteSel", row: 0, span: 8 } },
+    { kind: "store", memory: false },
+  ]).flat(),
+  { kind: "leave" }, { kind: "link", pull: "hangs" }, { kind: "open", day },
+  ...theirs ? [{ kind: "elsewhere", command }, { kind: "hear" }] as Step[] : [],
+  { kind: "answer" }, { kind: "link", pull: "offline" }, { kind: "answer" },
+]);
 
 /** A new line, typed in and put under the one above it, waits; another
  * device deletes the one above; the page is opened again. */
@@ -212,6 +231,7 @@ export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
     { weight: 1, arbitrary: visitArb },
     { weight: 1, arbitrary: lateArb },
     { weight: 1, arbitrary: orphanArb },
+    { weight: 1, arbitrary: droppedArb },
     { weight: 1, arbitrary: stormArb },
     { weight: 1, arbitrary: refusedArb },
     { weight: 1, arbitrary: undeletedArb },
@@ -293,7 +313,7 @@ function ancestorsOf(nodes: readonly BlockNode[], uid: BlockUid): string[] {
   return [];
 }
 
-const uidsOf = (nodes: readonly BlockNode[]): string[] =>
+export const uidsOf = (nodes: readonly BlockNode[]): BlockUid[] =>
   nodes.flatMap((n) => [n.uid, ...uidsOf(n.children)]);
 
 /** The blocks of `page` as uid and text, without those in `touched` and all

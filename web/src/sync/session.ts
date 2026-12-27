@@ -112,7 +112,8 @@ export interface OutlineHooks {
                replay: readonly OutlineReplayAction[]): void;
   /** outlineRepair's repairSessions. */
   repairSessions(onStable: () => void): Promise<void>;
-  /** A read that had no answer may have one now. */
+  /** A read that had no answer may have one now: the replica has let a
+   * refused batch go, or offline is all there is to ask. */
   retryPutOffReads(): void;
 }
 
@@ -392,7 +393,10 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
         : firstConnect(initialPending);
       everConnected = true;
     }
-    if (live()) report.status(status);
+    if (live()) {
+      report.status(status);
+      outlines.retryPutOffReads();
+    }
     return chain;
   };
 

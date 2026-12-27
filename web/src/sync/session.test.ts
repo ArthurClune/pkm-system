@@ -432,6 +432,19 @@ describe("the poison claim", () => {
   });
 });
 
+test("the outlines read again when the socket goes, its status already told",
+async () => {
+  const { session, outlines } = rig();
+  const seen: SyncStatus[] = [];
+  outlines.retryPutOffReads.mockImplementation(() => {
+    seen.push(session.status());
+  });
+  await session.startup();
+  await session.onSocketStatus(true);
+  await session.onSocketStatus(false);
+  expect(seen).toEqual(["connected", "reconnecting"]);
+});
+
 describe("a poison repair", () => {
   test("has the outlines read again as it starts and when it fails or ends",
   async () => {
@@ -452,6 +465,7 @@ describe("a poison repair", () => {
     });
     await session.startup();
     await session.onSocketStatus(true);
+    seen.length = 0;
     session.actions.enqueue([op("cccccccc")]);
     await vi.waitFor(() => {
       expect(seen).toEqual(["repair-started", "repair-failed"]);

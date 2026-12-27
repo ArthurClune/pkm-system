@@ -15,7 +15,7 @@
 //   apiPost("/api/pages", { body: { title } })
 
 import { encodePathSegments } from "../paths";
-import { apiFetch, replicaFetch } from "./client";
+import { apiFetch, type OnBehind, replicaFetch } from "./client";
 import type { paths } from "./types";
 
 export type HttpMethod = "get" | "post" | "put" | "delete";
@@ -153,10 +153,20 @@ export function apiGet<P extends PathFor<"get">>(
   return send("GET", path, args[0] as RawOptions | undefined);
 }
 
+/** apiGet, telling `onBehind` when the replica answers for the server. */
+export function serverGet<P extends PathFor<"get">>(
+  onBehind: OnBehind,
+  path: P, ...args: Args<Op<"get", P>>
+): Promise<ResponseOf<Op<"get", P>>> {
+  const options = args[0] as RawOptions | undefined;
+  return apiFetch(buildUrl(path, options), buildInit("GET", options),
+                  { onOffline: () => { onBehind("offline"); } });
+}
+
 /** apiGet from this device's replica; null when it cannot answer
  * (client.ts's replicaFetch, which also has `onBehind`). */
 export function replicaGet<P extends PathFor<"get">>(
-  onBehind: (until: Promise<void>) => void,
+  onBehind: OnBehind,
   path: P, ...args: Args<Op<"get", P>>
 ): Promise<ResponseOf<Op<"get", P>> | null> {
   return replicaFetch(

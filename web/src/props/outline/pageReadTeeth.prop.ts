@@ -107,7 +107,7 @@ const MUTANTS: Record<string, Mutant> = {
         ? { state, effects: [] } : real.transitionOutline(state, event),
     })),
   "a batch heard before the page is read is forgotten":
-    swap(["settled", "complete"], (real) => ({
+    swap(["settled", "complete", "empty"], (real) => ({
       transitionOutline: (state, event) =>
         event.type === "remote-ops" && state.tree !== "current"
           ? { state, effects: [] } : real.transitionOutline(state, event),
@@ -164,6 +164,30 @@ const MUTANTS: Record<string, Mutant> = {
     catches: ["read"],
     seam: { ...REAL_SEAM, retry: () => undefined },
   },
+  "a read put off is not sent again when the network goes": {
+    catches: ["read"],
+    seam: { ...REAL_SEAM, statusTold: () => undefined },
+  },
+  "an empty page is shown offline though this tab knows of a block":
+    swap(["empty"], (real) => {
+      const forget = (state: OutlineStates.OutlineState) =>
+        ({ ...state, blocks: real.NO_TREE, lacksKnown: false });
+      return {
+        judgeAnswer: (state, token, blocks, behind) => real.judgeAnswer(
+          behind === "offline" ? forget(state) : state, token, blocks, behind),
+        transitionOutline: (state, event) => real.transitionOutline(
+          event.type === "authoritative" && event.behind === "offline"
+            ? forget(state) : state, event),
+      };
+    }),
+  "an offline repair applies the writes its answer holds again":
+    swap(["shown"], (real) => ({
+      transitionOutline: (state, event) => real.transitionOutline(
+        state, event.type === "authoritative-repair"
+          ? { ...event, token: { ...event.token, sent: {
+              ...event.token.sent, storedWrites: new Set() } } }
+          : event),
+    })),
   "a batch that comes before the outline mounts is put on the read":
     swap(["shown"], (real) => ({
       transitionOutline: (state, event) => real.transitionOutline(

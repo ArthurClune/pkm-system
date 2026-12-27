@@ -10,6 +10,7 @@
 // handle refcounts, the editor lease, loader election, write tracking, and
 // read causality.
 import type { BlockUid, RawTitle } from "../api/brands";
+import type { OnBehind } from "../api/client";
 import type { BlockNode, PagePayload } from "../api/payloads";
 import type { BlockOp } from "../api/ops";
 import type { TicketId, WriteTicket } from "../sync/opQueue";
@@ -26,6 +27,7 @@ import {
   saysNothing,
   scopeContainsTitle,
   transitionOutline,
+  type Behind,
   type OutlineEffect,
   type OutlineReplayAction,
   type OutlineState,
@@ -74,10 +76,16 @@ const LOADER_PRECEDENCE: readonly OutlineLoaderKind[] =
   ["page", "day", "editable"];
 
 /** Reads a page's blocks from `source`; null when the replica was asked and
- * cannot answer. `onBehind` as for client.ts's replicaFetch. */
+ * cannot answer. */
 export type OutlineLoader = (
-  source: ReadSource, onBehind: (until: Promise<void>) => void,
+  source: ReadSource, onBehind: OnBehind,
 ) => Promise<BlockNode[] | null>;
+
+/** What a read's `onBehind` was called with, or false when it was not. */
+export type BehindUntil = Promise<void> | "offline" | false;
+
+const behindOf = (until: BehindUntil): Behind =>
+  typeof until === "object" ? "late" : until;
 
 export interface SharedOutlineSnapshot {
   blocks: BlockNode[];
@@ -105,17 +113,15 @@ export interface OutlineSessionHandle {
   whenReadable(read: () => void): () => void;
   /** Runs `read` once, when no write waits, the replica has caught up or may
    * have an answer after all: for a replica that had none. */
-  whenAnswerable(read: () => void, behindUntil: Promise<void> | null,
-  ): () => void;
+  whenAnswerable(read: () => void, behindUntil: BehindUntil): () => void;
   beginAuthoritativeRead(source?: ReadSource): ReadToken;
   /** What to do with the answer to `token` (outlineState's judgeAnswer). One
    * that a newer read has superseded is shown, which receiving it refuses. */
   judgeAnswer(token: ReadToken, blocks: BlockNode[],
-              behindUntil: Promise<void> | null): "show" | "again" | "wait";
+              behindUntil: BehindUntil): "show" | "again" | "wait";
   receiveAuthoritative(token: ReadToken, blocks: BlockNode[]): boolean;
-  /** `behindUntil`: as in client.ts's GatewayResult. */
   receiveParentAuthoritative(token: ReadToken, payload: PagePayload,
-                             behindUntil: Promise<void> | null): boolean;
+                             behindUntil: BehindUntil): boolean;
   failAuthoritativeRead(token: ReadToken, error: unknown): boolean;
   cancelAuthoritativeRead(token: ReadToken): boolean;
   registerParentReadiness(token: ReadToken): ParentReadiness;
@@ -322,6 +328,7 @@ function applyTransition(
       session.handles === 0
     ? leftBehind(session, result.state) : result.state;
   const arrived = prior.tree !== "current" && session.state.tree === "current";
+  if (session.state.tree !== "current") suspendEditor(session);
   if (arrived) session.readError = null;
   if (prior.blocks !== session.state.blocks ||
       prior.tree !== session.state.tree ||
@@ -364,17 +371,17 @@ function receiveAuthoritative(
   session: Session,
   token: ReadToken,
   blocks: BlockNode[],
-  behindUntil: Promise<void> | null = null,
+  behindUntil: BehindUntil = false,
   ownRead = false,
 ): boolean {
   if (token.requestId !== session.state.latestRequestId) return false;
   noteLeftovers(session, blocks, token);
   if (token.requestId !== session.state.latestRequestId) return false;
   const result = transitionOutline(session.state, {
-    type: "authoritative", token, blocks, behind: behindUntil !== null,
+    type: "authoritative", token, blocks, behind: behindOf(behindUntil),
   });
   applyTransition(session, result, ownRead);
-  if (behindUntil) readOnceCaughtUp(session, behindUntil);
+  if (typeof behindUntil === "object") readOnceCaughtUp(session, behindUntil);
   return true;
 }
 
@@ -390,14 +397,19 @@ function receiveAuthoritativeRepair(
   token: ReadToken,
   blocks: BlockNode[],
   overtaken: boolean,
+  behindUntil: BehindUntil,
 ): boolean {
   if (token.requestId !== session.state.latestRequestId) return false;
   noteLeftovers(session, blocks, token);
   const result = transitionOutline(session.state, {
     type: "authoritative-repair", token, blocks, overtaken,
+    behind: behindOf(behindUntil),
   });
   if (result.state === session.state) return false;
   applyTransition(session, result, true);
+  if (saysNothing(session.state, blocks, behindOf(behindUntil))) {
+    putOffOwnRead(session, "answerable");
+  }
   return true;
 }
 
@@ -405,7 +417,7 @@ function finishManualRead(
   session: Session,
   token: ReadToken,
   blocks?: BlockNode[],
-  behindUntil: Promise<void> | null = null,
+  behindUntil: BehindUntil = false,
 ): boolean {
   if (!session.manualReads.delete(token.requestId)) return false;
   try {
@@ -463,16 +475,19 @@ function requestAuthoritative(
   }
   const token = startAuthoritativeRead(session, source);
   const isNewest = () => token.requestId === session.state.latestRequestId;
-  let behindUntil: Promise<void> | null = null;
+  let behindUntil: BehindUntil = false;
   let request!: Promise<void>;
   request = loader(source, (until) => { behindUntil = until; })
     .then((blocks) => {
       if (blocks !== null) {
         receiveAuthoritative(session, token, blocks, behindUntil, true);
-      } else if (behindUntil) readOnceCaughtUp(session, behindUntil);
+      } else if (typeof behindUntil === "object") {
+        readOnceCaughtUp(session, behindUntil);
+      }
       const { tree, mayLack } = session.state;
       if (isNewest() && (tree !== "current" || mayLack) &&
-          (blocks === null || saysNothing(blocks, behindUntil !== null))) {
+          (blocks === null ||
+           saysNothing(session.state, blocks, behindOf(behindUntil)))) {
         putOffOwnRead(session, "answerable");
       }
     }, (error: unknown) => {
@@ -522,10 +537,13 @@ function repairTargetFor(sessionOf: () => Session): RepairTarget {
         }
         const token = startAuthoritativeRead(session);
         let adopted = false;
-        const request = loader("server", () => undefined).then((blocks) => {
+        let behindUntil: BehindUntil = false;
+        const request = loader("server", (until) => {
+          behindUntil = until;
+        }).then((blocks) => {
           if (blocks === null) return;
-          adopted =
-            receiveAuthoritativeRepair(session, token, blocks, overtaken);
+          adopted = receiveAuthoritativeRepair(
+            session, token, blocks, overtaken, behindUntil);
         });
         session.authoritativeRead = request;
         try {
@@ -656,6 +674,13 @@ function grantEditor(session: Session): void {
   notifyLease(lease);
 }
 
+function suspendEditor(session: Session): void {
+  const lease = session.editor;
+  if (!lease?.granted) return;
+  lease.granted = false;
+  notifyLease(lease);
+}
+
 function promoteNext(session: Session): void {
   let next = session.waiters.shift() ?? null;
   while (next?.released) next = session.waiters.shift() ?? null;
@@ -764,14 +789,16 @@ export function acquireOutlineSession(
   const parentControllers = new Set<() => void>();
   const handleId = Symbol(`outline-handle:${title}`);
   const putOff = (until: PutOff["until"], read: () => void,
-                  behindUntil?: Promise<void> | null): (() => void) => {
+                  behindUntil: BehindUntil = false): (() => void) => {
     if (released) return () => undefined;
     const reader = { until, read, changes: session.state.changes };
     const cancel = awaitRead(session, reader);
     readers.add(cancel);
-    void behindUntil?.then(() => {
-      if (session.readers.delete(reader)) read();
-    });
+    if (typeof behindUntil === "object") {
+      void behindUntil.then(() => {
+        if (session.readers.delete(reader)) read();
+      });
+    }
     return () => {
       cancel();
       readers.delete(cancel);
@@ -835,7 +862,7 @@ export function acquireOutlineSession(
       const newest = () => token.requestId === session.state.latestRequestId;
       if (newest()) noteLeftovers(session, blocks, token);
       return newest()
-        ? judgeAnswer(session.state, token, blocks, behindUntil !== null)
+        ? judgeAnswer(session.state, token, blocks, behindOf(behindUntil))
         : "show";
     },
     beginAuthoritativeRead: (source) => {

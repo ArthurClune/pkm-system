@@ -166,29 +166,42 @@ function localBody<T>(res: GatewayResult, path: string): T {
   return res.body as T;
 }
 
+/** Told of a replica's answer that may lack what the server has: `until`
+ * resolves once the replica has caught up, and is `offline` while there is no
+ * server to catch up with. */
+export type OnBehind = (until: Promise<void> | "offline") => void;
+
 /** A GET answered by this device's replica even while connected, for a read
  * that must hold the writes still waiting to be delivered: the replica stores
  * each one before it is sent, and no other source can say which it holds.
  * Null when the replica cannot answer. An answer that is an error throws
  * ApiError, as apiFetch does. `onBehind` is told of an answer that may lack
- * what the server has, before it is given; an error is null then, since the
- * replica may not have heard yet of what was asked for. */
+ * what the server has, before it is given; an error is null then if the
+ * replica was to catch up, since it may not have heard yet of what was asked
+ * for. */
 export async function replicaFetch<T>(
-  path: string, onBehind: (until: Promise<void>) => void,
+  path: string, onBehind: OnBehind,
 ): Promise<T | null> {
   if (gateway === null) return null;
   let res: GatewayResult;
+  const askedOffline = gateway.offline();
   try {
-    res = await gateway.handle(path, undefined,
-                               { caughtUp: !gateway.offline() });
+    res = await gateway.handle(path, undefined, { caughtUp: !askedOffline });
   } catch (e: unknown) {
     console.warn("the replica could not answer", path, e);
     return null;
   }
   if (!res.handled) return null;
-  if (res.behindUntil !== undefined) {
-    onBehind(res.behindUntil);
-    if ((res.status ?? 200) >= 400) return null;
+  // The reconnect's own read may have joined this one, and would bring no
+  // more than it.
+  if (askedOffline && !gateway.offline()) return replicaFetch(path, onBehind);
+  if (askedOffline) onBehind("offline");
+  else if (res.behindUntil !== undefined) {
+    // The pull can have hung because the network went, and nobody would come
+    // back to a read that waits for it.
+    const offline = gateway.offline();
+    onBehind(offline ? "offline" : res.behindUntil);
+    if (!offline && (res.status ?? 200) >= 400) return null;
   }
   return localBody<T>(res, path);
 }
@@ -221,6 +234,9 @@ export interface ApiFetchOptions {
   stallMs?: number;
   /** Runs once per body chunk received. */
   onProgress?: () => void;
+  /** Runs before the answer when the replica gives it, offline. One that
+   * comes after the reconnect is dropped, and the server asked. */
+  onOffline?: () => void;
 }
 
 /** A read that went silent for `stallMs`. Not an ApiError: the stall is the
@@ -295,7 +311,12 @@ export async function apiFetch<T>(
   path: string, init?: RequestInit, opts?: ApiFetchOptions,
 ): Promise<T> {
   if (gateway?.offline()) {
-    return localFetch<T>(path, init);
+    const local = await localFetch<T>(path, init);
+    if (!opts?.onOffline) return local;
+    if (gateway.offline()) {
+      opts.onOffline();
+      return local;
+    }
   }
   const timeout = readTimeoutSignal(init, opts);
   const stallMs = opts?.stallMs;

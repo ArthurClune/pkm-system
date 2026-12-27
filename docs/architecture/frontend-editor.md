@@ -95,6 +95,15 @@ template would be written above them. `OutlineState.mayLack` marks such a tree,
 and the page is read again when a pull succeeds or the last write settles.
 That later answer never replaces an edit made since it was asked for.
 
+Once the socket is known to be down there is nothing to wait for, so the reads
+that were put off are sent again (`retryPutOffReads`) and the replica has the
+last word, an empty page included. The exception is a page this tab knows to
+have had a block that the replica may lack (`lacksKnown`), while a write to it
+waits. It stays loading, because taking it for empty would put a template above
+blocks that are there. The settling of that write reads it again. The rule is
+on the safe side: a page this tab emptied while another device wrote to it can
+stay loading until the reconnect.
+
 Every view passes other devices' batches to its sessions from when it opens
 them, before any outline is mounted. A read that was out when a batch came may
 lack it. The page shows that read and asks for another at once. Refusing it
@@ -127,7 +136,8 @@ and can outlast a read, so its end sends the unanswered reads again
 (`retryPutOffReads`).
 
 Nothing may edit a tree that is not the page's, so the editor lease is granted
-only while it is `current`. `peekOutlineSession` answers null for an `unread`
+only while it is `current`, and an outline on screen loses it when the tree
+stops being so. `peekOutlineSession` answers null for an `unread`
 page, as for one that is not open, but still answers a `behind` one. That tree
 holds this tab's unsettled writes, and an undo hashed against a server copy
 that lacks them would come back as a conflict.

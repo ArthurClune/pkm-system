@@ -1037,6 +1037,31 @@ it("counts a page as left while its outline is away, though its view still "
   view.release();
 });
 
+it("lets nobody edit a page on screen once an offline repair lost its blocks, "
+   + "until it is read", async () => {
+  const title = rawTitleOf("Repaired offline");
+  const { outline, deliver } = editedOutline(title, "repaired-offline");
+  await Promise.resolve();
+  const lease = outline.claimEditor(Symbol("outline"));
+  let offline = true;
+  outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
+    if (!offline) return [block("tuid-u1", "edited")];
+    onBehind("offline");
+    return [];
+  });
+  await repairActiveOutlineSessions();
+  expect(outline.getSnapshot()).toMatchObject({
+    tree: "behind", blocks: [{ text: "edited" }] });
+  expect(lease.granted).toBe(false);
+
+  offline = false;
+  await deliver();
+  await vi.waitFor(() => { expect(lease.granted).toBe(true); });
+  expect(outline.getSnapshot()).toMatchObject({
+    tree: "current", blocks: [{ text: "edited" }] });
+  outline.release();
+});
+
 it("keeps a tree up to date while another outline of it is open", () => {
   const title = rawTitleOf("Two outlines");
   const page = acquireOutlineSession(title, [block("tuid-u1", "old")]);
@@ -1051,12 +1076,12 @@ it("keeps a tree up to date while another outline of it is open", () => {
 it("runs a read put off until the writes settle, even if they have", async () => {
   const handle = acquireOutlineSession(rawTitleOf("Settled already"), null);
   const read = vi.fn();
-  handle.whenAnswerable(read, null);
+  handle.whenAnswerable(read, false);
   await Promise.resolve();
   expect(read).toHaveBeenCalledTimes(1);
   const cancelled = vi.fn();
-  handle.whenAnswerable(cancelled, null)();
-  handle.whenAnswerable(cancelled, null);
+  handle.whenAnswerable(cancelled, false)();
+  handle.whenAnswerable(cancelled, false);
   handle.release();
   await Promise.resolve();
   expect(cancelled).not.toHaveBeenCalled();

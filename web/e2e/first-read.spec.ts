@@ -213,3 +213,64 @@ test("offline, a page opened after a change to it shows both",
   await waitForServerText(page, book, "Reading Status:: Read");
   await expectChangedPage(page);
 });
+
+test("a page emptied and opened again as the network goes is empty once "
+     + "offline, and takes a new line", async ({ page, context, scratch }) => {
+  test.setTimeout(60_000);
+  let offline = false;
+  const live: WebSocketRoute[] = [];
+  await page.routeWebSocket(/\/api\/ws$/, (ws) => {
+    if (offline) {
+      void ws.close();
+      return;
+    }
+    ws.connectToServer();
+    live.push(ws);
+  });
+  await openQuery(page, () => scratch.open());
+  const title = await scratch.open("Second ");
+  const input = page.locator("textarea.block-input");
+  await page.getByText(START).click();
+  await input.fill("only line");
+  await input.press("Escape");
+  await waitForServerText(page, title, "only line");
+  const other = await scratch.open("Third ");
+  await page.getByText(START).click();
+  await input.fill(`see [[${title}]]`);
+  await input.press("Escape");
+  await waitForServerText(page, other, `see [[${title}]]`);
+
+  const openTitle = () =>
+    page.locator("main").getByRole("link", { name: title }).click();
+  await openTitle();
+  await expect(page.locator("main .block-text")).toHaveText(["only line"]);
+
+  // The network goes, but the socket still counts as connected.
+  const requests = /\/api\/(ops|sync\/changes)/;
+  let attempts = 0;
+  await page.route(requests, () => { attempts += 1; });
+  await page.locator("main .block-text").first().click();
+  await input.fill("");
+  await input.press("Backspace");
+  await expect(page.getByText(START)).toBeVisible();
+  await expect.poll(() => attempts).toBeGreaterThan(0);
+  await page.goBack();
+  await expect(page.locator("h1.page-title")).toHaveText(other);
+  await openTitle();
+  await expect(page.getByText("Loading…")).toBeVisible();
+
+  offline = true;
+  await context.setOffline(true);
+  for (const ws of live.splice(0)) await ws.close();
+  await expect(page.locator(".ws-banner")).toContainText("Offline");
+  await page.getByText(START).click();
+  await input.fill("written offline");
+  await input.press("Escape");
+  await expect(page.locator("main .block-text")).toHaveText(["written offline"]);
+
+  await page.unroute(requests);
+  offline = false;
+  await context.setOffline(false);
+  await waitForServerText(page, title, "written offline");
+  await expect(page.locator("main .block-text")).toHaveText(["written offline"]);
+});

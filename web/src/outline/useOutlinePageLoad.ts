@@ -65,6 +65,7 @@ import type { MissingPagePolicy } from "./missingPage";
 import { useSyncActions } from "../sync/SyncProvider";
 import {
   acquireOutlineSession,
+  type BehindUntil,
   type OutlineSessionHandle,
   type ParentReadiness,
   type ReadToken,
@@ -160,7 +161,7 @@ export function useOutlinePageLoad(
           setErrorState({ title, message: String(winnerError) });
         });
     }
-    let behindUntil: Promise<void> | null = null;
+    let behindUntil: BehindUntil = false;
     const putOff = () => {
       if (seq === seqRef.current) {
         cancelPutOffRef.current = handle.whenAnswerable(again, behindUntil);

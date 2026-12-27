@@ -88,6 +88,8 @@ interface Server {
   down: boolean;
   /** The replica answers. */
   replica: boolean;
+  /** The socket is known to be down. */
+  offline: boolean;
   /** Runs before the replica's answer is sent, already read. */
   holdReplica: (() => Promise<void>) | null;
   /** The pull did not finish in time: the replica's own older pages, and
@@ -101,13 +103,13 @@ const titleIn = (path: string) => canonicalTitleOf(
   decodeURIComponent(path.slice("/api/page/".length)));
 
 /** The replica's page: the server's, with every stored write on it. */
-async function askReplica(server: Server, path: string) {
+async function askReplica(server: Server, path: string, caughtUp = false) {
   if (!server.replica) return { handled: false as const };
   server.replicaReads++;
   if (server.down) return { handled: true as const, status: 500, body: {} };
   const title = titleIn(path);
   const pages = server.behind?.pages ?? server.pages;
-  const behindUntil = server.behind?.until;
+  const behindUntil = caughtUp ? server.behind?.until : undefined;
   const made = title in pages || stored.flat().some(
     (op) => op.op === "create" && op.page_title === title);
   const blocks = stored.reduce((tree, ops) => applyOps(tree, ops, title),
@@ -125,10 +127,12 @@ const TODAY = canonicalTitleOf("December 23rd, 2026");
 function serve(pages: Server["pages"]): Server {
   const server: Server = {
     pages, hold: null, holdJournal: null, down: false, replica: true,
+    offline: false,
     holdReplica: null, behind: null, reads: 0, replicaReads: 0,
   };
   setOfflineGateway({
-    offline: () => false, handle: (path) => askReplica(server, path),
+    offline: () => server.offline,
+    handle: (path, _init, opts) => askReplica(server, path, opts?.caughtUp),
   });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://app.test");
@@ -754,6 +758,86 @@ describe("a page the replica cannot answer for", () => {
     await queue.deliver();
     fireEvent.click(screen.getByText("last line"));
     expect(screen.getByRole("textbox")).toHaveValue("last line");
+  });
+});
+
+describe("a page opened again just as the network drops", () => {
+  const LINE = uidOf("tuid-line");
+  const never = new Promise<void>(() => undefined);
+
+  /** Leaves the page with its only line deleted, and opens it again while the
+   * pull that the read waits for hangs. */
+  async function emptyAndReopen() {
+    const server = serve({ [NOTES]: [at(LINE, "only line", 0)] });
+    const { sync, deliver } = holdingSync();
+    await mountList(sync);
+    await open("open the page");
+    fireEvent.click(screen.getByText("only line"));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Backspace" });
+    await open("back to the list");
+    expect(sync.sent.flat().at(-1)).toMatchObject({ op: "delete", uid: LINE });
+    server.behind = { pages: server.pages, until: never };
+    await open("open the page");
+    return { server, sync, deliver };
+  }
+  const drop = (server: Server) => act(async () => {
+    server.offline = true;
+    retryPutOffReads();
+    await wait();
+  });
+
+  it("is empty once the socket is known to be down", async () => {
+    const { server } = await emptyAndReopen();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    await drop(server);
+    expect(screen.getByRole("button", { name: START })).toBeEnabled();
+  });
+
+  it("is empty when the read ends after that", async () => {
+    const { server } = await emptyAndReopen();
+    await open("back to the list");
+    const answer = defer();
+    server.holdReplica = () => answer.promise;
+    await open("open the page");
+    await drop(server);
+    await act(async () => { answer.resolve(); await wait(); });
+    expect(screen.getByRole("button", { name: START })).toBeEnabled();
+  });
+
+  it("is not empty when another device has put a line on it", async () => {
+    const { server, sync, deliver } = await emptyAndReopen();
+    const theirs: BlockOp[] = [{
+      op: "create", uid: uidOf("tuid-theirs"), parent_uid: null,
+      text: "from elsewhere", order_idx: orderIdxOf(0), page_title: NOTES }];
+    act(() => { sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                            ops: theirs }); });
+    await drop(server);
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByText(START)).toBeNull();
+
+    server.offline = false;
+    server.pages[NOTES] = applyOps([], theirs, NOTES);
+    server.behind = null;
+    await act(async () => { retryPutOffReads(); await wait(); });
+    expect(rows()).toEqual(["from elsewhere"]);
+    await deliver();
+    expect(rows()).toEqual(["from elsewhere"]);
+  });
+
+  it("is not empty when it had a line this device's copy lacks", async () => {
+    const server = serve({ [NOTES]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    await open("open the page");
+    act(() => { sync.enqueue([{ op: "delete", uid: uidOf("tuid-none") }],
+                             ["page", NOTES]); });
+    await open("back to the list");
+    server.offline = true;
+    server.behind = { pages: { [NOTES]: [] }, until: never };
+    await open("open the page");
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByText(START)).toBeNull();
   });
 });
 

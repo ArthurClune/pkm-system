@@ -95,6 +95,16 @@ template would be written above them. `OutlineState.mayLack` marks such a tree,
 and the page is read again when a pull succeeds or the last write settles.
 That later answer never replaces an edit made since it was asked for.
 
+A server read can also fail while the socket still counts as connected, and
+the replica answers it then too (`apiFetch`). That answer counts as an offline
+one. A page already on screen keeps its tree, which has every batch its outline
+heard.
+
+A page on screen that may lack something is read again until a read brings it
+in full, with growing waits and a limit (`RETRY_DELAYS_MS`). Without that, a
+read that failed would leave another device's edit off the page until the next
+write or reconnect.
+
 Once the socket is known to be down there is nothing to wait for, so the reads
 that were put off are sent again (`retryPutOffReads`) and the replica has the
 last word, an empty page included. The exception is a page this tab knows to
@@ -555,10 +565,19 @@ history, back/forward, a bookmark or a reload. So the marker is used once.
 creating the template only if the page is empty and has one. It then calls
 `onSeedTemplateHandled`. A mount waiting for another mount's editor lease
 (`isOutlineEditorActive`) drops the marker unused: seeding when the
-lease passes to it would rewrite a template the reader undid in the other. `PageView` replaces the history entry without
-its state, and `App` clears the entry's `seed`, so a reload or a re-shown
+lease passes to it would rewrite a template the reader undid in the other.
+`PageView` replaces the history entry without its state, and `App` clears the entry's `seed`, so a reload or a re-shown
 sidebar panel does not seed again. Only a title with a template gets a
 marker, so other navigations carry no state.
+
+An empty page that may lack blocks is refused its template, because the blocks
+would end up under it. `outlineState.ts::mayTakeTemplate` is the one rule for
+every trigger
+([contract](contracts/frontend-editor.md#per-title-outline-sessions)). So
+offline only a page made on this device takes one. The replica gives such a
+page a negative id until the server's row for it arrives, which survives a
+reload. A template that is on a page stays there, even if another device turns
+out to have written on the page too.
 
 ### The bullet and the block menu
 

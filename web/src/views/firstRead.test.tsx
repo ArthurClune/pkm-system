@@ -1,8 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanonicalTitle } from "../api/brands";
-import { setOfflineGateway } from "../api/client";
+import { setOfflineGateway } from "../api/offlineGateway";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { EditableSidebarPanel } from "../components/EditableSidebarPanel";
@@ -90,6 +91,10 @@ interface Server {
   replica: boolean;
   /** The socket is known to be down. */
   offline: boolean;
+  /** Requests fail, though the socket still counts as connected. */
+  unreachable: boolean;
+  /** This device made its page, and the server has not told it so. */
+  madeHere: CanonicalTitle[];
   /** Runs before the replica's answer is sent, already read. */
   holdReplica: (() => Promise<void>) | null;
   /** The pull did not finish in time: the replica's own older pages, and
@@ -102,12 +107,26 @@ interface Server {
 const titleIn = (path: string) => canonicalTitleOf(
   decodeURIComponent(path.slice("/api/page/".length)));
 
+const TODAY = canonicalTitleOf("December 23rd, 2026");
+
+const journalOf = (pages: Server["pages"]) => ({
+  days: [{ date: isoDateOf("2026-12-23"), title: TODAY, exists: true,
+           blocks: pages[TODAY] ?? [], backlinks: journalBacklinks() }],
+  block_ref_texts: {},
+});
+
 /** The replica's page: the server's, with every stored write on it. */
 async function askReplica(server: Server, path: string, caughtUp = false) {
   if (!server.replica) return { handled: false as const };
   server.replicaReads++;
   if (server.down) return { handled: true as const, status: 500, body: {} };
+  if (path.startsWith("/api/journal")) {
+    return { handled: true as const, status: 200,
+             body: journalOf(server.behind?.pages ?? server.pages) };
+  }
   const title = titleIn(path);
+  const own = server.madeHere.includes(title)
+    ? { page: { id: pageIdOf(-1), title, created_at: 1, updated_at: 1 } } : {};
   const pages = server.behind?.pages ?? server.pages;
   const behindUntil = caughtUp ? server.behind?.until : undefined;
   const made = title in pages || stored.flat().some(
@@ -116,18 +135,16 @@ async function askReplica(server: Server, path: string, caughtUp = false) {
                                pages[title] ?? []);
   if (server.holdReplica) await server.holdReplica();
   return made
-    ? { handled: true as const, status: 200, body: pagePayload(title, blocks),
+    ? { handled: true as const, status: 200, body: pagePayload(title, blocks, own),
         behindUntil }
     : { handled: true as const, status: 404, body: { detail: "not found" },
         behindUntil };
 }
 
-const TODAY = canonicalTitleOf("December 23rd, 2026");
-
 function serve(pages: Server["pages"]): Server {
   const server: Server = {
     pages, hold: null, holdJournal: null, down: false, replica: true,
-    offline: false,
+    offline: false, unreachable: false, madeHere: [],
     holdReplica: null, behind: null, reads: 0, replicaReads: 0,
   };
   setOfflineGateway({
@@ -137,13 +154,9 @@ function serve(pages: Server["pages"]): Server {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://app.test");
     if (url.pathname === "/api/journal") {
-      const answer = jsonResponse({
-        days: [{ date: isoDateOf("2026-12-23"), title: TODAY, exists: true,
-                 blocks: server.pages[TODAY] ?? [],
-                 backlinks: journalBacklinks() }],
-        block_ref_texts: {},
-      });
+      const answer = jsonResponse(journalOf(server.pages));
       if (server.holdJournal) await server.holdJournal();
+      if (server.unreachable) throw new TypeError("Failed to fetch");
       return answer;
     }
     if (url.pathname === "/api/todos") {
@@ -159,6 +172,7 @@ function serve(pages: Server["pages"]): Server {
     if (!url.pathname.startsWith("/api/page/")) return jsonResponse({}, 404);
     server.reads++;
     if (server.hold) await server.hold();
+    if (server.unreachable) throw new TypeError("Failed to fetch");
     if (server.down) return jsonResponse({ detail: "down" }, 500);
     const title = titleIn(url.pathname);
     return title in server.pages
@@ -910,6 +924,21 @@ it("a journal day shows a write that landed while the journal was being read",
      expect(screen.getByRole("checkbox")).toBeChecked();
    });
 
+it("a journal day from the replica, for a server out of reach, is read again",
+   async () => {
+     const server =
+       serve({ [TODAY]: [at("tuid-other", "from elsewhere", 0)] });
+     server.behind = { pages: { [TODAY]: [] }, until: new Promise(() => {}) };
+     server.unreachable = true;
+     await mountList(holdingSync().sync);
+     await open("open the journal");
+     expect(rows()).toEqual([]);
+
+     server.unreachable = false;
+     await wait(1_000);
+     expect(rows()).toEqual(["from elsewhere"]);
+   });
+
 it("a journal day that cannot be read says so, and tries again when asked",
    async () => {
      const server = serve({ [TODAY]: notes() });
@@ -1246,5 +1275,184 @@ describe("another device's batch that comes before the outline is there", () => 
                           ops: [added(TODAY)] }));
     await act(async () => { journal.resolve(); await wait(); });
     expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+  });
+});
+
+/** The page or the sidebar panel that a followed link opens. */
+const SURFACES = ["a page", "a sidebar panel"] as const;
+type Surface = typeof SURFACES[number];
+
+async function mountBook(surface: Surface, sync: SyncFake) {
+  if (surface === "a page") {
+    const refetch = await mountList(sync, openBook);
+    return { refetch, openIt: () => open("open the book"),
+             leave: () => open("back to the list") };
+  }
+  function Panel() {
+    const [shown, setShown] = useState(false);
+    const [seed, setSeed] = useState(true);
+    return <>
+      <button onClick={() => setShown(!shown)}>panel</button>
+      {shown && <EditableSidebarPanel title={BOOK} seedTemplate={seed}
+        onSeedTemplateHandled={() => setSeed(false)} />}
+    </>;
+  }
+  const refetch = await mountList(sync, <Panel />);
+  const toggle = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "panel" }));
+    await wait();
+  };
+  return { refetch, openIt: toggle, leave: toggle };
+}
+
+const theirLine: BlockOp[] = [{
+  op: "create", uid: uidOf("tuid-theirs"), page_title: BOOK, parent_uid: null,
+  order_idx: orderIdxOf(0), text: "from elsewhere" }];
+
+describe.each(SURFACES)("another device's line that %s lacks", (surface) => {
+  /** Opens the book, empty, and has a line put on it once it is read and
+   * before it is drawn. The read that follows the batch fails. */
+  async function openInTheGap(server: Server) {
+    const { sync } = holdingSync();
+    const view = await mountBook(surface, sync);
+    const answer = defer();
+    server.hold = () => answer.promise;
+    await view.openIt();
+    await act(async () => {
+      answer.resolve();
+      for (let read = false; !read;) {
+        await Promise.resolve();
+        const session = peekOutlineSession(BOOK);
+        read = session !== null;
+        session?.release();
+      }
+      server.hold = null;
+      server.down = true;
+      server.pages[BOOK] = applyOps([], theirLine, BOOK);
+      sync.emit({ client_id: clientIdOf("other"), ts: 1, ops: theirLine });
+    });
+    await wait();
+    return { ...view, sync };
+  }
+
+  it("is read again after a read that failed, with no template above it",
+     async () => {
+       const server = serve({ [BOOK]: [] });
+       const { sync } = await openInTheGap(server);
+       expect(server.reads).toBe(2);
+       expect(rows()).toEqual([]);
+       server.down = false;
+       await wait(1_000);
+       expect(rows()).toEqual(["from elsewhere"]);
+       expect(sync.sent).toEqual([]);
+       await wait(60_000);
+       expect(server.reads).toBe(3);
+     });
+
+  it("is asked for only so many times", async () => {
+    const server = serve({ [BOOK]: [] });
+    await openInTheGap(server);
+    await wait(600_000);
+    expect(server.reads).toBe(5);
+  });
+
+  it("is not asked for once the page is left", async () => {
+    const server = serve({ [BOOK]: [] });
+    const { leave } = await openInTheGap(server);
+    await leave();
+    await wait(600_000);
+    expect(server.reads).toBe(2);
+  });
+
+  it("is not asked for while offline, and is after that", async () => {
+    const server = serve({ [BOOK]: [] });
+    await openInTheGap(server);
+    server.offline = true;
+    act(() => { retryPutOffReads(); });
+    await wait(600_000);
+    expect([server.reads, server.replicaReads]).toEqual([2, 0]);
+    Object.assign(server, { offline: false, down: false });
+    act(() => { retryPutOffReads(); });
+    await wait(1_000);
+    expect(rows()).toEqual(["from elsewhere"]);
+  });
+
+  it("leaves what is typed meanwhile", async () => {
+    const server = serve({ [BOOK]: [] });
+    const { sync } = await openInTheGap(server);
+    fireEvent.click(screen.getByRole("button", { name: START }));
+    typeInto("typed here");
+    server.down = false;
+    await wait(1_000);
+    expect(screen.getByRole("textbox")).toHaveValue("typed here");
+    expect(sync.sent.flat().filter((op) => op.op === "create"))
+      .toMatchObject([{ text: "" }]);
+  });
+});
+
+describe.each(SURFACES)("a template on %s", (surface) => {
+  const sentTexts = (sync: SyncFake) => sync.sent.flat().map(
+    (op) => "text" in op ? op.text : op.op);
+  const start = () =>
+    fireEvent.click(screen.getByRole("button", { name: START }));
+
+  it("is not written while the server cannot be reached, and its blocks show "
+     + "once it can", async () => {
+    const server = serve({ [BOOK]: applyOps([], theirLine, BOOK) });
+    server.behind = { pages: { [BOOK]: [] }, until: new Promise(() => {}) };
+    server.unreachable = true;
+    const { sync } = holdingSync();
+    const { openIt } = await mountBook(surface, sync);
+    await openIt();
+    expect(screen.getByRole("button", { name: START })).toBeEnabled();
+    expect(sync.sent).toEqual([]);
+    server.unreachable = false;
+    await wait(1_000);
+    expect(rows()).toEqual(["from elsewhere"]);
+    expect(sync.sent).toEqual([]);
+  });
+
+  it("is not written offline on a page made elsewhere, nor by a click",
+     async () => {
+       const server = serve({ [BOOK]: [] });
+       server.offline = true;
+       const { sync } = holdingSync();
+       const { openIt } = await mountBook(surface, sync);
+       await openIt();
+       expect(sync.sent).toEqual([]);
+       start();
+       expect(sentTexts(sync)).toEqual([""]);
+     });
+
+  it("is written offline on a page made here", async () => {
+    const server = serve({ [BOOK]: [] });
+    Object.assign(server, { offline: true, madeHere: [BOOK] });
+    const { sync } = holdingSync();
+    const { openIt } = await mountBook(surface, sync);
+    await openIt();
+    expect(sentTexts(sync)).toHaveLength(6);
+  });
+
+  it("is not written offline on a page made here that another device has put "
+     + "a line on", async () => {
+    const server = serve({ [BOOK]: [] });
+    Object.assign(server, { offline: true, madeHere: [BOOK] });
+    const { sync } = holdingSync();
+    const { openIt } = await mountBook(surface, sync);
+    const answer = defer();
+    server.holdReplica = () => answer.promise;
+    await openIt();
+    act(() => { sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                            ops: theirLine }); });
+    await act(async () => { answer.resolve(); await wait(); });
+    expect(sync.sent).toEqual([]);
+  });
+
+  it("is written once online", async () => {
+    serve({ [BOOK]: [] });
+    const { sync } = holdingSync();
+    const { openIt } = await mountBook(surface, sync);
+    await openIt();
+    expect(sentTexts(sync)).toHaveLength(6);
   });
 });

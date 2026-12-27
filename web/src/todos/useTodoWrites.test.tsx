@@ -4,7 +4,7 @@ import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanonicalTitle, IsoDate } from "../api/brands";
-import { setOfflineGateway } from "../api/client";
+import { setOfflineGateway } from "../api/offlineGateway";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode, TodosPayload } from "../api/payloads";
 import { EditableBlockTree } from "../components/EditableBlockTree";

@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { READ_INIT, sidebarEntryIdOf, canonicalTitleOf, typeProbe, rawTitleOf } from "../test-helpers";
 import type { CurrentWorkPayload, JournalPayload, PageMeta,
               PagePayload } from "./payloads";
-import { setOfflineGateway } from "./client";
+import { setOfflineGateway } from "./offlineGateway";
 import { apiDelete, apiGet, apiPost, apiPut, replicaGet } from "./typedClient";
 import type { paths } from "./types";
 

@@ -8,7 +8,8 @@
 // gateway and the unload guard.
 import { createContext, useContext, useEffect, useMemo, useRef, useState,
          type ReactNode } from "react";
-import { apiFetch, setOfflineGateway } from "../api/client";
+import { apiFetch } from "../api/client";
+import { setOfflineGateway } from "../api/offlineGateway";
 import { attachActiveOutlineWriteReplay, forgetLeftoverWrites,
          repairActiveOutlineSessions, trackActiveOutlineWrite,
          retryPutOffReads, trackLeftoverWrite }

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, OfflineError, READ_TIMEOUT_MS, apiDownload, apiFetch,
          defaultUnauthorizedHandler, deleteRefusalBlockers, replicaFetch,
-         setOfflineGateway, setUnauthorizedHandler,
-         type GatewayResult } from "./client";
+         setUnauthorizedHandler } from "./client";
+import { setOfflineGateway, type GatewayResult } from "./offlineGateway";
 import { canonicalTitleOf, uidOf } from "../test-helpers";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -122,6 +122,20 @@ describe("an apiFetch with onOffline", () => {
     const onOffline = vi.fn();
     await expect(apiFetch("/api/page/X", undefined, { onOffline }))
       .resolves.toBe("here");
+    expect(onOffline).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([200, 404])("tells of the replica's %i when the server's read "
+      + "fails, though the socket counts as connected", async (status) => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("failed")));
+    setOfflineGateway({
+      offline: () => false,
+      handle: async () => ({ handled: true, status, body: "here" }),
+    });
+    const onOffline = vi.fn();
+    const answer = apiFetch("/api/page/X", undefined, { onOffline });
+    await (status === 200 ? expect(answer).resolves.toBe("here")
+      : expect(answer).rejects.toMatchObject({ status }));
     expect(onOffline).toHaveBeenCalledTimes(1);
   });
 

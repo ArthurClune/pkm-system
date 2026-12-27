@@ -9,9 +9,9 @@ const refreshWait = (): Promise<void> =>
   new Promise((resolve) => { setTimeout(resolve, REFRESH_WAIT_MS); });
 
 /** Pulls, but waits only so long for it. `behindUntil` is set when the pull
- * failed or is still out, as in client.ts's GatewayResult. Null while a batch
- * is refused and its mark has not landed: the worker leaves only the marked
- * ones off a page. */
+ * failed or is still out, as in offlineGateway.ts's GatewayResult. Null while
+ * a batch is refused and its mark has not landed: the worker leaves only the
+ * marked ones off a page. */
 export async function catchUpReplica(
   sync: Pick<ReplicaSync, "start" | "pulled">, unmarked: () => boolean,
   wait: () => Promise<void> = refreshWait,

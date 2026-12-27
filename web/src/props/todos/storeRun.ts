@@ -32,7 +32,9 @@
 //   quiet    once events stop, one more load at most
 import { afterEach, beforeEach, vi } from "vitest";
 import type { BlockUid, CanonicalTitle } from "../../api/brands";
-import { setOfflineGateway, type GatewayResult } from "../../api/client";
+import {
+  setOfflineGateway, type GatewayResult,
+} from "../../api/offlineGateway";
 import type { BlockOp } from "../../api/ops";
 import type { TodosPayload } from "../../api/payloads";
 import { QueueDisposedError, type DeliveryOutcome,

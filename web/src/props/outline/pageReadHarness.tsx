@@ -17,7 +17,9 @@
 //
 // Once the socket is known to be down nothing is sent, heard or pulled, and
 // every read is the replica's as it is. A pull that hung because the network
-// went ends then.
+// went ends then. The server may also be out of reach before that is known,
+// and then the replica answers for it. The reads that are tried again after a
+// while run on a clock of their own.
 //
 // Another device's batch arrives at any point after it is made, whether or
 // not a view is there. The one order left out is a batch that arrives after
@@ -25,7 +27,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { useRef } from "react";
 import { vi } from "vitest";
-import { setOfflineGateway } from "../../api/client";
+import { setOfflineGateway } from "../../api/offlineGateway";
 import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import { loadOutlineBlocks } from "../../outline/loadOutlineBlocks";
@@ -43,8 +45,8 @@ import type { DeliveryOutcome, WriteOutcome,
               WriteTicket } from "../../sync/opQueue";
 import { catchUpReplica } from "../../sync/replicaCatchUp";
 import { SyncContext } from "../../sync/SyncProvider";
-import { clientIdOf, confirmYes, defer, makeSync, pagePayload,
-         ticketIdOf } from "../../test-helpers";
+import { clientIdOf, confirmYes, defer, makeSync, pageIdOf,
+         pagePayload, ticketIdOf } from "../../test-helpers";
 import { PAGE_TITLE, type Command } from "./arbitraries";
 import { alsoTouched, applyAll, asideOps, editOf, hasOrphan, pageOf,
          touchedBy, uidsOf, untouchedOf, type Link, type PageReadExample,
@@ -64,12 +66,16 @@ export interface PageReadSeam {
   retry(): void;
   /** And as the socket's status changes. */
   statusTold(): void;
+  /** Lets this many milliseconds pass. */
+  pass(ms: number): void;
+  judgesTemplate: boolean;
 }
 export const REAL_SEAM: PageReadSeam = {
   replicaHolds: (writes) => writes, catchUp: catchUpReplica,
   turnsAway: (refused) => refused.some(({ marked }) => !marked),
   forget: forgetLeftoverWrites, retry: retryPutOffReads,
-  statusTold: retryPutOffReads,
+  statusTold: retryPutOffReads, pass: (ms) => { vi.advanceTimersByTime(ms); },
+  judgesTemplate: true,
 };
 
 interface Write {
@@ -88,8 +94,10 @@ interface Write {
 interface Batch {
   ops: BlockOp[];
   shown: boolean;
-  /** This tab has kept account of the page since it heard it or read it. */
-  known: boolean;
+  /** What of it this tab can tell to be about the page, as long as it keeps
+   * account of the page: a batch that names neither the page nor a block shown
+   * can still take off one that an earlier batch brought. */
+  known: BlockOp[];
 }
 
 /** A read on its way, and the page as it should show it. */
@@ -104,12 +112,21 @@ interface Ask {
   written: number;
   /** How many batches this tab had heard. */
   heard: number;
+  /** And when the page was asked for, if this one repeats another whose answer
+   * came offline and after the reconnect. */
+  begun: number;
+  /** The network as it was when it was asked. */
+  link: Link;
   /** The other devices' batches it has. */
   has: Batch[];
   /** The replica had not caught up in time. */
   behind: boolean;
-  /** There was no server to ask. */
+  /** The replica gave it because no server could be asked. */
   offline: boolean;
+  /** For a page that is this device's own, as far as the replica knows. */
+  mine: boolean;
+  /** A view asked, not the session for itself, which hears only of blocks. */
+  byView: boolean;
   /** The repair that ran when it was asked. */
   repair: Repair | null;
   answer(): void;
@@ -128,7 +145,12 @@ interface Repair {
 }
 
 const LEAVES_REPAIR = new Set<Step["kind"]>([
-  "answer", "aside", "elsewhere", "hear", "link", "mark", "replica"]);
+  "answer", "aside", "elsewhere", "hear", "link", "mark", "reach", "replica",
+  "wait"]);
+/** More than any wait before a read is tried again. */
+const LONG_MS = 60_000;
+/** How often in a row a page is read again at the least. */
+const TRIES = 3;
 /** One the view had put off until the write settled, one of the repair's own
  * that a batch overtook, and the next. */
 const REPAIR_READS = 3;
@@ -183,6 +205,16 @@ class PageReads {
   private batches = 0;
   private late: Batch[] = [];
   private link: Link = "works";
+  private reached = true;
+  /** It was not at some point. */
+  private outages = false;
+  /** The waits since the server went out of reach. */
+  private waits = 0;
+  private mine: boolean;
+  /** The page on screen came from a replica that may lack what the server has,
+   * or without a batch this tab has heard, and none has come since that is
+   * neither. */
+  private unsure = false;
   /** The replica's page without the writes on its rows. */
   private pulled: BlockNode[];
   /** The stored writes whose repair has not ended. */
@@ -201,15 +233,18 @@ class PageReads {
    * refusal, or been shown less than before: what it knows may be more than
    * the replica does, and an empty page may load offline. */
   private inDoubt = false;
+  private asking = false;
+  /** An offline answer that comes after the reconnect, which is dropped. */
+  private dropped: Ask | null = null;
   /** The page as this tab has kept it, on screen or not. Another device may
    * have taken more off. */
   private kept: BlockNode[] = [];
   /** How many batches this tab has heard. */
   private heard = 0;
-  /** The blocks this tab's writes have taken off the page. */
+  /** The blocks this tab's writes have taken off the page, or another device's
+   * while the page was on screen. */
   private readonly takenOff = new Set<string>();
-  private view: { day: OutlineSessionHandle | null; close(): void } | null
-    = null;
+  private view: { day: boolean; close(): void } | null = null;
   private readonly outlineRef: { current: Outline | null } = { current: null };
   private readonly refetchRef = { current: () => {} };
 
@@ -218,6 +253,7 @@ class PageReads {
               private readonly seam: PageReadSeam,
               private readonly deaf: boolean) {
     this.server = this.pulled = example.start;
+    this.mine = example.mine;
     let page = example.start;
     for (const [i, command] of example.left.entries()) {
       for (const ops of editOf(page, command, `tuid-${this.prefix}l${i}-`)
@@ -234,9 +270,10 @@ class PageReads {
     }
     setOfflineGateway({
       offline: () => this.link === "offline",
-      handle: () => this.askReplica(),
+      handle: (_path, _init, opts) => this.askReplica(opts?.caughtUp ?? false),
     });
     vi.stubGlobal("fetch", async () => {
+      if (this.outOfReach()) throw new TypeError("Failed to fetch");
       const blocks = this.server;
       await this.sent("server");
       return jsonOf(pagePayload(PAGE_TITLE, blocks));
@@ -296,7 +333,15 @@ class PageReads {
     return !this.lost && this.ready && this.untold.length === 0;
   }
 
-  private async askReplica() {
+  /** Not if the replica cannot answer either, when no page can be read from
+   * anywhere, nor before a refused batch is marked, which takes far less time
+   * than a request to give up. */
+  private outOfReach(): boolean {
+    return !this.reached && this.canAnswer() &&
+      this.refused.every(({ marked }) => marked);
+  }
+
+  private async askReplica(catchUp: boolean) {
     if (!this.canAnswer()) {
       this.labels.add("the replica cannot answer");
       return { handled: false as const };
@@ -304,7 +349,7 @@ class PageReads {
     const { link } = this;
     const pulled = () =>
       new Promise<void>((resolve) => { this.pulls.push(resolve); });
-    const caughtUp = link === "offline" ? {} : await this.seam.catchUp({
+    const caughtUp = !catchUp ? {} : await this.seam.catchUp({
       start: async () => {
         if (link === "hangs") await pulled();
         if (link !== "works") return link !== "fails";
@@ -327,17 +372,27 @@ class PageReads {
       ...this.seam.replicaHolds(
         this.waiting.filter(({ state }) => state === "stored")
           .map(({ ops }) => ops))]);
-    await this.sent("replica", caughtUp.behindUntil !== undefined,
-                    link === "offline");
+    const own = this.mine ? { page: { id: pageIdOf(-1), title: PAGE_TITLE,
+                                      created_at: 1, updated_at: 1 } } : {};
+    await this.sent("replica", caughtUp.behindUntil !== undefined, !catchUp);
     return { handled: true as const, status: 200,
-             body: pagePayload(PAGE_TITLE, blocks), ...caughtUp };
+             body: pagePayload(PAGE_TITLE, blocks, own), ...caughtUp };
   }
 
   /** What the replica would show if it had every batch this tab knows of. */
   private pageKnown(): BlockNode[] {
     return applyAll(this.pulled, [
-      ...this.lacks.filter(({ known }) => known), ...this.waiting,
-    ].map(({ ops }) => ops));
+      ...this.lacks.map(({ known }) => known),
+      ...this.waiting.map(({ ops }) => ops),
+    ]);
+  }
+
+  /** One that came off can come back when this tab's writes meet another
+   * device's. */
+  private knowsOfMore(shown: BlockNode[]): boolean {
+    const uids = new Set<string>(uidsOf(shown));
+    return this.pageKnown().some(
+      ({ uid }) => !this.takenOff.has(uid) && !uids.has(uid));
   }
 
   private setLink(link: Link): void {
@@ -356,6 +411,7 @@ class PageReads {
   private pull(): void {
     if (this.link === "offline") return;
     this.pulled = this.server;
+    this.mine = false;
     this.lacks = [];
     this.refused = this.refused.filter(({ marked }) => !marked);
     if (this.refused.length > 0) return;
@@ -374,7 +430,10 @@ class PageReads {
     const answered = defer();
     this.reads++;
     this.asks.push({
-      source, behind, offline, repair: this.repair,
+      source, behind, offline, mine: this.mine,
+      repair: this.dropped ? this.dropped.repair : this.repair,
+      begun: this.dropped?.begun ?? this.heard, link: this.link,
+      byView: this.asking,
       server: source === "replica" || offline ? this.pulled : this.server,
       waiting: [...this.waiting],
       stored: new Set(this.waiting.filter(({ state }) => state === "stored")),
@@ -402,7 +461,47 @@ class PageReads {
       const uids = new Set(uidsOf(kept));
       this.inDoubt ||= uidsOf(this.kept).some((uid) => !uids.has(uid));
     }
+    if (this.live && ask === null) {
+      const stay = new Set(uidsOf(kept));
+      for (const uid of uidsOf(this.kept)) {
+        if (!stay.has(uid)) this.takenOff.add(uid);
+      }
+    }
     this.kept = kept;
+  }
+
+  /** Whether an empty page may be given its template, and whether it does say
+   * so. This device's own page may, if nothing is known of it from others. No
+   * more is asked of a journal day, which has no template, or of a repair. */
+  private judgeTemplate(ask: Ask | null, adopted: boolean): void {
+    const handle = peekOutlineSession(PAGE_TITLE);
+    const may = handle?.mayTakeTemplate() ?? false;
+    handle?.release();
+    if (ask) {
+      const inFull = !ask.offline && !ask.behind;
+      const own = ask.offline && ask.mine;
+      const more = this.knowsOfMore(this.outlineRef.current?.blocks ?? []);
+      if (own) this.labels.add("a page made here shown offline");
+      if (own && adopted && more) {
+        this.labels.add("a page made here that another device wrote on");
+      }
+      // One that changes nothing on screen may be taken or not, so it can
+      // end the doubt but not start it.
+      const doubt = own ? more : !inFull;
+      this.unsure = adopted ? doubt : this.unsure && doubt;
+      if (adopted && !may && own && !this.inDoubt && !this.view?.day &&
+          ask.byView) {
+        this.problem("template", "a page made here is refused one");
+      }
+      // A repair cannot tell what a write left on the page moved here.
+      const partial = ask.repair !== null && ask.waiting.some(({ left }) => left);
+      if (adopted && !may && inFull && !partial && this.heard === ask.begun) {
+        this.problem("template", "a page read in full is refused one");
+      }
+    }
+    if (!this.unsure) return;
+    this.labels.add("a page that may lack blocks on screen");
+    if (may) this.problem("template", "the page may lack blocks");
   }
 
   private canEdit(): Outline | null {
@@ -516,9 +615,17 @@ class PageReads {
       this.server = applyAll(this.server, [ops]);
     }
     const sent = batches.map(
-      (ops) => ({ ops, shown: false, known: false }));
+      (ops) => ({ ops, shown: false, known: [] }));
     this.late.push(...sent);
     this.lacks.push(...sent);
+  }
+
+  /** Whether this tab can tell that the batch is about the page: a move names
+   * only its block, which may be one that was never here. */
+  private concernsPage(ops: BlockOp[]): boolean {
+    const uids = new Set<string>(uidsOf(this.kept));
+    return ops.some((op) => ("uid" in op && uids.has(op.uid)) ||
+      ("page_title" in op && op.page_title === PAGE_TITLE));
   }
 
   private hear(): void {
@@ -529,7 +636,8 @@ class PageReads {
     for (const batch of this.late.splice(0)) {
       const { ops, shown } = batch;
       if (this.view !== null) {
-        batch.known = true;
+        batch.known = this.concernsPage(ops) ? ops
+          : ops.filter(({ op }) => op === "delete");
         this.inDoubt = true;
         this.heard++;
       }
@@ -562,7 +670,7 @@ class PageReads {
   }
 
   private openPage(): void {
-    this.view = { day: null, close: this.mount(
+    this.view = { day: false, close: this.mount(
       <PageViewStub outlineRef={this.outlineRef}
                     refetchRef={this.refetchRef} />) };
   }
@@ -570,7 +678,7 @@ class PageReads {
   /** As Journal.tsx opens a day. */
   private openDay(): void {
     const reads = captureActiveOutlineReads();
-    const offline = this.link === "offline";
+    const offline = this.link === "offline" || this.outOfReach();
     const blocks = offline ? this.pageHeld() : this.server;
     let open = true;
     let unmount = () => {};
@@ -589,7 +697,7 @@ class PageReads {
     this.refetchRef.current = () => {
       if (open) void day?.requestAuthoritative().catch(() => undefined);
     };
-    this.view = { day: null, close: () => {
+    this.view = { day: true, close: () => {
       open = false;
       unsubscribe();
       reads.release();
@@ -598,7 +706,8 @@ class PageReads {
     } };
     void this.sent("journal", false, offline).then(() => {
       if (!open) return;
-      reads.receive(PAGE_TITLE, blocks, session, loader);
+      reads.receive(PAGE_TITLE, blocks, session, loader,
+                    offline ? "offline" : false);
       const initial = session().getSnapshot().blocks;
       unmount = this.mount(
         <OutlineView initial={initial} outlineRef={this.outlineRef} />);
@@ -639,6 +748,15 @@ class PageReads {
         break;
       case "link": this.setLink(step.pull); break;
       case "pull": this.pull(); break;
+      case "reach":
+        this.reached = step.ok;
+        this.outages ||= !step.ok;
+        this.waits = 0;
+        break;
+      case "wait":
+        this.waits++;
+        this.seam.pass(LONG_MS);
+        break;
       case "replica":
         if (this.link !== "offline") this.ready = step.ready;
         break;
@@ -647,6 +765,9 @@ class PageReads {
         // The network went while the pull was waited for.
         if (ask?.behind && this.link === "offline") {
           Object.assign(ask, { behind: false, offline: true });
+        }
+        if (ask?.link === "offline" && this.link !== "offline") {
+          this.dropped = ask;
         }
         ask?.answer();
         return ask;
@@ -691,7 +812,10 @@ class PageReads {
     const read = applyAll(ask.server, this.expected(ask)
       .filter(({ refused }) => !refused).map(({ ops }) => ops));
     if (pageOf(read) !== pageOf(outline.blocks)) return;
-    for (const batch of ask.has) batch.shown = batch.known = true;
+    for (const batch of ask.has) {
+      batch.shown = true;
+      batch.known = batch.ops;
+    }
   }
 
   /** The page a read has just put on the screen. */
@@ -711,9 +835,7 @@ class PageReads {
       this.labels.add("a page shown offline");
       if (outline.blocks.length === 0 && this.waiting.length > 0) {
         this.labels.add("an emptied page shown offline");
-        // One that a write of its own took off can come back when the write
-        // meets another device's.
-        if (this.pageKnown().some(({ uid }) => !this.takenOff.has(uid))) {
+        if (this.knowsOfMore([])) {
           this.problem("empty", "this tab knows of blocks on it");
         }
       }
@@ -772,7 +894,9 @@ class PageReads {
   }
 
   async step(step: Step, at: number): Promise<void> {
-    let ask: Ask | null = null;
+    const answered: { ask: Ask | null } = { ask: null };
+    const { reads } = this;
+    this.dropped = null;
     const before = this.outlineRef.current?.blocks;
     const settle = async () => {
       await act(async () => {
@@ -783,15 +907,20 @@ class PageReads {
       this.repair = { ...this.repair, answers: 0 };
     }
     this.clock++;
-    act(() => { ask = this.apply(step, at); });
+    this.asking = step.kind === "open" || step.kind === "refetch";
+    act(() => { answered.ask = this.apply(step, at); });
+    const { ask } = answered;
     if (step.kind === "answer" && step.heard && ask !== null && !this.live) {
       await act(() => this.hearBeforeMount());
     }
     await settle();
     if (!isOutlineSessionActive(PAGE_TITLE)) {
-      for (const batch of this.lacks) batch.known = false;
+      for (const batch of this.lacks) batch.known = [];
       // A journal keeps account of what it hears before it has the day.
       if (this.view === null) this.inDoubt = false;
+    }
+    if (step.kind === "wait" && this.reads > reads) {
+      this.labels.add("a page read again after a wait");
     }
     this.judgeRepair(ask);
     const outline = this.outlineRef.current;
@@ -804,6 +933,14 @@ class PageReads {
         this.problem("editable", `the page can be edited while ${now}`);
       }
       if (this.live && ask !== null) this.noteShown(ask, outline);
+      if (this.live && wasLive && ask?.offline) {
+        this.labels.add("the replica answers for a page on screen");
+        // A repair needs one with no refused write on it, whatever it lacks.
+        // One left by an earlier page load is only on the replica's.
+        if (replaced && !ask.repair && this.expected(ask).length === 0) {
+          this.problem("kept", "the replica's page took its place");
+        }
+      }
       if (this.live && (!wasLive || replaced)) this.judgeRead(ask, outline);
       if (wasLive && ask !== null && this.askedBeforeEdit(ask)) {
         this.labels.add("an answer that comes after a later edit");
@@ -820,6 +957,9 @@ class PageReads {
       }
     }
     this.keep(ask);
+    if (this.live && this.seam.judgesTemplate) {
+      this.judgeTemplate(ask, !wasLive || replaced);
+    }
   }
 
   private async answerAll(at: number): Promise<void> {
@@ -834,6 +974,7 @@ class PageReads {
 
   async run(): Promise<PageReadRun> {
     let at = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const clock = vi.spyOn(Date, "now").mockImplementation(() => this.clock);
     try {
       for (const step of this.example.steps) {
@@ -847,6 +988,11 @@ class PageReads {
       if (!this.view) await this.step({ kind: "open", day: false }, at);
       await this.step({ kind: "mark" }, at);
       await this.answerAll(at);
+      // Nothing says that a server can be reached again but another try.
+      if (!this.canEdit() && this.outages) {
+        await this.step({ kind: "wait" }, at);
+        await this.answerAll(at);
+      }
       const inMemory = this.waiting.some(({ state }) => state === "memory");
       if (inMemory) this.labels.add("a write in memory only");
       const answers = this.ready && !this.lost && !inMemory &&
@@ -858,8 +1004,27 @@ class PageReads {
         this.problem("read", "every write is stored, and the page cannot "
           + `be edited (${this.tree()})`);
       }
+      const shown = this.canEdit();
+      if (offline && answers && shown && this.written === 0 &&
+          this.server === this.example.start && !this.anyRefused) {
+        if (this.waiting.length > 0) {
+          this.labels.add("writes left on a page shown offline");
+        }
+        // A page known to have blocks is not taken for empty while one waits.
+        const held = this.pageHeld();
+        if (held.length > 0 || this.waiting.length === 0) {
+          this.same("read", held, shown.blocks);
+        }
+      }
+      const givenUp = !this.reached && this.waits >= TRIES;
+      if (!this.reached) this.labels.add("the server out of reach at the end");
+      await this.step({ kind: "reach", ok: true }, at);
       await this.step({ kind: "link", pull: "works" }, at);
       for (const kind of ["hear", "pull"] as const) await this.step({ kind }, at);
+      await this.answerAll(at);
+      // As the reconnect does once the socket is seen to be down as well.
+      if (givenUp) await this.step({ kind: "refetch" }, at);
+      await this.step({ kind: "wait" }, at);
       await this.answerAll(at);
       if (answers) this.judgeComplete();
       await this.landAll(at);
@@ -875,6 +1040,7 @@ class PageReads {
       // be on the next one's too.
       forgetLeftoverWrites();
       clock.mockRestore();
+      vi.useRealTimers();
     }
   }
 
@@ -893,6 +1059,7 @@ class PageReads {
 
   private async close(at: number): Promise<void> {
     const judged = this.problems.length;
+    await this.step({ kind: "reach", ok: true }, at);
     await this.step({ kind: "link", pull: "works" }, at);
     await this.step({ kind: "tell" }, at);
     await this.step({ kind: "leave" }, at);

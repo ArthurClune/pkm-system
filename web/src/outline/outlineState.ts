@@ -77,6 +77,9 @@ export interface OutlineState {
   /** This tab has seen or heard of a block that neither the tree nor the
    * replica may have. */
   lacksKnown: boolean;
+  /** The replica gave the tree for the server, as that of a page this device
+   * made and the server has not told it of. */
+  madeHere: boolean;
   /** The tree shows a write the server refused. A batch that changes nothing
    * here, on a block that write deleted, may still change the page. */
   showsRefused: boolean;
@@ -98,7 +101,7 @@ export type OutlineEvent =
   | { type: "write-replay"; ticketId: TicketId;
       replay: readonly OutlineReplayAction[] }
   | { type: "authoritative"; token: ReadToken; blocks: BlockNode[];
-      behind: Behind }
+      behind: Behind; madeHere?: boolean }
   /** `overtaken`: this repair has already been refused an answer. */
   | { type: "authoritative-repair"; token: ReadToken; blocks: BlockNode[];
       overtaken: boolean; behind: Behind }
@@ -152,9 +155,17 @@ export function createOutlineState(
     remoteMoves: 0,
     mayLack: false,
     lacksKnown: false,
+    madeHere: false,
     showsRefused: false,
   };
 }
+
+/** Whether an empty page may be given its template. One that may lack blocks
+ * may not, or they would end up under it; but nobody else can have put any on
+ * a page that this device made and has not sent. */
+export const mayTakeTemplate = (state: OutlineState): boolean =>
+  state.tree === "current" &&
+  (!state.mayLack || (state.madeHere && !state.lacksKnown));
 
 /** What the tree is once nothing keeps it up to date. */
 const leftTree = ({ tree }: OutlineState): TreeStanding =>
@@ -182,7 +193,8 @@ function isFit(state: OutlineState, token: ReadToken): boolean {
 }
 
 /** Why an answer may lack what the server has: the replica had not caught up
- * in time (`late`), or has no server to catch up with (`offline`). */
+ * in time (`late`), or gave it because no server could be reached
+ * (`offline`). */
 export type Behind = false | "late" | "offline";
 
 /** A replica that is late may not have heard of the page's blocks yet, so an
@@ -283,13 +295,14 @@ const lacksAny = (blocks: BlockNode[], known: BlockNode[]): boolean =>
     findNode(blocks, uid) === null || lacksAny(blocks, children));
 
 function adopt(state: OutlineState, blocks: BlockNode[], behind: Behind,
-               missed: boolean): OutlineState {
+               missed: boolean, madeHere = false): OutlineState {
   return {
     ...withComparedBlocks(state, blocks),
     tree: "current",
     mayLack: missed || behind !== false,
     lacksKnown: missed || (behind !== false &&
       (state.lacksKnown || lacksAny(blocks, state.blocks))),
+    madeHere: madeHere && behind === "offline",
     showsRefused: false,
   };
 }
@@ -315,12 +328,19 @@ const lacksBatch = (state: OutlineState, token: ReadToken,
  * lacks. While a write waits and the replica is behind, it would not. */
 function adoptRead(
   state: OutlineState,
-  { token, blocks, behind }: Extract<OutlineEvent, { type: "authoritative" }>,
+  { token, blocks, behind, madeHere }:
+    Extract<OutlineEvent, { type: "authoritative" }>,
 ): OutlineTransition {
+  // The tree has every batch its outline heard, and the replica may not. But
+  // only the replica has a write that an earlier page load left.
+  if (behind === "offline" && state.tree === "current" &&
+      state.relevantWrites.size === 0) {
+    return only({ ...state, mayLack: true });
+  }
   if (saysNothing(state, blocks, behind)) return only(state);
   const missed = lacksBatch(state, token, blocks);
   return {
-    state: adopt(state, blocks, behind, missed),
+    state: adopt(state, blocks, behind, missed, madeHere),
     effects: missed || (behind === "late" && state.relevantWrites.size === 0)
       ? readAgain("may-lack") : [],
   };
@@ -535,10 +555,12 @@ export function transitionOutline(
         let unknown = false;
         let held = event.behind !== false;
         for (const ticketId of state.relevantWrites) {
-          // The replica gave the stored ones with its answer: applied again,
-          // one could bring back a block that a later one took with its
-          // parent. One after a write it lacks may not have applied there.
-          held &&= event.token.sent.storedWrites.has(ticketId);
+          // The replica gave the stored ones with its answer, and so every
+          // leftover: applied again, one could bring back a block that a later
+          // one took with its parent. One after a write it lacks may not have
+          // applied there.
+          held &&= event.token.sent.storedWrites.has(ticketId) ||
+            state.leftWrites.has(ticketId);
           if (held) continue;
           const replay = state.relevantWriteReplays.get(ticketId);
           unknown ||= state.leftWrites.has(ticketId) && !!replay?.some((r) =>
@@ -590,10 +612,9 @@ export function transitionOutline(
         effects: relevantWrites.size > 0 ? [] : readAgain("write-settled"),
       };
     }
-    // Even if the page was read meanwhile: this replica also answers a
-    // server read that fails while connected (apiFetch), and nothing says so.
     case "caught-up":
-      return { state, effects: readAgain("may-lack") };
+      return state.tree === "current" && !state.mayLack ? only(state)
+        : { state, effects: readAgain("may-lack") };
     case "outline-left":
       return {
         state: state.tree === "current"

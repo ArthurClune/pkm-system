@@ -1062,6 +1062,41 @@ it("lets nobody edit a page on screen once an offline repair lost its blocks, "
   outline.release();
 });
 
+it("tries a repaired page again that the replica had without its blocks",
+   async () => {
+     vi.useFakeTimers();
+     const title = rawTitleOf("Repaired out of reach");
+     const theirs = block("tuid-u2", "from elsewhere");
+     const outline =
+       acquireOutlineSession(title, [block("tuid-u1", "old"), theirs]);
+     const stored = deferred<WriteOutcome>();
+     const answer = deferred<undefined>();
+     let reached = false;
+     outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
+       if (reached) return [theirs];
+       await answer.promise;
+       onBehind("offline");
+       return [block("tuid-u1", "old")];
+     });
+     outline.applyLocal({
+       id: ticketIdOf("out-of-reach"), scope: ["page", title],
+       settled: stored.promise, delivered: new Promise(() => undefined),
+     }, [{ op: "delete", uid: uidOf("tuid-u1") }]);
+     const repaired = repairActiveOutlineSessions();
+     await vi.advanceTimersByTimeAsync(0);
+     stored.resolve({ status: "persisted", pending: 1 });
+     answer.resolve(undefined);
+     await repaired;
+     expect(outline.getSnapshot().tree).toBe("behind");
+
+     reached = true;
+     await vi.advanceTimersByTimeAsync(1_000);
+     expect(outline.getSnapshot()).toMatchObject({
+       tree: "current", blocks: [{ text: "from elsewhere" }] });
+     outline.release();
+     vi.useRealTimers();
+   });
+
 it("keeps a tree up to date while another outline of it is open", () => {
   const title = rawTitleOf("Two outlines");
   const page = acquireOutlineSession(title, [block("tuid-u1", "old")]);
@@ -1388,6 +1423,27 @@ describe("a write an earlier page load left", () => {
       const later = acquireOutlineSession(rawTitleOf("Left later"), OLD);
       expect(later.readSource()).toBe("server");
       later.release();
+    });
+
+  it("is not on a page that was asked for before the replica was lost",
+    async () => {
+      const title = rawTitleOf("Left out");
+      const outline = acquireOutlineSession(title, null);
+      const answer = deferred<undefined>();
+      let lost = false;
+      outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
+        if (lost) return OLD;
+        await answer.promise;
+        onBehind("offline");
+        return NEW;
+      });
+      leave(remove);
+      forgetLeftoverWrites();
+      lost = true;
+      answer.resolve(undefined);
+      await vi.waitFor(() =>
+        expect(outline.getSnapshot().blocks).toEqual(OLD));
+      outline.release();
     });
 
   it("that moved a block here is read again after a repair", async () => {

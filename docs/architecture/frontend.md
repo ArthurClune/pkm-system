@@ -87,7 +87,8 @@ flowchart LR
   hold the writes still waiting
   ([frontend-editor.md](frontend-editor.md#reading-a-page-while-a-write-to-it-waits)).
   It pulls first, because the replica is only as fresh as its last pull, and
-  tells its caller of an answer given before the pull finished.
+  tells its caller of an answer given before the pull finished. `serverGet`
+  tells its caller when the replica answered for a server out of reach.
 - Views refetch when `resyncGeneration` bumps
   ([sync-and-offline.md](sync-and-offline.md#when-views-refetch)).
 - `OfflineIndicator`'s wording states what is true of unsent work, so it

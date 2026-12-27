@@ -11,6 +11,7 @@
 // read causality.
 import type { BlockUid, RawTitle } from "../api/brands";
 import type { OnBehind } from "../api/client";
+import { isOffline } from "../api/offlineGateway";
 import type { BlockNode, PagePayload } from "../api/payloads";
 import type { BlockOp } from "../api/ops";
 import type { TicketId, WriteTicket } from "../sync/opQueue";
@@ -22,6 +23,7 @@ import {
   createOutlineState,
   NO_TREE,
   judgeAnswer,
+  mayTakeTemplate,
   readSource,
   reserveAuthoritativeRead,
   saysNothing,
@@ -37,6 +39,7 @@ import {
   type Revision,
   type TreeStanding,
 } from "./outlineState";
+import { madeHere } from "./missingPage";
 import {
   createParentReadElection,
   type ParentReadElection,
@@ -109,6 +112,8 @@ export interface OutlineSessionHandle {
   /** Where to read the page from now; null while the writes that wait are
    * in neither source (whenReadable). */
   readSource(): ReadSource | null;
+  /** outlineState's rule, for the page as it stands now. */
+  mayTakeTemplate(): boolean;
   /** Runs `read` once, when readSource answers again. */
   whenReadable(read: () => void): () => void;
   /** Runs `read` once, when no write waits, the replica has caught up or may
@@ -119,7 +124,8 @@ export interface OutlineSessionHandle {
    * that a newer read has superseded is shown, which receiving it refuses. */
   judgeAnswer(token: ReadToken, blocks: BlockNode[],
               behindUntil: BehindUntil): "show" | "again" | "wait";
-  receiveAuthoritative(token: ReadToken, blocks: BlockNode[]): boolean;
+  receiveAuthoritative(token: ReadToken, blocks: BlockNode[],
+                       behindUntil?: BehindUntil): boolean;
   receiveParentAuthoritative(token: ReadToken, payload: PagePayload,
                              behindUntil: BehindUntil): boolean;
   failAuthoritativeRead(token: ReadToken, error: unknown): boolean;
@@ -146,14 +152,15 @@ export interface CapturedOutlineReads {
    * before the blocks reach it. When nothing kept account of the page while
    * the request was out, `load` reads it again. */
   receive(title: RawTitle, blocks: BlockNode[],
-          open: () => OutlineSessionHandle, load: OutlineLoader): void;
+          open: () => OutlineSessionHandle, load: OutlineLoader,
+          behindUntil?: BehindUntil): void;
   /** A batch from another device that came while the request was out. */
   hear(batch: WsBatch): void;
   release(): void;
 }
 
 interface CapturedOutlineRead {
-  receive(blocks: BlockNode[]): void;
+  receive(blocks: BlockNode[], behindUntil: BehindUntil): void;
   release(): void;
 }
 
@@ -181,6 +188,11 @@ interface PutOff {
 /** A view's. */
 interface WaitingReader extends PutOff { read: () => void }
 
+/** The session's own. `noServer`: the replica was asked because no server
+ * could be reached, and nothing says when one can, while the socket counts as
+ * connected. */
+interface OwnPutOff extends PutOff { noServer: boolean }
+
 /** A write an earlier page load left undelivered. The queue keeps no record
  * of the pages it is on, and a delete names none. */
 interface Leftover {
@@ -198,6 +210,10 @@ let leftoversTold = 0;
 /** The leftovers each request for several pages may lack: those undelivered
  * when it was sent, or told of since. */
 const capturedLeftovers = new Set<Set<Leftover>>();
+
+/** A page that may lack something is read again, after these waits, when the
+ * read that was to bring it failed or no server was reached. */
+const RETRY_DELAYS_MS = [1_000, 3_000, 9_000];
 
 interface Session {
   title: RawTitle;
@@ -222,8 +238,11 @@ interface Session {
   leftBlocks: Set<BlockUid>;
   manualReads: Set<RequestId>;
   readers: Set<WaitingReader>;
-  /** The session's own. */
-  ownReadPutOff: PutOff | null;
+  ownReadPutOff: OwnPutOff | null;
+  /** `tries`: since something last asked for the page. */
+  retry: { timer: ReturnType<typeof setTimeout> | null; tries: number };
+  /** The replica's late answers whose pull has not finished. */
+  pullsAwaited: number;
   readError: string | null;
   /** Who starts this title's next full-payload parent read. */
   election: ParentReadElection;
@@ -287,6 +306,7 @@ const leftBehind = (session: Session, state: OutlineState): OutlineState =>
 function noteOutlineLeft(session: Session): void {
   const prior = session.state;
   session.state = leftBehind(session, prior);
+  session.retry.tries = 0;
   if (session.state !== prior) publish(session);
 }
 
@@ -344,6 +364,36 @@ function applyTransition(
   if (session.ownReadPutOff && isDue(session, session.ownReadPutOff)) {
     void requestAuthoritative(session).catch(() => undefined);
   }
+  scheduleRetry(session);
+}
+
+/** Not while a read is out or put off, nor while something is to end that
+ * reads the page itself: a repair, being offline, or a pull that the replica
+ * waits for, which has to answer as long as a write waits. */
+const needsRetry = (session: Session): boolean =>
+  (session.ownReadPutOff?.noServer ??
+    (session.state.tree === "current" && session.state.mayLack)) &&
+  session.authoritativeRead === null && session.manualReads.size === 0 &&
+  !isRepairActive() && !isOffline() &&
+  (session.pullsAwaited === 0 || session.state.relevantWrites.size === 0);
+
+function scheduleRetry(session: Session): void {
+  const { retry } = session;
+  if (session.state.tree === "current" && !session.state.mayLack) {
+    retry.tries = 0;
+  }
+  if (!needsRetry(session)) {
+    if (retry.timer !== null) clearTimeout(retry.timer);
+    retry.timer = null;
+    return;
+  }
+  if (retry.timer !== null || retry.tries >= RETRY_DELAYS_MS.length) return;
+  retry.timer = setTimeout(() => {
+    retry.timer = null;
+    if (!needsRetry(session)) return;
+    retry.tries++;
+    void requestAuthoritative(session).catch(() => undefined);
+  }, RETRY_DELAYS_MS[retry.tries]);
 }
 
 function expireManualReadsBefore(session: Session, requestId: RequestId): void {
@@ -373,12 +423,14 @@ function receiveAuthoritative(
   blocks: BlockNode[],
   behindUntil: BehindUntil = false,
   ownRead = false,
+  ofPageMadeHere = false,
 ): boolean {
   if (token.requestId !== session.state.latestRequestId) return false;
   noteLeftovers(session, blocks, token);
   if (token.requestId !== session.state.latestRequestId) return false;
   const result = transitionOutline(session.state, {
     type: "authoritative", token, blocks, behind: behindOf(behindUntil),
+    madeHere: ofPageMadeHere,
   });
   applyTransition(session, result, ownRead);
   if (typeof behindUntil === "object") readOnceCaughtUp(session, behindUntil);
@@ -386,7 +438,9 @@ function receiveAuthoritative(
 }
 
 function readOnceCaughtUp(session: Session, until: Promise<void>): void {
+  session.pullsAwaited++;
   void until.then(() => {
+    session.pullsAwaited--;
     applyTransition(session, transitionOutline(session.state,
                                                { type: "caught-up" }));
   });
@@ -407,8 +461,9 @@ function receiveAuthoritativeRepair(
   });
   if (result.state === session.state) return false;
   applyTransition(session, result, true);
-  if (saysNothing(session.state, blocks, behindOf(behindUntil))) {
-    putOffOwnRead(session, "answerable");
+  // It ended the repair, but gave no page to edit.
+  if (result.state.tree !== "current") {
+    putOffOwnRead(session, "answerable", behindUntil);
   }
   return true;
 }
@@ -418,14 +473,17 @@ function finishManualRead(
   token: ReadToken,
   blocks?: BlockNode[],
   behindUntil: BehindUntil = false,
+  ofPageMadeHere = false,
 ): boolean {
   if (!session.manualReads.delete(token.requestId)) return false;
   try {
     return blocks !== undefined
-      ? receiveAuthoritative(session, token, blocks, behindUntil)
+      ? receiveAuthoritative(session, token, blocks, behindUntil, false,
+                             ofPageMadeHere)
       : false;
   } finally {
     session.reservations -= 1;
+    scheduleRetry(session);
     session.election.schedule();
     maybeDeleteSession(session);
   }
@@ -454,8 +512,10 @@ function electLoader(session: Session): OutlineLoader | null {
   return null;
 }
 
-function putOffOwnRead(session: Session, until: PutOff["until"]): void {
-  session.ownReadPutOff = { until, changes: session.state.changes };
+function putOffOwnRead(session: Session, until: PutOff["until"],
+                       behindUntil: BehindUntil = false): void {
+  session.ownReadPutOff = { until, changes: session.state.changes,
+                            noServer: behindUntil === "offline" };
 }
 
 function requestAuthoritative(
@@ -488,7 +548,7 @@ function requestAuthoritative(
       if (isNewest() && (tree !== "current" || mayLack) &&
           (blocks === null ||
            saysNothing(session.state, blocks, behindOf(behindUntil)))) {
-        putOffOwnRead(session, "answerable");
+        putOffOwnRead(session, "answerable", behindUntil);
       }
     }, (error: unknown) => {
       if (isNewest() && session.state.tree !== "current") {
@@ -503,6 +563,7 @@ function requestAuthoritative(
           session.authoritativeAgain = false;
           void requestAuthoritative(session).catch(() => undefined);
         }
+        scheduleRetry(session);
         session.election.schedule();
         maybeDeleteSession(session);
       }
@@ -568,7 +629,7 @@ const repairCohort: RepairCohort = {
       // What asked for a read during the epoch was put off until now.
       if (session.state.mayLack) {
         void requestAuthoritative(session).catch(() => undefined);
-      }
+      } else scheduleRetry(session);
       maybeDeleteSession(session);
     }
   },
@@ -577,6 +638,7 @@ const repairCohort: RepairCohort = {
 function runEffects(session: Session, effects: readonly OutlineEffect[]): void {
   if (effects.some((effect) => effect.type === "request-authoritative")) {
     if (isRepairActive()) return;
+    session.retry.tries = 0;
     if (session.authoritativeRead) {
       // Settlement requires a post-delivery read. Supersede the current token
       // immediately so its pre-delivery response can never publish while the
@@ -740,6 +802,8 @@ function createSession(
     manualReads: new Set(),
     readers: new Set(),
     ownReadPutOff: null,
+    retry: { timer: null, tries: 0 },
+    pullsAwaited: 0,
     readError: null,
     election: createParentReadElection({
       title,
@@ -855,6 +919,7 @@ export function acquireOutlineSession(
       };
     },
     readSource: () => readSource(session.state),
+    mayTakeTemplate: () => mayTakeTemplate(session.state),
     whenReadable: (read) => putOff("readable", read),
     whenAnswerable: (read, behindUntil) =>
       putOff("answerable", read, behindUntil),
@@ -872,11 +937,11 @@ export function acquireOutlineSession(
       session.reservations += 1;
       return token;
     },
-    receiveAuthoritative: (token, blocks) =>
-      finishManualRead(session, token, blocks),
+    receiveAuthoritative: (token, blocks, behindUntil) =>
+      finishManualRead(session, token, blocks, behindUntil),
     receiveParentAuthoritative: (token, payload, behindUntil) => {
-      const accepted =
-        finishManualRead(session, token, payload.blocks, behindUntil);
+      const accepted = finishManualRead(
+        session, token, payload.blocks, behindUntil, madeHere(payload));
       if (accepted) session.election.publish(token, payload);
       return accepted;
     },
@@ -960,6 +1025,7 @@ export function acquireOutlineSession(
       session.election.releaseWaiters(handleId);
       session.handles -= 1;
       if (session.handles === 0) noteOutlineLeft(session);
+      scheduleRetry(session);
       session.election.schedule();
       maybeDeleteSession(session);
     },
@@ -992,7 +1058,9 @@ function hearRemote(session: Session, batch: WsBatch): void {
   keepRepaired(session.repairTarget, prior, session.state);
 }
 
-/** Runs every read that had no answer: the replica may have one now. */
+/** Runs every read that had no answer: the replica may have one now. A page
+ * that may lack something is read again in a while, unless a view does it
+ * before then. */
 export function retryPutOffReads(): void {
   for (const session of [...sessions.values()]) {
     const { ownReadPutOff } = session;
@@ -1003,6 +1071,8 @@ export function retryPutOffReads(): void {
     if (ownReadPutOff && waiting.length === 0 && session.handles > 0) {
       void requestAuthoritative(session).catch(() => undefined);
     }
+    session.retry.tries = 0;
+    scheduleRetry(session);
   }
 }
 
@@ -1082,7 +1152,12 @@ export function forgetLeftoverWrites(): void {
   for (const leftover of forgotten) {
     leftover.ended = true;
     for (const session of [...sessions.values()]) {
-      session.leftovers.delete(leftover);
+      // A read that is out may bring the page with it.
+      if (session.leftovers.delete(leftover)) {
+        passLeftover(session, leftover, true);
+        maybeDeleteSession(session);
+        continue;
+      }
       session.trackedWrites.delete(leftover.ticket.id);
       applyTransition(session, transitionOutline(session.state, {
         type: "write-settled", ticketId: leftover.ticket.id, refused: true,
@@ -1139,7 +1214,7 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
     let received = false;
     let captureActivated = false;
     captures.set(title, {
-      receive: (blocks) => {
+      receive: (blocks, behindUntil) => {
         if (released || received) return;
         received = true;
         const activatedState = activateAuthoritativeRead(
@@ -1150,7 +1225,7 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
         captureActivated = true;
         session.activatedCaptures.add(reserved.token.requestId);
         expireManualReadsBefore(session, reserved.token.requestId);
-        receiveAuthoritative(session, reserved.token, blocks);
+        receiveAuthoritative(session, reserved.token, blocks, behindUntil);
       },
       release: () => {
         if (released) return;
@@ -1165,20 +1240,20 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
     });
   }
   return {
-    receive: (title, blocks, open, load) => {
+    receive: (title, blocks, open, load, behindUntil = false) => {
       const captured = captures.get(title);
       const unaccounted = captured === undefined &&
         (sessions.has(title) || (lastSettlement.get(title) ?? 0) > sent ||
          [...lacks].some(({ ended, ops }) =>
            ended && concerns(ops, title, blocks)));
       const handle = open();
-      if (captured) captured.receive(blocks);
+      if (captured) captured.receive(blocks, behindUntil);
       else if (unaccounted) {
         void handle.requestAuthoritative(load).catch(() => undefined);
       } else {
         const token = handle.beginAuthoritativeRead();
         for (const batch of heard) handle.applyRemote(batch);
-        handle.receiveAuthoritative(token, blocks);
+        handle.receiveAuthoritative(token, blocks, behindUntil);
       }
     },
     hear: (batch) => {

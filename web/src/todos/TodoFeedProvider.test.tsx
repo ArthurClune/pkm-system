@@ -2,7 +2,7 @@ import { act, render } from "@testing-library/react";
 import { StrictMode, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BlockUid } from "../api/brands";
-import { setOfflineGateway } from "../api/client";
+import { setOfflineGateway } from "../api/offlineGateway";
 import type { BlockOp } from "../api/ops";
 import type { TodosPayload } from "../api/payloads";
 import { QueueDisposedError, type DeliveryOutcome, type WriteOutcome,

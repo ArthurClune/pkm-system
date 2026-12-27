@@ -9,9 +9,11 @@ import {
   beginAuthoritativeRead,
   createOutlineState,
   judgeAnswer,
+  mayTakeTemplate,
   NO_TREE,
   readSource,
   transitionOutline,
+  type Behind,
   type OutlineEvent,
   type OutlineState,
   type ReadSource,
@@ -660,6 +662,23 @@ describe("a tree that no outline keeps up to date", () => {
        }).state.blocks).toEqual([]);
      });
 
+  it("applies no leftover that the replica's answer to a repair shows to be on "
+     + "the page", () => {
+    const [a, b] = ["tuid-a", "tuid-b"].map((raw, i) =>
+      block(raw, raw, { order_idx: orderIdxOf(i) }));
+    const { state, token } = beginAuthoritativeRead(
+      createOutlineState(page, [a, b]));
+    const told = send(state, { type: "write-left", ticketId: FIRST, order: 0,
+      ops: [{ op: "move", uid: a.uid, parent_uid: null,
+              order_idx: orderIdxOf(2) }] });
+    // A later write has put it back in front.
+    const { blocks } = transitionOutline(told, {
+      type: "authoritative-repair", behind: "offline", token,
+      overtaken: false, blocks: [a, b],
+    }).state;
+    expect(blocks.map(({ uid }) => uid)).toEqual([a.uid, b.uid]);
+  });
+
   it("shows a replica's page that is behind, and reads again when it is not",
      () => {
        const { state, effects } = shownBehind();
@@ -739,6 +758,67 @@ describe("a tree that no outline keeps up to date", () => {
       expect(next.mayLack).toBe(verdict === "show");
     });
   });
+
+  describe("a page on screen, when the replica answers for the server,", () => {
+    const answered = (from: OutlineState) => {
+      const begun = beginAuthoritativeRead(from, readSource(from) ?? "server");
+      return transitionOutline(begun.state, {
+        type: "authoritative", behind: "offline", token: begun.token,
+        blocks: ANSWER,
+      });
+    };
+    const shown = createOutlineState(page, [block("tuid-u1", "on screen")]);
+
+    it("stays, and may lack something", () => {
+      const { state, effects } = answered(shown);
+      expect(state).toEqual({ ...state, blocks: shown.blocks, mayLack: true });
+      expect(effects).toEqual([]);
+    });
+
+    it("takes the write an earlier page load left on it", () => {
+      const told = send(shown, { type: "write-left", ticketId: FIRST, order: 0,
+                                 ops: [update("left")] });
+      expect(answered(told).state).toMatchObject(
+        { tree: "current", blocks: ANSWER, mayLack: true });
+    });
+  });
+
+  describe("an empty page may take its template", () => {
+    const read = (behind: Behind, madeHere: boolean, batch?: BlockOp) => {
+      const { state, token } =
+        beginAuthoritativeRead(createOutlineState(page, null));
+      const heard = batch ? send(state, {
+        type: "remote-ops", nowMs: 0, ops: [batch], unmounted: true,
+      }) : state;
+      return transitionOutline(heard, {
+        type: "authoritative", behind, token, blocks: [], madeHere,
+      }).state;
+    };
+    const line: BlockOp = {
+      op: "create", uid: uidOf("tuid-u2"), page_title: page, parent_uid: null,
+      order_idx: orderIdxOf(0), text: "from elsewhere",
+    };
+
+    it.each<[string, OutlineState, boolean]>([
+      ["not before a read", createOutlineState(page, null), false],
+      ["once the server gave it", read(false, false), true],
+      ["not when the replica gave it offline", read("offline", false), false],
+      ["when this device made it, offline", read("offline", true), true],
+      ["not when another device is known to have written on it",
+       read("offline", true, line), false],
+      ["not once its outline has gone",
+       send(read(false, false), { type: "outline-left" }), false],
+    ])("%s", (_, state, may) => {
+      expect(mayTakeTemplate(state)).toBe(may);
+    });
+  });
+
+  it("reads nothing when a late pull finishes under a page read in full since",
+     () => {
+       const shown = createOutlineState(page, ANSWER);
+       expect(transitionOutline(shown, { type: "caught-up" }))
+         .toEqual({ state: shown, effects: [] });
+     });
 
   it("offline, is not empty after a read that lacked a line it had", () => {
     const read = (from: OutlineState, blocks: BlockNode[]) => {

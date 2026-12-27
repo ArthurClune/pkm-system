@@ -38,6 +38,11 @@ export type Step =
   /** What a pull does from now on. `offline`: the socket is known to be
    * down, so nothing comes or goes, and every read is the replica's. */
   | { kind: "link"; pull: Link }
+  /** Requests to the server fail from now on, or no longer do, though the
+   * socket counts as connected. */
+  | { kind: "reach"; ok: boolean }
+  /** Long enough for any wait before a read is tried again. */
+  | { kind: "wait" }
   /** A pull finishes, late or not, and with it the repair of a refused
    * write that is marked. */
   | { kind: "pull" }
@@ -55,6 +60,9 @@ export type Link = "works" | "hangs" | "fails" | "offline";
 
 export interface PageReadExample {
   start: BlockNode[];
+  /** This device made the page, and the server first tells it so with the
+   * first pull. Another one may have made it too. */
+  mine: boolean;
   /** What an earlier page load changed, stored and left undelivered. */
   left: Command[];
   steps: Step[];
@@ -87,6 +95,9 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
     pull: fc.constantFrom<Link>(
       "works", "works", "hangs", "fails", "offline") }) },
   { weight: 1, arbitrary: constant("pull") },
+  { weight: 1, arbitrary: fc.record({
+    kind: fc.constant("reach" as const), ok: fc.boolean() }) },
+  { weight: 1, arbitrary: constant("wait") },
   { weight: 2, arbitrary: constant("aside") },
   { weight: 1, arbitrary: constant("refetch") },
   { weight: 4, arbitrary: fc.record({
@@ -130,6 +141,31 @@ const droppedArb: fc.Arbitrary<Step[]> = fc.record({
   { kind: "leave" }, { kind: "link", pull: "hangs" }, { kind: "open", day },
   ...theirs ? [{ kind: "elsewhere", command }, { kind: "hear" }] as Step[] : [],
   { kind: "answer" }, { kind: "link", pull: "offline" }, { kind: "answer" },
+]);
+
+/** The page is read, for the first time or on screen, while the server cannot
+ * be reached. Another device has changed it, and its batch may be here, or
+ * come while the read is out. */
+const unreachedArb: fc.Arbitrary<Step[]> = fc.record({
+  first: fc.boolean(), day: fc.boolean(),
+  // A line it adds is what a template would be put above.
+  command: fc.oneof(commandArb, fc.record({
+    kind: fc.constant("split" as const), row: fc.nat({ max: 8 }),
+    caret: fc.nat(),
+  })),
+  heard: fc.constantFrom("no", "before", "during"),
+  waits: fc.integer({ min: 0, max: 4 }),
+}).map(({ first, command, day, heard, waits }): Step[] => [
+  ...first ? [{ kind: "leave" }] as Step[]
+    : [{ kind: "open", day }, { kind: "answer" }] as Step[],
+  { kind: "elsewhere", command }, { kind: "reach", ok: false },
+  ...heard === "before" ? [{ kind: "hear" }] as Step[] : [],
+  first ? { kind: "open", day } : { kind: "refetch" },
+  ...heard === "during" ? [{ kind: "hear" }] as Step[] : [],
+  { kind: "answer" },
+  ...Array.from({ length: waits },
+                (): Step[] => [{ kind: "wait" }, { kind: "answer" }]).flat(),
+  { kind: "reach", ok: true }, { kind: "wait" }, { kind: "answer" },
 ]);
 
 /** A new line, typed in and put under the one above it, waits; another
@@ -222,24 +258,46 @@ const deniedArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
     { kind: "write", command: second }, { kind: "deny" }, { kind: "answer" },
   ]);
 
+/** Nothing happens to the page but what an earlier page load left, which this
+ * tab is told of as the network goes. */
+const leftOfflineArb: fc.Arbitrary<Step[]> = fc.record({
+  first: fc.boolean(), day: fc.boolean(),
+}).map(({ first, day }): Step[] => {
+  const open: Step[] = [{ kind: "open", day }, { kind: "answer" }];
+  const told: Step[] = [{ kind: "tell" }, { kind: "link", pull: "offline" }];
+  return [...first ? [...open, ...told] : [...told, ...open],
+          { kind: "answer" }, { kind: "answer" }];
+});
+
+/** A page stays this device's own only until the first pull, so the server may
+ * be out of reach from the start. */
+const mixedArb: fc.Arbitrary<Step[]> = fc.tuple(fc.oneof(
+  { weight: 4, arbitrary: fc.constant<Step[]>([]) },
+  { weight: 1, arbitrary: unreachedArb },
+), fc.array(fc.oneof(
+  { weight: 12, arbitrary: stepArb.map((step) => [step]) },
+  { weight: 1, arbitrary: visitArb },
+  { weight: 1, arbitrary: lateArb },
+  { weight: 1, arbitrary: orphanArb },
+  { weight: 1, arbitrary: droppedArb },
+  { weight: 1, arbitrary: unreachedArb },
+  { weight: 1, arbitrary: stormArb },
+  { weight: 1, arbitrary: refusedArb },
+  { weight: 1, arbitrary: undeletedArb },
+  { weight: 1, arbitrary: lateBatchArb },
+  { weight: 1, arbitrary: leftArb },
+  { weight: 1, arbitrary: lostArb },
+  { weight: 1, arbitrary: deniedArb },
+), { minLength: 1, maxLength: 16, size: "max" }))
+  .map(([first, parts]) => [...first, ...parts.flat()]);
+
 export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
   start: treeArb,
+  mine: fc.boolean(),
   left: fc.oneof(fc.constant<Command[]>([]),
                  fc.array(commandArb, { minLength: 1, maxLength: 3 })),
-  steps: fc.array(fc.oneof(
-    { weight: 12, arbitrary: stepArb.map((step) => [step]) },
-    { weight: 1, arbitrary: visitArb },
-    { weight: 1, arbitrary: lateArb },
-    { weight: 1, arbitrary: orphanArb },
-    { weight: 1, arbitrary: droppedArb },
-    { weight: 1, arbitrary: stormArb },
-    { weight: 1, arbitrary: refusedArb },
-    { weight: 1, arbitrary: undeletedArb },
-    { weight: 1, arbitrary: lateBatchArb },
-    { weight: 1, arbitrary: leftArb },
-    { weight: 1, arbitrary: lostArb },
-    { weight: 1, arbitrary: deniedArb },
-  ), { minLength: 1, maxLength: 16, size: "max" }).map((parts) => parts.flat()),
+  steps: fc.oneof({ weight: 19, arbitrary: mixedArb },
+                  { weight: 1, arbitrary: leftOfflineArb }),
   edit: commandArb,
 });
 
@@ -349,9 +407,9 @@ export function pageOf(tree: readonly BlockNode[]): string {
 }
 
 export function showPageRead(
-  { start, left, steps, edit }: PageReadExample,
+  { start, mine, left, steps, edit }: PageReadExample,
 ): string {
-  return ["counterexample", `start\n${pageOf(start)}`,
+  return ["counterexample", `start\n${pageOf(start)}`, `mine ${mine}`,
           `left ${JSON.stringify(left)}`, "steps",
           ...steps.map((step, i) => `  ${i} ${JSON.stringify(step)}`),
           `edit ${JSON.stringify(edit)}`].join("\n");

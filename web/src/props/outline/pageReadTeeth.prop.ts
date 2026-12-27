@@ -2,8 +2,9 @@
 // pattern: Imperative Shell
 // The page-read property's teeth, one mutant for each part of the rule: where
 // a page is read from while a write waits, when an answer is too old to show,
-// what a page nobody has read is, what an outline's leaving means, and what
-// becomes of a batch or a pull that comes late.
+// what a page nobody has read is, what an outline's leaving means, what
+// becomes of a batch or a pull that comes late, and when a template may be
+// written.
 import { vi } from "vitest";
 import type * as OutlineStates from "../../outline/outlineState";
 import type { RawTitle } from "../../api/brands";
@@ -18,7 +19,7 @@ type States = typeof OutlineStates;
 type Swapped = Partial<Pick<States,
   "createOutlineState" | "readSource" | "reserveAuthoritativeRead" |
   "beginAuthoritativeRead" | "transitionOutline" | "judgeAnswer" |
-  "concerns">>;
+  "mayTakeTemplate" | "concerns">>;
 const mock = vi.hoisted((): { real: States | null; swapped: Swapped } =>
   ({ real: null, swapped: {} }));
 
@@ -42,6 +43,8 @@ vi.mock("../../outline/outlineState", async (importOriginal) => {
       (mock.swapped.concerns ?? real.concerns)(...args),
     judgeAnswer: (...args: Parameters<States["judgeAnswer"]>) =>
       (mock.swapped.judgeAnswer ?? real.judgeAnswer)(...args),
+    mayTakeTemplate: (...args: Parameters<States["mayTakeTemplate"]>) =>
+      (mock.swapped.mayTakeTemplate ?? real.mayTakeTemplate)(...args),
     transitionOutline: (...args: Parameters<States["transitionOutline"]>) =>
       (mock.swapped.transitionOutline ?? real.transitionOutline)(...args),
   };
@@ -102,7 +105,7 @@ const MUTANTS: Record<string, Mutant> = {
         real.createOutlineState(title, blocks ?? []),
     })),
   "a page its outline left is taken to be up to date":
-    swap(["shown"], (real) => ({
+    swap(["shown", "empty"], (real) => ({
       transitionOutline: (state, event) => event.type === "outline-left"
         ? { state, effects: [] } : real.transitionOutline(state, event),
     })),
@@ -112,15 +115,16 @@ const MUTANTS: Record<string, Mutant> = {
         event.type === "remote-ops" && state.tree !== "current"
           ? { state, effects: [] } : real.transitionOutline(state, event),
     })),
-  "nothing is read when a late pull finishes": swap(["complete"], (real) => ({
+  "nothing is read when a late pull finishes": swap([
+    "complete", "read"], (real) => ({
     transitionOutline: (state, event) => event.type === "caught-up"
       ? { state, effects: [] } : real.transitionOutline(state, event),
   })),
   "a page from a replica that is behind is taken to be up to date":
-    swap(["complete"], (real) => ({
+    swap(["complete", "empty"], (real) => ({
       transitionOutline: (state, event) => real.transitionOutline(
-        state, event.type === "authoritative" && event.blocks.length > 0
-          ? { ...event, behind: false } : event),
+        state, event.type === "authoritative" && event.behind === "late" &&
+          event.blocks.length > 0 ? { ...event, behind: false } : event),
     })),
   "a late answer goes over an edit made since": swap(["shown"], (real) => ({
     transitionOutline: (state, event) => real.transitionOutline(
@@ -139,11 +143,11 @@ const MUTANTS: Record<string, Mutant> = {
           ? { ...event, behind: false } : event),
     })),
   "the replica lacks the newest write it says it holds": {
-    catches: ["shown"],
+    catches: ["shown", "complete"],
     seam: { ...REAL_SEAM, replicaHolds: (writes) => writes.slice(0, -1) },
   },
   "a page waits for a write that went with the replica": {
-    catches: ["settled", "shown"],
+    catches: ["settled", "shown", "closed"],
     seam: { ...REAL_SEAM, forget: () => undefined },
   },
   // `repair`: the reads it held up can all be answered during one.
@@ -153,7 +157,7 @@ const MUTANTS: Record<string, Mutant> = {
       REAL_SEAM.catchUp(sync, unmarked, never) },
   },
   "the replica answers with a refused write on its rows": {
-    catches: ["shown"],
+    catches: ["shown", "read"],
     seam: { ...REAL_SEAM, turnsAway: () => false },
   },
   "the replica does not answer until the repair of a refused write ends": {
@@ -161,7 +165,7 @@ const MUTANTS: Record<string, Mutant> = {
     seam: { ...REAL_SEAM, turnsAway: (refused) => refused.length > 0 },
   },
   "a read turned away is not sent again once the refused write is marked": {
-    catches: ["read"],
+    catches: ["read", "complete", "settled"],
     seam: { ...REAL_SEAM, retry: () => undefined },
   },
   "a read put off is not sent again when the network goes": {
@@ -176,10 +180,38 @@ const MUTANTS: Record<string, Mutant> = {
         judgeAnswer: (state, token, blocks, behind) => real.judgeAnswer(
           behind === "offline" ? forget(state) : state, token, blocks, behind),
         transitionOutline: (state, event) => real.transitionOutline(
-          event.type === "authoritative" && event.behind === "offline"
-            ? forget(state) : state, event),
+          event.type === "authoritative" && event.behind === "offline" &&
+            state.tree !== "current" ? forget(state) : state, event),
       };
     }),
+  "a page that may lack something is not read again": {
+    catches: ["complete", "settled"],
+    seam: { ...REAL_SEAM, pass: () => undefined },
+  },
+  "the replica's page for a server out of reach is taken to be the server's":
+    swap(["complete", "template", "kept", "settled"], (real) => ({
+      transitionOutline: (state, event) => real.transitionOutline(
+        state, event.type === "authoritative" && event.behind === "offline"
+          ? { ...event, behind: false } : event),
+    })),
+  "a page on screen takes the replica's for a server out of reach":
+    swap(["kept"], (real) => ({
+      transitionOutline: (state, event) =>
+        event.type === "authoritative" && event.behind === "offline" &&
+          state.tree === "current"
+          ? real.transitionOutline({ ...state, tree: "behind" }, event)
+          : real.transitionOutline(state, event),
+    })),
+  "a template goes on a page that may lack blocks": swap(["template"], () => ({
+    mayTakeTemplate: (state) => state.tree === "current",
+  })),
+  "a template goes on any page this device made": swap(["template"], () => ({
+    mayTakeTemplate: (state) =>
+      state.tree === "current" && (!state.mayLack || state.madeHere),
+  })),
+  "no template goes on a page made here offline": swap(["template"], () => ({
+    mayTakeTemplate: (state) => state.tree === "current" && !state.mayLack,
+  })),
   "an offline repair applies the writes its answer holds again":
     swap(["shown"], (real) => ({
       transitionOutline: (state, event) => real.transitionOutline(
@@ -206,7 +238,7 @@ const MUTANTS: Record<string, Mutant> = {
         ? { ...event, overtaken: false } : event),
   })),
   "a write an earlier page load left is looked for by its title alone":
-    swap(["shown", "complete"], (real) => ({
+    swap(["shown", "complete", "settled"], (real) => ({
       concerns: (ops, title) => real.concerns(ops, title, []),
     })),
   "a page on screen is not read again for a write that was left":
@@ -249,7 +281,11 @@ const MUTANTS: Record<string, Mutant> = {
 
 expectMutantsCaught({
   suite: "outline page read property", mutants: MUTANTS, arbs: [pageReadArb],
-  problems: async (mutant, example) =>
-    (await runPageRead(example, mutant.seam ?? REAL_SEAM)).problems,
+  // Most of these also break the template's rule, which would hide whether
+  // their own still tells.
+  problems: async (mutant, example) => (await runPageRead(example, {
+    ...mutant.seam ?? REAL_SEAM,
+    judgesTemplate: mutant.catches.includes("template"),
+  })).problems,
   numRuns: NUM_RUNS, limitMs: TIME_LIMIT_MS,
 });

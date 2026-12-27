@@ -78,6 +78,7 @@ test("quoted display hides the prefix while editing exposes the raw source", () 
   expect(display).not.toBeNull();
   expect(display).toHaveTextContent("hello World");
   expect(display).not.toHaveTextContent("> ");
+  expect(display!.querySelector(".quote")).toBeNull();
 
   view.rerender(
     <MemoryRouter>

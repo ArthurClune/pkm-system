@@ -1,6 +1,4 @@
 // pattern: Functional Core
-import { quoteContent } from "../grammar/quote";
-
 export type SortDir = "asc" | "desc";
 
 const MONTHS = [
@@ -8,9 +6,8 @@ const MONTHS = [
   "september", "october", "november", "december",
 ];
 
-/** What a cell shows, near enough to sort by: a quoted cell draws no `> `. */
 function stripMarkup(text: string): string {
-  return (quoteContent(text) ?? text).replace(/\[\[|\]\]|\(\(|\)\)|#/g, "").trim();
+  return text.replace(/\[\[|\]\]|\(\(|\)\)|#/g, "").trim();
 }
 
 function isBlank(cell: string | undefined): cell is undefined {

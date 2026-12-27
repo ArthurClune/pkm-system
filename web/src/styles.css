@@ -850,7 +850,7 @@ a.tag:hover { color: var(--color-tag); text-decoration: none;
 .toc-item { margin: 2px 0; }
 .toc-item::marker { color: var(--color-text-muted); }
 .toc-link { color: var(--color-text-secondary); text-decoration: none; }
-.toc-link:hover { text-decoration: underline; }
+.toc-link:hover, .toc-link:hover > .quote { text-decoration: underline; }
 .toc-empty { color: var(--color-text-muted); font-style: italic; }
 /* The main page's first {{toc}} beside the outline (EditablePage). The
  * column and gap widths are counted in FLOATING_TOC_MIN_PANE_PX

@@ -79,6 +79,7 @@ export function shownRows(
   const labels = new Map(columns.map((c) => [c.key, c.label]));
   const { rows, matching } = viewRows(
     records, (r) => r.key, (r) => recordRow(r, labels),
+    (r, col) => col === RESULT && r.kind === "line",
     [RESULT, SOURCE, ...columns.map((c) => c.name)], live, frozen, held);
   return { rows: rows.map(({ item, row, stale }) => ({ record: item, row, stale })),
            matching };

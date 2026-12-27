@@ -51,7 +51,7 @@ export function shownTableRows(
   const keys = columns.map((c) => c.key);
   return viewRows(body, (r) => r.id,
     (r) => Object.fromEntries(keys.map((k, i) => [k, r.cells[i]?.text])),
-    keys, live, frozen);
+    () => true, keys, live, frozen);
 }
 
 export function tableSavedView(o: MacroOptions): ViewFields {

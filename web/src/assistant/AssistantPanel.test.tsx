@@ -118,6 +118,27 @@ describe("AssistantPanel", () => {
     expect(screen.getByText("it")).toBeInTheDocument(); // bold rendered via InlineSegments
   });
 
+  test("a reply's quote ends with its marked lines", () => {
+    state.current.items = [
+      { kind: "assistant", text: "> said\n\nand **so**" }];
+    const { container } = render(<AssistantPanel open onClose={() => {}} />);
+    expect(container.querySelector(".quote")?.textContent).toBe("said");
+    expect(screen.getByText("so").closest(".quote")).toBeNull();
+  });
+
+  test("only the reply still arriving waits for its fence to close", () => {
+    const text = "```\n> x";
+    const quotes = () => document.querySelectorAll(".quote").length;
+    state.current.items = [
+      { kind: "assistant", text }, { kind: "assistant", text }];
+    state.current.status = "busy";
+    const { rerender } = render(<AssistantPanel open onClose={() => {}} />);
+    expect(quotes()).toBe(1);
+    state.current.status = "idle";
+    rerender(<AssistantPanel open onClose={() => undefined} />);
+    expect(quotes()).toBe(2);
+  });
+
   test("a failed write's line shows ✗ and its reason as text", () => {
     state.current.items = [
       { kind: "tool", toolUseId: "t1", name: "update_block",

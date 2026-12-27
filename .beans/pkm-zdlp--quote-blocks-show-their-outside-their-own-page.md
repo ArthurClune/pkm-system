@@ -30,7 +30,7 @@ Fix: `tokenizeBlock` returns one `quote` segment around a quoted block's content
 Decided:
 - A table cell, a table header and a contents entry draw the quote (Arthur), in a compact form that keeps the row's height.
 - An attribute's value keeps its `>` (`Accuracy:: > 90%`), as on its page: only the start of a block makes a quote.
-- An assistant reply is cut at its quote lines first, or one that opens with a quote would be a quote to its end.
-- A table sorts a quoted cell by its words, since the `>` that put it first no longer shows.
+- An assistant reply is cut at its quote lines first, or one that opens with a quote would be a quote to its end. A `> ` inside a code fence or a `$$` formula is not a quote; while the reply streams, that holds for one still open too.
+- A table sorts a quoted cell by its words, since the `>` that put it first no longer shows, and an empty one with the blanks. An attribute's value sorts with its `>`, which does show.
 
 The rule is in docs/architecture/frontend-rendering.md, "Quotes"; the look in styling.md, "Layout invariants".

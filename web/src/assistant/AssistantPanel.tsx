@@ -407,9 +407,11 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
               ) : (
                 <div key={i} className={`assistant-msg assistant-msg-${item.kind}`}>
                   {item.kind === "assistant" ? (
-                    replyBlocks(stripCaretBlockRefs(item.text)).map((text, j) => (
-                      <InlineSegments key={j} segments={tokenizeBlock(text)} />
-                    ))
+                    replyBlocks(stripCaretBlockRefs(item.text),
+                                busy && i === assistant.items.length - 1)
+                      .map((text, j) => (
+                        <InlineSegments key={j} segments={tokenizeBlock(text)} />
+                      ))
                   ) : (
                     item.text
                   )}

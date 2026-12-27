@@ -203,8 +203,7 @@ interface Leftover {
   ticket: WriteTicket;
   ops: readonly BlockOp[];
   order: number;
-  /** Delivered or refused. */
-  ended: boolean;
+  ended: false | "delivered" | "refused";
 }
 
 /** The undelivered ones, in the order the server will take them. */
@@ -1126,7 +1125,7 @@ export function trackLeftoverWrite(
   leftovers.add(leftover);
   for (const captured of capturedLeftovers) captured.add(leftover);
   void ticket.delivered.then((outcome) => {
-    leftover.ended = true;
+    leftover.ended = outcome.status === "failed" ? "refused" : "delivered";
     leftovers.delete(leftover);
     for (const session of [...sessions.values()]) {
       if (!session.leftovers.has(leftover)) continue;
@@ -1153,7 +1152,7 @@ export function forgetLeftoverWrites(): void {
   const forgotten = [...leftovers];
   leftovers.clear();
   for (const leftover of forgotten) {
-    leftover.ended = true;
+    leftover.ended = "refused";
     for (const session of [...sessions.values()]) {
       // A read that is out may bring the page with it.
       if (session.leftovers.delete(leftover)) {
@@ -1247,8 +1246,9 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
       const captured = captures.get(title);
       const unaccounted = captured === undefined &&
         (sessions.has(title) || (lastSettlement.get(title) ?? 0) > sent ||
-         [...lacks].some(({ ended, ops }) =>
-           ended && concerns(ops, title, blocks)));
+         // A block that a refused one deleted is not there to tell by.
+         [...lacks].some(({ ended, ops }) => ended === "refused" ||
+           (ended === "delivered" && concerns(ops, title, blocks))));
       const handle = open();
       if (captured) captured.receive(blocks, behindUntil);
       else if (unaccounted) {

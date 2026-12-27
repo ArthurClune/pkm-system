@@ -18,7 +18,7 @@ import {
   type OutlineState,
   type ReadSource,
 } from "./outlineState";
-import { findNode } from "./tree";
+import { applyOps, findNode } from "./tree";
 
 const update = (text: string): BlockOp => ({
   op: "update_text", uid: uidOf("tuid-u1"), text,
@@ -660,6 +660,28 @@ describe("a tree that no outline keeps up to date", () => {
          type: "authoritative-repair", behind: "offline", token,
          overtaken: false, blocks: [],
        }).state.blocks).toEqual([]);
+     });
+
+  it("refuses a repair's answer that may or may not have a write stored since",
+     () => {
+       const [one, two] = [block("tuid-one", "one"), block("tuid-two", "two")];
+       const mine = ticketIdOf("mine");
+       const up: BlockOp = { op: "move", uid: two.uid, parent_uid: null,
+                             order_idx: orderIdxOf(0), page_title: page };
+       const { state, token } = beginAuthoritativeRead(
+         createOutlineState(page, null));
+       const answer = (at: typeof state, to: typeof token) =>
+         transitionOutline(at, {
+           type: "authoritative-repair", behind: "offline", token: to,
+           overtaken: false, blocks: applyOps([one, two], [up], page) }).state;
+       const written = send(state,
+         { type: "local-ops", ticketId: mine, nowMs: 0, ops: [up] },
+         stored(mine));
+       expect(answer(written, token)).toBe(written);
+
+       const next = beginAuthoritativeRead(written);
+       expect(answer(next.state, next.token).blocks)
+         .toEqual(applyOps([one, two], [up], page));
      });
 
   it("applies no leftover that the replica's answer to a repair shows to be on "

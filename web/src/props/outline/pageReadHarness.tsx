@@ -62,20 +62,23 @@ export interface PageReadSeam {
   /** The replica gives no answer because of these. */
   turnsAway(refused: readonly { marked: boolean }[]): boolean;
   forget(): void;
+  captures: typeof captureActiveOutlineReads;
   /** What the sync session calls as a poison repair starts and ends. */
   retry(): void;
   /** And as the socket's status changes. */
   statusTold(): void;
   /** Lets this many milliseconds pass. */
   pass(ms: number): void;
+  /** What a pull brought before the network went is in the last word. */
+  asksAgain: boolean;
   judgesTemplate: boolean;
 }
 export const REAL_SEAM: PageReadSeam = {
   replicaHolds: (writes) => writes, catchUp: catchUpReplica,
   turnsAway: (refused) => refused.some(({ marked }) => !marked),
-  forget: forgetLeftoverWrites, retry: retryPutOffReads,
+  forget: forgetLeftoverWrites, captures: captureActiveOutlineReads, retry: retryPutOffReads,
   statusTold: retryPutOffReads, pass: (ms) => { vi.advanceTimersByTime(ms); },
-  judgesTemplate: true,
+  asksAgain: true, judgesTemplate: true,
 };
 
 interface Write {
@@ -236,7 +239,8 @@ class PageReads {
    * the replica does, and an empty page may load offline. */
   private inDoubt = false;
   private asking = false;
-  /** An offline answer that comes after the reconnect, which is dropped. */
+  /** An answer the socket's status changed on, offline or late, which is
+   * dropped and asked for again. */
   private dropped: Ask | null = null;
   /** The page as this tab has kept it, on screen or not. Another device may
    * have taken more off. */
@@ -321,6 +325,10 @@ class PageReads {
     if (this.untold.some(({ write }) => !this.waiting.includes(write))) return;
     if (this.waiting.some(({ left, told }) => left && told)) {
       this.labels.add("the replica lost with a write left on it");
+      if (this.asks.some(({ source, offline }) =>
+        source === "journal" && offline)) {
+        this.labels.add("the replica lost while a day is read from it");
+      }
     }
     this.lost = true;
     this.untold = [];
@@ -369,7 +377,8 @@ class PageReads {
     if (this.refused.length > 0) {
       this.labels.add("a page read before the repair of a refused write ends");
     }
-    const blocks = applyAll(this.pulled, [
+    const late = this.dropped?.behind && !this.seam.asksAgain;
+    const blocks = applyAll(late ? this.dropped!.server : this.pulled, [
       ...this.refused.filter(({ marked }) => !marked).map(({ ops }) => ops),
       ...this.seam.replicaHolds(
         this.waiting.filter(({ state }) => state === "stored")
@@ -434,6 +443,10 @@ class PageReads {
                offline = false): Promise<void> {
     const answered = defer();
     this.reads++;
+    if (offline && this.dropped?.repair && this.waiting.some((write) =>
+      write.state === "stored" && !this.dropped!.stored.has(write))) {
+      this.labels.add("a write stored before a repair is asked again offline");
+    }
     this.asks.push({
       source, behind, offline, mine: this.mine,
       repair: this.dropped ? this.dropped.repair : this.repair,
@@ -519,8 +532,9 @@ class PageReads {
   private write(command: Command): void {
     const outline = this.canEdit();
     // A delete also takes what a write left put under the block, on screen or
-    // not.
+    // not, and what this tab last had under it.
     let whole = applyAll(this.server, this.waiting.map(({ ops }) => ops));
+    let { kept } = this;
     const page = outline?.blocks ?? whole;
     const { batches } = editOf(page, command,
                                `tuid-${this.prefix}w${this.written}-`);
@@ -530,6 +544,7 @@ class PageReads {
       this.waiting.push(write);
       now = this.takeOff(now, ops);
       whole = this.takeOff(whole, ops);
+      kept = this.takeOff(kept, ops);
       this.touched.push(...touchedBy(ops, page));
       const ticket = this.ticketOf(write, `${this.written++}`,
                                    ["page", PAGE_TITLE]);
@@ -601,6 +616,7 @@ class PageReads {
   /** An answer to the repair came, or not. */
   private judgeRepair(ask: Ask | null): void {
     if (!this.repair || !ask?.repair || ask.repair !== this.repair) return;
+    if (ask === this.dropped) return;
     this.labels.add("a repair's answer sent back");
     if (++this.repair.answers >= REPAIR_READS) {
       this.problem("repair", "batches keep it from ending");
@@ -687,7 +703,7 @@ class PageReads {
 
   /** As Journal.tsx opens a day. */
   private openDay(): void {
-    const reads = captureActiveOutlineReads();
+    const reads = this.seam.captures();
     const offline = this.link === "offline" || this.outOfReach();
     const blocks = offline ? this.pageHeld() : this.server;
     let open = true;
@@ -772,11 +788,13 @@ class PageReads {
         break;
       case "answer": {
         const ask = this.asks.shift() ?? null;
-        // The network went while the pull was waited for.
-        if (ask?.behind && this.link === "offline") {
-          Object.assign(ask, { behind: false, offline: true });
-        }
-        if (ask?.link === "offline" && this.link !== "offline") {
+        if (ask?.behind) {
+          // It was asked for while the socket was up, whatever came since.
+          if (this.link === "offline") {
+            this.labels.add("the network goes while a pull is waited for");
+            this.dropped = ask;
+          }
+        } else if (ask?.link === "offline" && this.link !== "offline") {
           this.dropped = ask;
         }
         ask?.answer();
@@ -823,10 +841,10 @@ class PageReads {
   }
 
   /** A read may change nothing that is on screen and still be the page. */
-  private noteShown(ask: Ask, outline: Outline): void {
+  private noteShown(ask: Ask, blocks: BlockNode[]): void {
     const read = applyAll(ask.server, this.expected(ask)
       .filter(({ refused }) => !refused).map(({ ops }) => ops));
-    if (pageOf(read) !== pageOf(outline.blocks)) return;
+    if (pageOf(read) !== pageOf(blocks)) return;
     // An older page than the last one shown lacks what that one had.
     for (const batch of this.late) batch.shown = false;
     for (const batch of ask.has) {
@@ -836,7 +854,7 @@ class PageReads {
     if (ask.offline || ask.source === "replica") return;
     // The server took this tab's writes among those batches, in an order the
     // replica does not know: what it shows no more is gone.
-    const uids = new Set<string>(uidsOf(outline.blocks));
+    const uids = new Set<string>(uidsOf(blocks));
     for (const uid of uidsOf(this.pageKnown())) {
       if (!uids.has(uid)) this.takenOff.add(uid);
     }
@@ -861,7 +879,7 @@ class PageReads {
       this.labels.add("a page shown offline");
       if (outline.blocks.length === 0 && this.waiting.length > 0) {
         this.labels.add("an emptied page shown offline");
-        if (this.knowsOfMore([])) {
+        if (this.knowsOfMore([], ask)) {
           this.problem("empty", "this tab knows of blocks on it");
         }
       }
@@ -989,7 +1007,7 @@ class PageReads {
           (before ?? []).length > 0 && this.givenTo(ask).length === 0) {
         this.labels.add("a repair finds nothing of a page on screen");
       }
-      if (this.live && ask !== null) this.noteShown(ask, outline);
+      if (this.live && ask !== null) this.noteShown(ask, outline.blocks);
       if (this.live && wasLive && (ask?.offline || ask?.behind)) {
         this.labels.add("the replica answers for a page on screen");
         // A repair needs one with no refused write on it, whatever it lacks.
@@ -1015,6 +1033,10 @@ class PageReads {
       }
     }
     this.keep(ask);
+    // A repair reads a page that no view shows, and this tab knows it then.
+    if (!this.live && ask?.repair && !this.repair) {
+      this.noteShown(ask, this.kept);
+    }
     if (this.live && this.seam.judgesTemplate) {
       this.judgeTemplate(ask, !wasLive || replaced);
     }

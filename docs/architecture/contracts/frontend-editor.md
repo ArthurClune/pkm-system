@@ -67,7 +67,7 @@ Whether the replica's answer is behind (`replicaFetch`, `catchUpReplica`):
 |---|---|---|
 | asked while the socket is known to be down, and still down when it answers | offline, and so is a server read (`serverGet`) | |
 | asked then, and the socket is back when it answers | the answer is dropped and the read sent again | |
-| asked while connected, late by a row below, and the socket is known to be down when it answers | offline | |
+| asked while connected, late by a row below, and the socket is known to be down when it answers | the answer is dropped and the replica asked again, for an answer that is offline | the pull may have ended since the page was read, and nothing would read it again |
 | the pull before it succeeds within `REFRESH_WAIT_MS` | no | |
 | that pull is still out then | late | it succeeds, or if it fails, a later pull does |
 | that pull fails within the time | late | a later pull succeeds |
@@ -112,6 +112,7 @@ What a repair epoch does with the answer to a page's read:
 | nothing changed here since it was sent, and no batch that moved the tree or concerns the page was heard | adopts it, with the waiting writes replayed | |
 | this tab changed the page since | reads again | the answer lacks the change |
 | a write was delivered or refused since | reads again | the answer may lack it, and nothing replays it now. Only a refusal by the server holds up delivery |
+| the answer is offline, and a waiting write was stored since it was sent, other than one that an earlier page load left | reads again | the replica may be asked long after the read is sent, so its answer may or may not have the write |
 | only such a batch was heard since, and it is the page's first read in this epoch | reads again | |
 | only such a batch was heard since, and the page was read before in this epoch | adopts it, may lack | batches can come faster than reads, and delivery waits for the epoch |
 | a write an earlier page load left moves a block here from another page | adopts it, may lack | the write does not carry the block's content |
@@ -145,6 +146,7 @@ What else asks for a read:
 | a write an earlier page load left is found to be on the page, and the tree is `current` | may lack; reads at once | the tree came from the server, which may lack it |
 | the replica is lost while writes an earlier page load left wait (`forgetLeftoverWrites`) | counts each as refused, on the page or not | a read that is out may bring the page with it |
 | a write an earlier page load left is refused, and the session has not found it on the page | counts it as one of the page's that was refused | the replica may have shown the page with it, and a block it deleted is not there to tell by |
+| that, or the replica is lost, while a request for days of the journal is out, and its answer has a page that had no session when it was sent (`captureActiveOutlineReads`) | reads that page instead of taking the answer | as above |
 | a batch moves in a block the `current` tree does not hold | may lack; reads at once | the batch does not carry the block's content |
 | a batch that concerns the page is heard while the tree is `current` and no outline has mounted on it yet | does not apply it; may lack; reads at once | the read just adopted may have it, with what came after it |
 | a replica that answered late has caught up, and the tree is not `current` or may lack | reads | |

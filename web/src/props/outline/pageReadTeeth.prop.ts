@@ -10,6 +10,8 @@ import type * as OutlineStates from "../../outline/outlineState";
 import type { RawTitle } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import { orderIdxOf, uidOf } from "../../test-helpers";
+import { captureActiveOutlineReads, forgetLeftoverWrites,
+         isOutlineSessionActive } from "../../outline/outlineSessions";
 import { expectMutantsCaught, type MutantCase } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
 import { pageReadArb } from "./pageRead";
@@ -80,6 +82,18 @@ const takenOver = (
     ? real.transitionOutline(state, event) : taken;
 };
 
+/** The event, met by a session that knows only `storedWrites` as stored. */
+const holding = (
+  real: States, state: OutlineStates.OutlineState,
+  storedWrites: OutlineStates.OutlineState["storedWrites"],
+  event: Parameters<States["transitionOutline"]>[1],
+): ReturnType<States["transitionOutline"]> => {
+  const met = { ...state, storedWrites };
+  const { state: next, effects } = real.transitionOutline(met, event);
+  return { state: next === met ? state
+    : { ...next, storedWrites: state.storedWrites }, effects };
+};
+
 /** Every read is taken to hold the writes that waited when it was sent. */
 const trusting = (real: States): Swapped => {
   const trust = <R extends { token: OutlineStates.ReadToken }>(read: R): R =>
@@ -89,6 +103,28 @@ const trusting = (real: States): Swapped => {
       trust(real.reserveAuthoritativeRead(...args)),
     beginAuthoritativeRead: (...args) =>
       trust(real.beginAuthoritativeRead(...args)),
+  };
+};
+
+/** A day that a request brought is shown though the replica that gave it was
+ * lost meanwhile. */
+const takesLostDays = (): PageReadSeam => {
+  let lost = false;
+  return {
+    ...REAL_SEAM,
+    forget: () => { lost = true; forgetLeftoverWrites(); },
+    captures: () => {
+      lost = false;
+      const reads = captureActiveOutlineReads();
+      return { ...reads, receive: (title, blocks, open, load, behind) => {
+        if (!lost || isOutlineSessionActive(title)) {
+          reads.receive(title, blocks, open, load, behind);
+          return;
+        }
+        const day = open();
+        day.receiveAuthoritative(day.beginAuthoritativeRead(), blocks, behind);
+      } };
+    },
   };
 };
 
@@ -247,12 +283,27 @@ const MUTANTS: Record<string, Mutant> = {
   })),
   "an offline repair applies the writes its answer holds again":
     swap(["shown"], (real) => ({
-      transitionOutline: (state, event) => real.transitionOutline(
-        state, event.type === "authoritative-repair"
-          ? { ...event, token: { ...event.token, sent: {
-              ...event.token.sent, storedWrites: new Set() } } }
-          : event),
+      transitionOutline: (state, event) =>
+        event.type !== "authoritative-repair"
+          ? real.transitionOutline(state, event)
+          : holding(real, state, new Set(), { ...event, token: {
+            ...event.token, sent: {
+              ...event.token.sent, storedWrites: new Set() } } }),
     })),
+  "an offline repair takes an answer that may have a write stored since":
+    swap(["shown"], (real) => ({
+      transitionOutline: (state, event) =>
+        event.type !== "authoritative-repair"
+          ? real.transitionOutline(state, event)
+          : holding(real, state, event.token.sent.storedWrites, event),
+    })),
+  "a day keeps a write that went with the replica": {
+    catches: ["shown"], seam: takesLostDays(),
+  },
+  "the page from before a late pull is the last word offline": {
+    catches: ["read", "settled", "empty", "shown", "complete"],
+    seam: { ...REAL_SEAM, asksAgain: false },
+  },
   "a batch that comes before the outline mounts is put on the read":
     swap(["shown"], (real) => ({
       transitionOutline: (state, event) => real.transitionOutline(

@@ -192,6 +192,23 @@ describe("replicaFetch", () => {
        expect(onBehind).toHaveBeenCalledExactlyOnceWith("offline");
      });
 
+  it("asks again if the network went while the replica waited for a pull",
+     async () => {
+       // The pull may have ended after the replica's page was read.
+       let offline = false;
+       const behindUntil = Promise.resolve();
+       const handle = vi.fn(async (): Promise<GatewayResult> => {
+         if (offline) return { handled: true, status: 200, body: "pulled" };
+         offline = true;
+         return { handled: true, status: 200, body: "older", behindUntil };
+       });
+       setOfflineGateway({ offline: () => offline, handle });
+       const onBehind = vi.fn();
+       await expect(replicaFetch("/api/page/X", onBehind))
+         .resolves.toBe("pulled");
+       expect(onBehind).toHaveBeenCalledExactlyOnceWith("offline");
+     });
+
   it("asks again if the network is back before the replica answers",
      async () => {
        let offline = true;

@@ -566,6 +566,12 @@ export function transitionOutline(
         // once, and what the next answer lacks is read when it is over.
         if (state.revision - event.token.sent.revision !== remote ||
             (mayLack && !event.overtaken)) return only(state);
+        // The replica may be asked long after the read is sent, as when the
+        // server's request has to give up first, and its answer does not say
+        // whether it has a write stored in between.
+        if (event.behind !== false && [...state.relevantWrites].some((id) =>
+          !state.leftWrites.has(id) && state.storedWrites.has(id) &&
+          !event.token.sent.storedWrites.has(id))) return only(state);
         let rebased = event.blocks;
         // A leftover that moves a block here from another page has no content
         // to replay: only the replica does, and it is read afterwards.

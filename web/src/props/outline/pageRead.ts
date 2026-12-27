@@ -128,11 +128,11 @@ const lateArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
 
 /** The page is emptied, and opened again while a pull hangs because the
  * network has gone; then the socket is known to be down. Another device may
- * put a line on the page before. */
+ * put a line on the page before, and the pull end before the read does. */
 const droppedArb: fc.Arbitrary<Step[]> = fc.record({
   theirs: fc.boolean(), command: commandArb, day: fc.boolean(),
-  rows: fc.integer({ min: 1, max: 4 }),
-}).map(({ theirs, command, day, rows }) => [
+  rows: fc.integer({ min: 1, max: 4 }), pulled: fc.boolean(),
+}).map(({ theirs, command, day, rows, pulled }) => [
   { kind: "open", day: false }, { kind: "answer" },
   ...Array.from({ length: rows }, (): Step[] => [
     { kind: "write", command: { kind: "deleteSel", row: 0, span: 8 } },
@@ -140,7 +140,8 @@ const droppedArb: fc.Arbitrary<Step[]> = fc.record({
   ]).flat(),
   { kind: "leave" }, { kind: "link", pull: "hangs" }, { kind: "open", day },
   ...theirs ? [{ kind: "elsewhere", command }, { kind: "hear" }] as Step[] : [],
-  { kind: "answer" }, { kind: "link", pull: "offline" }, { kind: "answer" },
+  { kind: pulled ? "pull" : "answer" }, { kind: "link", pull: "offline" },
+  { kind: "answer" }, { kind: "answer" },
 ]);
 
 /** The page is read, for the first time or on screen, while the server cannot
@@ -240,10 +241,17 @@ const leftArb: fc.Arbitrary<Step[]> = fc.boolean().map((day) => [
 ]);
 
 /** The replica is lost before or after a page has been read with the writes an
- * earlier page load left on it. */
-const lostArb: fc.Arbitrary<Step[]> = fc.tuple(fc.boolean(), fc.boolean()).map(
-  ([day, first]) => {
+ * earlier page load left on it, or while it is. */
+const lostArb: fc.Arbitrary<Step[]> = fc.tuple(
+  fc.boolean(), fc.boolean(), fc.integer({ min: 0, max: 2 }),
+).map(
+  ([day, first, during]) => {
     const open: Step[] = [{ kind: "open", day }, { kind: "answer" }];
+    if (during === 0) {
+      return [{ kind: "leave" }, { kind: "tell" }, { kind: "reach", ok: false },
+              { kind: "open", day: true }, { kind: "lose" },
+              { kind: "answer" }, { kind: "answer" }];
+    }
     return first ? [{ kind: "tell" }, { kind: "lose" }, ...open]
       : [{ kind: "tell" }, ...open, { kind: "lose" }, { kind: "answer" }];
   });
@@ -257,6 +265,21 @@ const deniedArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
     { kind: "tell" },
     { kind: "write", command: second }, { kind: "deny" }, { kind: "answer" },
   ]);
+
+/** Offline, the replica refuses a write, and another is stored while the repair
+ * reads the page. The socket is back before the replica answers, but the server
+ * is not, so the replica is asked again. */
+const outrunArb: fc.Arbitrary<Step[]> = fc.tuple(
+  commandArb, fc.oneof(commandArb, fc.record({
+    kind: fc.constant("moveUp" as const), row: fc.nat({ max: 8 }) })),
+).map(([first, second]) => [
+  { kind: "open", day: false }, { kind: "answer" }, { kind: "reach", ok: false },
+  { kind: "link", pull: "offline" },
+  { kind: "write", command: first }, { kind: "deny" },
+  { kind: "write", command: second }, { kind: "store", memory: false },
+  { kind: "link", pull: "works" }, { kind: "answer" }, { kind: "answer" },
+  { kind: "answer" },
+]);
 
 /** Nothing happens to the page but what an earlier page load left, which this
  * tab is told of as the network goes. */
@@ -288,6 +311,7 @@ const mixedArb: fc.Arbitrary<Step[]> = fc.tuple(fc.oneof(
   { weight: 1, arbitrary: leftArb },
   { weight: 1, arbitrary: lostArb },
   { weight: 1, arbitrary: deniedArb },
+  { weight: 1, arbitrary: outrunArb },
 ), { minLength: 1, maxLength: 16, size: "max" }))
   .map(([first, parts]) => [...first, ...parts.flat()]);
 

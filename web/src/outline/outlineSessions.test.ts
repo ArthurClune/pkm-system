@@ -1083,7 +1083,7 @@ it("tries a repaired page again that the replica had without its blocks",
        if (reached) return [theirs, block("tuid-u3", "later")];
        await answer.promise;
        onBehind("offline");
-       return [block("tuid-u1", "old")];
+       return [];
      });
      outline.applyLocal({
        id: ticketIdOf("out-of-reach"), scope: ["page", title],
@@ -1484,6 +1484,21 @@ describe("a write an earlier page load left", () => {
       await vi.waitFor(() =>
         expect(outline.getSnapshot().blocks).toEqual(OLD));
       outline.release();
+    });
+
+  it("is not on a journal day that was asked for before the replica was lost",
+    async () => {
+      const title = rawTitleOf("Left day");
+      leave(remove);
+      const reads = captureActiveOutlineReads();
+      forgetLeftoverWrites();
+      let day: ReturnType<typeof acquireOutlineSession> | undefined;
+      const open = () => day = acquireOutlineSession(title, null);
+      reads.receive(title, NEW, open, async () => OLD, "offline");
+      await vi.waitFor(() =>
+        expect(day?.getSnapshot().blocks).toEqual(OLD));
+      reads.release();
+      day?.release();
     });
 
   it("that moved a block here is read again after a repair", async () => {

@@ -170,10 +170,11 @@ export async function replicaFetch<T>(
   if (askedOffline) onBehind("offline");
   else if (res.behindUntil !== undefined) {
     // The pull can have hung because the network went, and nobody would come
-    // back to a read that waits for it.
-    const offline = isOffline();
-    onBehind(offline ? "offline" : res.behindUntil);
-    if (!offline && (res.status ?? 200) >= 400) return null;
+    // back to a read that waits for it. It can also have ended since this was
+    // read, so the replica's last word is what it has now.
+    if (isOffline()) return replicaFetch(path, onBehind);
+    onBehind(res.behindUntil);
+    if ((res.status ?? 200) >= 400) return null;
   }
   return localBody<T>(res, path);
 }

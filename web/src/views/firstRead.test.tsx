@@ -840,6 +840,26 @@ describe("a page opened again just as the network drops", () => {
     expect(rows()).toEqual(["from elsewhere"]);
   });
 
+  it("shows the line a pull brought just before that", async () => {
+    const { server, sync } = await emptyAndReopen();
+    const theirs: BlockOp[] = [{
+      op: "create", uid: uidOf("tuid-theirs"), parent_uid: null,
+      text: "from elsewhere", order_idx: orderIdxOf(0), page_title: NOTES }];
+    act(() => { sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                            ops: theirs }); });
+    await open("back to the list");
+    const [answer, pulled] = [defer(), defer()];
+    server.behind = { pages: { ...server.pages }, until: pulled.promise };
+    server.holdReplica = () => answer.promise;
+    await open("open the page");
+    server.behind = null;
+    server.pages[NOTES] = applyOps(server.pages[NOTES], theirs, NOTES);
+    pulled.resolve();
+    await drop(server);
+    await act(async () => { answer.resolve(); await wait(); });
+    expect(rows()).toEqual(["from elsewhere"]);
+  });
+
   it("is not empty when it had a line this device's copy lacks", async () => {
     const server = serve({ [NOTES]: notes() });
     const { sync } = holdingSync();

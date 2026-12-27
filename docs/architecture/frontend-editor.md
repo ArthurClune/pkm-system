@@ -108,7 +108,9 @@ of those, unless it lacks a block that none of them took off the page
 (`outlasts`).
 
 A repair takes the replica's page all the same, because the tree shows the
-write that was refused. If that page has no blocks, and this tab knows of one
+write that was refused. The page has every write that was stored when the read
+was sent, so those are not applied to it again. It is refused if one was stored
+since, because it does not say whether it has that one. If that page has no blocks, and this tab knows of one
 while a write waits, the tree stays and can be edited. The refused write then
 stays on it until a read brings the page.
 
@@ -119,7 +121,9 @@ write or reconnect.
 
 Once the socket is known to be down there is nothing to wait for, so the reads
 that were put off are sent again (`retryPutOffReads`) and the replica has the
-last word, an empty page included. The exception is a page this tab knows to
+last word, an empty page included. A read that was waiting for a pull asks the
+replica again then. The pull may have finished after the replica's page was
+read, and nothing would read it later. The exception is a page this tab knows to
 have had a block that the replica may lack (`lacksKnown`), while a write to it
 waits. It stays loading, because the page would look empty while its blocks are
 there. The settling of that write reads it again. The rule is

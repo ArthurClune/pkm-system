@@ -1874,6 +1874,48 @@ def test_a_stale_unlink_of_one_of_two_links_to_a_page_keeps_the_text(client):
     assert lost == ["see [[AI]] and [[AI]]"]
 
 
+def _match_titles_without_their_padding(seeded_config):
+    con = connect(seeded_config.db_path)
+    con.execute("UPDATE sync_meta SET value = '1'"
+                " WHERE key = 'plain_space_title_canonicalization'")
+    con.commit()
+    con.close()
+
+
+def test_a_stale_unlink_of_a_padded_link_typed_back_keeps_the_text(
+        client, seeded_config):
+    _match_titles_without_their_padding(seeded_config)
+    padded = "see [[ AI ]]"
+    _type(client, padded)
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, padded)
+
+    _chained_push(client, padded, padded + " x", padded + " x y",
+                  seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "see  AI  x y"
+    [(_, lost)] = _conflicts(client)
+    assert lost == [padded]
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_queue_of_padded_links_leaves_no_copy_when_a_page_took_the_name(
+        client, seeded_config, one_batch):
+    _match_titles_without_their_padding(seeded_config)
+    padded = "see [[ AI ]] and [[ AI2 ]]"
+    _type(client, padded)
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _rename(client, "AI2", "AI")
+
+    _chained_push(client, padded, *(f"{padded} w{i}" for i in range(4)),
+                  seen_seq=seen, one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "see  AI  and [[AI]] w3"
+    assert _conflicts(client) == []
+
+
 def test_a_new_link_to_a_deleted_page_applies_clean_beside_a_live_one(client):
     # The deleted page was not linked here, so no rewrite names its delete.
     _type(client, "see [[AI2]]")

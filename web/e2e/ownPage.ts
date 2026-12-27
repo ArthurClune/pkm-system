@@ -2,9 +2,9 @@
 // through the API, opened in the browser and deleted after the test. Specs
 // write here instead of into today's journal, which every spec shares.
 //
-// The browser leaves a scratch page before it is deleted, so a test may end
-// with its typing unsent. A spec that deletes a page of its own must do the
-// same, or wait for its text with `waitForServerText`.
+// The browser leaves a scratch page before it is deleted (leaveApp.ts), so a
+// test may end with its typing unsent. A spec that deletes a page of its own
+// calls `leaveApp` first, or waits for its text with `waitForServerText`.
 //
 // `ownPage` logs in and opens one page before the test body. A spec that must
 // install routes or WebSocket handlers before the first load, or that logs in
@@ -12,6 +12,7 @@
 import type { RawTitle } from "../src/api/brands";
 import { rawTitleOf } from "../src/test-mint";
 import { expect, test as base } from "./fixtures";
+import { leaveApp } from "./leaveApp";
 
 const PASSWORD = "e2e-pw";
 
@@ -32,9 +33,7 @@ export const test = base.extend<{ scratch: Scratch; ownPage: OwnPage }>({
         return title;
       },
     });
-    // A late write to a deleted page lands on today's journal, which later
-    // specs open.
-    if (titles.length > 0) await page.goto("about:blank");
+    if (titles.length > 0) await leaveApp(page.context());
     for (const title of titles) {
       await page.request.delete(`/api/page/${encodeURIComponent(title)}`);
     }

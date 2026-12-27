@@ -137,6 +137,7 @@ export interface SyncSessionDeps {
   queue?: Omit<OpQueueDeps, "clientId">;
   retryBaseMs?: number;
   recoveryTiming?: ReplicaSyncDeps["recoveryTiming"];
+  clock?: ReplicaSyncDeps["clock"];
   outlines: OutlineHooks;
   /** False between an unmount and its deferred dispose. */
   isMounted?: () => boolean;
@@ -250,6 +251,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     onState: reportMode,
     retryBaseMs: deps.retryBaseMs,
     recoveryTiming: deps.recoveryTiming,
+    clock: deps.clock,
   });
 
   // It subscribes the queue's poison signals itself.

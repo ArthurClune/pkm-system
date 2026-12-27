@@ -32,9 +32,9 @@
 // round that finds no row, as one does after a reset took the rejected row.
 // The second removes the row first, so the rejected batch is gone for good.
 //
-// The recovery lease runs on real timers, so the harness shortens it
-// (HARNESS_LEASE_MS) and scales the client's renewal interval and stall bound
-// with it, keeping the rule the real constants keep: a live client abandons a
+// The recovery lease runs on the suite's clock (suiteClock.ts), shortened to
+// HARNESS_LEASE_MS, with the client's renewal interval and stall bound scaled
+// to it, keeping the rule the real constants keep: a live client abandons a
 // stalled download and gives the gate back before the worker's lease would
 // expire. Every LEASE_EXPIRED refusal of a renewal, commit or abort is
 // recorded with the life's state at the time, for the oracle's lease held.
@@ -63,6 +63,7 @@ import { createSyncSession, type SyncSession } from "../../sync/session";
 import { BAD_UID } from "./arbitraries";
 import { repairRunning } from "./bannerModel";
 import type { ServerControl } from "./serverControl";
+import { after, suiteClock, suiteNow } from "./suiteClock";
 import { createTransport, type Broken, type Pacing, type Transport, type TransportOptions,
          type TransportLife } from "./transport";
 import { clientIdOf, batchIdOf, seqOf } from "../../test-helpers";
@@ -413,11 +414,13 @@ export async function startClient(
       // Ends this life's view of the database, never the database: close
       // runs behind every request the worker had already received.
       closeDb: () => handle.end(),
+      clockMs: suiteNow,
+      after,
     }));
     const replica = createReplica(toPortLike(channel.port1), () => {
       channel.port1.close();
       channel.port2.close();
-    }, { leaseMs: HARNESS_LEASE_MS });
+    }, { leaseMs: HARNESS_LEASE_MS, clock: suiteClock });
     const life = lives;
     /** Each lease's run, and the transport's stall count when it began. */
     const recoveryOf = new Map<string, { record: RecoveryRecord; stallsBefore: number }>();
@@ -490,7 +493,7 @@ export async function startClient(
           "timeout", "proptest: replica RPC applySnapshot timed out"));
       },
       prepareRecovery: async () => {
-        const calledAt = Date.now();
+        const calledAt = suiteNow();
         const stallsBefore = transport.stalls();
         const lease = await replica.prepareRecovery();
         const record: RecoveryRecord = {
@@ -508,7 +511,7 @@ export async function startClient(
       commitRecovery: async (token, input) => {
         await leaseCall("commit", replica.commitRecovery(token, input));
         const run = recoveryOf.get(token);
-        if (run) run.record.committedAt = Date.now();
+        if (run) run.record.committedAt = suiteNow();
       },
       abortRecovery: async (token) => {
         await leaseCall("abort", replica.abortRecovery(token));
@@ -569,6 +572,7 @@ export async function startClient(
       },
       retryBaseMs,
       recoveryTiming: HARNESS_RECOVERY_TIMING,
+      clock: suiteClock,
       outlines: {
         track: () => undefined,
         trackLeftover: () => undefined,

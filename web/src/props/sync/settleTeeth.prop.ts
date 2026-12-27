@@ -1,7 +1,8 @@
 // pattern: Imperative Shell
 // Does settleReplicas still see a failed first bootstrap that nothing
 // retries? Its check exempts one case only: a start held back behind an
-// injected mark failure the life has not answered with Retry or Discard.
+// injected mark failure the life has not answered with Retry or Discard. A
+// start behind a failed poison repair is judged after that repair's Retry.
 // The mutant never retries a failed first start: the backoff waits past
 // the example and every later start() call answers false. Each case starts
 // a client whose first bootstrap fails.
@@ -10,15 +11,18 @@
 //   held by a repair    a poison claim that a running repair holds is not
 //                       the exempt case: settle fails on it
 //   unanswered mark     the exempt case: settle passes the start by
+//   failed repair       its Retry brings the start: settle passes, and fails
+//                       on a start that does not come after it
 import * as fc from "fast-check";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import { BadBatch, type SyncCommand, type World } from "./commands";
+import { BadBatch, Fault, Offline, type SyncCommand, type World } from "./commands";
 import { type HarnessClient, startClient } from "./harnessClient";
 import { initialModel } from "./model";
 import { BannerWatch, CursorWatch, ModeWatch } from "./oracle";
 import { connectServer, type ServerControl } from "./serverControl";
 import { settleReplicas } from "./settle";
-import { AwaitBanner, AwaitPoisonRepair, HoldSnapshots } from "./steps";
+import { AwaitBanner, AwaitPoisonRepair, HeldSnapshot, HoldSnapshots,
+         ReleaseSnapshots } from "./steps";
 import { captureFaultWarnings } from "../warningsCapture";
 
 captureFaultWarnings("sync settle teeth");
@@ -71,6 +75,10 @@ async function settle(cmds: readonly SyncCommand[]): Promise<{
     cancelled: () => false,
   };
   await fc.asyncModelRun(() => ({ model, real: world }), cmds);
+  if (!model.online.A) {
+    await a.online();
+    model.online.A = true;
+  }
   try {
     await settleReplicas(world, model, new BannerWatch(), (k) => { counted.push(k); });
     return { error: null, counted };
@@ -106,4 +114,26 @@ test("settle exempts: a start held back by an unanswered failed mark", async () 
   ]);
   expect(error === null || !NOT_RETRIED.test(error)).toBe(true);
   expect(counted).toContain("settle: first start held back by an unanswered failed mark");
+});
+
+/** The repair is cut off with whatever start it waits for, and fails again
+ * once the socket is back. No timer is left for either. */
+const repairFailsTwice = [
+  new BadBatch("A"), new AwaitPoisonRepair("A"), new Offline("A"),
+  new ReleaseSnapshots("A"), new Fault("A", "lostPull"),
+];
+
+test("settle passes: a start behind a failed repair, after the repair's Retry", async () => {
+  const { error, counted } = await settle([
+    new HoldSnapshots("A"), new HeldSnapshot("A"), ...repairFailsTwice]);
+  expect(error).toBeNull();
+  expect(counted).toContain("settle: Retry of a failed repair");
+});
+
+test("settle catches: a start that a repair's Retry does not bring", async () => {
+  mutants.noRetry = true;
+  const { error, counted } = await settle([
+    new HoldSnapshots("A"), ...repairFailsTwice]);
+  expect(counted).toContain("settle: Retry of a failed repair");
+  expect(error).toMatch(NOT_RETRIED);
 });

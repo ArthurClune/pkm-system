@@ -14,6 +14,7 @@ import { checkQuiescent, CursorWatch, OracleError, type Expectation,
 import { quiesce, QuiesceError } from "./quiesce";
 import { START_MS } from "./model";
 import { connectServer, type ServerControl } from "./serverControl";
+import { suiteNow } from "./suiteClock";
 import type { Broken } from "./transport";
 import { captureFaultWarnings } from "../warningsCapture";
 import { uidOf, orderIdxOf, rawTitleOf, seqOf } from "../../test-helpers";
@@ -465,7 +466,7 @@ test("quiesce reports liveness failure", async () => {
   const a = await start("A");
   a.offline();
   await a.edit(setText("pt_seed_1", "never delivered"));
-  const started = Date.now();
+  const started = suiteNow();
   const settling = quiesce([a], server, 1_500);
   // quiesce has put the client online; the network goes down again under it.
   a.transport.setOffline(true);
@@ -473,7 +474,7 @@ test("quiesce reports liveness failure", async () => {
   expect(error).toBeInstanceOf(QuiesceError);
   expect(String(error)).toMatch(/did not settle in 1500ms/);
   expect(String(error)).toMatch(/A: pending 1/);
-  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(suiteNow() - started).toBeLessThan(10_000);
 });
 
 /** A enqueues a good batch and then a create of pt_seed_6, which is live on
@@ -500,13 +501,13 @@ test("quiesce bounds a hung network", async () => {
   a.offline();
   await a.edit(setText("pt_seed_1", "stuck behind a hung network"));
   a.transport.stall("");
-  const started = Date.now();
+  const started = suiteNow();
   const error = await quiesce([a], server, 1_500).then(() => null, (e: unknown) => e);
   console.log(`teeth hung network: ${String(error)}`);
   expect(error).toBeInstanceOf(QuiesceError);
   expect(String(error)).toMatch(/did not settle in 1500ms \(.* hung\)/);
   expect(String(error)).toMatch(/A: pending 1, poisoned 0, lane 0/);
-  expect(Date.now() - started).toBeLessThan(1_500 + 2_000);
+  expect(suiteNow() - started).toBeLessThan(1_500 + 2_000);
 });
 
 test("quiesce bounds a hung round", async () => {

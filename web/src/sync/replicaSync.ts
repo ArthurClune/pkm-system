@@ -19,6 +19,7 @@ import type {
 } from "../replica/client";
 import { asSessionFatal, isSessionFatal,
          type SessionFatalError } from "../replica/errors";
+import { type Clock, wallClock } from "../clock";
 import { INITIAL_SEQ } from "../ids";
 import { coalesce } from "./coalesce";
 import type { OpQueue } from "./opQueue";
@@ -181,6 +182,8 @@ export interface ReplicaSyncDeps {
   /** LEASE_RENEW_EVERY_MS and SNAPSHOT_STALL_MS unless a harness running a
    * shorter lease scales them with it. */
   recoveryTiming?: { renewEveryMs: number; stallMs: number };
+  /** What the lease's renewals and the backoff retry are timed by. */
+  clock?: Clock;
 }
 
 /** One recovery run's hold on the worker's lease. */
@@ -312,13 +315,18 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   const retryBase = deps.retryBaseMs ?? RETRY_BASE_MS;
   const timing = deps.recoveryTiming ??
     { renewEveryMs: LEASE_RENEW_EVERY_MS, stallMs: SNAPSHOT_STALL_MS };
+  const clock = deps.clock ?? wallClock;
   let consecutiveFailures = 0;
   let retryDelay = retryBase;
-  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let stopRetry: (() => void) | null = null;
   let reportedNonReady = false;
   // Set by stop(): a torn-down instance must not leak a timer past unmount,
   // so a still-in-flight pull's eventual noteFailure must not reschedule.
   let stopped = false;
+  const cancelRetry = (): void => {
+    stopRetry?.();
+    stopRetry = null;
+  };
 
   /** Every report but no-replica's, dropped once the replica is gone: a
    * stalled or recovery-failed banner over it would offer a Reset that
@@ -333,7 +341,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     consecutiveFailures = 0;
     windowFailure = null;
     retryDelay = retryBase;
-    if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+    cancelRetry();
     if (reportedNonReady || opts.force) {
       reportedNonReady = false;
       setMode({ mode: "ready" });
@@ -349,7 +357,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   const noteUnavailable = (error: SessionFatalError): void => {
     if (!usable) return;
     usable = false;
-    if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+    cancelRetry();
     onState({ mode: "no-replica", error: errText(error) });
   };
 
@@ -383,13 +391,13 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     // OfflineError, and the reconnect flow's own start() call resumes the
     // pull the moment the socket reconnects -- an armed timer here
     // only costs a wakeup roughly once a minute for nothing.
-    if (!stopped && !isOffline() && retryTimer === null) {
-      retryTimer = setTimeout(() => {
-        retryTimer = null;
+    if (!stopped && !isOffline() && stopRetry === null) {
+      stopRetry = clock.after(retryDelay, () => {
+        stopRetry = null;
         if (started) void pull();
         // start()'s own catch has already noted the failure
         else void start().catch(() => undefined);
-      }, retryDelay);
+      });
       retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
     }
   };
@@ -546,7 +554,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       assertHeld,
       renewIfDue: () => {
         if (refusal !== null || renewing !== null) return;
-        const now = Date.now();
+        const now = clock.now();
         if (now - lastRenewal < timing.renewEveryMs) return;
         lastRenewal = now;
         renewing = replica.renewRecovery(token).then(() => {
@@ -578,7 +586,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         await startOnce.idle();
         await pullRun.idle();
       }
-      const origin = Date.now();
+      const origin = clock.now();
       const lease = await replica.prepareRecovery();
       token = lease.token;
       const keeper = keepLease(lease.token, origin);
@@ -1039,7 +1047,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     noteUnavailable,
     stop() {
       stopped = true;
-      if (retryTimer !== null) { clearTimeout(retryTimer); retryTimer = null; }
+      cancelRetry();
     },
   };
 }

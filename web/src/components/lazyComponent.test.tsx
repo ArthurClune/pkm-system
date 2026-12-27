@@ -1,16 +1,16 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { reloadIfSafe } from "../cleanReload";
+import { describe, expect, it, vi } from "vitest";
 import { lazyLoader, useLazy, type Loader } from "./lazyComponent";
-
-vi.mock("../cleanReload", () => ({ reloadIfSafe: vi.fn() }));
-beforeEach(() => { vi.mocked(reloadIfSafe).mockReset(); });
 
 function Probe({ load, seen }: { load: Loader<string>; seen: string[] }) {
   const state = useLazy(load);
   seen.push(state.status);
   if (state.status === "error") {
-    return <button type="button" onClick={state.retry}>error</button>;
+    return (
+      <button type="button" onClick={state.retry}>
+        {state.again ? "error again" : "error"}
+      </button>
+    );
   }
   return <span>{state.status === "ok" ? state.value : state.status}</span>;
 }
@@ -69,40 +69,12 @@ describe("useLazy", () => {
     expect(await screen.findByText("chunk")).toBeInTheDocument();
   });
 
-  describe("a retry that fails too", () => {
-    const failing = () => lazyLoader(vi.fn<() => Promise<string>>()
+  it("tells a retry that failed from a first failure", async () => {
+    const loader = lazyLoader(vi.fn<() => Promise<string>>()
       .mockRejectedValue(new Error("offline")));
-    const press = async () =>
-      fireEvent.click(await screen.findByRole("button", { name: "error" }));
-
-    it("reloads the page, which a first failure does not", async () => {
-      vi.mocked(reloadIfSafe).mockResolvedValue(true);
-      render(<Probe load={failing()} seen={[]} />);
-      await screen.findByText("error");
-      expect(reloadIfSafe).not.toHaveBeenCalled();
-      await press();
-      await vi.waitFor(() => { expect(reloadIfSafe).toHaveBeenCalledOnce(); });
-      expect(screen.getByText("loading")).toBeInTheDocument();
-    });
-
-    it("says so again when the page cannot reload", async () => {
-      vi.mocked(reloadIfSafe).mockResolvedValue(false);
-      render(<Probe load={failing()} seen={[]} />);
-      await press();
-      expect(await screen.findByText("error")).toBeInTheDocument();
-      await press();
-      await vi.waitFor(() => { expect(reloadIfSafe).toHaveBeenCalledTimes(2); });
-    });
-
-    it("no longer wants the reload once it is off the page", async () => {
-      vi.mocked(reloadIfSafe).mockReturnValue(new Promise(() => {}));
-      const view = render(<Probe load={failing()} seen={[]} />);
-      await press();
-      await vi.waitFor(() => { expect(reloadIfSafe).toHaveBeenCalledOnce(); });
-      const wanted = vi.mocked(reloadIfSafe).mock.calls[0][0];
-      expect(wanted()).toBe(true);
-      view.unmount();
-      expect(wanted()).toBe(false);
-    });
+    render(<Probe load={loader} seen={[]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "error" }));
+    expect(await screen.findByRole("button", { name: "error again" }))
+      .toBeInTheDocument();
   });
 });

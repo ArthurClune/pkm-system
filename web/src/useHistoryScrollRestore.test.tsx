@@ -18,12 +18,17 @@ let restores: boolean;
 
 class FakeResizeObserver {
   static live: FakeResizeObserver[] = [];
+  readonly observed = new Set<Element>();
   constructor(private cb: ResizeObserverCallback) { FakeResizeObserver.live.push(this); }
-  observe() {}
+  observe(el: Element) { this.observed.add(el); }
   unobserve() {}
   disconnect() { FakeResizeObserver.live = FakeResizeObserver.live.filter((o) => o !== this); }
-  static resize() {
-    for (const o of [...FakeResizeObserver.live]) o.cb([], o as unknown as ResizeObserver);
+  /** Of the pane, or of what `selector` names. */
+  static resize(selector = "main") {
+    const el = document.querySelector(selector)!;
+    for (const o of [...FakeResizeObserver.live]) {
+      if (o.observed.has(el)) o.cb([], o as unknown as ResizeObserver);
+    }
   }
 }
 
@@ -185,8 +190,8 @@ it("puts the text back whatever banner shows, then and now", () => {
 
   popTo(a, "/a");
   expect(y).toBe(528);
-  banner = 0; // while the offset is still held
-  act(() => FakeResizeObserver.resize());
+  banner = 0; // while the offset is still held; the pane keeps its size
+  act(() => FakeResizeObserver.resize("[data-banners]"));
   expect(y).toBe(500);
   popTo(b, "/b");
   expect(y).toBe(300);

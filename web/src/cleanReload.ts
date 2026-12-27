@@ -9,12 +9,11 @@
  * for a minute, and Reload must not look dead meanwhile. */
 export const HEALTH_PROBE_TIMEOUT_MS = 4000;
 
-async function serverReachable(): Promise<boolean> {
+async function answers(url: string, cache?: RequestCache): Promise<boolean> {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), HEALTH_PROBE_TIMEOUT_MS);
   try {
-    return (await fetch("/healthz",
-                        { cache: "no-store", signal: abort.signal })).ok;
+    return (await fetch(url, { cache, signal: abort.signal })).ok;
   } catch {
     return false;
   } finally {
@@ -22,20 +21,21 @@ async function serverReachable(): Promise<boolean> {
   }
 }
 
-/** Whether a reload now would lose what someone wrote. What a reload loses,
- * beforeunload listeners guard, so they are asked: iOS runs none of them in a
- * home-screen app. A text being typed may have an unsaved last word. */
-function losesText(): boolean {
-  const typing = document.activeElement?.matches("input, textarea") ?? false;
-  return typing
-    || !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
-}
+const serverReachable = () => answers("/healthz", "no-store");
 
-/** A plain reload, for what only a new document can fix. Does nothing, and
- * resolves false, once `wanted` says no, or when the server does not answer
- * or something would be lost. */
-export async function reloadIfSafe(wanted: () => boolean): Promise<boolean> {
-  if (!(await serverReachable()) || !wanted() || losesText()) return false;
+/** A plain reload, only for a press that asks for one: it loses whatever is
+ * in this tab alone, such as an unsent assistant message. Without a server
+ * it does nothing and resolves false, or the reader could be left on a dead
+ * page.
+ *
+ * Safari keeps a failed `modulepreload` past a reload, and the next page's
+ * import of that chunk then fails without a request. A fetch of the same
+ * address clears it. */
+export async function reloadPage(): Promise<boolean> {
+  if (!(await serverReachable())) return false;
+  const preloads = document.querySelectorAll<HTMLLinkElement>(
+    'link[rel="modulepreload"]');
+  await Promise.all([...preloads].map((link) => answers(link.href)));
   location.reload();
   return true;
 }

@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T01:44:30Z
-updated_at: 2026-12-26T23:39:06Z
+updated_at: 2026-12-27T00:58:52Z
 parent: pkm-1aqj
 ---
 
@@ -39,15 +39,22 @@ Cause: Safari keeps a failed module and fails each later import() of the same
 address without asking for it.
 
 Retry still loads the chunk again, which is enough in Chromium. If that fails
-too, it reloads the page, but only when /healthz answers, nothing is being
-typed and no beforeunload guard has anything to lose; otherwise the message
-shows again. A new address for the module was not used: a chunk it imports
-would still be kept as failed under its own address.
+too, the message offers "Reload the page" beside Retry, on the Help and Todos
+pages and in the due strip. Only that press reloads: a reload loses what only
+the tab holds, such as an unsent assistant message, and no guard knows of all
+of it. If the server does not answer, the message says "Server unreachable."
+and the page stays.
 
-Checked in the same simulator: offline, Retry leaves the page where it is; with
-the server back, one Retry shows the Help page.
+A plain reload was not enough for the due strip and the Todos page. Their
+chunks have modulepreload links, and Safari keeps a failed one past the reload,
+so the next import failed too, with no request. The press now fetches those
+links before it reloads.
+
+Checked in the iPad simulator with the chunk blocked, then let through: Retry
+failed and did not reload; the button then showed the Help page, the Todos page
+and the due strip. With a plain reload the last two still failed.
 
 Rule: docs/architecture/frontend-rendering.md, "Lazy renderers and their
-caches". Specs: web/e2e/lazy-retry.spec.ts. Parts without a Retry (a query's
-results, the PDF viewer, the local file picker) still need a reload in Safari
-after a failed load.
+caches". Specs: web/e2e/lazy-retry.spec.ts, web/src/cleanReload.test.ts. Parts
+without a Retry (a query's results, the PDF viewer, the local file picker)
+still need a reload in Safari after a failed load.

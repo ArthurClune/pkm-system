@@ -2,7 +2,6 @@
 // A component whose chunk loads on first use, so a page without one never
 // pays for it in the entry chunk.
 import { useEffect, useState } from "react";
-import { reloadIfSafe } from "../cleanReload";
 
 export interface Loader<T> {
   (): Promise<T>;
@@ -24,15 +23,14 @@ export function lazyLoader<T>(load: () => Promise<T>): Loader<T> {
 export type Lazy<T> =
   | { status: "loading" }
   | { status: "ok"; value: T }
-  | { status: "error"; message: string; retry: () => void };
+  /** `again`: a retry failed too. Safari keeps a failed import, and fails
+   * every later one of the same address without a request, until the document
+   * goes. So a reload is then offered (LoadFailure). */
+  | { status: "error"; message: string; again: boolean; retry: () => void };
 
 /** What `load` gave; nothing loads while `skip`. A mount after the load
  * has resolved starts with the value, so it renders the loaded component on
- * its first render instead of a placeholder for a frame.
- *
- * `retry` loads again, and reloads the page if that fails too while the
- * server answers: Safari keeps a failed import, and fails every later one of
- * the same address without a request, until the document goes. */
+ * its first render instead of a placeholder for a frame. */
 export function useLazy<T>(load: Loader<T>, skip = false): Lazy<T> {
   const [state, setState] = useState<Lazy<T>>(() => {
     const value = load.peek();
@@ -44,10 +42,10 @@ export function useLazy<T>(load: Loader<T>, skip = false): Lazy<T> {
     let live = true;
     load().then(
       (value) => { if (live) setState({ status: "ok", value }); },
-      async (e: unknown) => {
-        if (attempt > 0 && await reloadIfSafe(() => live)) return;
+      (e: unknown) => {
         if (!live) return;
-        setState({ status: "error", message: String(e), retry: () => {
+        setState({ status: "error", message: String(e), again: attempt > 0,
+                   retry: () => {
           setState({ status: "loading" });
           setAttempt(attempt + 1);
         } });

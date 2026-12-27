@@ -68,6 +68,7 @@ const REACH: Reach = {
     "a repair's answer sent back": 0.065,
     "a waiting line whose parent is gone": 0.046,
     "a write in memory only": 0.115,
+    "a write left told of after its line was deleted": 0.025,
     "a write left told of while the page is read": 0.002,
     "a write stored before a repair is asked again offline": 0.028,
     "an answer that comes after a later edit": 0.070,

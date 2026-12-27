@@ -21,7 +21,7 @@ type States = typeof OutlineStates;
 type Swapped = Partial<Pick<States,
   "createOutlineState" | "readSource" | "reserveAuthoritativeRead" |
   "beginAuthoritativeRead" | "transitionOutline" | "judgeAnswer" |
-  "mayTakeTemplate" | "concerns">>;
+  "mayTakeTemplate" | "concerns" | "deletedBy">>;
 const mock = vi.hoisted((): { real: States | null; swapped: Swapped } =>
   ({ real: null, swapped: {} }));
 
@@ -43,6 +43,8 @@ vi.mock("../../outline/outlineState", async (importOriginal) => {
           real.beginAuthoritativeRead)(...args),
     concerns: (...args: Parameters<States["concerns"]>) =>
       (mock.swapped.concerns ?? real.concerns)(...args),
+    deletedBy: (...args: Parameters<States["deletedBy"]>) =>
+      (mock.swapped.deletedBy ?? real.deletedBy)(...args),
     judgeAnswer: (...args: Parameters<States["judgeAnswer"]>) =>
       (mock.swapped.judgeAnswer ?? real.judgeAnswer)(...args),
     mayTakeTemplate: (...args: Parameters<States["mayTakeTemplate"]>) =>
@@ -129,11 +131,14 @@ const takesLostDays = (): PageReadSeam => {
 };
 
 const MUTANTS: Record<string, Mutant> = {
-  "a server read is shown while a write waits": swap(["shown", "read"], (real) => ({
+  // Nothing brings a write that was left, if the page is never the replica's.
+  "a server read is shown while a write waits": swap([
+    "shown", "read", "complete"], (real) => ({
     ...trusting(real), readSource: () => "server",
   })),
+  // A day of the journal is trusted too, and may have no blocks.
   "a replica read sent before a write was stored is shown":
-    swap(["shown"], (real) => ({
+    swap(["shown", "empty"], (real) => ({
       ...trusting(real),
       readSource: (state) =>
         state.relevantWrites.size > 0 ? "replica" : "server",
@@ -180,8 +185,9 @@ const MUTANTS: Record<string, Mutant> = {
             revision: state.revision } } }
         : event),
   })),
+  // Taken for a page read in full, it goes over one on screen too.
   "an empty page from a replica that is behind is shown":
-    swap(["empty"], (real) => ({
+    swap(["empty", "kept"], (real) => ({
       judgeAnswer: (state, token, blocks) =>
         real.judgeAnswer(state, token, blocks, false),
       transitionOutline: (state, event) => real.transitionOutline(
@@ -334,8 +340,10 @@ const MUTANTS: Record<string, Mutant> = {
     swap(["shown", "complete", "settled"], (real) => ({
       concerns: (ops, title) => real.concerns(ops, title, []),
     })),
+  "a write that was left is not known by a line deleted since":
+    swap(["read", "shown", "complete"], () => ({ deletedBy: () => [] })),
   "a page on screen is not read again for a write that was left":
-    swap(["complete"], (real) => ({
+    swap(["complete", "read"], (real) => ({
       transitionOutline: (state, event) => {
         const { state: next, effects } = real.transitionOutline(state, event);
         return event.type === "write-left"
@@ -362,8 +370,9 @@ const MUTANTS: Record<string, Mutant> = {
           ? { ...next, showsRefused: false } : next, effects };
       },
     })),
+  // A late one with no blocks is waited on instead of asked for again.
   "a read sent before a write was refused is shown":
-    swap(["shown"], (real) => ({
+    swap(["shown", "read"], (real) => ({
       transitionOutline: (state, event) => {
         const { state: next, effects } = real.transitionOutline(state, event);
         return { state: event.type === "write-settled" && next !== state

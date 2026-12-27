@@ -337,6 +337,22 @@ const anyPageArb: fc.Arbitrary<PageReadExample> = fc.record({
   edit: commandArb,
 });
 
+/** An earlier page load moved a line up, and this tab deletes it before it
+ * hears so, just as the network goes. */
+const leftMovedArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb, mine: fc.boolean(),
+  row: fc.nat({ max: 8 }), edit: commandArb,
+  then: fc.oneof(fc.constant<Step[]>([]), mixedArb),
+}).map(({ start, mine, row, then, edit }) => ({
+  start, mine, edit, left: [{ kind: "moveUp", row }],
+  steps: [
+    { kind: "open", day: false }, { kind: "answer" },
+    { kind: "write", command: { kind: "deleteSel", row, span: 0 } },
+    { kind: "store", memory: false }, { kind: "tell" },
+    { kind: "link", pull: "offline" }, { kind: "answer" }, ...then,
+  ],
+}));
+
 /** This device made the page, which another one has made too, and hears of a
  * line there while it reads its own with the server out of reach. */
 const madeTwiceArb: fc.Arbitrary<PageReadExample> = fc.record({
@@ -383,7 +399,8 @@ export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.oneof(
   { weight: 28, arbitrary: anyPageArb },
   { weight: 1, arbitrary: leftEmptyArb },
   { weight: 1, arbitrary: madeTwiceArb },
-  { weight: 1, arbitrary: strandedArb });
+  { weight: 1, arbitrary: strandedArb },
+  { weight: 1, arbitrary: leftMovedArb });
 
 export const applyAll = (tree: BlockNode[],
                          batches: readonly (readonly BlockOp[])[]) =>

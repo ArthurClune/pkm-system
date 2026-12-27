@@ -78,7 +78,8 @@ The read that follows settlement goes to the server as usual
 Writes that an earlier page load left in the queue count too. The queue does
 not record which pages a batch is on, and a delete names only its block, so a
 session finds its own (`noteLeftovers`): by the page an op names, by the blocks
-of the tree or of an answer, and by the blocks of the leftovers already found.
+of the tree or of an answer, by the blocks deleted here since the page was
+opened, and by the blocks of the leftovers already found.
 Sessions are told of them only once the replica can answer
 (`trackLeftoverWrite`). Told earlier, a page would have no source and show as
 loading until they were delivered. Until then the page shows without them, and

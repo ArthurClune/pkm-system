@@ -242,6 +242,8 @@ class PageReads {
   /** An answer the socket's status changed on, offline or late, which is
    * dropped and asked for again. */
   private dropped: Ask | null = null;
+  /** The same until it is asked for again, or cannot be. */
+  private again: Ask | null = null;
   /** The page as this tab has kept it, on screen or not. Another device may
    * have taken more off. */
   private kept: BlockNode[] = [];
@@ -311,8 +313,13 @@ class PageReads {
     if (!this.live && this.asks.length > 0) {
       this.labels.add("a write left told of while the page is read");
     }
+    const page = new Set<string>(uidsOf(this.kept));
     for (const { write, ticket } of this.untold.splice(0)) {
       write.told = true;
+      if (write.ops.some((op) => op.op === "move" &&
+          this.takenOff.has(op.uid) && !page.has(op.uid))) {
+        this.labels.add("a write left told of after its line was deleted");
+      }
       trackLeftoverWrite(ticket, write.ops);
     }
   }
@@ -354,6 +361,7 @@ class PageReads {
   private async askReplica(catchUp: boolean) {
     if (!this.canAnswer()) {
       this.labels.add("the replica cannot answer");
+      this.again = null;
       return { handled: false as const };
     }
     const { link } = this;
@@ -372,13 +380,14 @@ class PageReads {
     link === "hangs" ? async () => undefined : never);
     if (caughtUp === null) {
       this.labels.add("a refused write that is not marked");
+      this.again = null;
       return { handled: false as const };
     }
     if (this.refused.length > 0) {
       this.labels.add("a page read before the repair of a refused write ends");
     }
-    const late = this.dropped?.behind && !this.seam.asksAgain;
-    const blocks = applyAll(late ? this.dropped!.server : this.pulled, [
+    const late = this.again?.behind && !this.seam.asksAgain;
+    const blocks = applyAll(late ? this.again!.server : this.pulled, [
       ...this.refused.filter(({ marked }) => !marked).map(({ ops }) => ops),
       ...this.seam.replicaHolds(
         this.waiting.filter(({ state }) => state === "stored")
@@ -443,14 +452,16 @@ class PageReads {
                offline = false): Promise<void> {
     const answered = defer();
     this.reads++;
-    if (offline && this.dropped?.repair && this.waiting.some((write) =>
-      write.state === "stored" && !this.dropped!.stored.has(write))) {
+    const { again } = this;
+    this.again = null;
+    if (offline && again?.repair && this.waiting.some((write) =>
+      write.state === "stored" && !again.stored.has(write))) {
       this.labels.add("a write stored before a repair is asked again offline");
     }
     this.asks.push({
       source, behind, offline, mine: this.mine,
-      repair: this.dropped ? this.dropped.repair : this.repair,
-      begun: this.dropped?.begun ?? this.heard, link: this.link,
+      repair: again ? again.repair : this.repair,
+      begun: again?.begun ?? this.heard, link: this.link,
       byView: this.asking,
       server: source === "replica" || offline ? this.pulled : this.server,
       waiting: [...this.waiting],
@@ -792,10 +803,10 @@ class PageReads {
           // It was asked for while the socket was up, whatever came since.
           if (this.link === "offline") {
             this.labels.add("the network goes while a pull is waited for");
-            this.dropped = ask;
+            this.dropped = this.again = ask;
           }
         } else if (ask?.link === "offline" && this.link !== "offline") {
-          this.dropped = ask;
+          this.dropped = this.again = ask;
         }
         ask?.answer();
         return ask;
@@ -964,7 +975,7 @@ class PageReads {
   async step(step: Step, at: number): Promise<void> {
     const answered: { ask: Ask | null } = { ask: null };
     const { reads } = this;
-    this.dropped = null;
+    this.dropped = this.again = null;
     const before = this.outlineRef.current?.blocks;
     const settle = async () => {
       await act(async () => {

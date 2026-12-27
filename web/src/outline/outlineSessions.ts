@@ -21,6 +21,7 @@ import {
   activateAuthoritativeRead,
   concerns,
   createOutlineState,
+  deletedBy,
   NO_TREE,
   judgeAnswer,
   mayTakeTemplate,
@@ -236,8 +237,9 @@ interface Session {
   /** The leftovers not known to be on this page. One that has ended stays,
    * with the first read sent since: an earlier one may have it wrong. */
   leftovers: Map<Leftover, RequestId | null>;
-  /** The blocks named by the leftovers that are: a later one may move a block
-   * that an earlier one made, which the server does not have. */
+  /** The blocks named by the leftovers that are, and those deleted here: a
+   * later one may move a block that an earlier one made, which the server does
+   * not have, or that this tab deleted before it was told of the leftover. */
   leftBlocks: Set<BlockUid>;
   manualReads: Set<RequestId>;
   readers: Set<WaitingReader>;
@@ -995,6 +997,9 @@ export function acquireOutlineSession(
     },
     applyLocal: (ticket, ops) => {
       if (released) return;
+      for (const uid of deletedBy(session.state.blocks, ops)) {
+        session.leftBlocks.add(uid);
+      }
       applyTransition(session, transitionOutline(session.state, {
         type: "local-ops", ticketId: ticket.id, ops, nowMs: Date.now(),
       }));

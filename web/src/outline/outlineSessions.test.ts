@@ -1410,6 +1410,30 @@ describe("a write an earlier page load left", () => {
     handle.release();
   });
 
+  it("is on the page whose line it moved, though that was deleted here since",
+    async () => {
+      const title = rawTitleOf("Left moved");
+      const parent = { ...block("tuid-u1", "old"),
+                       children: [block("tuid-gone", "gone")] };
+      const kept = { ...block("tuid-u2", "kept"), order_idx: orderIdxOf(1) };
+      const handle = acquireOutlineSession(title, [parent, kept]);
+      const shifted = [{ ...kept, order_idx: orderIdxOf(2) }];
+      handle.setAuthoritativeLoader("editable", async (source) =>
+        source === "replica" ? shifted : [parent, kept]);
+      const delivered = deferred<DeliveryOutcome>();
+      ends.push(delivered.resolve);
+      handle.applyLocal({
+        id: ticketIdOf("deleted-here"), scope: ["page", title],
+        settled: Promise.resolve({ status: "persisted", pending: 2 }),
+        delivered: delivered.promise,
+      }, [{ op: "delete", uid: parent.uid }]);
+      leave({ op: "move", uid: uidOf("tuid-gone"), parent_uid: null,
+              order_idx: orderIdxOf(0) });
+      await vi.waitFor(() =>
+        expect(handle.getSnapshot().blocks).toEqual(shifted));
+      handle.release();
+    });
+
   it("brings the later ones to the blocks it made", () => {
     const title = rawTitleOf("Left chain");
     leave({ op: "create", uid: uidOf("tuid-made"), page_title: title,

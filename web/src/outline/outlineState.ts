@@ -304,6 +304,16 @@ function adopt(state: OutlineState, blocks: BlockNode[], behind: Behind,
   };
 }
 
+const uidsIn = (nodes: readonly BlockNode[]): BlockUid[] =>
+  nodes.flatMap((n) => [n.uid, ...uidsIn(n.children)]);
+
+/** The blocks of a page that the deletes among `ops` take off it. */
+export const deletedBy = (blocks: BlockNode[], ops: readonly BlockOp[]) =>
+  ops.flatMap((op) => {
+    const gone = op.op === "delete" ? findNode(blocks, op.uid) : null;
+    return gone === null ? [] : uidsIn([gone]);
+  });
+
 /** Whether a batch can concern the page: it names the title, or a block of
  * the page as `blocks` has it. Asked of an answer that may lack the batch, so
  * a block that only a refused write took off the tree counts too. Asked too of

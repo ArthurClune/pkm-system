@@ -63,20 +63,23 @@ function linkKeys(segments: BlockSegment[]): Set<string> {
 
 describe("render and extract agree", () => {
   it("a token renders as a link if and only if extractRefs yields a ref", async () => {
-    const seen = { dead: 0, live: 0 };
+    const seen = { dead: 0, live: 0, quoted: 0 };
     await fc.assert(fc.property(
+      fc.constantFrom("", "> "),
       fc.array(fc.constantFrom(...FRAGMENTS), { minLength: 1, maxLength: 6 }),
-      (parts) => {
-        const text = parts.join(" ");
+      (prefix, parts) => {
+        const text = prefix + parts.join(" ");
         const refs = new Set(extractRefs(text).refs.map((r) => `${r.kind}\0${r.title}`));
         const links = linkKeys(tokenizeBlock(text));
         expect(links).toEqual(refs);
         if (refs.size > 0) seen.live += 1;
+        if (refs.size > 0 && prefix !== "") seen.quoted += 1;
         if (DEAD.test(text)) seen.dead += 1;
       },
     ), { numRuns: 300 });
     // The dead forms must actually be drawn, or the property is vacuous.
     expect(seen.dead).toBeGreaterThan(50);
     expect(seen.live).toBeGreaterThan(50);
+    expect(seen.quoted).toBeGreaterThan(50);
   });
 });

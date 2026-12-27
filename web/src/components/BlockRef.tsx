@@ -8,9 +8,8 @@ import { useNavigate } from "react-router";
 import type { BlockUid } from "../api/brands";
 import { BlockEditContext, BlockRefRequestContext,
          SidebarContext } from "../contexts";
-import { tokenizeBlock } from "../grammar/tokenize";
+import { splitQuote, tokenizeBlock } from "../grammar/tokenize";
 import { pagePath } from "../paths";
-import { quoteContent } from "./blockPresentation";
 import { InlineSegments } from "./InlineSegments";
 import { useBlockRefText } from "./useBlockRefText";
 
@@ -37,9 +36,9 @@ export function BlockRef({ uid, depth }: { uid: BlockUid; depth: number }) {
     if (e.shiftKey) openInSidebar(resolved.page_title, uid);
     else void navigate(`${pagePath(resolved.page_title)}#${uid}`);
   };
-  const quoted = quoteContent(resolved.text);
+  const { quote, content } = splitQuote(tokenizeBlock(resolved.text));
   return (
-    <span className={quoted === null ? "block-ref" : "block-ref quote-ref"}
+    <span className={quote ? "block-ref quote-ref" : "block-ref"}
           role="link" tabIndex={0}
           title={`from ${resolved.page_title}`}
           onClick={(e) => {
@@ -58,7 +57,7 @@ export function BlockRef({ uid, depth }: { uid: BlockUid; depth: number }) {
           }}>
       {/* Another block's text: its TODOs and queries never act on the host. */}
       <BlockEditContext.Provider value={null}>
-        <InlineSegments segments={tokenizeBlock(quoted ?? resolved.text)} depth={depth + 1} />
+        <InlineSegments segments={content} depth={depth + 1} />
       </BlockEditContext.Provider>
     </span>
   );

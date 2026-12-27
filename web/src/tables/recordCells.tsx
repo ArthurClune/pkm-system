@@ -9,7 +9,7 @@ import type { QueryRecordModel, RecordCell } from "../api/payloads";
 import { InlineSegments } from "../components/InlineSegments";
 import { PageLink } from "../components/PageLink";
 import { CellMediaContext, InertMediaContext, SidebarContext } from "../contexts";
-import { tokenizeBlock } from "../grammar/tokenize";
+import { tokenizeBlock, tokenizeValue } from "../grammar/tokenize";
 import { pagePath } from "../paths";
 
 /** A line's text renders as the outline shows it; a click on it, outside
@@ -63,7 +63,7 @@ export function CellValue({ cell, page, depth }:
   return (
     <>
       <CellMediaContext.Provider value={{ table: "query", page, uid: cell.uid }}>
-        <InlineSegments segments={tokenizeBlock(cell.value)} depth={depth} />
+        <InlineSegments segments={tokenizeValue(cell.value)} depth={depth} />
       </CellMediaContext.Provider>
       {lines > 1 && (
         <span className="query-cell-badge"

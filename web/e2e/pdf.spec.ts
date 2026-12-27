@@ -3,6 +3,7 @@
 // indicator follows scroll, and the fullscreen overlay opens/closes.
 import { readFileSync } from "node:fs";
 import { type Page } from "@playwright/test";
+import { leaveApp } from "./leaveApp";
 import { expect, test } from "./ownPage";
 
 const samplePdf = readFileSync(
@@ -84,6 +85,7 @@ test("uploaded multi-page PDF renders, scrolls, and expands", async ({ page, own
 });
 
 test.afterEach(async ({ page }) => {
+  await leaveApp(page.context());
   // created through search by the macro test below; a 404 here is fine
   await page.request.delete("/api/page/PDF%20Macro");
 });

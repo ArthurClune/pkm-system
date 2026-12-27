@@ -6,6 +6,7 @@ import { apiGet, apiPost } from "../api/typedClient";
 import type { BlockUid, RawTitle } from "../api/brands";
 import type { SearchPayload } from "../api/payloads";
 import { SidebarContext } from "../contexts";
+import { quoteContent } from "../grammar/quote";
 import { parseSnippet } from "../grammar/snippet";
 import { pagePath } from "../paths";
 import { PAGE_TEMPLATES } from "../templates/load";
@@ -212,10 +213,7 @@ export function SearchBar() {
               <span className="result-page">{row.label}</span>
               {row.snippet !== null && (
                 <span className="result-snippet">
-                  {parseSnippet(row.snippet).map((part, j) =>
-                    part.mark
-                      ? <mark key={j}>{part.text}</mark>
-                      : <span key={j}>{part.text}</span>)}
+                  <Snippet text={row.snippet} />
                 </span>
               )}
             </li>
@@ -224,4 +222,15 @@ export function SearchBar() {
       )}
     </div>
   );
+}
+
+/** A snippet cut from the middle of its block starts with "…", so a `> ` at
+ * the front is the block's own quote prefix. */
+function Snippet({ text }: { text: string }) {
+  const quoted = quoteContent(text);
+  const parts = parseSnippet(quoted ?? text).map((part, j) =>
+    part.mark
+      ? <mark key={j}>{part.text}</mark>
+      : <span key={j}>{part.text}</span>);
+  return quoted === null ? <>{parts}</> : <span className="quote">{parts}</span>;
 }

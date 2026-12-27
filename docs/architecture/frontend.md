@@ -195,13 +195,14 @@ renders `NotFound`. `App.tsx` maps each route id to its view through `VIEWS`,
 which the compiler checks for completeness. TopBar and `useRouteTitle.ts`
 read the same array, so a route is labelled everywhere or nowhere.
 
-`/todos` and `/help` load on the first visit (`views/LazyPage.tsx`). Help
-(`help/HelpPage.tsx`) carries the whole of `docs/keyboard.md`, so in the entry
-chunk every word added there would count against
+`/todos`, `/help` and `/files` load on the first visit
+(`views/LazyPage.tsx`). Help (`help/HelpPage.tsx`) carries the whole of
+`docs/keyboard.md`, so in the entry chunk every word added there would count
+against
 [that chunk's budget](frontend-rendering.md#lazy-renderers-and-their-caches).
-No other code in the app may import that file or `help/`. The page renders it through
-`help/parseHelpMarkdown.ts`, which knows a narrow subset: a list or link there
-renders literally.
+No other code in the app may import that file or `help/`. The page renders it
+through `help/parseHelpMarkdown.ts`, which knows a narrow subset: a list or
+link there renders literally.
 
 Every pathname under `/page/` renders PageView by its prefix, because
 react-router's `*` matches no newline, U+2028 or U+2029. A title the fold
@@ -219,6 +220,14 @@ renders the entry, so a view that renders a placeholder first (PageView's
 "Loading…") clamps it to 0. The hook re-applies the offset as the main pane
 grows, until it holds or the reader scrolls. A link to a new page lands at
 the top.
+
+The offset is kept less the height of the banner stack, and that height at the
+time is added as it is restored. The stack is in the page's flow above the
+pane, and on each load "Offline" shows in it until the socket is up. As a
+banner goes, the browser takes its height off `scrollY` to keep the text
+still, so a plain `scrollY` restored under one would leave the text lower by
+that height, and again on each reload. A reader who was at the top gets the
+top, banner and all.
 
 An offset is keyed by the entry's key in `history.state`. react-router writes
 none for a tab's first entry (its location key is `"default"`), so the hook
@@ -387,9 +396,11 @@ made from a list starts from the text the feed holds, so an older text shown
 there would be written back over the newer one.
 
 The feed loads as the app starts, when a view that shows it mounts, and when
-it is told of something the last answer may lack. It never loads because a
-load failed: a failing server would get a steady stream of requests. When
-exactly it loads, and what each batch does to the list, is in the
+it is told of something the last answer may lack. Because a load failed it
+loads at most once, and only while no load has landed: a failing server would
+otherwise get a steady stream of requests. That one more try is for a request
+that fails just after the connection came up, when nothing else would ask
+again. When exactly it loads, and what each batch does to the list, is in the
 [contract](contracts/frontend.md#the-todo-feed).
 
 `/api/todos` gives each page's todos in page order and sends no position, so
@@ -507,7 +518,8 @@ fallback (`FALLBACK_MODELS` in `chatMachine.ts`).
   nodes, never `tokenizeBlock`.
 - `stripCaretBlockRefs` (`assistant/normalizeRefs.ts`) runs before
   `tokenizeBlock`, because some models copy the `^uid` marker into citations
-  and the grammar rejects `((^uid))`.
+  and the grammar rejects `((^uid))`. `replyBlocks` then cuts the reply at
+  its quotes ([frontend-rendering.md § Quotes](frontend-rendering.md#quotes)).
 - Replies render under `UntrustedContentContext`
   ([frontend-rendering.md](frontend-rendering.md#link-safety-and-external-media)).
 

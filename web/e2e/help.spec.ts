@@ -53,13 +53,18 @@ test("a reload of /help stays at the section that was read",
     await login(page);
     await page.goto("/help");
     const todos = page.getByRole("heading", { level: 2, name: "Todos" });
+    // The banner takes its height off the offset as it goes.
+    await expect(page.locator(".ws-banner")).toHaveCount(0);
     await todos.evaluate((el) => el.scrollIntoView());
     // The offset is recorded on the scroll event, a frame after the scroll.
     await page.evaluate(() => new Promise((done) => {
       requestAnimationFrame(() => requestAnimationFrame(done));
     }));
+    const offset = await page.evaluate(() => window.scrollY);
     await page.reload();
     await expect(todos).toBeInViewport();
+    await expect(page.locator(".ws-banner")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(offset);
   });
 
 for (const width of [1200, 390]) {

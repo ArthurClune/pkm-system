@@ -304,6 +304,68 @@ def test_once_renames_run_the_budget_out_later_renames_land_as_sent(
     skipped = {s["index"]: s["reason"] for s in r.json()["skipped"]}
     assert skipped == {i: "text_limit" for i in range(11)}
 
+def test_an_edit_of_the_current_text_spends_none_of_the_budget(
+        client, seeded_config, monkeypatch):
+    # The block was typed back to a text that many rows start from. Its
+    # edit replays none of them, so reading them would only take the budget
+    # the batch's stale edit needs.
+    current, stale = uid_of("rbw_now_001"), uid_of("rbw_old_001")
+    _seed(seeded_config, [(current, "Src", "[[A]]"), (stale, "Src", "[[B]]")])
+    con = open_db(seeded_config.db_path)
+    try:
+        con.executemany(
+            "INSERT INTO block_rewrites(uid, base_hash, after_hash,"
+            " old_title, new_title, created_at, kind)"
+            " VALUES (?,?,?,'A','B',?,'retitle')",
+            [(current, text_hash("[[A]]"), text_hash(f"after {i}"), i)
+             for i in range(50)]
+            + [(stale, text_hash("[[A]]"), text_hash("[[B]]"), 50)])
+        con.commit()
+    finally:
+        con.close()
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
+                        10 * replay_core.ROW_CHARS)
+
+    r = _post(client, [
+        {"op": "update_text", "uid": uid, "text": "[[A]] x",
+         "base_text_hash": text_hash("[[A]]")} for uid in (current, stale)])
+
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == []
+    assert _text(seeded_config, current) == "[[A]] x"
+    assert _text(seeded_config, stale) == "[[B]] x"
+
+
+def test_a_replay_reads_no_rows_past_the_current_text(
+        client, seeded_config, monkeypatch):
+    # One row leads from the edit's base to the current text, and many lead
+    # on from there. The walk ends at the current text, so it neither reads
+    # nor pays for those.
+    uid = uid_of("rbw_mid_001")
+    _seed(seeded_config, [(uid, "Src", "[[B]]")])
+    con = open_db(seeded_config.db_path)
+    try:
+        con.executemany(
+            "INSERT INTO block_rewrites(uid, base_hash, after_hash,"
+            " old_title, new_title, created_at, kind)"
+            " VALUES (?,?,?,'A','B',?,'retitle')",
+            [(uid, text_hash("[[A]]"), text_hash("[[B]]"), 0)]
+            + [(uid, text_hash("[[B]]"), text_hash(f"after {i}"), i)
+               for i in range(50)])
+        con.commit()
+    finally:
+        con.close()
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
+                        10 * replay_core.ROW_CHARS)
+
+    r = _post(client, [{"op": "update_text", "uid": uid, "text": "[[A]] x",
+                        "base_text_hash": text_hash("[[A]]")}])
+
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == []
+    assert _text(seeded_config, uid) == "[[B]] x"
+
+
 def test_the_stale_titles_cost_one_pass_however_many_were_deleted(
         client, seeded_config):
     # The rows of a stale unlink name each deleted title the sent text

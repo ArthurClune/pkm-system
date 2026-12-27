@@ -538,36 +538,85 @@ describe("views", () => {
   });
 });
 
+describe("a first load that fails", () => {
+  const failingFirst = (status: SyncStatus) => {
+    const server = serveTodos();
+    server.fail = true;
+    const held = defer();
+    server.hold = held.promise;
+    const sync = makeSync(status);
+    const view = render(tree(sync));
+    return { server, held, connection: (to: SyncStatus) =>
+      view.rerender(tree({ ...sync, status: to })) };
+  };
+
+  it("is tried again when the connection came up during it", async () => {
+    const { server, held, connection } = failingFirst("connecting");
+    connection("connected");
+    held.resolve();
+    await wait(RELOAD_MS - 1);
+    expect(server.asked).toHaveLength(1);
+    expect(error).toContain("down");
+    server.fail = false;
+    await wait(1);
+    expect(server.asked).toHaveLength(2);
+    expect(error).toBeNull();
+    expect(texts).toHaveLength(2);
+  });
+
+  it("is not, until the connection is up", async () => {
+    const { server, held, connection } = failingFirst("connecting");
+    held.resolve();
+    await wait(HOUR);
+    expect(server.asked).toHaveLength(1);
+    // The reload for the connection, and its one more try.
+    connection("connected");
+    await wait(HOUR);
+    expect(server.asked).toHaveLength(3);
+  });
+
+  it("is not once a list has landed", async () => {
+    const { server, since } = await mounted();
+    server.fail = true;
+    act(() => retry());
+    await wait(HOUR);
+    expect(since()).toHaveLength(1);
+  });
+});
+
 describe("a failing server", () => {
-  /** The first load has failed, and a day has passed. */
+  /** The first load and its one more try have failed, and a day has
+   * passed. */
   const failing = async () => {
     const server = serveTodos();
     server.fail = true;
     const sync = makeSync();
     const view = render(tree(sync));
     await wait(24 * HOUR);
-    expect(server.asked).toEqual(["open"]);
+    expect(server.asked).toEqual(["open", "open"]);
     expect(error).toContain("down");
-    return { server, sync, view };
+    return { server, sync, view,
+             /** Requests since. */
+             since: () => server.asked.slice(2) };
   };
 
   it("gets one more request per edit, and none after", async () => {
-    const { server, sync } = await failing();
+    const { sync, since } = await failing();
     act(() => sync.emitLocal({
       ticket: openWrite().ticket, ops: [update(A, "{{TODO}} x")] }));
     await wait(24 * HOUR);
-    expect(server.asked).toHaveLength(2);
+    expect(since()).toHaveLength(1);
     act(() => sync.emit({ client_id: clientIdOf("other"), ts: 9,
                           ops: [del(B)] }));
     await wait(24 * HOUR);
-    expect(server.asked).toHaveLength(3);
+    expect(since()).toHaveLength(2);
   });
 
   it("gets one more request per write that is no batch", async () => {
-    const { server, sync } = await failing();
+    const { sync, since } = await failing();
     act(() => sync.emitOtherWrite());
     await wait(24 * HOUR);
-    expect(server.asked).toHaveLength(2);
+    expect(since()).toHaveLength(1);
   });
 
   it.each<[string, (sync: SyncFake) => void]>([
@@ -576,22 +625,22 @@ describe("a failing server", () => {
       client_id: clientIdOf("other"), ts: 9, ops: [del(B)] })],
   ])("gets one more request for %s told during a load that fails",
      async (_name, tell) => {
-    const { server, sync } = await failing();
+    const { server, sync, since } = await failing();
     const held = defer();
     server.hold = held.promise;
     act(() => retry());
     act(() => tell(sync));
     held.resolve();
     await wait(RELOAD_MS - 1);
-    expect(server.asked).toHaveLength(2);
+    expect(since()).toHaveLength(1);
     await wait(1);
-    expect(server.asked).toHaveLength(3);
+    expect(since()).toHaveLength(2);
     await wait(24 * HOUR);
-    expect(server.asked).toHaveLength(3);
+    expect(since()).toHaveLength(2);
   });
 
   it("is asked again for a delete stored after the failure", async () => {
-    const { server, sync, view } = await failing();
+    const { server, sync, view, since } = await failing();
     view.rerender(tree({ ...sync, status: "reconnecting" }));
     const held = defer();
     server.hold = held.promise;
@@ -600,21 +649,21 @@ describe("a failing server", () => {
     act(() => sync.emitLocal({ ticket: write.ticket, ops: [del(A)] }));
     held.resolve();
     await wait(HOUR);
-    expect(server.asked).toHaveLength(2);
+    expect(since()).toHaveLength(1);
     write.settled.resolve(PERSISTED);
     await wait(24 * HOUR);
-    expect(server.asked).toHaveLength(3);
+    expect(since()).toHaveLength(2);
   });
 
   it("gets no request for a batch the feed does not keep", async () => {
-    const { server, sync } = await failing();
+    const { sync, since } = await failing();
     act(() => {
       sync.enqueue([{ op: "set_collapsed", uid: A, collapsed: true }]);
       sync.emit({ client_id: clientIdOf("other"), ts: 9,
                   ops: [update(uidOf("tuid-c"), "plain")] });
     });
     await wait(24 * HOUR);
-    expect(server.asked).toHaveLength(1);
+    expect(since()).toHaveLength(0);
   });
 
   it.each<[string, (view: { rerender: (ui: ReactNode) => void },
@@ -629,11 +678,11 @@ describe("a failing server", () => {
     ["a view mounting", (view, sync) =>
       view.rerender(tree(sync, <View done={false} />))],
   ])("is asked again by %s, and the error goes", async (_name, again) => {
-    const { server, sync, view } = await failing();
+    const { server, sync, view, since } = await failing();
     server.fail = false;
     again(view, sync);
     await wait(RELOAD_MS);
-    expect(server.asked).toHaveLength(2);
+    expect(since()).toHaveLength(1);
     expect(error).toBeNull();
     expect(texts).toHaveLength(2);
   });

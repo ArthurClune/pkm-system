@@ -16,6 +16,7 @@ import { useAutocomplete } from "../outline/useAutocomplete";
 import { supportsFieldSizing } from "../outline/useBlockDraft";
 import { placeUnderAnchor } from "../popoverPosition";
 import { editorGone } from "../todos/useStripHold";
+import { useSelectedRowInSight } from "../useSelectedRowInSight";
 import { decideCellKey, type CellList } from "./cellKeys";
 
 export interface Suggestion { value: string; count: number }
@@ -37,6 +38,7 @@ export function CellTextarea({ label, draft, onDraft, onCommit, onCancel, onTab,
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const ac = useAutocomplete();
   const titleCtx = ac.ctx !== null && ac.ctx.kind !== "command" ? ac.ctx : null;
   const options = useTitleOptions(titleCtx ? titleCtx.query : null);
@@ -45,6 +47,10 @@ export function CellTextarea({ label, draft, onDraft, onCommit, onCancel, onTab,
   const values = titleRows.length === 0 && suggest ? suggest(draft) : [];
   const [valueSel, setValueSel] = useState(-1);
   const valueSelected = Math.min(valueSel, values.length - 1);
+  const titles = titleRows.length > 0;
+  useSelectedRowInSight(listRef, titles ? titleSel : valueSelected,
+                        titles ? titleRows.map((row) => row.label)
+                          : values.map((s) => s.value));
   const hasHint = hint !== null && hint !== undefined && hint !== false;
   const showPopup = hasHint || titleRows.length > 0 || values.length > 0;
   // A pick sets the caret in a layout effect of the same commit, the timing
@@ -208,9 +214,10 @@ export function CellTextarea({ label, draft, onDraft, onCommit, onCancel, onTab,
           {hasHint && <div className="cell-editor-hint">{hint}</div>}
           {titleRows.length > 0
             ? <AutocompletePopup rows={titleRows} selected={titleSel}
-                                 onPick={pickTitle} />
+                                 onPick={pickTitle} ref={listRef} />
             : values.length > 0 && (
-              <div className="ac-popup" role="listbox" aria-label="Suggestions">
+              <div className="ac-popup" role="listbox" aria-label="Suggestions"
+                   ref={listRef}>
                 {values.map((s, i) => (
                   <div key={s.value} role="option"
                        aria-selected={i === valueSelected}

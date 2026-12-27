@@ -46,6 +46,22 @@ describe("the todo feed store property's runner", () => {
     expect(reached).toContain("at rest with finished todos needed");
   });
 
+  it("reaches a first load tried again, and failing again", async () => {
+    const { problems, reached } = await run([fails, wait, fails, wait, wait]);
+    expect(problems).toEqual([]);
+    expect(reached).toContain("first load tried again");
+    expect(reached).toContain("first load fails again");
+  });
+
+  it("reaches a first load that fails offline, then connected", async () => {
+    const { problems, reached } = await run(
+      [fails, wait, { t: "reconnect" }, wait, fails, wait, lands], undefined,
+      { connected: false });
+    expect(problems).toEqual([]);
+    expect(reached).toContain("first load fails offline");
+    expect(reached).toContain("first load tried again");
+  });
+
   it("sees a store that never hears of another device's batch", async () => {
     const deaf: MakeStore = (connected) =>
       ({ ...createFeedStore(connected), remote: () => undefined });
@@ -59,7 +75,7 @@ describe("the todo feed store property's runner", () => {
       store.subscribe(() => { if (store.error() !== null) store.outdated(); });
       return store;
     };
-    const { problems } = await run([fails, wait], stubborn);
+    const { problems } = await run([fails, wait, fails, wait], stubborn);
     expect(problems.some((p) => p.startsWith("cause: "))).toBe(true);
   });
 
@@ -78,7 +94,8 @@ describe("the todo feed store property's runner", () => {
       store.subscribe(() => { if (store.error() !== null) store.ask(); });
       return store;
     };
-    const { problems } = await run([], eager, { healthy: false });
+    const { problems } = await run([lands, { t: "retry" }], eager,
+                                   { healthy: false });
     expect(problems.some((p) => p.startsWith("cause: "))).toBe(true);
   });
 });

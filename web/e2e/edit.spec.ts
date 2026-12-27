@@ -1,5 +1,6 @@
 import { type Page } from "@playwright/test";
 import { trackResponses } from "./fixtures";
+import { leaveApp } from "./leaveApp";
 import { expect, test } from "./ownPage";
 import { waitForServerText } from "./server-state";
 import { serverJson } from "./wireJson";
@@ -273,6 +274,7 @@ test.describe("Shift selection in a multi-line block", () => {
   let title = "";
 
   test.afterEach(async ({ page }) => {
+    await leaveApp(page.context());
     if (title) await page.request.delete(`/api/page/${encodeURIComponent(title)}`);
   });
 

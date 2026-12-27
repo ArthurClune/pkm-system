@@ -11,7 +11,8 @@
 //   stopped  nothing is requested before start or after its stop
 //   cause    a load begins only when something was told since the last one
 //            began, which bounds the loads by the events and gives a failing
-//            server none that nothing asked for
+//            server none that nothing asked for. The one more try of a first
+//            load counts as told as that load fails
 //   now      a start, a mount, Retry and a resync load at once exactly when
 //            their rows say so
 //   wait     nothing else loads at once, and a reload waits RELOAD_DELAY_MS
@@ -29,7 +30,8 @@
 //            while a view needs them
 //   dispose  a batch whose queue was disposed goes on showing, and has no
 //            reload wait for it
-//   quiet    once events stop, one more load at most
+//   quiet    once events stop, one more load at most, and the one more try
+//            of a first load if that is still to come
 import { afterEach, beforeEach, vi } from "vitest";
 import type { BlockUid, CanonicalTitle } from "../../api/brands";
 import {
@@ -157,6 +159,9 @@ class StoreWorld {
   /** When the live load last ended. */
   endedAt = 0;
   failed = false;
+  landed = false;
+  /** The one more try of a first load is spent. */
+  triedAgain = false;
   holdsDone = false;
   /** A load failed, and nothing was told since. */
   untoldFailure = false;
@@ -345,12 +350,21 @@ class StoreWorld {
     this.live = null;
     this.endedAt = Date.now();
     this.failed = !ok;
+    this.landed ||= ok;
     if (ok) this.holdsDone = load.needsDone;
     this.untoldFailure = !ok;
     if (!ok) {
       this.reached.add(this.news ? "load fails with news told during it"
         : "load fails with no news");
     } else if (this.news) this.reached.add("load lands with news told during it");
+    if (!ok && !this.landed && this.running) {
+      if (!this.connected) this.reached.add("first load fails offline");
+      else if (this.triedAgain) this.reached.add("first load fails again");
+      else {
+        this.reached.add("first load tried again");
+        this.triedAgain = this.told = this.news = true;
+      }
+    }
     if (ok && new Set(load.requests.map((r) => r.readAt)).size > 1) {
       this.reached.add("the server changes between a load's two reads");
     }
@@ -642,12 +656,15 @@ class StoreWorld {
       () => this.deliverAll(),
       async () => {
         const before = this.loads;
+        const most = this.landed || this.triedAgain ? 1 : 2;
         await this.answerAll(healthy);
-        await this.wait(HOUR);
-        await this.answerAll(healthy);
+        for (let i = 0; i < most; i++) {
+          await this.wait(HOUR);
+          await this.answerAll(healthy);
+        }
         await this.wait(24 * HOUR);
         const n = this.loads - before;
-        if (n > 1 || this.live !== null || vi.getTimerCount() > 0) {
+        if (n > most || this.live !== null || vi.getTimerCount() > 0) {
           this.problem(`quiet: ${n} loads after the last event`);
         }
       },

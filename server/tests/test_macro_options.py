@@ -1,5 +1,7 @@
+import re
+
 import pytest
-from hypothesis import assume, given, strategies as st
+from hypothesis import given, strategies as st
 from pkm import refs
 from pkm.macro_options import (
     MacroOptions, format_macro_options, normalise_macro_options,
@@ -83,7 +85,7 @@ def test_format_order_is_fixed_and_skips_none():
 
 
 @pytest.mark.parametrize("bad,char", [
-    ("[[x]]", "[["), ("#x", "#"), ("a|b", "|"), ("a}", "}"), ("a{", "{"),
+    ("[[x]]", "[["), ("x]]", "]]"), ("#x", "#"), ("a|b", "|"), ("a}", "}"), ("a{", "{"),
     ("((abcDEF123))", "(("), ("a))", "))")])
 def test_refusal_names_the_character(bad, char):
     msg = options_refusal(MacroOptions(filter=bad))
@@ -129,22 +131,42 @@ def test_normalise_trims_and_drops_empties():
     )) == MacroOptions(filter="f", sort=("S", "desc"), columns=("a", "b"))
 
 
-_TEXT = st.text(alphabet=st.sampled_from(list("ab -:,\t#{}|[]()")),
-                max_size=8)
-_OPTIONS = st.builds(
+def _text(chars: str) -> st.SearchStrategy[str]:
+    """Text of `chars` with no bracket doubled, since `[[`, `]]`, `((` and
+    `))` are refused and one of each is not."""
+    return st.text(alphabet=st.sampled_from(chars), max_size=8).map(
+        lambda t: re.sub(r"([\[\]()])\1+", r"\1", t))
+
+
+_COLUMN = _text("ab -:\t\"'[]()")
+_VALUE = _text("ab -:\t\"'[](),")
+_ACCEPTED = st.builds(
     MacroOptions,
     view=st.none() | st.sampled_from(["table", "cards", "blocks"]),
-    filter=st.none() | _TEXT,
-    sort=st.none() | st.tuples(_TEXT, st.sampled_from(["asc", "desc"])),
-    columns=st.none() | st.lists(_TEXT, max_size=4).map(tuple))
+    filter=st.none() | _VALUE,
+    sort=st.none() | st.tuples(_VALUE, st.sampled_from(["asc", "desc"])),
+    columns=st.none() | st.lists(_COLUMN, max_size=4).map(tuple))
 
 
-@given(_OPTIONS)
+@given(_ACCEPTED)
 def test_accepted_options_round_trip_to_their_normal_form(opts):
-    assume(options_refusal(opts) is None)
+    assert options_refusal(opts) is None
     head = "{and: [[A]]}"
+    normal = normalise_macro_options(opts)
+    assert format_macro_options(opts) == format_macro_options(normal)
     assert split_macro_options(head + format_macro_options(opts)) == (
-        head, normalise_macro_options(opts))
+        head, normal)
+
+
+@pytest.mark.parametrize(
+    "refused", ["[[", "]]", "((", "))", "#", "|", "{", "}"])
+@given(before=_COLUMN, after=_COLUMN, other=_COLUMN)
+def test_a_refused_mark_is_named_anywhere_in_any_value(
+        refused, before, after, other):
+    value = before + refused + after
+    for opts in (MacroOptions(filter=value), MacroOptions(sort=(value, "asc")),
+                 MacroOptions(filter=other, columns=(other, value))):
+        assert f"cannot contain {refused!r}" in (options_refusal(opts) or "")
 
 
 _REF_PARTS = st.lists(st.sampled_from(

@@ -122,7 +122,7 @@ export function App() {
   const bannerStackRef = useRef<HTMLDivElement>(null);
   const hamburgerRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
-  useHistoryScrollRestore(mainRef);
+  useHistoryScrollRestore(mainRef, bannerStackRef);
   const navWasOpenRef = useRef(false);
   const navigate = useNavigate();
   useRouteTitle();

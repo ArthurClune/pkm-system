@@ -129,6 +129,28 @@ describe("shownRows", () => {
     expect(title.rows.map((r) => r.record.key)).toEqual(["p:a", "p:b"]);
   });
 
+  it("sorts an attribute's value by its `>`, which the cell shows", () => {
+    const values = ["> 5", "apple", ">7", "9", "< 5", "3"];
+    const rows = shownRows(
+      values.map((v, i) => record(`p:${i}`, `P${i}`,
+                                  { Score: cell(`v${i}`, `Score:: ${v}`) })),
+      queryColumns(["Score"], [stat("Score", 6)]),
+      view({ sort: { col: "Score", dir: "asc" } }), null).rows;
+    expect(rows.map((r) => r.row.Score))
+      .toEqual(["3", "9", "< 5", "> 5", ">7", "apple"]);
+  });
+
+  it("sorts a quoted line on Result by its words, a page by its whole title", () => {
+    const line = (key: string, text: string) =>
+      record(key, "Notes", {}, { kind: "line", uid: u(key[2]!), row_title: text });
+    const rows = shownRows(
+      [line("l:e", "> "), record("p:t", "> 2 titles", {}),
+       line("l:q", "> 12"), line("l:a", "apple"), line("l:n", "3")], [],
+      view({ sort: { col: "Result", dir: "asc" } }), null).rows;
+    expect(rows.map((r) => r.record.key))
+      .toEqual(["l:n", "l:q", "p:t", "l:a", "l:e"]);
+  });
+
   it("holds frozen rows in place and marks the ones that stopped matching", () => {
     const { rows, matching } = shownRows([A, B], cols,
       view({ filter: "-status:read", sort: { col: "Author", dir: "desc" } }),

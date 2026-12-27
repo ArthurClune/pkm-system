@@ -125,6 +125,12 @@ function Segment({ seg, depth }: { seg: BlockSegment; depth: number }) {
     case "code-block":
       if (seg.lang === "mermaid") return <MermaidDiagram code={seg.code} />;
       return <CodeBlock lang={seg.lang} code={seg.code} />;
+    case "quote":
+      return (
+        <span className="quote">
+          <InlineSegments segments={seg.children} depth={depth} />
+        </span>
+      );
     case "query":
       return <QueryBlock expr={seg.expr} options={seg.options} depth={depth} />;
   }

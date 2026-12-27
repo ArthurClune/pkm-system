@@ -519,6 +519,12 @@ part of what is left.
 | Neither side of the line fits | shortened to the taller side; it scrolls | stays under and is scrolled to |
 | Fits on both sides | stays above if it was, or it would change sides as it is filtered | goes under |
 
+The completion list and a table cell's lists keep their selected row in sight
+with `useSelectedRowInSight`. It scrolls the list and never the page. It acts
+only when the selection, the rows or the list's height change, so a list that
+the reader has scrolled stays put through other renders. It runs after the
+placement, which can shorten the list.
+
 **One effect, in `useEditorPlacement`, scrolls the caret's line clear of a
 phone's keyboard bar and then places the popup.** Placed first, the popup would
 be carried off by that scroll. The scroll is not left to CSS:

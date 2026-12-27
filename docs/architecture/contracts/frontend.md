@@ -114,9 +114,10 @@ order they settled in, so of two delivered edits the later shows.
 | fails | the error is set and `wanted` is true again; `base` and `pending` stay. When it is tried again is in the table below |
 | answers after being superseded | the same state object |
 
-The store loads when something is told, and never for any other reason, so
-each load answers for at least one thing told since the last one began. A
-load is **live** from its start until it lands, fails or is superseded.
+The store loads when something is told, and for one other reason, the one
+more try below. So each load but that one answers for at least one thing told
+since the last one began. A load is **live** from its start until it lands,
+fails or is superseded.
 **News** is a batch, or a report on one, that the feed kept and that leaves
 `wanted` true.
 
@@ -130,7 +131,10 @@ load is **live** from its start until it lands, fails or is superseded.
 | a write that is no batch (`subscribeOtherWrites`), or a reconnect | as for news |
 | the first connection, when the last load failed | as for news. After a load that landed, not at all, or each start would read everything twice |
 | any of the last three rows, with a load live | `RELOAD_DELAY_MS` after that load lands or fails, unless one that began since covers it |
-| a load lands or fails with none of that told since it began | not at all. A failing server would otherwise get a steady stream of requests |
+| a live load fails with the connection up while no load has landed, the first time that happens | `RELOAD_DELAY_MS` after it fails: the **one more try**. News told during the load, or before the wait is over, shares it |
+| the same, any later time | not for the failure; for news told during the load, as above |
+| the same, with the connection down | not for the failure. The connection coming up loads |
+| any other load lands or fails with none of that told since it began | not at all. A failing server would otherwise get a steady stream of requests |
 | a superseded load answers or fails | not at all |
 | the queue is disposed with a batch undelivered | not at all, and the batch stays: the replica still holds it |
 | local storage takes a batch | `stored` is told only while the socket is down. Connected, the load would read a server that has yet to get the batch |

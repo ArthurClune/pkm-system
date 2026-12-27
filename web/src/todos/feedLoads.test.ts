@@ -39,8 +39,12 @@ describe("planLoad", () => {
 
 describe("failureCause", () => {
   it("is a change only when something was wanted since the load began", () => {
-    expect(failureCause(LOADING_WANTED)).toBe("change");
-    expect(failureCause(LOADING)).toBe("failure");
+    expect(failureCause(LOADING_WANTED, false)).toBe("change");
+    expect(failureCause(LOADING, false)).toBe("failure");
+  });
+
+  it("is a change when the load is to be tried again", () => {
+    expect(failureCause(LOADING, true)).toBe("change");
   });
 });
 

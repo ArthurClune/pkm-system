@@ -205,6 +205,11 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   window's, because a sidebar narrows the pane alone. The sticky
   `.todos-notice` stays outside that box. `useRowFocus` finds a row's controls
   by class (`CONTROLS`), so renaming a cell's class loses the keyboard's place.
+- **Quotes.** `.quote` is a quoted block drawn away from its page, with
+  `.block-text.quote-block`'s bar and colour. In a cell, a header or the
+  contents list it is an `inline-block` with less padding: a full-width box
+  would push a header's sort arrow to the next line and take the clicks beside
+  a query result's text. A new compact surface joins that rule.
 - **Embedded image caps.** `.asset-image` (an external `<img>`) and
   `.asset-image-trigger` (an uploaded image's wrapper) share one
   `max-width` cap. The inner image resets to `max-width: 100%` so the caps do

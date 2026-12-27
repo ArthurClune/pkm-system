@@ -647,7 +647,7 @@ def _rewrite_chain(steps: int) -> tuple[replay_core.BlockRewrite, ...]:
 def test_replay_follows_a_chain_of_records_up_to_the_cap():
     replayed = replay_core.replay(
         "[[T0]] edited", text_hash("[[T0]]"), _rewrite_chain(12),
-        normalize_title)
+        normalize_title, current=None)
 
     cap = replay_core.MAX_REPLAYED_REWRITES
     assert replayed.text == f"[[T{cap}]] edited"
@@ -661,7 +661,7 @@ def test_replay_rewrites_a_padded_spelling_that_canonicalises_to_the_old_title()
 
     replayed = replay_core.replay(
         "[[ Old ]] edited", text_hash("[[Old]]"), rewrites,
-        lambda raw: normalize_title(raw).strip(" "))
+        lambda raw: normalize_title(raw).strip(" "), current=None)
 
     assert replayed.text == "[[New]] edited"
 
@@ -671,7 +671,7 @@ def test_replay_leaves_an_unrecorded_base_hash_untouched():
 
     for rows in (_rewrite_chain(3), ()):
         replayed = replay_core.replay(
-            "[[T0]] edited", stale, rows, normalize_title)
+            "[[T0]] edited", stale, rows, normalize_title, current=None)
         assert (replayed.text, replayed.base_hash) == ("[[T0]] edited", stale)
 
 
@@ -682,7 +682,7 @@ def test_replay_ignores_an_inline_record_whose_key_is_no_uid():
         old_text="not a uid", new_text="copy", kind="inline")
 
     replayed = replay_core.replay(
-        before, text_hash(before), (record,), normalize_title)
+        before, text_hash(before), (record,), normalize_title, current=None)
     assert (replayed.text, replayed.base_hash) == (before, text_hash(after))
 
 
@@ -846,7 +846,7 @@ def test_replay_applies_one_multi_title_rewrite_as_a_single_step():
         for old, new in (("A", "A2"), ("B", "B2")))
 
     replayed = replay_core.replay(
-        "[[A]] and [[B]] edited", text_hash(before), records, normalize_title)
+        "[[A]] and [[B]] edited", text_hash(before), records, normalize_title, current=None)
     assert (replayed.text, replayed.base_hash) == (
         "[[A2]] and [[B2]] edited", text_hash(after))
 

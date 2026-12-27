@@ -107,8 +107,10 @@ async function readTexts(
         if (source === "server") return apiGet("/api/block-refs", args);
         let behind = false;
         const local = await replicaGet(
-          () => { behind = true; }, "/api/block-refs", args);
+          (until) => { behind = until !== "offline"; }, "/api/block-refs",
+          args);
         // One that it lacks may not be gone, but not have reached it yet.
+        // Offline nothing knows better.
         const lacks = some.some((b) => !local?.block_ref_texts[b.uid]);
         return behind && lacks ? null : local;
       });

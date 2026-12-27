@@ -53,6 +53,7 @@ export function createFeedStore(connected: () => boolean): FeedStore {
   let lastLoad = 0;
   let liveReadsDone = false;
   let doneNeeds = 0;
+  let triedAgain = false;
   let holdsDone = false;
   const changed = listeners<void>();
 
@@ -70,9 +71,15 @@ export function createFeedStore(connected: () => boolean): FeedStore {
         if (id === lastLoad) holdsDone = done;
         tell({ type: "loaded", load: id, entries });
       },
-      (e: unknown) => tell(
-        { type: "load-failed", load: id, message: String(e) },
-        failureCause(feed)));
+      (e: unknown) => {
+        // The connection coming up is what loads again after a failure while
+        // it was down.
+        const tryAgain = !triedAgain && running && connected()
+          && feed.load === id && feed.base === null;
+        triedAgain ||= tryAgain;
+        tell({ type: "load-failed", load: id, message: String(e) },
+             failureCause(feed, tryAgain));
+      });
   };
 
   const plan = (cause: LoadCause) => {

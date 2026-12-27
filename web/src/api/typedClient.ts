@@ -42,7 +42,7 @@ type ResponseOf<O> =
  * and must not be routed through this module: `POST /api/assets`
  * (multipart/form-data, uploaded via apiFetch with a FormData body) and
  * `POST /api/assets/export.zip` (x-www-form-urlencoded, submitted as a real
- * hidden <form> in views/Files.tsx so the browser handles the download). */
+ * hidden <form> in views/FilesPage.tsx so the browser handles the download). */
 type BodyOf<O> =
   O extends { requestBody: { content: { "application/json": infer B } } }
     ? B : never;

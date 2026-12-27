@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetSearchItem, AssetSearchPayload } from "../api/payloads";
 import { makeSync, canonicalTitleOf, uidOf, shaOf } from "../test-helpers";
-import { Files } from "./Files";
+import { FilesPage } from "./FilesPage";
 
 vi.mock("../api/client", async (importOriginal) => ({
   ...await importOriginal<typeof import("../api/client")>(),
@@ -48,7 +48,7 @@ const payload = (assets: AssetSearchItem[],
 const renderFiles = () =>
   render(
     <MemoryRouter initialEntries={["/files"]}>
-      <Files />
+      <FilesPage />
     </MemoryRouter>,
   );
 

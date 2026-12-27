@@ -6,7 +6,11 @@ function Probe({ load, seen }: { load: Loader<string>; seen: string[] }) {
   const state = useLazy(load);
   seen.push(state.status);
   if (state.status === "error") {
-    return <button type="button" onClick={state.retry}>error</button>;
+    return (
+      <button type="button" onClick={state.retry}>
+        {state.again ? "error again" : "error"}
+      </button>
+    );
   }
   return <span>{state.status === "ok" ? state.value : state.status}</span>;
 }
@@ -63,5 +67,14 @@ describe("useLazy", () => {
     fireEvent.click(await screen.findByRole("button", { name: "error" }));
     expect(screen.getByText("loading")).toBeInTheDocument();
     expect(await screen.findByText("chunk")).toBeInTheDocument();
+  });
+
+  it("tells a retry that failed from a first failure", async () => {
+    const loader = lazyLoader(vi.fn<() => Promise<string>>()
+      .mockRejectedValue(new Error("offline")));
+    render(<Probe load={loader} seen={[]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "error" }));
+    expect(await screen.findByRole("button", { name: "error again" }))
+      .toBeInTheDocument();
   });
 });

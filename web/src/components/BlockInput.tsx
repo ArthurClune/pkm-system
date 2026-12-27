@@ -35,6 +35,7 @@ import { PAGE_TEMPLATES } from "../templates/load";
 import { seedTemplateState } from "../templates/pageTemplates";
 import { titleForDate } from "../replica/daily";
 import { editorGone } from "../todos/useStripHold";
+import { useSelectedRowInSight } from "../useSelectedRowInSight";
 import { AutocompletePopup, buildRows, useTitleOptions,
          type AcRow } from "./AutocompletePopup";
 import { DatePickerPopup } from "./DatePickerPopup";
@@ -118,6 +119,8 @@ export function BlockInput({ node, cursor, handlers, readOnly,
   // Title rows can shrink under the highlight with no edit to reset it, when
   // a slower fetch for the current query lands.
   const acSelected = Math.min(ac.selected, Math.max(acRows.length - 1, 0));
+  useSelectedRowInSight(placement.list, acSelected,
+                        acRows.map((row) => row.label));
 
   /** Replace the draft with `text`, placing a collapsed caret at `cursorPos`.
    * Used by the completion/command paths, which have already decided the new

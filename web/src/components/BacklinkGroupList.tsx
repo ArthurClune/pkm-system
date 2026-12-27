@@ -3,12 +3,14 @@
 // and the block-reference popover both render through here — same
 // precedent as JournalDayReferences reusing BacklinksSection rather than
 // growing a second renderer.
+import { Fragment } from "react";
 import type { BlockUid, CanonicalTitle } from "../api/brands";
 import { InertMediaContext } from "../contexts";
 import { tokenizeBlock } from "../grammar/tokenize";
 import type { AssetRefGroup, ShownBacklinkGroup } from "./groups";
 import { InlineSegments } from "./InlineSegments";
 import { PageLink } from "./PageLink";
+import { SourceText } from "./SourceText";
 
 // page_id only exists on real backlink groups; asset ref groups have none
 // (see AssetRefGroup), so page_title -- unique within either list -- is the
@@ -46,7 +48,13 @@ export function BacklinkGroupList({ groups, onNavigate }: {
                    }
                  } : undefined}>
               {item.crumbs.length > 0 && (
-                <div className="breadcrumbs">{item.crumbs.join(" › ")}</div>
+                <div className="breadcrumbs">
+                  {item.crumbs.map((crumb, i) => (
+                    <Fragment key={i}>
+                      {i > 0 && " › "}<SourceText text={crumb} />
+                    </Fragment>
+                  ))}
+                </div>
               )}
               <div className="backlink-text">
                 <InlineSegments segments={tokenizeBlock(item.text)} />

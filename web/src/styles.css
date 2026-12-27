@@ -316,7 +316,7 @@ button { font: inherit; }
   outline: 2px solid var(--color-link); outline-offset: 1px; }
 /* a small button beside text: notices, file cards. Later than .btn-secondary,
  * which it overrides at equal specificity. */
-.btn-compact { padding: 1px 8px; font-size: 13px; }
+.btn-compact { padding: 1px 8px; font-size: 13px; white-space: nowrap; }
 /* the input counterpart of .btn-secondary: text/search/date inputs,
  * selects and textareas. There is no base input/select rule -- a blanket one
  * would hit checkboxes and the outline's own editors -- so form controls opt in
@@ -794,6 +794,21 @@ h3.block-text, .block-input.heading-3 { font-size: 1.1rem; font-weight: 600; }
 /* == Inline content == */
 a.tag:hover { color: var(--color-tag); text-decoration: none;
   border-color: var(--color-border); }
+/* a quoted block's text drawn away from its page (InlineSegments,
+ * SourceText), in the page's own quote look */
+.quote { display: block; border-left: 3px solid var(--color-border-strong);
+  color: var(--color-text-muted); padding-left: 12px; }
+/* In a compact place it hugs its words, so a click beside them is still the
+ * cell's and a sort arrow stays on the line. `top` keeps a list number or an
+ * arrow by the first line of a quote that wraps. */
+.table-cell .quote, .data-table-sort .quote, .roam-table th .quote,
+.query-line > .quote, .toc-link > .quote { display: inline-block;
+  max-width: 100%; box-sizing: border-box; padding-left: 8px;
+  vertical-align: top; }
+/* these run on in a line of other text */
+.breadcrumbs .quote, .work-lines li > .quote { display: inline;
+  padding-left: 6px; }
+.result-snippet > .quote { padding-left: 8px; }
 /* the attribute name is a field label, not content: small caps, muted, and
  * the source "::" stays in the textarea only */
 .attribute a { font-variant-caps: all-small-caps; letter-spacing: 0.03em;
@@ -835,7 +850,7 @@ a.tag:hover { color: var(--color-tag); text-decoration: none;
 .toc-item { margin: 2px 0; }
 .toc-item::marker { color: var(--color-text-muted); }
 .toc-link { color: var(--color-text-secondary); text-decoration: none; }
-.toc-link:hover { text-decoration: underline; }
+.toc-link:hover, .toc-link:hover > .quote { text-decoration: underline; }
 .toc-empty { color: var(--color-text-muted); font-style: italic; }
 /* The main page's first {{toc}} beside the outline (EditablePage). The
  * column and gap widths are counted in FLOATING_TOC_MIN_PANE_PX

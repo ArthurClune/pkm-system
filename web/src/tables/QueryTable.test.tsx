@@ -74,3 +74,19 @@ it.each([["table", table], ["cards", cards]])(
       .toHaveTextContent(`${pagePath(PAGE)}#tuid-mer`);
     expect(document.querySelector("textarea")).toBeNull();
   });
+
+it.each(["table", "cards"])(
+  "a %s cell shows the `>` its value starts with", (name) => {
+    const over: QueryRecordModel = { ...RECORD, cells: {
+      accuracy: cell("tuid-acc", "Accuracy", "> 90%") } };
+    const rows = [{ record: over, row: {}, stale: false }];
+    const columns: QueryColumn[] = [
+      { name: "Accuracy", label: "Accuracy", key: "accuracy" }];
+    const { container } = mount(name === "cards"
+      ? <QueryCards rows={rows} columns={columns} depth={0} />
+      : <QueryTable rows={rows} columns={columns} keys={[]} records={[over]}
+                    sort={null} onSortClick={vi.fn()} canEdit onWrite={vi.fn()}
+                    onColumns={vi.fn()} depth={0} />);
+    expect(screen.getByText("> 90%")).toBeInTheDocument();
+    expect(container.querySelector(".quote")).toBeNull();
+  });

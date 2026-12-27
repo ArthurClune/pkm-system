@@ -168,3 +168,15 @@ describe("firstTocUid", () => {
     expect(firstTocUid([])).toBeNull();
   });
 });
+
+describe("a quoted heading", () => {
+  test("lists its words without the mark, and says it is a quote", () => {
+    const entries = tocEntries([
+      block("tuid-q", "> On [[Glaze]] and **heat**", { heading: 2 }),
+      block("tuid-p", "Plain", { heading: 2 }),
+      block("tuid-e", "> ", { heading: 2 }),
+    ], uidOf("tuid-self"));
+    expect(entries.map((e) => [e.text, e.quote]))
+      .toEqual([["On Glaze and heat", true], ["Plain", false]]);
+  });
+});

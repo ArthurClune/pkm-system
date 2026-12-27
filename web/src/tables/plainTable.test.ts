@@ -64,6 +64,20 @@ describe("shownTableRows", () => {
     expect(ids(desc)).toEqual(["tuid-c", "tuid-b", "tuid-a"]);
   });
 
+  it("sorts a quoted cell by the words it draws, an empty one as a blank", () => {
+    const { rows } = roamTable(block("tuid-qt", "{{table}}", { children: [
+      row("tuid-qh", "Said"), row("tuid-qe", "> "), row("tuid-qz", "> zinc"),
+      row("tuid-qn", "> 12"), row("tuid-qa", "apple"), row("tuid-q3", "3"),
+    ] }))!;
+    const by = (dir: "asc" | "desc") => ids(shownTableRows(
+      bodyRows(rows), tableColumns(rows[0]!),
+      view({ sort: { col: "Said", dir } }), null));
+    expect(by("asc"))
+      .toEqual(["tuid-q3", "tuid-qn", "tuid-qa", "tuid-qz", "tuid-qe"]);
+    expect(by("desc"))
+      .toEqual(["tuid-qz", "tuid-qa", "tuid-qn", "tuid-q3", "tuid-qe"]);
+  });
+
   it("filters body rows and counts the matches", () => {
     const r = shownTableRows(body, columns, view({ filter: "ng" }), null);
     expect(ids(r)).toEqual(["tuid-b"]);
@@ -207,5 +221,15 @@ describe("headerSegments", () => {
     expect(segs.map((s) => s.kind)).toEqual(
       ["text", "inline-code", "text", "math", "text", "linebreak", "text"]);
     expect(headerSegments(text)).toEqual(segs);
+  });
+});
+
+describe("a quoted header", () => {
+  it("stays a quote with nothing interactive in it", () => {
+    expect(headerSegments("> Lab [[Glaze]] {{query: {and: [[A]]}}}")).toEqual([
+      { kind: "quote", children: [
+        { kind: "text", text: "Lab " }, { kind: "text", text: "Glaze" },
+        { kind: "text", text: " " },
+        { kind: "text", text: "{{query: {and: [[A]]}}}" }] }]);
   });
 });

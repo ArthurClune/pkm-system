@@ -16,7 +16,7 @@ import { BlockEditContext, RootBlocksContext } from "../contexts";
 import { copyText } from "../copyText";
 import { isEditableTarget, isInTableIsland } from "../editableTarget";
 import { withDue } from "../grammar/todo";
-import { tokenizeBlock } from "../grammar/tokenize";
+import { splitQuote, tokenizeBlock } from "../grammar/tokenize";
 import { BLOCK_DRAG_TYPE } from "../outline/dnd";
 import { decideSelectionKey } from "../outline/keyboardPolicy";
 import { selectedUids, selectionText,
@@ -33,7 +33,7 @@ import { InlineSegments } from "./InlineSegments";
 import { lazyLoader } from "./lazyComponent";
 import { RoamTable } from "./roamTable";
 import { TocBlock } from "./TableOfContents";
-import { quoteContent } from "./blockPresentation";
+import { quoteContent } from "../grammar/quote";
 import { effectiveChildView, type EffectiveBlockView } from "./blockView";
 import { isTocMacro } from "./tocEntries";
 
@@ -537,7 +537,8 @@ const EditableBlock = memo(function EditableBlock(
                     editAsText: () =>
                       handlers.onFocusBlock(node.uid, node.text.length),
                   }}>
-                  <InlineSegments segments={tokenizeBlock(quoted ?? node.text)} />
+                  <InlineSegments
+                    segments={splitQuote(tokenizeBlock(node.text)).content} />
                 </BlockEditContext.Provider>}
           </WrapperTag>
         )}

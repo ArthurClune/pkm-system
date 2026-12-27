@@ -241,6 +241,21 @@ it("a nested result shows its parent line as a link", async () => {
   expect(screen.getByTestId("loc")).toHaveTextContent("/page/Papers#abcdef123");
 });
 
+it("a quoted parent line is drawn as a quote in the breadcrumb", async () => {
+  const groups = [group(3, "Papers", [], {
+    ancestor_texts: ["> said"], ancestor_uids: [uidOf("abcdef123")],
+    items: [{ uid: uidOf("uid_n1"), text: "nested result", ancestors: [0] }],
+  })];
+  stubFetch([
+    [recordsUrl(ENC), linesOf(groups)],
+    [`/api/query?${ENC}`, { groups, total: 1 }],
+  ]);
+  renderExpr(EXPR);
+  expect((await screen.findByText("said")).parentElement)
+    .toHaveClass("query-crumb");
+  expect(screen.queryByText("> said")).toBeNull();
+});
+
 // --- tables, cards, writes and Save ---
 
 const BOOK = "{and: [[Book]]}";

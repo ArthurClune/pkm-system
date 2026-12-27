@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { quoteContent } from "./blockPresentation";
+import { quoteContent } from "./quote";
 
 describe("quoteContent", () => {
   test("returns content after the exact leading quote prefix", () => {

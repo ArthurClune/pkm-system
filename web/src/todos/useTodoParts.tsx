@@ -3,11 +3,10 @@
 // and the Todos page's table to lay out: the checkbox, the block's own text,
 // and its marker. They ask for a change instead of writing it; the list makes
 // the write, because its notice outlives the row.
-import { quoteContent } from "../components/blockPresentation";
 import { InlineSegments } from "../components/InlineSegments";
 import { TodoCheckbox } from "../components/TodoCheckbox";
 import { CellMediaContext, type BlockEditApi } from "../contexts";
-import { tokenizeBlock } from "../grammar/tokenize";
+import { splitQuote, tokenizeBlock } from "../grammar/tokenize";
 import { useSyncEditability } from "../sync/SyncProvider";
 import type { TodoEntry } from "./sections";
 import type { TodoChange } from "./todoWrites";
@@ -27,7 +26,7 @@ export function useTodoParts(
     setText: () => false,
     editAsText: () => undefined,
   } : null;
-  const segments = tokenizeBlock(quoteContent(text) ?? text);
+  const { content: segments } = splitQuote(tokenizeBlock(text));
   const box = segments.find((s) => s.kind === "todo");
   const meta = segments.find((s) => s.kind === "todo-meta");
   return {

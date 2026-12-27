@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: normal
 created_at: 2026-12-27T21:20:01Z
-updated_at: 2026-12-27T21:20:01Z
+updated_at: 2026-12-27T22:11:12Z
 blocked_by:
     - pkm-1etf
     - pkm-kf3d
@@ -32,6 +32,7 @@ Leads, not findings:
 - "Read, then read again if something changed meanwhile" appears in `readOwnWrites`, `useOutlinePageLoad`, `parentReadElection` and `todos/feedLoads`.
 - `outlineSessions.ts` keeps much of its state in module-level variables, which may be a state machine nobody has written down.
 - The stale unlink's cases in `replay_core.py` grew with each review. A record of page renames (see pkm-tjfz) might replace several, so judge them with that in mind.
+- An undo that deletes a block needs to know whose words are in it, so each tab keeps a record of the texts it wrote (`ownText.ts`), with rules for renames and page deletes made in the tab. A review found no clearly simpler way, since the journal does not say who wrote each change. One idea to weigh: the delete sends a hash per block and the server follows its `block_rewrites` records, which would take the rename and unlink rules out of the tab.
 - Undo merges text in the browser (`carryEdit`) and the server replays renames over text. Check that the split is deliberate and stated.
 
 - [ ] Write up the findings by value, each with what it costs today, the simpler shape, its risk, and what the tests already hold. Include what is sound and should be left alone.

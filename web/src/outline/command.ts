@@ -6,12 +6,14 @@
 import type { CanonicalTitle, Sha256Hex } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
-import { stampBaseTextHashes, withoutStamps } from "./baseTextHash";
+import { stampBaseTextHashes, stampOwnDeletes,
+         withoutStamps } from "./baseTextHash";
 import { pendingTextOps, type PendingDraft } from "./draft";
 import { editRefusal } from "./editRefusal";
 import type { EditResult, FocusTarget } from "./edits";
 import { historyAnchors, invertOps, resolveAnchors, type BatchAnchors,
          type HistoryEntry } from "./history";
+import type { OwnBlocks, OwnTextOf } from "./ownText";
 import { applyOps, findNode } from "./tree";
 
 /** `none`: the command planned no ops, so it was not judged, and a notice
@@ -127,16 +129,23 @@ export interface PlannedReplay {
   focus: FocusTarget | null;
   /** The tree `resolved` leaves; null when `live` is null. */
   next: BlockNode[] | null;
-  /** Stamped against `live`; when that is null, only its text edits are, with
-   * what they were made on. [] when refused. */
+  /** Texts stamped against `live`, or when that is null with what they were
+   * made on, and deletes with what this tab put there. [] when refused. */
   wireOps: BlockOp[];
+}
+
+/** What this tab put in the blocks that a replay deletes. */
+export interface OwnTexts {
+  blocks: OwnBlocks;
+  textOf: OwnTextOf;
 }
 
 /** An undo or redo replay of a recorded batch onto `live`, the page's tree
  * as it is now, or null when it could not be read. */
 export function planReplay(live: BlockNode[] | null, batch: readonly BlockOp[],
                            anchors: BatchAnchors, pageTitle: CanonicalTitle,
-                           focus: FocusTarget | null = null): PlannedReplay {
+                           focus: FocusTarget | null, own: OwnTexts,
+): PlannedReplay {
   // Placements and texts are resolved before stamping, so the hashes cover the
   // ops that actually ship (history.ts states the anchor rules).
   const batchNow = resolveAnchors(live, pageTitle, batch, anchors);
@@ -155,7 +164,9 @@ export function planReplay(live: BlockNode[] | null, batch: readonly BlockOp[],
     // texts are judged, since that needs no tree.
     const refusal = editRefusal(null, resolved, []);
     return { refusal, resolved, focus: focusNow, next: null,
-             wireOps: refusal === null ? resolved : [] };
+             wireOps: refusal !== null ? []
+               : stampOwnDeletes(null, pageTitle, resolved, batch, own.blocks,
+                                 own.textOf) };
   }
   // The hash must be taken against the tree as it is now, not as it was when
   // the entry was recorded, or a replay after any later edit would carry a
@@ -163,6 +174,7 @@ export function planReplay(live: BlockNode[] | null, batch: readonly BlockOp[],
   const next = applyOps(live, resolved, pageTitle);
   const refusal = editRefusal(next, resolved, []);
   return { refusal, resolved, focus: focusNow, next,
-           wireOps: refusal === null
-             ? stampBaseTextHashes(live, pageTitle, resolved) : [] };
+           wireOps: refusal !== null ? [] : stampOwnDeletes(
+             live, pageTitle, stampBaseTextHashes(live, pageTitle, resolved),
+             batch, own.blocks, own.textOf) };
 }

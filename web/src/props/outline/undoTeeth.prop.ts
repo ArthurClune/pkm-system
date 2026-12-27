@@ -3,10 +3,13 @@
 // made over, and to make it on a text that has changed. The property must
 // catch each by the invariant it breaks.
 import { vi } from "vitest";
+import type { BlockOp } from "../../api/ops";
+import * as hashing from "../../outline/baseTextHash";
 import * as carrying from "../../outline/carryEdit";
 import * as history from "../../outline/history";
 import * as notices from "../../outline/notices";
 import * as sessions from "../../outline/outlineSessions";
+import * as owning from "../../outline/ownText";
 import type { WriteTicket } from "../../sync/opQueue";
 import { expectMutantsCaught, type MutantCase } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
@@ -16,6 +19,7 @@ captureFaultWarnings("undo teeth");
 
 const { writesWaitingOn } = { ...sessions };
 const { carryEdit } = { ...carrying };
+const { noteOwnOps } = { ...owning };
 type Waiting = sessions.WaitingWrite;
 
 /** The replays go by what `see` makes of the writes that are waiting. */
@@ -55,7 +59,7 @@ const historyMutant = (arm: () => void, ...catches: string[]): MutantCase =>
 /** What a page that is not the right one can also lead to: words that seem to
  * be changed again and are not, or the other way round, and a block put in
  * front of the wrong one. */
-const MISREAD = ["order", "notice", "place"];
+const MISREAD = ["order", "notice", "place", "copy"];
 
 /** The words of `live` that are at their old place and as the edit was made
  * on, changed: what knows nothing of words put in or taken out. */
@@ -64,9 +68,44 @@ const byPlace = (from: string, to: string, live: string): string => {
   return live.split(" ").map((word, i) =>
     (word === old[i] && own[i] !== undefined ? own[i] : word)).join(" ");
 };
+/** A replay's deletes are hashed as `stamp` has it. */
+const deleteMutant = (stamp: (op: BlockOp) => BlockOp): MutantCase =>
+  historyMutant(() => {
+    vi.spyOn(hashing, "stampOwnDeletes").mockImplementation(
+      (_, __, ops) => ops.map(stamp));
+  }, "copy");
+/** What is this tab's own is noted as `note` has it. */
+const ownMutant = (note: typeof noteOwnOps): MutantCase =>
+  historyMutant(() => {
+    vi.spyOn(owning, "noteOwnOps").mockImplementation(note);
+  }, "copy");
 const MADE = sessions.writesMadeOn([]);
 
 const MUTANTS: Record<string, MutantCase> = {
+  "a delete goes by what its block holds now": deleteMutant((op) => op),
+  "a delete carries no hash": deleteMutant((op) => (op.op === "delete"
+    ? { op: "delete", uid: op.uid } : op)),
+  "this tab's later edits of a block are taken for another's": ownMutant(
+    (own, ops, recorded) => {
+      if (ops.every((op) => op.op !== "update_text")) {
+        noteOwnOps(own, ops, recorded);
+      }
+    }),
+  "a text made on another device's is taken for this tab's": ownMutant(
+    (own, ops, recorded) => noteOwnOps(own, ops.map((op) => (
+      op.op === "update_text" ? { ...op, base_text_hash: undefined } : op)),
+    recorded)),
+  "blocks that an undo put back are taken for this tab's": ownMutant(
+    (own, ops) => noteOwnOps(own, ops,
+                             ops.some((op) => op.op === "create") ? null
+                               : ops)),
+  "words that an undo put back are taken for this tab's": ownMutant(
+    (own, ops, recorded) => noteOwnOps(own, ops,
+      recorded?.some((op) => op.op === "update_text") ? null : recorded)),
+  "a redo goes by what the block was first made with": historyMutant(() => {
+    vi.spyOn(owning, "forRedo").mockImplementation(
+      (block) => block.made ?? block.restored!);
+  }, "copy"),
   "a word is told by its place in the text":
     carryMutant(byPlace, "text", "order"),
   "a move goes on the server's page without waiting for it": mutant(
@@ -90,7 +129,7 @@ const MUTANTS: Record<string, MutantCase> = {
     (from, to, live) => carryEdit(from, to, live)?.text ?? live, "text"),
   "one with nothing left stays in the history": historyMutant(() => {
     vi.spyOn(history, "dropEntry").mockImplementation((state) => state);
-  }, "order", "notice", "base", "text", "stuck"),
+  }, "order", "notice", "base", "text", "stuck", "block", "copy"),
   "one with nothing left says nothing": historyMutant(() => {
     vi.spyOn(notices, "nothingTo").mockImplementation(() => "");
   }, "notice"),
@@ -101,7 +140,8 @@ const MUTANTS: Record<string, MutantCase> = {
   "only the newest write goes on the server's page": mutant((all) =>
     all.map((w, i) => (i === all.length - 1 ? w : notPut(w))), "base", ...MISREAD),
   "a refused write goes on it too": mutant((all) => {
-    const texts = all.filter((w) => w.ops.every((op) => op.op !== "move"));
+    const texts = all.filter((w) =>
+      w.ops.every((op) => op.op === "update_text"));
     withTicket(() => ({ delivered: new Promise(() => undefined) }))(texts);
     return all;
   }, "base", ...MISREAD),

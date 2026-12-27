@@ -19,6 +19,7 @@ import type { BlockNode, PagePayload } from "../api/payloads";
 import { apiGet, replicaGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
 import { nothingTo } from "../outline/notices";
+import { asReplay } from "../outline/ownWrites";
 import { peekOutlineSession,
          type WaitingWrite } from "../outline/outlineSessions";
 import { readOwnWrites } from "../outline/readOwnWrites";
@@ -231,10 +232,12 @@ export function useTodoWrites() {
         ? inSession ?? inFeed : inFeed ?? inSession;
     }, [textOf]);
 
-  /** `onFailed` gets every edit refused so far, each time a batch is. */
+  /** `onFailed` gets every edit refused so far, each time a batch is.
+   * `undone` has the edit that each of a replay's undoes. */
   const sendEdits = useCallback((
     edits: readonly TodoEdit[],
     onFailed: (failed: readonly TodoEdit[], error: unknown) => void,
+    undone?: ReadonlyMap<TodoEdit, TodoEdit>,
   ): void => {
     const failed: TodoEdit[] = [];
     for (const batch of chunks(edits, MAX_OPS_PER_BATCH)) {
@@ -243,7 +246,10 @@ export function useTodoWrites() {
         onFailed([...failed], error);
       };
       try {
-        send(sync, editOps(batch), titlesOf(batch), fail);
+        const run = () => send(sync, editOps(batch), titlesOf(batch), fail);
+        if (undone) {
+          asReplay(editOps(batch.map((e) => reversed(undone.get(e)!))), run);
+        } else run();
       } catch (e: unknown) {
         fail(e);
       }
@@ -304,7 +310,7 @@ export function useTodoWrites() {
       tell(`${inverses.length} of ${edits.length} put back.`
         + " The rest have changed since.");
     } else done();
-    sendEdits(inverses, onFailed);
+    sendEdits(inverses, onFailed, undone);
     return "sent";
   }, [liveText, sendEdits]);
 

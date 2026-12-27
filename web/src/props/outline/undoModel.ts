@@ -9,12 +9,18 @@
 // also do nothing. Where a word is there twice it is held only to losing no
 // word and bringing back none that the edit did not take:
 // outline/carryEdit.props.test.ts has the rest of that case.
+//
+// A step can also make a block under another, or delete one with all that is
+// under it. A replay that deletes is held to one thing more: another device's
+// word that it takes out is kept by the server, and this tab's own never is.
 
 export type Kind = "undo" | "redo";
 
-/** A block, in the order of the keys. */
+/** A block, in the order of the keys. Only those at the top are moved. */
 export interface Row {
   readonly id: number;
+  /** The block it is under; none for one at the top. */
+  readonly under?: number;
   readonly key: number;
   readonly text: string;
 }
@@ -27,23 +33,45 @@ export const repeatsIn = (text: string): string[] =>
   wordsOf(text).filter((word, i, words) => words.indexOf(word) < i);
 
 export const textOf = (page: Page, id: number): string =>
-  page.find((row) => row.id === id)!.text;
+  page.find((row) => row.id === id)?.text ?? "";
 
 export const withText = (page: Page, id: number, text: string): Page =>
   page.map((row) => (row.id === id ? { ...row, text } : row));
 
-export const orderOf = (page: Page): number[] => page.map((row) => row.id);
+const atTop = (row: Row): boolean => row.under === undefined;
+
+export const orderOf = (page: Page): number[] =>
+  page.filter(atTop).map((row) => row.id);
+
+/** A block with all that is under it. */
+export function subtreeOf(page: Page, id: number): Page {
+  const row = page.find((r) => r.id === id);
+  if (row === undefined) return [];
+  return [row, ...page.filter((r) => r.under === id)
+    .flatMap((r) => subtreeOf(page, r.id))];
+}
+
+export function withoutSubtree(page: Page, id: number): Page {
+  const gone = new Set(subtreeOf(page, id));
+  return page.filter((row) => !gone.has(row));
+}
+
+/** Nothing is made of a block that is there, or under one that is not. */
+export const withBlock = (page: Page, row: Row): Page =>
+  page.some((r) => r.id === row.id)
+    || (row.under !== undefined && !page.some((r) => r.id === row.under))
+    ? page : [...page, row];
 
 /** The page once the server moves a block to `key`: every other at or past it
  * goes one further. */
 export const withPlace = (page: Page, id: number, key: number): Page =>
   page.map((row) => (row.id === id ? { ...row, key }
-    : row.key >= key ? { ...row, key: row.key + 1 } : row))
+    : atTop(row) && row.key >= key ? { ...row, key: row.key + 1 } : row))
     .sort((a, b) => a.key - b.key);
 
 /** The key that puts a block in front of `before`, or last. */
 export function keyFor(page: Page, id: number, before: number | null): number {
-  const others = page.filter((row) => row.id !== id);
+  const others = page.filter((row) => atTop(row) && row.id !== id);
   return others.find((row) => row.id === before)?.key
     ?? (others.at(-1)?.key ?? -1) + 1;
 }
@@ -101,6 +129,37 @@ export interface MoveEdit {
   /** The block it was in front of, and the one it was put in front of. */
   readonly wasBefore: number | null;
   readonly putBefore: number | null;
+}
+
+/** A step that made a block. */
+export interface MakeEdit { readonly makes: Row }
+/** A step that deleted a block, and all the rows that it took, itself first. */
+export interface RemoveEdit { readonly removes: Page }
+export type AnyEdit = TextEdit | MoveEdit | MakeEdit | RemoveEdit;
+
+/** The rows that a replay of the edit deletes, or puts back, if any. */
+export function takesOut(edit: AnyEdit, kind: Kind): number | null {
+  if ("makes" in edit) return kind === "undo" ? edit.makes.id : null;
+  if ("removes" in edit) return kind === "redo" ? edit.removes[0].id : null;
+  return null;
+}
+export function putsBack(edit: AnyEdit, kind: Kind): Page | null {
+  if ("makes" in edit) return kind === "redo" ? [edit.makes] : null;
+  if ("removes" in edit) return kind === "undo" ? edit.removes : null;
+  return null;
+}
+
+/** Whether the server must keep a copy of the rows that a replay takes out of
+ * what it has. `theirs` is each word that another device wrote, and `touched`
+ * each block that one changed since the step left it: a word cut or written
+ * twice loses nothing, and there a copy may or may not be kept. */
+export function copyOf(edit: AnyEdit, rows: Page, theirs: ReadonlySet<string>,
+                       touched: ReadonlySet<number>): "must" | "never" | "may" {
+  const taken = "removes" in edit ? edit.removes : [];
+  const known = new Set(taken.flatMap((row) => wordsOf(row.text)));
+  if (rows.some((row) => wordsOf(row.text).some(
+    (word) => theirs.has(word) && !known.has(word)))) return "must";
+  return rows.some((row) => touched.has(row.id)) ? "may" : "never";
 }
 
 /** What may become of a text, null where that is any that `lossOf` allows. */
@@ -181,11 +240,16 @@ function answersFor(edit: TextEdit, kind: Kind, block: number, live: string,
 const blocksIn = (edit: TextEdit): number[] =>
   [...new Set(edit.parts.map((p) => p.block))];
 
+export const hasGone = (edit: TextEdit, page: Page): boolean =>
+  blocksIn(edit).some((id) => !page.some((row) => row.id === id));
+
 /** Whether the replay must send, must tell that there is nothing to undo, or
  * may do either. */
-export function verdictOn(edit: TextEdit | MoveEdit, kind: Kind, page: Page,
+export function verdictOn(edit: AnyEdit, kind: Kind, page: Page,
                           repeated: Repeated): "sends" | "stops" | "either" {
-  if ("moved" in edit) return "sends";
+  if (!("parts" in edit)) return "sends";
+  // The recorded text goes to a block that is gone, whatever it was.
+  if (hasGone(edit, page)) return "either";
   const answers = blocksIn(edit).map((b) =>
     answersFor(edit, kind, b, textOf(page, b), repeated));
   if (answers.some((a) => a.texts?.length === 0)) return "stops";

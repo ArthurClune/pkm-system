@@ -383,6 +383,16 @@ half an undone split would leave its words twice or not at all. The entry leaves
 the history, since trying again would do no better and it would stand before
 every older one.
 
+Undoing a new line, or redoing a deletion, removes a whole block, and another
+device may have written in it or put blocks under it. **Such a delete never takes
+another device's words without a copy, and never leaves a copy of this tab's
+own.** The user asked for the block to go, so it goes, and the server puts the
+copy on the daily note ([Conflicts](write-path.md#conflicts)). A hash of
+what the block holds now would hide the other device's words. A hash of what
+the edit left would copy whatever the user typed there afterwards. So the tab
+records the texts that came only from its own writes (`ownText.ts`) and hashes
+the block as holding those.
+
 Replays run one at a time in keypress order, and some must first read a page
 or a block. **Such a read must hold this tab's own writes that are still on
 their way** (`readOwnWrites`). A hash of older text would come back as a

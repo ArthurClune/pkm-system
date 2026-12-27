@@ -37,7 +37,8 @@ import type { BlockNode } from "../api/payloads";
 import { releaseAssets } from "../sync/assetRelease";
 import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { pagePath } from "../paths";
-import { CHANGED_SINCE, planReplay, type PlannedReplay } from "./command";
+import { CHANGED_SINCE, planReplay, type OwnTexts,
+         type PlannedReplay } from "./command";
 import type { FocusTarget } from "./edits";
 import { dropEntry, emptyHistory, recordEntry, restoreEntry, takeRedo,
          takeUndo, takeUndoOf, type BatchAnchors, type HistoryEntry,
@@ -46,6 +47,8 @@ import { loadOutlineBlocks } from "./loadOutlineBlocks";
 import { nothingTo } from "./notices";
 import { substituteMissingDaily } from "./missingPage";
 import { peekOutlineSession } from "./outlineSessions";
+import { forRedo, forUndo } from "./ownText";
+import { asReplay, forgetOwnWrites, ownBlocks } from "./ownWrites";
 import { readOwnWrites } from "./readOwnWrites";
 
 export interface HistoryDispatch {
@@ -299,6 +302,7 @@ export function performRedo(sync: HistoryDispatch,
 
 /** Test seam: history is module state. */
 export function resetHistory(): void {
+  forgetOwnWrites();
   state = emptyHistory();
   loadPage = defaultPageLoader;
   releaser = defaultReleaser;
@@ -358,6 +362,8 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
   const [batch, anchors, focus] = kind === "undo"
     ? [entry.inverse, entry.anchors.inverse, entry.focusBefore]
     : [entry.ops, entry.anchors.ops, entry.focusAfter];
+  const own = { blocks: ownBlocks(),
+                textOf: kind === "undo" ? forUndo : forRedo };
   let refused = false;
   const onStopped = (refusal: Refusal): string => {
     refused = true;
@@ -381,7 +387,7 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
     const handle = peekOutlineSession(title);
     if (handle) {
       return sent(dispatchWithSession(sync, handle, batch, anchors, title,
-                                      focus, onStopped)).delivered;
+                                      focus, own, onStopped)).delivered;
     }
   }
   const mine = epoch;
@@ -399,9 +405,9 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
       const handle = peekOutlineSession(title);
       const write = handle
         ? dispatchWithSession(sync, handle, batch, anchors, title, focus,
-                              onStopped)
+                              own, onStopped)
         : await dispatchUnmounted(sync, batch, anchors, title, focus,
-                                  onStopped, stale);
+                                  own, onStopped, stale);
       return stale() ? write : sent(write);
     } catch (e: unknown) {
       console.error("undo/redo dispatch failed", e);
@@ -423,7 +429,8 @@ type SessionHandle = NonNullable<ReturnType<typeof peekOutlineSession>>;
 function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
                              batch: BlockOp[], anchors: BatchAnchors,
                              title: CanonicalTitle, focus: FocusTarget | null,
-                             onStopped: OnStopped): Dispatched {
+                             own: OwnTexts, onStopped: OnStopped,
+): Dispatched {
   // The tree is read BEFORE enqueueing: planReplay re-keys and stamps the
   // batch against the tree as it is now.
   //
@@ -435,9 +442,10 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
   let plan: PlannedReplay;
   try {
     plan = planReplay(handle.getSnapshot().blocks, batch, anchors, title,
-                      focus);
+                      focus, own);
     if (plan.refusal === null) {
-      const write = sync.enqueue(plan.wireOps, ["page", title]);
+      const write = asReplay(batch,
+        () => sync.enqueue(plan.wireOps, ["page", title]));
       handle.applyLocal(write, plan.wireOps);
       outcome = write;
     } else {
@@ -455,8 +463,8 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
 
 async function dispatchUnmounted(
   sync: HistoryDispatch, batch: BlockOp[], anchors: BatchAnchors,
-  title: CanonicalTitle, focus: FocusTarget | null, onStopped: OnStopped,
-  stale: () => boolean,
+  title: CanonicalTitle, focus: FocusTarget | null, own: OwnTexts,
+  onStopped: OnStopped, stale: () => boolean,
 ): Promise<Dispatched> {
   // No session holds the page's tree, so the page as the normal read returns
   // it is the tree to plan against. If that read fails the recorded batch
@@ -476,17 +484,18 @@ async function dispatchUnmounted(
   const handle = peekOutlineSession(title);
   if (handle) {
     return dispatchWithSession(sync, handle, batch, anchors, title, focus,
-                               onStopped);
+                               own, onStopped);
   }
   if (live === null) {
     console.warn("undo/redo could not read the page; sending it as recorded",
                  readError);
   }
-  const plan = planReplay(live, batch, anchors, title, focus);
+  const plan = planReplay(live, batch, anchors, title, focus, own);
   if (plan.refusal !== null) {
     return refuse(title, plan.focus, onStopped(plan.refusal));
   }
-  const write = sync.enqueue(plan.wireOps, ["page", title]);
+  const write = asReplay(batch,
+    () => sync.enqueue(plan.wireOps, ["page", title]));
   settle(title, plan.focus);
   return write;
 }

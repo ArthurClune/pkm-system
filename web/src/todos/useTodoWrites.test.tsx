@@ -12,6 +12,7 @@ import { UndoRedoKeys } from "../components/UndoRedoKeys";
 import { MAX_BLOCK_TEXT_CHARS, TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
 import { todoOf } from "../grammar/todo";
 import { trackActiveOutlineWrite } from "../outline/outlineSessions";
+import { noteOwnWrite, ownBlocks } from "../outline/ownWrites";
 import { applyOps, findNode } from "../outline/tree";
 import { resetHistory } from "../outline/undoManager";
 import { useOutline } from "../outline/useOutline";
@@ -959,6 +960,22 @@ describe("Cmd-Z", () => {
         [update("{{TODO}} green tea", "{{DONE}} green tea", B)],
         [update("{{TODO}} tea", "{{TODO}} green tea", B)]]);
       expect(local).toHaveBeenCalled();
+    });
+
+  it("does not take a date that its undo puts back for this tab's own",
+    async () => {
+      // This tab made the block, and another device gave it the date.
+      noteOwnWrite([{ op: "create", uid: A, page_title: ALPHA,
+        parent_uid: null, order_idx: orderIdxOf(0), text: "{{TODO}} milk" }]);
+      const { sync, server } = await mount({ Alpha: [
+        at("tuid-a", "{{TODO | due: 2026-12-23}} milk", 0)] });
+      deliverAs(sync, server);
+      act(() => writes.change([entries[0]], dueOn(null)));
+      await wait();
+      await press();
+      expect(sync.sent.at(-1)).toMatchObject(
+        [{ text: "{{TODO | due: 2026-12-23}} milk" }]);
+      expect(ownBlocks().get(A)!.made!.last).toBe("{{TODO}} milk");
     });
 
   it("finds nothing to undo under a block that a waiting write deletes",

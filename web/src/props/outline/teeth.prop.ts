@@ -17,6 +17,7 @@ import type { BlockNode } from "../../api/payloads";
 import type { EditResult } from "../../outline/edits";
 import type * as EditRefusal from "../../outline/editRefusal";
 import type * as History from "../../outline/history";
+import type * as OwnText from "../../outline/ownText";
 import { applyOps, findNode, selectableUids } from "../../outline/tree";
 import { expectMutantsCaught } from "../gate";
 import { PAGE_TITLE, sequenceArb } from "./arbitraries";
@@ -28,11 +29,18 @@ import { orderIdxOf } from "../../test-helpers";
 type InvertOps = typeof History.invertOps;
 type InvertMutant = (real: InvertOps, ...args: Parameters<InvertOps>) => ReturnType<InvertOps>;
 type Judge = typeof EditRefusal.editRefusal;
+type Note = typeof OwnText.noteOwnOps;
+type NoteMutant = (real: Note, ...args: Parameters<Note>) => void;
 type JudgeMutant = (real: Judge, ...args: Parameters<Judge>) => ReturnType<Judge>;
 
 /** The armed core mutants; null serves the real function. */
-interface Swapped { invertOps: InvertMutant | null; editRefusal: JudgeMutant | null }
-const swapped = vi.hoisted((): Swapped => ({ invertOps: null, editRefusal: null }));
+interface Swapped {
+  invertOps: InvertMutant | null;
+  editRefusal: JudgeMutant | null;
+  noteOwnOps: NoteMutant | null;
+}
+const swapped = vi.hoisted((): Swapped =>
+  ({ invertOps: null, editRefusal: null, noteOwnOps: null }));
 
 vi.mock("../../outline/history", async (importOriginal) => {
   const real = await importOriginal<typeof History>();
@@ -52,6 +60,18 @@ vi.mock("../../outline/editRefusal", async (importOriginal) => {
     editRefusal: (...args: Parameters<Judge>) => {
       const wrong = swapped.editRefusal;
       return wrong === null ? real.editRefusal(...args) : wrong(real.editRefusal, ...args);
+    },
+  };
+});
+
+vi.mock("../../outline/ownText", async (importOriginal) => {
+  const real = await importOriginal<typeof OwnText>();
+  return {
+    ...real,
+    noteOwnOps: (...args: Parameters<Note>) => {
+      const wrong = swapped.noteOwnOps;
+      if (wrong === null) real.noteOwnOps(...args);
+      else wrong(real.noteOwnOps, ...args);
     },
   };
 });
@@ -138,6 +158,10 @@ const MUTANTS: Record<string, Mutant> = {
       ops.some((op) => op.op === "move") ? "refused by the mutant"
         : real(treeAfter, ops, alsoShipping),
     ["refusal"]),
+  "a replay's delete takes a later edit here for another device's": inCore(
+    "noteOwnOps", (real, own, ops, recorded) => {
+      if (ops.every((op) => op.op !== "update_text")) real(own, ops, recorded);
+    }, ["copy"]),
   "deleteSelection deletes only the first root": {
     catches: MEANING,
     seam: {

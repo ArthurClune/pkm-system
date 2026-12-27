@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T10:19:23Z
-updated_at: 2026-12-27T19:09:22Z
+updated_at: 2026-12-27T21:07:57Z
 parent: pkm-1aqj
 ---
 
@@ -35,7 +35,7 @@ A fix would have the outline's undo of a text edit work on the text the block ha
 
 **Also.** The outline's notice of a refusal was at the top of the page, out of sight of a block far down it. It is now sticky (docs/architecture/styling.md, Layout invariants).
 
-**Left.** An undo or redo that deletes a block still takes another device's later edit with it: pkm-tj7s.
+**Left.** An undo or redo that deletes a block took another device's later edit with it. pkm-tj7s fixed that on the same branch.
 
 
 **Words run together.** Undoing "buy mil" to "buy milk " after another device

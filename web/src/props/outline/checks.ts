@@ -1,13 +1,18 @@
 // pattern: Functional Core
 // The suite's properties, stated over what the runner recorded. Each problem
 // names its property first (valid, meaning, silent, undoable, focus,
-// refusal, undo-stack, undo-all, redo-all) so a failing run says which one
-// broke.
+// refusal, copy, undo-stack, undo-all, redo-all) so a failing run says which
+// one broke.
+import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import { textLimitViolation } from "../../grammar/textLimits";
 import { linkedTitleRefusal } from "../../replica/titles";
 import { takeRedo, takeUndo, type HistoryState } from "../../outline/history";
-import { applyOpsWithChange, blocksEqual } from "../../outline/tree";
+import { nodeSubtreePairs } from "../../outline/baseTextHash";
+import { noteOwnOps, type OwnBlocks } from "../../outline/ownText";
+import { applyOps, applyOpsWithChange, blocksEqual,
+         findNode } from "../../outline/tree";
+import { subtreeHash } from "../../replica/subtreeHash";
 import { PAGE_TITLE } from "./arbitraries";
 import { expectedRows } from "./model";
 import { readingRows, rowsDiff, structural, treeProblems, type Row } from "./reading";
@@ -57,6 +62,18 @@ function focusProblems(step: Step, afterRows: readonly Row[]): string[] {
   return [];
 }
 
+/** A replay's deletes, each hashed on what its block holds: nobody else
+ * writes here, so the server must have nothing to keep a copy of. */
+function copyProblems(base: BlockNode[], sent: readonly BlockOp[]): string[] {
+  return sent.flatMap((op, i) => {
+    if (op.op !== "delete") return [];
+    const node = findNode(applyOps(base, sent.slice(0, i), PAGE_TITLE), op.uid);
+    const holds = node && subtreeHash(nodeSubtreePairs(node));
+    return op.base_subtree_hash === holds ? []
+      : [`copy: the server would keep a copy of ${op.uid}`];
+  });
+}
+
 /** Properties 1–5 for a command step. An undo or redo step has no model of
  * its own: the undo-stack model stands in for meaning, and it has no noop. */
 export function stepProblems(step: Step): string[] {
@@ -67,7 +84,8 @@ export function stepProblems(step: Step): string[] {
     if (!step.undo) throw new Error("checks: undo/redo step without expected rows");
     const diff = structuralDiff(step.undo.expectedRows, afterRows);
     if (diff) problems.push(`undo-stack: ${step.command.kind} ${diff}`);
-    return [...problems, ...changedProblems(step), ...focusProblems(step, afterRows)];
+    return [...problems, ...changedProblems(step), ...focusProblems(step, afterRows),
+            ...copyProblems(step.base, step.sent ?? [])];
   }
 
   // A command with no visible row to act on is a noop.
@@ -102,14 +120,18 @@ export function stepProblems(step: Step): string[] {
 }
 
 /** Replays every entry on one side of the stack, newest first. */
-function replayAll(tree: BlockNode[], history: HistoryState, direction: "undo" | "redo",
+function replayAll(tree: BlockNode[], history: HistoryState, own: OwnBlocks,
+                   direction: "undo" | "redo",
                    problems: string[], property: string):
     { tree: BlockNode[]; history: HistoryState } {
   for (let k = 0; ; k++) {
     const { state, entry } = direction === "undo" ? takeUndo(history) : takeRedo(history);
     if (!entry) return { tree, history };
     history = state;
-    tree = replayEntry(tree, entry, direction).blocks;
+    const { blocks, wireOps } = replayEntry(tree, entry, direction, own);
+    problems.push(...copyProblems(tree, wireOps));
+    noteOwnOps(own, wireOps, direction === "undo" ? entry.inverse : entry.ops);
+    tree = blocks;
     for (const p of treeProblems(tree)) problems.push(`${property}: ${direction} ${k}: ${p}`);
   }
 }
@@ -119,11 +141,12 @@ export function sequenceProblems(start: BlockNode[], run: Run): string[] {
   const problems = run.steps.flatMap((step, i) =>
     stepProblems(step).map((p) => `${p} [step ${i} ${step.command.kind}]`));
 
-  const undone = replayAll(run.end, run.history, "undo", problems, "undo-all");
+  const own: OwnBlocks = new Map(run.own);
+  const undone = replayAll(run.end, run.history, own, "undo", problems, "undo-all");
   const missed = structuralDiff(readingRows(start), readingRows(undone.tree));
   if (missed) problems.push(`undo-all: the start ${missed}`);
 
-  const redone = replayAll(undone.tree, undone.history, "redo", problems, "redo-all");
+  const redone = replayAll(undone.tree, undone.history, own, "redo", problems, "redo-all");
   // The rows recorded with the newest entry, not run.end: a sequence that
   // ended in undo still holds entries on its redo stack, and one that ended in
   // redo reached run.end through the replay under test.

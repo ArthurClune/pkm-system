@@ -20,8 +20,9 @@ captureFaultWarnings("outline");
 /** Examples per gate run. Sized when clean runs measured about 6,400
  * examples a second inside `proptest/check.sh web` (7,300 run alone), for
  * about 50 seconds there; judging each command with editRefusal since then
- * costs about a fifth of that rate (run alone, 5,900 fell to 4,600), so
- * expect about 65 seconds. */
+ * costs about a fifth of that rate (run alone, 5,900 fell to 4,600), and
+ * hashing each replay's deletes about a twelfth. The last run took 96
+ * seconds alone. */
 export const NUM_RUNS = 319_000;
 /** The margin over NUM_RUNS covers a slower gate: run after the other sync
  * files (as on a fresh vitest cache) the file measured about 5,300 examples

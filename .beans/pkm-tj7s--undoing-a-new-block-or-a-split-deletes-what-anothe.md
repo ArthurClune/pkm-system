@@ -1,48 +1,45 @@
 ---
 # pkm-tj7s
 title: Undoing a new block or a split deletes what another device wrote in it, with no copy
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T17:03:52Z
-updated_at: 2026-12-27T19:09:22Z
+updated_at: 2026-12-27T21:07:57Z
 parent: pkm-1aqj
 ---
 
-Undo and redo can delete a block. They delete it as it is by then, so what another device wrote in it since goes too. No copy is put on the daily note and no notice is shown.
+Undo and redo can delete a block. They deleted it as it was by then, so what another device wrote in it since went too. No copy was put on the daily note and no notice was shown.
 
-## What someone sees
-
-Each was tried in a browser against the server, with the other device's edit already on screen:
+## What someone saw
 
 | Steps | After | Lost |
 |---|---|---|
 | Press Enter to make a new block. Another device writes a line in it. Cmd-Z | the new block is gone | the whole line |
+| Type "buy oat milk" in a new block. Another device makes it "buy goat milk". Cmd-Z is refused ("Nothing to undo: it has changed since."). Cmd-Z again | the new block is gone | "buy goat milk" |
 | Split "one two" after "one". Another device makes the second block "two and more". Cmd-Z | one block, "one two" | "and more" |
 | Join two blocks with Backspace, then Cmd-Z. Another device writes in the second. Cmd-Shift-Z | the blocks are joined as they first were | what it wrote |
 | Delete selected blocks, then Cmd-Z. Another device writes in one. Cmd-Shift-Z | the blocks are deleted | what it wrote |
 
-An undo whose words were changed again since leaves the history, so the next Cmd-Z takes the edit before it. Pressing Cmd-Z again there can reach the first two cases.
-
 ## Cause
 
-A replay's delete carries a `base_subtree_hash` of the block as this device has it at that moment, which holds the other device's edit. The server finds no conflict, so it keeps no copy. A text edit is judged on the text it left (`carryEdit`), and a delete is not.
+A replay's delete carried a `base_subtree_hash` of the block as this device had it at that moment, which held the other device's edit. The server found no conflict, so it kept no copy.
 
-## Fix, to be decided
+## Decision
 
-Either the undo is not made and says "Nothing to undo: it has changed since.",
-as for a text edit, or the server keeps a copy.
+The undo still removes the block, and another device's later words are saved as a conflict copy. Nothing changed by another device means no copy, ever.
 
-For the copy: record in the history entry the subtree hash of the block as the
-edit left it, and send that as the delete's `base_subtree_hash`. A delete
-hashed on the older text was tried against the server: it still deletes, and
-puts the words on the daily note. The same goes for the redo of a delete. The
-cost is a copy of the user's own text when a query table's cell changed the
-block meanwhile.
+- [x] Decide which
+- [x] A test for each of the rows, seen to fail
+- [x] The undo property covers blocks that a replay makes and deletes and those under them, with mutants
+- [x] Browser tests, "buy goat milk" among them
 
-It is older than the work on undoing a text edit: `main` did the same before
-that.
+## Summary of Changes
 
-- [ ] Decide which
-- [ ] A test for each of the four rows, seen to fail
-- [ ] The undo property covers blocks that a replay deletes, with a mutant
+**Now.** The words land on today's daily note under `[[conflict]] [[Page]] — deleted while edited elsewhere`. The undo itself says nothing about it.
+
+**How.** A hash of the block as the edit left it was tried first. It also copied what this tab had typed there since, or changed from a list or a query cell. So the tab records which texts of a block came only from its own writes (`outline/ownText.ts`), and a replayed delete is hashed on the block as holding those (`stampOwnDeletes`). The rule and its reason are in `docs/architecture/frontend-editor.md` § The undo history, and the cases in the contract's section of that name.
+
+**Found by the property while this was written**, each with a unit test: two waiting undos that put one block back; a block under one that the tab knew nothing of; words of another device that an undo puts back; a line made, edited, deleted, all undone and made again.
+
+**Left.** A copy that nobody needs can still be kept when the server rewrote this tab's text for a reason that the tab does not follow: a file deleted from the Files page, or a block reference written out by a page's delete. An edit from another tab of the same browser counts as another device's.

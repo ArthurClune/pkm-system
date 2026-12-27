@@ -385,6 +385,33 @@ splits them:
 | The caret | goes to the words it was at, wherever they are now |
 | A redo | as an undo, with before and after exchanged |
 
+A replay that deletes a block, the undo of its making or the redo of its
+deletion, goes ahead whatever the block holds by then. What its
+`base_subtree_hash` is of decides whether the server
+[keeps a copy](write-path.md#conflicts), for each block that goes:
+
+| Case | Hashed as | A copy |
+|---|---|---|
+| It holds a text of this tab's own | holding that text | no |
+| It holds another text | holding the last own one (`ownSubtreeHash`) | yes, of all that goes |
+| This tab neither made it nor put it back | not there | yes, of all that goes |
+| Another device moved it away or removed it, and the page shows that | not there | no |
+| The page cannot be read, or lacks the block to delete | holding the last own text, with every block this tab knows to be under it (`knownSubtree`) | if the server has anything else |
+
+Which texts of a block are this tab's own (`noteOwnOps`):
+
+| Text | For an undo | For a redo |
+|---|---|---|
+| An edit here created the block with it | own | own, until a replay puts the block back |
+| A replay last put the block back with it | as it was before | own, whoever wrote it |
+| Written here over an own text, from an outline, a list or a query cell | own | own |
+| Written here over a text that is not own | not own | not own |
+| Written by a replay over an own text | own if the text it had recorded is | the same |
+| An own text as a rename, a merge or a page's deletion made here leaves it (`retitled`) | own | own |
+| An own text that the server rewrote for another reason, as when a file is deleted from the Files page | not own, so a copy is kept that nobody needs | the same |
+| Written by another device or another tab | own only if it is the same as an own one | the same |
+| A second waiting replay puts back a block that is there | no change | adds its text; the others stay own |
+
 Where an outline edit's replay puts a block that the edit moved:
 
 | Case | The block goes |

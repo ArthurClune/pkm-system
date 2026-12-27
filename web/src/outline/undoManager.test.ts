@@ -4,6 +4,7 @@ import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { sha256Hex } from "../replica/sha256";
 import { subtreeHash } from "../replica/subtreeHash";
+import { noteOwnWrite } from "./ownWrites";
 import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { block, defer, makeSync, orderIdxOf, uidOf, shaOf, ticketIdOf, canonicalTitleOf } from "../test-helpers";
 import { acquireOutlineSession, isOutlineSessionActive } from "./outlineSessions";
@@ -205,6 +206,8 @@ it("an undo that deletes is stamped against the tree at replay time", () => {
                   anchors: historyAnchors(before, PAGE, create, inverse!),
                   freshAssets: [], focusBefore: null, focusAfter: null });
   const typed: BlockOp[] = [{ op: "update_text", uid: uidOf("tuid-n"), text: "typed later" }];
+  noteOwnWrite(create);
+  noteOwnWrite(typed);
   handle.applyLocal(sync.enqueue(typed, ["page", PAGE]), typed);
 
   expect(performUndo(sync)).toBe(true);

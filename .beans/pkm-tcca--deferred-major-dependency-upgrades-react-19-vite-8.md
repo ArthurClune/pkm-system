@@ -3,9 +3,9 @@
 title: Deferred major dependency upgrades (React 19, vite 8, TypeScript 7 and others)
 status: todo
 type: epic
-priority: low
+priority: deferred
 created_at: 2026-11-17T20:07:08Z
-updated_at: 2026-12-22T13:21:07Z
+updated_at: 2026-12-27T21:20:01Z
 ---
 
 Majors left out of the 2026-11-17 dependency refresh (pkm-hujh, pkm-wp0f), each its own branch. No advisory in the shipped bundle depends on any of them (pnpm audit --prod and pip-audit were clean). mcp 2.x is not here: it went in with the server refresh (pkm-cxq5, reopened).

@@ -45,11 +45,13 @@ from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
                                  skip_report, rewrite_effects)
 from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK, ROW_CHARS,
                                     BlockRewrite, RewriteHistory, RewriteStep,
-                                    StepKey, TextEditOutcome,
-                                    classify_text_edit, stale_titles_linked,
+                                    StaleLinks, StepKey, TextEditOutcome,
+                                    classify_text_edit, followed_titles,
+                                    stale_titles_linked, stale_unlink_titles,
                                     unlink_stale_text)
 from pkm.server.store import (BlankTitleError, fetch_page,
                               get_or_create_page, insert_block_rewrites,
+                              live_titles, older_pages,
                               reindex_refs_for_text, stale_titles)
 from pkm.server.sync_meta import title_reader
 from pkm.unlink import TitleMatch
@@ -543,15 +545,15 @@ class BatchReplay:
 def _context_for(db: Db, op: BlockOp, now_ms: int,
                  is_stale: TitleMatch | None = None, *,
                  replay: BatchReplay, canonical: _Canonical,
-                 unlinked: AbstractSet[CanonicalTitle] = frozenset(),
+                 stale_links: StaleLinks | None = None,
                  ) -> OpContext:
     """Read what `op` needs, classify it once (classify_skip, then
     classify_text_edit for a hashed edit), and return the context type
     that classification calls for. `is_stale` matches the titles of pages
     deleted after the batch's `seen_seq`; None when there are none.
     `replay` is what the batch's hashed edits share (`BatchReplay`),
-    `canonical` the batch's title reader, and `unlinked` the deleted titles
-    `unlink_stale_text` made plain in an edit's text."""
+    `canonical` the batch's title reader. `op` is as `unlink_stale_text`
+    left it, and `stale_links` what that made plain in a hashed edit."""
     if isinstance(op, CreatePageOp):
         page = _resolve_page(db, op.page_title, now_ms, canonical=canonical)
         return PageContext(page["page_id"])
@@ -627,12 +629,27 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
         assert row is not None  # classify_skip covered the block's absence
         base = op.base_text_hash
         history = replay.walk(db, op.uid, base, text_hash(row["text"]))
+        unlinked: frozenset[CanonicalTitle] = frozenset()
+        sent: str | None = None
+        if stale_links is not None:
+            current = text_hash(row["text"])
+            steps = [at.step for at in history.walk(base, current)
+                     if at.step is not None]
+            reached = steps[-1].after_hash if steps else base
+            followed = followed_titles(stale_links.titles, steps, canonical)
+            unlinked = stale_unlink_titles(
+                stale_links, followed, row["text"], reached == current,
+                live_titles(db, {now for title, now in followed.items()
+                                 if now is not None and now != title}),
+                canonical)
+            if unlinked != stale_links.titles:
+                sent = stale_links.sent
         # a replay matches titles the way the rename or delete did: under
         # plain-space titles `[[ Old ]]` is the page Old, and left linked
         # it re-creates the page
         outcome = classify_text_edit(
             op.text, op.base_text_hash, row["text"], history, canonical,
-            replay.allowance, unlinked)
+            replay.allowance, unlinked, sent)
         if outcome.kind == "over_limit":
             return ReplayOverLimitContext(
                 block, row["title"],
@@ -814,6 +831,8 @@ def apply_batch(db: Db, judged: JudgedBatch,
         def is_stale(raw: str) -> bool:
             return canonical(normalize_title(raw)) in stale
     replay = BatchReplay(MAX_BATCH_REPLAY_WORK)
+    # read at the first edit that links a deleted title: most batches have none
+    older: frozenset[CanonicalTitle] | None = None
     for index, op in enumerate(batch.ops):
         sent = op
         if is_stale is not None:
@@ -821,25 +840,32 @@ def apply_batch(db: Db, judged: JudgedBatch,
                 # the replica's local page goes through dropStrandedLocalPages
                 continue
             op = unlink_stale_text(op, is_stale)
-        unlinked = frozenset(
-            stale_titles_linked(sent.text, stale, canonical)
-            if isinstance(sent, UpdateTextOp) and op is not sent else ())
+        stale_links: StaleLinks | None = None
+        if (isinstance(sent, UpdateTextOp) and op is not sent
+                and sent.base_text_hash is not None):
+            if older is None:
+                older = older_pages(db, batch.seen_seq)
+            stale_links = StaleLinks(sent.text, frozenset(
+                stale_titles_linked(sent.text, stale, canonical)), stale,
+                older)
         ctx = _context_for(db, op, now_ms, is_stale, replay=replay,
-                           canonical=canonical, unlinked=unlinked)
+                           canonical=canonical, stale_links=stale_links)
         effects = plan_op(index, op, ctx)
         replayed: tuple[RewriteStep, ...] = ()
         known: Mapping[StepKey, str] = {}
+        unlinked: AbstractSet[CanonicalTitle] = stale
         if isinstance(ctx, HASHED_EDIT_CONTEXTS):
             replay.charge(ctx.outcome)
             # an over_limit edit lands as sent: no replayed text to record
             if ctx.outcome.kind != "over_limit":
                 replayed = ctx.outcome.replayed
                 known = ctx.outcome.known
+                unlinked = ctx.outcome.unlinked
         if replayed or (is_stale is not None and op is not sent):
             # proptest/sync_server.py replaces this through this module
             # global, so call it by its bare name.
             effects += rewrite_effects(
-                sent, effects, stale, canonical, replayed,
+                sent, effects, unlinked, canonical, replayed,
                 ctx.outcome.text if isinstance(ctx, TextEditContext) else None,
                 known)
         for eff in effects:

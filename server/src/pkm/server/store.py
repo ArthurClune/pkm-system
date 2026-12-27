@@ -3,8 +3,10 @@
 owns the transaction (read routes commit; the ops batch commits once)."""
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 
 from pkm.contracts.daily import date_for_title
 from pkm.contracts.ops import (BlockUid, PageId, SidebarEntryId,
@@ -21,7 +23,7 @@ from pkm.server.sync_meta import read_title, title_reader
 from pkm.text_limits import (TextLimitViolation, describe_text_limit,
                              rewrite_text_limit_violation)
 from pkm.unlink import (DeleteBlocker, DeletePlan, SourceBlock,
-                        plan_page_delete)
+                        linked_titles, plan_page_delete)
 
 # How long a rename/merge rewrite record and a page-deletion record stay
 # replayable (see _prune_block_rewrites, _prune_page_deletions).
@@ -236,17 +238,29 @@ def _record_block_rewrite(
     `replay_core.replay` reassemble the map this call applied
     (the title migration rewrites several titles in one pass, and applying
     them one at a time would not reproduce it) without a second table.
+
+    A title a link moved to that the text linked already, as a merge can
+    find, gets a row to itself. The two links read the same from then on,
+    and a stale edit needs to know the block had its own
+    (`replay_core.stale_unlink_titles`).
     """
     before, after = text_hash(original_text), text_hash(new_text)
+    moved = {old_title: new_title
+             for old_title, new_title in replacements.items()
+             if rewrite_title_refs_map(
+                 original_text, {old_title: new_title},
+                 normalize=spelled_or_canonical(
+                     canonical, {old_title: new_title}),
+             ) != original_text}
+    normalize = spelled_or_canonical(canonical, moved)
+    linked = {canonical(normalize_title(raw))
+              for raw in linked_titles(original_text)
+              if normalize(raw) not in moved}
+    kept = {title: title for title in moved.values() if title in linked}
     insert_block_rewrites(
         db, uid,
         [BlockRewrite(before, after, old_title, new_title, "retitle")
-         for old_title, new_title in replacements.items()
-         if rewrite_title_refs_map(
-             original_text, {old_title: new_title},
-             normalize=spelled_or_canonical(
-                 canonical, {old_title: new_title}),
-         ) != original_text],
+         for old_title, new_title in (*moved.items(), *kept.items())],
         now_ms)
 
 
@@ -524,5 +538,34 @@ def stale_titles(db: Db,
     rows = db.select(
         "SELECT DISTINCT title FROM page_deletions WHERE seq > ?"
         "  OR ? > (SELECT COALESCE(MAX(seq), 0) FROM changes)",
+        (seen_seq, seen_seq))
+    return frozenset(r["title"] for r in rows)
+
+
+def live_titles(db: Db,
+                titles: AbstractSet[str]) -> frozenset[CanonicalTitle]:
+    """Those of `titles` a page holds."""
+    if not titles:
+        return frozenset()
+    rows = db.select(
+        "SELECT title FROM pages WHERE title IN"
+        " (SELECT value FROM json_each(?))", (json.dumps(sorted(titles)),))
+    return frozenset(r["title"] for r in rows)
+
+
+def older_pages(db: Db,
+                seen_seq: SyncSeq | None) -> frozenset[CanonicalTitle]:
+    """Of `stale_titles`, those a page made before the title's last delete
+    holds now: it was renamed to the title since, so it is not the page
+    deleted, nor one made in its place. Only the importer makes a page with
+    no creation time, and it starts a database with no deletes. A
+    `seen_seq` of None matches no row."""
+    rows = db.select(
+        "SELECT p.title FROM pages p JOIN ("
+        "  SELECT title, MAX(deleted_at) AS deleted_at FROM page_deletions"
+        "   WHERE seq > ?"
+        "      OR ? > (SELECT COALESCE(MAX(seq), 0) FROM changes)"
+        "   GROUP BY title) d ON d.title = p.title"
+        " WHERE COALESCE(p.created_at, 0) < d.deleted_at",
         (seen_seq, seen_seq))
     return frozenset(r["title"] for r in rows)

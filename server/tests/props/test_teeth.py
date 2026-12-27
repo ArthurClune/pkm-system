@@ -23,12 +23,11 @@ from pkm.contracts.ops import (BlockOp, BlockUid, MoveOp, Sha256Hex,
                                UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import RawTitle
-from pkm.server import ops_core, replay_core
+from pkm.server import ops_apply, ops_core, replay_core
 from pkm.server.ops_apply import BatchReplay
 from pkm.server.replay_core import RewriteHistory
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
-from props.model import link_counts
 from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import TURNS, OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
@@ -111,6 +110,23 @@ def test_typed_back_keeps_a_link_a_stale_unlink_drops(
     expect_caught(settings(TEETH, max_examples=1500)(
         given(st.data(), st.just(TURNS))(typed_back)),
         "no_text_lost")
+
+
+def test_typed_back_keeps_a_link_a_merge_hides(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A merge does not say that the block linked its target already, so a
+    link typed back to the target is lost unseen when the edit adds one to
+    the merged page. The turns are the ones that lead there."""
+    real = replay_core._derive
+
+    def derive(*args):
+        titles = real(*args)
+        return replace(titles, linked=titles.gone)
+
+    monkeypatch.setattr(replay_core, "_derive", derive)
+    expect_caught(settings(TEETH, max_examples=1500)(
+        given(st.data(), st.just(("merge", "edit")))(typed_back)),
+        "no_text_lost", "no_spurious_copy", "model_agrees", "deletes_agree")
 
 
 def test_planner_places_each_index(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -264,20 +280,49 @@ def test_assistant_sends_one_interrupt(monkeypatch: pytest.MonkeyPatch
 
 
 def _only_the_check_without_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off: every check that compares the server with the model, which
+    sees these mutants too, and often first."""
     monkeypatch.setattr(test_ops_state, "no_spurious_copy", lambda *_: None)
+    for check in ("model_agrees", "deletes_agree", "no_text_lost"):
+        monkeypatch.setattr(OpsMachine, check, lambda _: None)
 
 
-def test_typed_back_sees_a_copy_of_a_link_its_sender_took_out(
+def test_typed_back_sees_the_wrong_page_unlinked(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """A stale edit whose unlink made a title plain conflicts when the block
-    ends with fewer links to any title, those its sender took out too."""
+    """The stale unlink takes every link to a deleted title, though the page
+    the edit meant was renamed since."""
+    _only_the_check_without_a_model(monkeypatch)
+    monkeypatch.setattr(ops_apply, "followed_titles", lambda *_: {})
+    expect_caught(settings(TEETH, max_examples=1500)(
+        given(st.data(), st.just(("lend name", "edit")))(typed_back)),
+        "own_edits_never_conflict")
+
+
+def test_typed_back_sees_a_link_open_another_page(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replay that stops short of the block's text is taken to say which
+    page has a title deleted since, as one that reaches it does."""
+    _only_the_check_without_a_model(monkeypatch)
+    real = replay_core.stale_unlink_titles
+    monkeypatch.setattr(
+        ops_apply, "stale_unlink_titles",
+        lambda stale, followed, current, reached, live, canonical: real(
+            stale, followed, current, True, live, canonical))
+    expect_caught(settings(TEETH, max_examples=1500)(
+        given(st.data(), st.just(("take name", "type", "edit")))(typed_back)),
+        "links_open_their_pages")
+
+
+def test_typed_back_sees_a_copy_for_a_link_its_sender_added(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale edit whose unlink made a title plain conflicts, though the
+    block had no link to it and nothing is lost."""
     _only_the_check_without_a_model(monkeypatch)
     monkeypatch.setattr(
         replay_core, "drops_retyped_link",
-        lambda current, replayed, unlinked, steps, canonical: bool(
-            unlinked and link_counts(current) - link_counts(replayed)))
-    expect_caught(settings(TEETH, max_examples=4000)(
-        given(st.data(), st.just(TURNS))(typed_back)),
+        lambda current, replayed, unlinked, steps, canonical: bool(unlinked))
+    expect_caught(settings(TEETH, max_examples=1500)(
+        given(st.data(), st.just(("delete", "edit")))(typed_back)),
         "own_edits_never_conflict")
 
 
@@ -288,7 +333,10 @@ def test_typed_back_sees_a_queue_conflict_with_itself(
     turns are the ones that lead there, which `test_typed_back` reaches
     under a floor of its own."""
     _only_the_check_without_a_model(monkeypatch)
-
+    followed = ops_apply.followed_titles
+    monkeypatch.setattr(ops_apply, "followed_titles", lambda *args: {
+        title: now for title, now in followed(*args).items()
+        if now is not None})
     real = replay_core.drops_retyped_link
     monkeypatch.setattr(
         replay_core, "drops_retyped_link",
@@ -306,7 +354,6 @@ def test_typed_back_sees_a_queue_follow_another_rewrite(
     text hides it, so a queue's next edit follows that rewrite. It lands
     with the wrong title, or as a conflict with the queue's own text. The
     turns are the ones that lead there, as above."""
-    _only_the_check_without_a_model(monkeypatch)
     real = BatchReplay.recorded
 
     def recorded(self: BatchReplay, *args, **kwargs):
@@ -318,4 +365,4 @@ def test_typed_back_sees_a_queue_follow_another_rewrite(
     expect_caught(settings(TEETH, max_examples=1500)(
         given(st.data(), st.just(("restore", "edit")))(typed_back)),
         "own_edits_never_conflict", "model_agrees", "deletes_agree",
-        "no_text_lost")
+        "no_text_lost", "no_spurious_copy")

@@ -733,10 +733,10 @@ def rewrite_chain(
         record(after_text, _step_records(step).records)
     if text != written or not rows:
         return ()
-    # what the next edit will actually do: replay the recorded rows, as far
-    # as the text written
-    if replay(sent, text_hash(sent), rows, canonical, text_hash(written),
-              memo, allowance).text != written:
+    # what the next edit will actually do: replay the recorded rows, newest
+    # first as they are read back, as far as the text written
+    if replay(sent, text_hash(sent), rows[::-1], canonical,
+              text_hash(written), memo, allowance).text != written:
         return ()
     return tuple(rows)
 

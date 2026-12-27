@@ -1826,6 +1826,26 @@ def test_the_same_edit_sent_again_adds_no_rows_to_a_chain_that_goes_round(
 BOTH = "see [[AI]] and [[AI2]]"
 
 
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_queue_follows_a_chain_that_takes_one_rename_twice(
+        client, one_batch):
+    # AI > Mid > AI > Mid > Cognition: the block's own text never repeats,
+    # but the edit took out the link that made it differ.
+    _type(client, BOTH)
+    _rename(client, "AI", "Mid")
+    _rename(client, "AI2", "AI3")
+    _rename(client, "Mid", "AI")
+    _rename(client, "AI3", "AI4")
+    _rename(client, "AI", "Mid")
+    _rename(client, "Mid", "Cognition")
+
+    _chained_push(client, BOTH, "see [[AI]]", "see [[AI]] x",
+                  one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "see [[Cognition]] x"
+    assert _conflicts(client) == []
+
+
 def _ai_deleted_and_ai2_takes_its_name(client):
     _type(client, BOTH)
     seen = _latest_seq(client)

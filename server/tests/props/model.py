@@ -544,7 +544,7 @@ class Model:
                                      before=text))
             text = after
         if (not chain or text != written
-                or replay_chain(chain, sent, text_hash(sent),
+                or replay_chain(chain[::-1], sent, text_hash(sent),
                                 text_hash(written))[0] != written):
             return
         for step in chain:

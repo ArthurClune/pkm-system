@@ -94,7 +94,8 @@ def _skip_ctx(op: BlockOp, *, block_exists: bool = False,
 
 def _outcome(kind: TextEditKind, text: str) -> TextEditOutcome:
     """An outcome of `kind` landing `text`, after no replay."""
-    return TextEditOutcome(kind, text, (), normalize_title, {}, 0, False)
+    return TextEditOutcome(kind, text, (), normalize_title, {}, 0, False,
+                           frozenset())
 
 
 def test_batch_parses_discriminated_ops():

@@ -661,13 +661,81 @@ def test_a_stale_unlink_of_a_link_typed_back_keeps_the_overwritten_text():
 
 
 def test_a_page_with_a_deleted_ones_name_is_no_link_typed_back():
-    before = "see [[Alpha]] [[Gamma]]"
+    before = "see [[Gamma]]"
     m = deleted(blk(B, page="Beta", text=before))
     assert m.rename_page(raw_title_of("Gamma"), raw_title_of("Alpha")) == 200
-    out = m.apply([_edit(before + " x", before)], seen_seq=seq_of(0))
-    assert m.blocks[B].text == "see Alpha [[Alpha]] x"
+    out = m.apply([_edit(before + " [[Alpha]]", before)], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "see [[Alpha]] Alpha"
     assert out.kept_texts == ()
     assert "update_text: a page has a deleted one's name" in out.paths
+
+
+SEE = "see [[Alpha]] [[Gamma]]"
+
+
+def _alpha_deleted_after(*moves, text=SEE):
+    """Block B of `text`, each of `moves` a `(old, new)` rename, then a
+    delete of whichever page is Alpha by then."""
+    m = model(blk(B, page="Beta", text=text))
+    m._touch("[[Gamma]]")
+    m._end_turn()
+    for old, new in moves:
+        assert m.rename_page(raw_title_of(old), raw_title_of(new)) == 200
+    assert m.delete_page(raw_title_of("Alpha"), {}, seq_of(9)).status == 200
+    return m
+
+
+def test_a_deleted_title_whose_page_was_renamed_first_follows_the_rename():
+    m = _alpha_deleted_after(("Alpha", "Delta"), ("Gamma", "Alpha"))
+    out = m.apply([_edit(SEE + " [[Delta]]", SEE)], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "see [[Delta]] Alpha [[Delta]]"
+    assert out.kept_texts == ()
+    assert "update_text: a rename owns a deleted title" in out.paths
+
+
+def test_a_deleted_title_whose_page_was_deleted_first_goes_plain_once():
+    m = _alpha_deleted_after()
+    assert m.rename_page(raw_title_of("Gamma"), raw_title_of("Alpha")) == 200
+    out = m.apply([_edit(SEE + " x", SEE)], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "see Alpha [[Alpha]] x"
+    assert out.kept_texts == ()
+    assert "update_text: a delete owns a deleted title" in out.paths
+
+
+def test_a_page_back_under_its_name_is_not_the_one_deleted_since():
+    m = _alpha_deleted_after(("Alpha", "Delta"), ("Gamma", "Alpha"),
+                             text="see [[Alpha]]")
+    assert m.rename_page(raw_title_of("Delta"), raw_title_of("Alpha")) == 200
+    out = m.apply([_edit("see [[Alpha]] x", "see [[Alpha]]")],
+                  seen_seq=seq_of(0))
+    assert m.blocks[B].text == "see [[Alpha]] x"
+    assert out.paths == (
+        "update_text: a page back under its name owns a deleted title",
+        "update_text: current text a rewrite starts from")
+
+
+def test_a_merge_into_a_title_the_block_links_records_both():
+    m = _alpha_deleted_after()
+    m.apply([{"op": "update_text", "uid": B, "text": SEE}])
+    gamma, alpha = raw_title_of("Gamma"), raw_title_of("Alpha")
+    assert m.rename_page(gamma, alpha) == 409
+    assert m.rename_page(gamma, alpha, merge=True) == 200
+    assert m.blocks[B].text == "see [[Alpha]] [[Alpha]]"
+    assert m.rewrites[B][0].retitled == (("Gamma", "Alpha"),
+                                         ("Alpha", "Alpha"))
+    out = m.apply([_edit(SEE + " [[Gamma]]", SEE)], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "see Alpha [[Alpha]] [[Alpha]]"
+    assert out.kept_texts == ("see [[Alpha]] [[Alpha]]",)
+    assert "update_text: a merge hides a link typed back" in out.paths
+
+
+def test_a_merge_puts_the_pages_blocks_after_the_targets():
+    m = model(blk(A, idx=3), blk(X, parent=A), blk(B, page="Beta", idx=5),
+              blk(C, page="Beta", idx=7), blk(Y, page="Beta", parent=B, idx=4))
+    assert m.rename_page(raw_title_of("Beta"), raw_title_of("Alpha"),
+                         merge=True) == 200
+    assert keys(m) == [(3, A), (4, B), (5, C)]
+    assert keys(m, parent=B) == [(4, Y)] and "Beta" not in m.pages
 
 
 def test_link_counts_counts_each_link_and_the_leading_attribute():
@@ -678,17 +746,26 @@ def test_link_counts_counts_each_link_and_the_leading_attribute():
 NEW_COPY = {uid_of("copy_1"): "[[Alpha]]"}
 
 
+def test_the_check_on_own_edits_allows_a_copy_of_a_swapped_link():
+    own_edits_never_conflict(
+        {}, NEW_COPY, Edit("[[Gamma]]", "[[Beta]]", 0), "[[Beta]]", "Beta")
+
+
+@pytest.mark.parametrize("after", [{}, NEW_COPY])
 @pytest.mark.parametrize("edit,was,now", [
-    # a kept link goes plain, though the sender took one out too
+    # though the sender took a link out too
     (Edit("[[Beta]] [[Delta]]", "[[Beta]]", 1), "[[Gamma]] Beta", "Beta"),
     # after a copied block, whose words shift what follows
     (Edit("((ref_1a)) [[Beta]]", "((ref_1a)) [[Beta]] x", None),
      "copied words [[Gamma]]", "copied words Beta x"),
-    # a link swapped for one that goes plain
-    (Edit("[[Gamma]]", "[[Beta]]", 0), "[[Beta]]", "Beta"),
+    # though the edit adds a link to the same page
+    (Edit("[[Beta]]", "[[Beta]] [[Gamma]]", None), "[[Gamma]]",
+     "Beta [[Gamma]]"),
 ])
-def test_the_check_on_own_edits_allows_a_copy_of_a_lost_link(edit, was, now):
-    own_edits_never_conflict({}, NEW_COPY, edit, was, now)
+def test_the_check_on_own_edits_refuses_a_kept_link_gone_plain(
+        edit, was, now, after):
+    with pytest.raises(AssertionError):
+        own_edits_never_conflict({}, after, edit, was, now)
 
 
 @pytest.mark.parametrize("edit,was,now", [

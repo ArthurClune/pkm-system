@@ -801,11 +801,11 @@ def rewrite_effects(
     from the text the client sent, because of a stale unlink and / or a
     replayed rename or delete: `original` is the op as the client sent it,
     `planned` the effects of the op as applied, `stale` the canonical deleted
-    titles, `replayed` the steps a hashed update_text's replay consumed, and
-    `settled` the text a clean or identical edit leaves in the block (an
-    identical one plans no write), and `known` the steps the replay made
-    (`rewrite_chain`). Text that was parked rather than written to the
-    op's uid leaves no rows."""
+    titles the stale unlink made plain, `replayed` the steps a hashed
+    update_text's replay consumed, `settled` the text a clean or identical
+    edit leaves in the block (an identical one plans no write), and `known`
+    the steps the replay made (`rewrite_chain`). Text that was parked rather
+    than written to the op's uid leaves no rows."""
     if not isinstance(original, (CreateOp, UpdateTextOp)):
         return ()
     written = next((e.text for e in reversed(planned)

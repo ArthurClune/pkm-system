@@ -378,3 +378,12 @@ it("creating a page without a template carries no navigation state", async () =>
   expect(screen.getByTestId("location").textContent).toBe("/page/papers");
   expect(screen.getByTestId("state").textContent).toBe("null");
 });
+
+it("a quoted result draws its quote, not its mark", async () => {
+  stubFetch([["/api/search?q=paper", { pages: [], blocks: [
+    { uid: "uid_b3", page_title: "Notes", snippet: "> a <mark>paper</mark>" }] }]]);
+  fireEvent.change(renderBar(), { target: { value: "paper" } });
+  const snippet = (await screen.findByText("paper")).closest(".result-snippet");
+  expect(snippet?.querySelector(":scope > .quote")?.textContent).toBe("a paper");
+  expect(snippet?.textContent).toBe("a paper");
+});

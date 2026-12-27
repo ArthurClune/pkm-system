@@ -516,7 +516,8 @@ fallback (`FALLBACK_MODELS` in `chatMachine.ts`).
   nodes, never `tokenizeBlock`.
 - `stripCaretBlockRefs` (`assistant/normalizeRefs.ts`) runs before
   `tokenizeBlock`, because some models copy the `^uid` marker into citations
-  and the grammar rejects `((^uid))`.
+  and the grammar rejects `((^uid))`. `replyBlocks` then cuts the reply at
+  its quotes ([frontend-rendering.md § Quotes](frontend-rendering.md#quotes)).
 - Replies render under `UntrustedContentContext`
   ([frontend-rendering.md](frontend-rendering.md#link-safety-and-external-media)).
 

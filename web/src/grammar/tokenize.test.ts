@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_BLOCK_TEXT_CHARS } from "./textLimits";
-import { editsAsCode, TOKENIZE_CACHE_LIMIT, tokenizeBlock } from "./tokenize";
+import { editsAsCode, splitQuote, TOKENIZE_CACHE_LIMIT, tokenizeBlock, tokenizeValue } from "./tokenize";
 
 describe("tokenizeBlock", () => {
   it("parses page refs, tags and block refs around plain text", () => {
@@ -650,5 +650,46 @@ describe("editsAsCode", () => {
     expect(editsAsCode("plain text")).toBe(false);
     expect(editsAsCode("```\nstill typing")).toBe(false);
     expect(editsAsCode("")).toBe(false);
+  });
+});
+
+describe("quotes", () => {
+  it("wraps the text after an exact `> ` in one quote segment", () => {
+    expect(tokenizeBlock("> see [[Glaze]]")).toEqual([
+      { kind: "quote", children: tokenizeBlock("see [[Glaze]]") }]);
+    expect(tokenizeBlock("> ")).toEqual([{ kind: "quote", children: [] }]);
+    expect(tokenizeBlock("> a\n> b")).toEqual([
+      { kind: "quote", children: tokenizeBlock("a\n> b") }]);
+  });
+
+  it.each([[">no space"], ["a > b"], [">"], [" > indented"], ["a\n> b"]])(
+    "%j is no quote", (text) => {
+      expect(tokenizeBlock(text).some((s) => s.kind === "quote")).toBe(false);
+    });
+
+  it("reads a todo marker inside the quote", () => {
+    expect(tokenizeBlock("> {{TODO}} x")).toEqual([{ kind: "quote", children: [
+      { kind: "todo", done: false }, { kind: "text", text: "x" }] }]);
+  });
+
+  it("gives a quoted query's span in the whole text", () => {
+    const text = "> see {{query: {and: [[Book]]}}}";
+    const { quote, content } = splitQuote(tokenizeBlock(text));
+    expect(quote).toBe(true);
+    const query = content.find((s) => s.kind === "query");
+    expect(query?.kind === "query" && text.slice(...query.span))
+      .toBe("{{query: {and: [[Book]]}}}");
+  });
+
+  it("splitQuote leaves other text whole", () => {
+    expect(splitQuote(tokenizeBlock("plain")))
+      .toEqual({ quote: false, content: [{ kind: "text", text: "plain" }] });
+  });
+
+  it("keeps a leading `> ` in an attribute's value", () => {
+    expect(tokenizeValue("> 90% of [[Glaze]]")).toEqual([
+      { kind: "text", text: "> 90% of " },
+      { kind: "page-ref", title: "Glaze", tag: false }]);
+    expect(tokenizeValue("**b**")).toEqual(tokenizeBlock("**b**"));
   });
 });

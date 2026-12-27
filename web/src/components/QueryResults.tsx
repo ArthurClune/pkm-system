@@ -45,6 +45,7 @@ import { isDirty, optionsFromView, type ViewState } from "../tables/viewState";
 import { WriteNotice } from "../tables/WriteNotice";
 import { MISSING_ANCESTOR_TEXT } from "./groups";
 import { PageLink } from "./PageLink";
+import { SourceText } from "./SourceText";
 
 // query blocks are online-only
 const errorText = (e: unknown): string =>
@@ -307,7 +308,7 @@ function QueryGroups({ groups, shown, depth }: {
                            e.stopPropagation();
                            if (e.shiftKey && uid) openInSidebar(g.page_title, uid);
                            else void navigate(href);
-                         }}>{text}</a>
+                         }}><SourceText text={text} /></a>
                     </Fragment>
                   );
                 })}

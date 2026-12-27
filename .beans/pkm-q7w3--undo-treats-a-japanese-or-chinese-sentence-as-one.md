@@ -3,9 +3,9 @@
 title: Undo treats a Japanese or Chinese sentence as one word, so it is refused more often
 status: todo
 type: feature
-priority: low
+priority: deferred
 created_at: 2026-12-27T21:07:57Z
-updated_at: 2026-12-27T21:07:57Z
+updated_at: 2026-12-27T21:35:13Z
 parent: pkm-1aqj
 ---
 
@@ -34,3 +34,8 @@ How often two random changes to one sentence fall in the same word, over three i
 - [ ] Check the three above, Safari on the iPad first
 - [ ] Split runs without spaces in `wordsOf`, with a test for each language
 - [ ] `carryEdit.props.test.ts` still holds
+
+
+## Deferred
+
+Arthur decided to defer this: nobody who uses the app writes Japanese or Chinese.

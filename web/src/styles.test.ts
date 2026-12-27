@@ -741,6 +741,13 @@ describe("focused search stays inside narrow phone viewports", () => {
       .toContain("min-width: 0;");
   });
 
+  test("the phone breakpoint gives typed text the hidden chip's room", () => {
+    // Over the same states as the rule that hides the chip.
+    expect(mediaRulesFor("(max-width: 600px)",
+      ".top-bar-search-input:is(:focus, :not(:placeholder-shown))"))
+      .toContain("padding-right: 12px;");
+  });
+
   test("the phone breakpoint restores a themed focus ring", () => {
     // Desktop signals focus by growing the field; once growth is capped by
     // available space that cue may be too subtle to read, so the ring the

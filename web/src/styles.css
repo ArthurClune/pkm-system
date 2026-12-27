@@ -1719,6 +1719,8 @@ button.file-badge.status-failed:hover { color: var(--color-error); }
   /* with side padding it would keep a sliver of its first letter */
   .top-bar-title { padding: 0; }
   .top-bar:has(.top-bar-search-input:focus) .top-bar-title { flex-shrink: 1000; }
+  /* the chip's room, once it is hidden */
+  .top-bar-search-input:is(:focus, :not(:placeholder-shown)) { padding-right: 12px; }
   /* The results are placed against the bar, which spans the window: the
    * buttons to the right of the box would push them off its left edge. */
   .search-results { left: 16px; right: 16px; width: auto; margin-top: 0; }

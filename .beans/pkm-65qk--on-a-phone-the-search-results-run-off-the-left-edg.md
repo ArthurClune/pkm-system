@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-26T23:19:47Z
-updated_at: 2026-12-27T12:10:10Z
+updated_at: 2026-12-27T12:45:55Z
 ---
 
 ## Symptom
@@ -28,7 +28,7 @@ Also at phone widths, found while measuring: the search box does not shrink with
 
 **Cause.** Two faults. The results were `80vw` wide from the right edge of the box, but the buttons to its right take part of the bar. And the input is itself a flex item inside `.search-field`: only the field had `min-width: 0`, so the input kept its fixed width and ran out of the field.
 
-**Fix.** Under 600 px the results are placed against the top bar and span the window, with its 16 px margins. The input shrinks with its field, which keeps room for "Search…" while idle. With the focus it takes the room of the page title in the bar. Nothing changes at 601 px and wider.
+**Fix.** Under 600 px the results are placed against the top bar and span the window, with its 16 px margins. The input shrinks with its field, which keeps room for "Search…" while idle. With the focus it takes the room of the page title in the bar, and typed text takes the room of the shortcut chip, which is hidden then. Nothing changes at 601 px and wider.
 
 Rule: docs/architecture/styling.md, "Controls". Tests: `web/e2e/search-results-viewport.spec.ts`.
 

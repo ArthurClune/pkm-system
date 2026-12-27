@@ -30,6 +30,16 @@ async function expectBarInOrder(page: Page) {
   expect(await pageMovedSideways(page)).toEqual({ by: 0, canBy: 0 });
 }
 
+/** With the focus the box has all of the title's room, up to its own limit. */
+async function expectBoxTookTitle(page: Page) {
+  const box = await edges(page.getByRole("textbox", { name: "Search" }));
+  const title = await edges(page.locator(".top-bar-title"));
+  const help = await edges(page.getByRole("button", { name: "help" }));
+  // The bar's gap is 8, on both sides of the box.
+  const room = help.left - 8 - (title.left + 8);
+  expect(box.right - box.left).toBeCloseTo(Math.min(320, room), 0);
+}
+
 for (const { width, height, sidebar } of [
   { width: 390, height: 844, sidebar: false },
   { width: 390, height: 844, sidebar: true },
@@ -45,7 +55,8 @@ for (const { width, height, sidebar } of [
     async ({ page, scratch, ownPage: _ }) => {
       const title = await scratch.open(LONG);
       const word = `lantern${Date.now()}`;
-      await fill(page, title, `sr${Date.now()}`, [
+      const stem = `sr${Date.now()}`;
+      await fill(page, title, stem, [
         `> The ${word}s are lit at dusk, said the harbour master to the `
           + "whole of the assembled committee",
         `a plain ${word} line`]);
@@ -63,6 +74,7 @@ for (const { width, height, sidebar } of [
       // The box widens over 0.15s.
       await page.waitForTimeout(300);
       await expectBarInOrder(page);
+      await expectBoxTookTitle(page);
 
       await page.keyboard.type(word);
       const list = page.locator(".search-results");
@@ -74,6 +86,13 @@ for (const { width, height, sidebar } of [
       // Wide enough to read, whatever the box has.
       expect(right - left).toBeGreaterThanOrEqual(Math.min(480, width - 32));
       await expectBarInOrder(page);
+
+      // A real press at its left edge, which fails if anything covers it.
+      const quoted = (await list.locator(".search-result")
+        .filter({ has: page.locator(".quote") }).boundingBox())!;
+      await page.mouse.click(left + 4, quoted.y + 10);
+      await expect(page).toHaveURL(new RegExp(`#${stem}000$`));
+      await expect(list).toHaveCount(0);
     });
   });
 }

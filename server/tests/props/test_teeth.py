@@ -306,9 +306,8 @@ def test_typed_back_sees_a_link_open_another_page(
     real = replay_core.stale_unlink_titles
     monkeypatch.setattr(
         ops_apply, "stale_unlink_titles",
-        lambda stale, followed, current, live, canonical: real(
-            stale, followed, stale.sent if current is None else current,
-            live, canonical))
+        lambda stale, followed, current, reached, live, canonical: real(
+            stale, followed, current, True, live, canonical))
     expect_caught(settings(TEETH, max_examples=1500)(
         given(st.data(), st.just(("take name", "type", "edit")))(typed_back)),
         "links_open_their_pages")

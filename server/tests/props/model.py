@@ -799,11 +799,12 @@ class Model:
         plain, base_sent = text, base
         linked = {t for t in stale if unlink_stale(sent, {t}) != sent}
         # Short of the current text, the walk does not say which page has a
-        # title deleted since.
+        # title deleted since, or one the block no longer links.
+        links_now = link_counts(block.text).keys()
         stale = owned_by_the_unlink(
-            linked, walked, self.older_pages() & link_counts(block.text).keys(),
-            self.pages) if reached == current else owned_by_the_unlink(
-                linked, walked, (), self.pages - stale)
+            linked, walked, self.older_pages() & links_now, self.pages,
+        ) if reached == current else owned_by_the_unlink(
+            linked, walked, (), (self.pages & links_now) - stale)
         text = unreplayed = unlink_stale(sent, stale)
         self._paths.extend(self._owners(linked - stale, walked))
         if replay_peak(steps, unreplayed, base, current) > TEXT_CAP:

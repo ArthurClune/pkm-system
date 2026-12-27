@@ -840,8 +840,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
                     [t for t in pages if t != taken]), label="renamed")
                 delete(raw_title_of(taken))
                 if taken not in machine.model.pages:
-                    rename(raw_title_of(other),
-                                         raw_title_of(taken))
+                    rename(raw_title_of(other), raw_title_of(taken))
             elif turn == "lend name" and len(live) > 1 and gone:
                 # a page is renamed, then another takes its name and is
                 # deleted under it

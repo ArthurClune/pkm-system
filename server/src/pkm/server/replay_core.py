@@ -652,7 +652,7 @@ def followed_titles(
 
 def stale_unlink_titles(
     stale: StaleLinks, followed: Mapping[CanonicalTitle, str | None],
-    current_text: str | None, live: AbstractSet[str],
+    current_text: str, reached: bool, live: AbstractSet[CanonicalTitle],
     canonical: Callable[[str], str],
 ) -> frozenset[CanonicalTitle]:
     """The deleted titles of `stale` whose links the stale unlink makes
@@ -667,17 +667,18 @@ def stale_unlink_titles(
       and was deleted. A page made since the delete is one a user typed
       back, and an edit from before the delete does not mean that one.
 
-    `current_text` is the block's text, None when the replay does not reach
-    it. A user typed in the block then, and no step says what happened after:
-    a title in `deleted` can be another page's by now, so the link to it goes
-    plain."""
+    `reached` is whether the replay ends at the block's `current_text`. If
+    not, a user typed in the block, and no step says what happened after: a
+    title in `deleted`, or one the block no longer links, can be another
+    page's by now, so the link to it goes plain."""
     back = {title for title, now in followed.items() if now == title}
     held: set[str] = set()
-    if current_text is None:
-        live = live - stale.deleted
-    else:
+    if reached:
         held.update(stale_titles_linked(current_text, back & stale.older,
                                         canonical))
+    else:
+        live = set(stale_titles_linked(current_text, live - stale.deleted,
+                                       canonical))
     return frozenset(
         title for title in stale.titles
         if title not in held and (

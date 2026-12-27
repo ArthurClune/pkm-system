@@ -638,8 +638,7 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
             reached = steps[-1].after_hash if steps else base
             followed = followed_titles(stale_links.titles, steps, canonical)
             unlinked = stale_unlink_titles(
-                stale_links, followed,
-                row["text"] if reached == current else None,
+                stale_links, followed, row["text"], reached == current,
                 live_titles(db, {now for title, now in followed.items()
                                  if now is not None and now != title}),
                 canonical)

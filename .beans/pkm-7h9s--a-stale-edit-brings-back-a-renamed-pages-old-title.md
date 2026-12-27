@@ -3,8 +3,9 @@
 title: A stale edit brings back a renamed page's old title
 status: todo
 type: bug
+priority: normal
 created_at: 2026-12-27T17:37:24Z
-updated_at: 2026-12-27T17:37:24Z
+updated_at: 2026-12-27T20:00:39Z
 ---
 
 A user types in a block, and a page it links is then renamed. An offline device's edit of the older text puts the old title back in the link, and with it an empty page of that name. If another page has taken the old title, the link opens that one instead.
@@ -35,3 +36,15 @@ A rename is recorded per block, from the hash of the text the block held (`block
 `PageLinks.judge` in server/tests/props/page_links.py lets a link open another page only when a rename moved its page and no record says where the link went. These two cases are its first two; pkm-tjfz is the third. A fix takes its case out of that list.
 
 pkm-tjfz and pkm-qyw6 share the cause. pkm-tjfz says how one fix could serve all three.
+
+
+## After another page's delete
+
+One form of the first case is worse than before pkm-qjel, which made the edit's link plain.
+
+1. A block reads `see [[A]]`. A device holds it and goes offline.
+2. Rename A to D, rename B to A, then delete A.
+3. Type `see [[D]] and [[F]]`, then rename D to E, and F to D. The block reads `see [[E]] and [[D]]`.
+4. The device sends `see [[A]] x` with its old `seen_seq`.
+
+The block then reads `see [[D]] x` and opens the page that was F. Plain text was the safer wrong answer; the right one is `[[E]]`. The overwritten text is kept either way. If the block has no other link that ends up as `[[D]]`, the edit's link goes plain, as before (`replay_core.stale_unlink_titles`).

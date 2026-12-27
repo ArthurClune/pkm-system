@@ -198,9 +198,10 @@ name. The block's rewrites say which
 link where the block's own went, and the stale unlink makes plain only the
 rest. The rows cannot tell a page renamed away and back from a link typed
 back, so there the page's age decides. They also stop where a user typed over
-the block. A title deleted since the device last synced can be another page's
-after that, so a link the rows leave at one goes plain: a plain link is kept in
-the block's text, and one to the wrong page is not noticed.
+the block. A title deleted since the device last synced, or one the block no
+longer links, can be another page's after that. So a link the rows leave at one
+goes plain: a plain link is kept in the block's text, and one to the wrong page
+is not noticed.
 
 That unlink can still cost the block a link that someone typed back after the
 page's delete. The overwritten text is then kept as a conflict's is, since the

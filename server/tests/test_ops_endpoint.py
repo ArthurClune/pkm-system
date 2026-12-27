@@ -2077,6 +2077,29 @@ def test_a_link_to_a_renamed_page_deleted_since_opens_no_other(
     assert lost == ["see Cognition typed"]
 
 
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_link_to_a_page_renamed_twice_opens_no_other(client, one_batch):
+    # The rows know the first rename only, since a user typed in the block
+    # before the second. AI3 has the name between the two now.
+    text = "see [[AI]]"
+    _type(client, text + " [[AI2]] [[AI3]]")
+    _type(client, text)
+    seen = _latest_seq(client)
+    _rename(client, "AI", "Cognition")
+    _rename(client, "AI2", "AI")
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, "see [[Cognition]] typed")
+    _rename(client, "Cognition", "Thought")
+    _rename(client, "AI3", "Cognition")
+
+    _chained_push(client, text, text + " x", text + " x y", seen_seq=seen,
+                  one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "see AI x y"
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["see [[Thought]] typed"]
+
+
 def test_a_link_to_a_renamed_page_deleted_since_does_not_make_it_again(
         client):
     # A user typed over the block before the page was renamed back and

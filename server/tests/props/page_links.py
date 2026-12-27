@@ -150,19 +150,25 @@ class PageLinks:
           from, and a user typed over it. The replay goes on by the older
           one;
         - the page was deleted when the block did not hold the link, under
-          a title the edit does not have. Were the title it has deleted
-          too, the link would be one the stale unlink judges."""
+          a title the edit does not have.
+
+        Were the title the edit has deleted since too, the stale unlink
+        judges the link. It may keep one to another page only if the block
+        linked that title when the edit came."""
         starts, through, goes_on = self._starts(name, bases, since, until)
         opened = self.moments[-1].opens[now]
+        judged = any(m.died == name for m in self.moments[since + 1:until])
+        linked = now in link_counts(self.moments[until - 1].text)
         lost = False
         for start, page in starts:
             moves, end = self._moves(page, start, until)
             if end == opened:
                 event("page links: opens the page meant")
                 return
-            lost |= any(i not in through for i in moves) or (
-                bool(moves) and (goes_on if end is not None else all(
-                    m.died != name for m in self.moments[since + 1:until])))
+            unseen = any(i not in through for i in moves) or (
+                goes_on and bool(moves) and end is not None)
+            lost |= (unseen and linked if judged else
+                     unseen or (bool(moves) and end is None))
         if starts:
             links_open_their_pages(lost, (name, now, bases, self.moments))
 

@@ -29,6 +29,9 @@
 // A text is not trusted either. An update_text records the text that it was
 // made on, and replay makes the same edit on the text the block has by then
 // (carryEdit.ts), so what something else changed since stays.
+//
+// A replay then records what it did as the entry's other half (replayedEntry):
+// the edit's own texts are not those that it found and left.
 import type { BlockUid, OrderIdx, Sha256Hex, CanonicalTitle } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
 import type { BlockOp, CreateOp, MoveOp } from "../api/ops";
@@ -51,6 +54,8 @@ export type OpAnchor = PlacementAnchor | TextAnchor;
 /** One slot per op of a batch. An op whose slot is null or missing replays as
  * recorded. */
 export type BatchAnchors = readonly (OpAnchor | null)[];
+
+export type ReplayKind = "undo" | "redo";
 
 export interface HistoryEntry {
   pageTitle: CanonicalTitle;
@@ -179,6 +184,92 @@ export function resolveAnchors(live: BlockNode[] | null,
     ops.push(resolved);
   }
   return { ops, carets };
+}
+
+/** What a replay of one kind makes, and where it leaves the caret. */
+interface Half {
+  batch: BlockOp[];
+  anchors: BatchAnchors;
+  focus: FocusTarget | null;
+}
+
+export function halfOf(entry: HistoryEntry, kind: ReplayKind): Half {
+  return kind === "undo"
+    ? { batch: entry.inverse, anchors: entry.anchors.inverse,
+        focus: entry.focusBefore }
+    : { batch: entry.ops, anchors: entry.anchors.ops, focus: entry.focusAfter };
+}
+
+/** The text that `ops` leave the block with. */
+function textLeft(ops: readonly BlockOp[],
+                  uid: BlockUid | undefined): string | undefined {
+  const op = ops.filter((o) => (o.op === "update_text" || o.op === "create")
+    && o.uid === uid).at(-1);
+  return op && "text" in op ? op.text : undefined;
+}
+
+/** Where a caret in `from` is in `to`: after as many of the words before it
+ * as `to` has. */
+function caretAcross(from: string, to: string, cursor: number): number {
+  const [before, after] = [from.slice(0, cursor), from.slice(cursor)];
+  if (to.startsWith(before)) return cursor;
+  if (after !== "" && to.endsWith(after)) return to.length - after.length;
+  for (let i = 0; i < cursor; i++) {
+    if (i > 0 && before[i - 1] !== " ") continue;
+    const at = to.indexOf(before.slice(i));
+    if (at >= 0) return at + cursor - i;
+  }
+  return Math.min(cursor, to.length);
+}
+
+/** `half` made of these ops, with its caret at the same words. */
+function halfWith(half: Half, ops: readonly [BlockOp, OpAnchor | null][]): Half {
+  const batch = ops.map(([op]) => op);
+  const { focus } = half;
+  const [was, is] = [half.batch, batch].map((b) => textLeft(b, focus?.uid));
+  return { batch, anchors: ops.map(([, anchor]) => anchor),
+           focus: focus && was !== undefined && is !== undefined
+             ? { ...focus, cursor: caretAcross(was, is, focus.cursor) }
+             : focus };
+}
+
+/** `entry` once a replay of `kind` was made on `live` as `resolved`: its texts
+ * are those that this found and left, and the other half gives back what it
+ * found. Moves stay as recorded, since they go by the block they are in front
+ * of. So does all of it when `resolved` has a part that did nothing to this
+ * page. */
+export function replayedEntry(entry: HistoryEntry, kind: ReplayKind,
+                              live: BlockNode[],
+                              resolved: readonly BlockOp[]): HistoryEntry {
+  const { pageTitle } = entry;
+  const back = invertOps(live, pageTitle, resolved);
+  if (back === null) return entry;
+  const read = historyAnchors(live, pageTitle, resolved, back);
+  const done = halfOf(entry, kind);
+  const did = halfWith(done, done.batch.map((op, i) =>
+    op.op === "update_text" ? [resolved[i], read.ops[i]]
+      : [op, done.anchors[i]]));
+
+  const other = halfOf(entry, kind === "undo" ? "redo" : "undo");
+  const recreated = new Set(back.map((op) => op.op === "create" && op.uid));
+  // invertOps leaves these out, and a redo may need them.
+  const ops: [BlockOp, OpAnchor | null][] = other.batch.filter((op) =>
+    op.op === "create_page" || (op.op === "set_collapsed"
+      && !recreated.has(op.uid) && findNode(live, op.uid)))
+    .map((op) => [op, null]);
+  back.forEach((op, i) => {
+    const at = other.batch.findIndex((o) =>
+      o.op === op.op && "uid" in o && "uid" in op && o.uid === op.uid);
+    if (op.op === "move" && at >= 0) {
+      ops.push([other.batch[at], other.anchors[at]]);
+    // One not recorded goes with the block that it is under.
+    } else if (op.op !== "delete" || at >= 0) ops.push([op, read.inverse[i]]);
+  });
+  const next = halfWith(other, ops);
+  const [undo, redo] = kind === "undo" ? [did, next] : [next, did];
+  return { ...entry, inverse: undo.batch, ops: redo.batch,
+           anchors: { inverse: undo.anchors, ops: redo.anchors },
+           focusBefore: undo.focus, focusAfter: redo.focus };
 }
 
 function anchoredOp(tree: BlockNode[], pageTitle: CanonicalTitle, op: BlockOp,
@@ -363,6 +454,14 @@ export function takeUndo<E extends Undoable>(state: HistoryState<E>):
   // restore it. Redo entries from earlier undos go with it.
   const redo = entry.freshAssets.length > 0 ? [] : [...state.redo, entry];
   return { state: { undo: state.undo.slice(0, -1), redo }, entry };
+}
+
+/** What an upload's undo took off redo, back there since it sent nothing:
+ * below what was undone after it. */
+export function restoreCleared<E extends Undoable>(
+  state: HistoryState<E>, cleared: readonly E[],
+): HistoryState<E> {
+  return { ...state, redo: [...cleared, ...state.redo] };
 }
 
 export function takeRedo<E extends Undoable>(state: HistoryState<E>):

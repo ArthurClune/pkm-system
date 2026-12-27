@@ -256,10 +256,12 @@ export function useTodoWrites() {
     }
   }, [sync]);
 
-  /** Undoes `edits`, which for a redo are the reversed ones. Runs to its end
-   * in the key press's or click's own task unless a block must be read. */
+  /** Undoes `edits`, which for a redo are the reversed ones, and gives
+   * `onSent` what that did. Runs to its end in the key press's or click's own
+   * task unless a block must be read. */
   const undoEdits = useCallback(async function run(
     edits: readonly TodoEdit[], kind: Kind, told: Told,
+    onSent: (did: readonly TodoEdit[]) => void = () => undefined,
   ): Promise<ListReplay> {
     const { tell, tellLate, done, again } = told;
     // A notice has no Redo to offer.
@@ -310,6 +312,7 @@ export function useTodoWrites() {
       tell(`${inverses.length} of ${edits.length} put back.`
         + " The rest have changed since.");
     } else done();
+    onSent(inverses);
     sendEdits(inverses, onFailed, undone);
     return "sent";
   }, [liveText, sendEdits]);
@@ -336,13 +339,15 @@ export function useTodoWrites() {
       show(refusal);
       return;
     }
-    // What Undo puts back: a part that was refused was never changed.
+    // What Undo puts back: a part that was refused was never changed. After a
+    // replay, what that did, so that the next one gives back what it found.
     let made: readonly TodoEdit[] = edits;
     // Before sending, which can fail at once.
     const { entry, tellLate } = record(
       changeMessage(edits, asked, today), () => undoneMessage(made),
       (kind, told) => undoEdits(
-        kind === "undo" ? made : made.map(reversed), kind, told));
+        kind === "undo" ? made : made.map(reversed), kind, told,
+        (did) => { made = kind === "undo" ? did.map(reversed) : did; }));
     sendEdits(edits, (failed, error) => {
       made = edits.filter((e) => !failed.includes(e));
       if (made.length === 0) dropHistory(entry);

@@ -4,11 +4,14 @@
 // is a list of words, and an edit swaps, adds or cuts one. No word but a
 // repeated one is ever used twice, so a word says by itself what became of it.
 //
-// Where nothing beside the edit's word changed, there is one right answer.
-// Where something did, the text may not tell what happened, and the replay may
-// also do nothing. Where a word is there twice it is held only to losing no
-// word and bringing back none that the edit did not take:
+// A word that is there still must be changed back, whatever became of those
+// beside it. Only where the text may not tell what happened may the replay also
+// do nothing. Where a word is there twice it is held only to losing no word and
+// bringing back none that the edit did not take:
 // outline/carryEdit.props.test.ts has the rest of that case.
+//
+// A replay changes what is left to do: the one that reverses it gives back the
+// very texts and blocks that it found, and is judged on those (asReplayed).
 //
 // A step can also make a block under another, or delete one with all that is
 // under it. A replay that deletes is held to one thing more: another device's
@@ -90,7 +93,8 @@ export interface Part {
   readonly how: "swap" | "add" | "cut";
   /** Null for a word that was added. */
   readonly from: string | null;
-  /** Null for a word that was cut. */
+  /** Null for a word that was cut. Both are when a replay found nothing of the
+   * part to do, and so left nothing to reverse. */
   readonly to: string | null;
   readonly left: readonly string[];
   readonly right: readonly string[];
@@ -120,9 +124,12 @@ export function editWords(words: readonly string[], block: number, how: How,
 
 export interface TextEdit {
   readonly parts: readonly Part[];
-  /** The page before the edit and after it. */
+  /** The page before the edit and after it, or on either side of the last
+   * replay. */
   readonly before: Page;
   readonly after: Page;
+  /** The blocks for which that replay left it in doubt what its parts did. */
+  readonly unclear?: ReadonlySet<number>;
 }
 export interface MoveEdit {
   readonly moved: number;
@@ -131,28 +138,29 @@ export interface MoveEdit {
   readonly putBefore: number | null;
 }
 
-/** A step that made a block. */
-export interface MakeEdit { readonly makes: Row }
+/** A step that made a block, with what an undo took out with it. */
+export interface MakeEdit { readonly makes: Page }
 /** A step that deleted a block, and all the rows that it took, itself first. */
 export interface RemoveEdit { readonly removes: Page }
 export type AnyEdit = TextEdit | MoveEdit | MakeEdit | RemoveEdit;
 
 /** The rows that a replay of the edit deletes, or puts back, if any. */
 export function takesOut(edit: AnyEdit, kind: Kind): number | null {
-  if ("makes" in edit) return kind === "undo" ? edit.makes.id : null;
+  if ("makes" in edit) return kind === "undo" ? edit.makes[0].id : null;
   if ("removes" in edit) return kind === "redo" ? edit.removes[0].id : null;
   return null;
 }
 export function putsBack(edit: AnyEdit, kind: Kind): Page | null {
-  if ("makes" in edit) return kind === "redo" ? [edit.makes] : null;
+  if ("makes" in edit) return kind === "redo" ? edit.makes : null;
   if ("removes" in edit) return kind === "undo" ? edit.removes : null;
   return null;
 }
 
 /** Whether the server must keep a copy of the rows that a replay takes out of
- * what it has. `theirs` is each word that another device wrote, and `touched`
- * each block that one changed since the step left it: a word cut or written
- * twice loses nothing, and there a copy may or may not be kept. */
+ * what it has. `theirs` is each word that another device wrote and that no
+ * copy has yet. `touched` is each block that one changed since the step left
+ * it: a word cut or written twice loses nothing, and there a copy may or may
+ * not be kept. */
 export function copyOf(edit: AnyEdit, rows: Page, theirs: ReadonlySet<string>,
                        touched: ReadonlySet<number>): "must" | "never" | "may" {
   const taken = "removes" in edit ? edit.removes : [];
@@ -172,15 +180,43 @@ interface Answers {
 const clearly = (texts: readonly (readonly string[])[]): Answers =>
   ({ texts, mayStop: texts.length === 0 });
 
+/** Whether words went on one side of a word that is still there and came on
+ * the other: another word can then be where it was. The word is the one at
+ * `at` in `had`. */
+function shifted(words: readonly string[], had: readonly string[],
+                 at: number): boolean {
+  const i = at < 0 || at >= had.length ? -1 : words.indexOf(had[at]);
+  if (i < 0) return false;
+  const lacks = (some: readonly string[], all: readonly string[]) =>
+    some.some((word) => !all.includes(word));
+  const [left, right] = [had.slice(0, at), had.slice(at + 1)];
+  const [before, after] = [words.slice(0, i), words.slice(i + 1)];
+  return (lacks(left, before) && lacks(after, right))
+    || (lacks(before, left) && lacks(right, after));
+}
+
+/** Whether nothing says where the part's word goes: which come first, it or
+ * what is there now, or where the word beside it is. */
+function gapInDoubt(words: readonly string[], { left, right }: Part): boolean {
+  const near = left.map((word) => words.includes(word)).lastIndexOf(true);
+  const next = right.findIndex((word) => words.includes(word));
+  const [goneLeft, goneRight] =
+    [left.length - 1 - near, next < 0 ? right.length : next];
+  const from = near < 0 ? -1 : words.indexOf(left[near]);
+  const until = next < 0 ? words.length : words.indexOf(right[next]);
+  return until - from - 1 > goneLeft + goneRight
+    || (goneLeft > 0 && goneRight > 0)
+    || [left.length - 1, left.length].some((at) =>
+      shifted(words, [...left, ...right], at));
+}
+
 /** One part made on `words`; no texts where its word was changed again. */
 function partOn(words: readonly string[], part: Part, kind: Kind): Answers {
   const [takes, gives] = kind === "undo" ? [part.to, part.from]
     : [part.from, part.to];
-  const [near, next] = [part.left.at(-1), part.right[0]];
-  const beside = (left: number, right: number) =>
-    words[left] === near && words[right] === next;
   if (takes === null) {
-    const word = gives!;
+    if (gives === null) return clearly([words]);
+    const word = gives;
     // Nothing tells whether it is the one that the edit cut, as when that
     // write was refused, or one that would now be there twice.
     if (words.includes(word)) return { texts: null, mayStop: true };
@@ -189,7 +225,7 @@ function partOn(words: readonly string[], part: Part, kind: Kind): Answers {
         (!part.left.includes(w) || j < i) && (!part.right.includes(w) || j >= i)));
     return {
       texts: places.map((i) => [...words.slice(0, i), word, ...words.slice(i)]),
-      mayStop: !places.some((i) => beside(i - 1, i)),
+      mayStop: gapInDoubt(words, part),
     };
   }
   const i = words.indexOf(takes);
@@ -199,13 +235,19 @@ function partOn(words: readonly string[], part: Part, kind: Kind): Answers {
   if (i < 0) {
     if (gives === null) return { texts: [words], mayStop: true };
     const j = words.indexOf(gives);
-    return j < 0 ? clearly([])
-      : { texts: [words], mayStop: !beside(j - 1, j + 1) };
+    // Told or not, the text is the same.
+    return j < 0 ? clearly([]) : { texts: [words], mayStop:
+      words[j - 1] !== part.left.at(-1) || words[j + 1] !== part.right[0] };
   }
+  const had = [...part.left, takes, ...part.right];
+  const at = part.left.length;
   return {
     texts: [[...words.slice(0, i), ...(gives === null ? [] : [gives]),
              ...words.slice(i + 1)]],
-    mayStop: !beside(i - 1, i + 1),
+    // The one space that is left is both that it goes with and that the words
+    // beside it went with.
+    mayStop: (words.length === 1 && gives === null)
+      || [at - 1, at, at + 1].some((n) => shifted(words, had, n)),
   };
 }
 
@@ -222,12 +264,15 @@ function answersFor(edit: TextEdit, kind: Kind, block: number, live: string,
   if (live === now) return clearly([wordsOf(then)]);
   // Each part is judged on the text that it left, which may never have been.
   if (live === then) return { texts: [wordsOf(then)], mayStop: parts.length > 1 };
+  if (edit.unclear?.has(block)) return { texts: null, mayStop: true };
   if ([live, now, then].some((t) => wordsOf(t).some((w) => repeated.has(w)))) {
     return { texts: null, mayStop: true };
   }
   if (kind === "undo") parts.reverse();
   let texts: readonly (readonly string[])[] = [wordsOf(live)];
-  let mayStop = false;
+  // Cuts on both sides of a space can leave two of them, or one at an end.
+  // Where that went since, the space may count as one the edit's word had.
+  let mayStop = [live, now, then].some((t) => t !== wordsOf(t).join(" "));
   for (const part of parts) {
     const each = texts.map((words) => partOn(words, part, kind));
     if (each.some((a) => a.texts === null)) return { texts: null, mayStop: true };
@@ -303,4 +348,56 @@ export function wrongText(edit: TextEdit, kind: Kind, page: Page,
     }
   }
   return null;
+}
+
+/** What is left of a text's one part once a replay made `on` into `left`. Null
+ * when that is in doubt. */
+function partLeft(part: Part, kind: Kind, on: string,
+                  left: string): Part | null {
+  if (on === left) return { ...part, from: null, to: null };
+  if ([on, left].some((text) => repeatsIn(text).length > 0)) return null;
+  const [found, now] = [on, left].map(wordsOf);
+  const [takes, gives] = kind === "undo" ? [part.to, part.from]
+    : [part.from, part.to];
+  const did = (word: string | null, without: string[], having: string[]) =>
+    word !== null && having.includes(word) && !without.includes(word);
+  const took = did(takes, now, found);
+  const gave = did(gives, found, now);
+  if (!took && !gave) return null;
+  const words = took ? found : now;
+  const i = words.indexOf(took ? takes! : gives!);
+  const [from, to] = kind === "undo" ? [gave, took] : [took, gave];
+  return { ...part, from: from ? part.from : null, to: to ? part.to : null,
+           left: words.slice(0, i), right: words.slice(i + 1) };
+}
+
+/** The edit once a replay of it made `page` into `result`: what the one that
+ * reverses it must give back. */
+export function asReplayed(edit: AnyEdit, kind: Kind, page: Page,
+                           result: Page): AnyEdit {
+  const id = takesOut(edit, kind);
+  if (id !== null) {
+    const rows = subtreeOf(page, id);
+    if (rows.length === 0) return edit;
+    return "makes" in edit ? { makes: rows } : { removes: rows };
+  }
+  // The recorded texts went to a page that lacks one of the blocks.
+  if (!("parts" in edit) || hasGone(edit, page)) return edit;
+  const [now, then] = kind === "undo" ? [edit.after, edit.before]
+    : [edit.before, edit.after];
+  const unclear = new Set(edit.unclear);
+  const parts = edit.parts.map((part) => {
+    const [on, left] = [page, result].map((p) => textOf(p, part.block));
+    if (on === textOf(now, part.block) && left === textOf(then, part.block)) {
+      return part;
+    }
+    const alone = edit.parts.every((p) => p === part || p.block !== part.block);
+    const next = alone && !unclear.has(part.block)
+      ? partLeft(part, kind, on, left) : null;
+    if (next === null) unclear.add(part.block);
+    return next ?? part;
+  });
+  return kind === "undo"
+    ? { parts, before: result, after: page, unclear }
+    : { parts, before: page, after: result, unclear };
 }

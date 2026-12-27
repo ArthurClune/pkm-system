@@ -377,6 +377,13 @@ a word that nobody wrote. Text written without spaces, as Japanese is, is one
 word up to the next space. Two words that both texts had apart may not run
 together either: a step that would join them is refused.
 
+**An undo and its redo go back and forth between the same two texts.** What the
+edit changed says nothing of a word that another device put in at the same
+place, so a redo made from that alone would have to guess. Each replay
+therefore records in the entry what it found and what it left
+(`replayedEntry`), and the next one is made from those. A replay that the
+server refused is not one to reverse, so the press after it does nothing.
+
 Where the edit's own words were changed again since, the later text stays and
 the user is told that there is nothing to undo. No part of such a step is made:
 half an undone split would leave its words twice or not at all. The entry leaves

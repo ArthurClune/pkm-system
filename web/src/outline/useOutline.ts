@@ -139,6 +139,8 @@ export function useOutline(
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   // The notice a refused draft showed, cleared once a flush gets past it.
   const draftNoticeRef = useRef<string | null>(null);
+  // What an undo or redo last said here.
+  const historyNoticeRef = useRef<string | null>(null);
   // Set each render to releaseUnshownDraft below, for the session
   // subscription, which is wired once per page.
   const releaseUnshownRef = useRef(() => {});
@@ -364,7 +366,15 @@ export function useOutline(
       setSelection(null);
       setFocus(f ? validateOutlineFocus(f, blocksRef.current) : null);
     },
-    showNotice: (text) => setNotice("edit", text),
+    showNotice: (text) => {
+      historyNoticeRef.current = text;
+      setNotice("edit", text);
+    },
+    clearNotice: () => {
+      const said = historyNoticeRef.current;
+      historyNoticeRef.current = null;
+      if (said !== null) setNoticeSlots((s) => clearNoticeIf(s, "edit", said));
+    },
   }), [pageTitle, flushNow, setNotice]);
 
   // The page is about to go with a draft pending. Flushed here it is sent to

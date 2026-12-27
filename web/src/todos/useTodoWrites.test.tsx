@@ -651,6 +651,31 @@ describe("Undo", () => {
     expect(notice()).toMatch(/^Nothing to undo/);
   });
 
+  it("and its redo leave alone the one that was put back elsewhere",
+    async () => {
+      const { sync, server } = await mount({
+        Alpha: [at("tuid-a", "{{TODO}} milk", 0), at("tuid-b", "{{TODO}} tea", 1)],
+      });
+      act(() => writes.change(entries, dueOn(TODAY)));
+      await wait();
+      remote(server, sync, [{ op: "update_text", uid: B, text: "{{TODO}} tea" }]);
+      server.pages.set("Alpha",
+        [at("tuid-a", "{{TODO | due: 2026-12-23}} milk", 0),
+         at("tuid-b", "{{TODO}} tea", 1)]);
+      sync.sent.length = 0;
+      const back = [update("{{TODO}} milk", "{{TODO | due: 2026-12-23}} milk")];
+      const again = [update("{{TODO | due: 2026-12-23}} milk", "{{TODO}} milk")];
+      undo();
+      await wait();
+      expect(sync.sent).toEqual([back]);
+      fireEvent.keyDown(document.body, { key: "z", metaKey: true, shiftKey: true });
+      await wait();
+      expect(sync.sent).toEqual([back, again]);
+      fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+      await wait();
+      expect(sync.sent).toEqual([back, again, back]);
+    });
+
   it("of several says which part was left alone", async () => {
     const { sync, server } = await mount({
       Alpha: [at("tuid-a", "{{TODO}} milk", 0), at("tuid-b", "{{TODO}} tea", 1)],

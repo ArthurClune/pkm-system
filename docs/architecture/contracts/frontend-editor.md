@@ -333,6 +333,7 @@ it got there. A press takes the entry that came last to its stack.
 | A change is made | on undo, since now | all on redo are on neither |
 | Cmd-Z, or Shift-Cmd-Z | to the other stack, since now, at the press | |
 | Cmd-Z on an edit that uploaded files | on neither: undoing it deletes them | all on redo are on neither |
+| That undo sends nothing (`restoreCleared`) | as for any other | those go back on redo, below what was undone after it. Not if a change was made after the press, nor one that was put back, dropped or pressed for meanwhile |
 | The same with nothing on that stack | | nothing happens |
 | The Undo of a list change's notice | as Cmd-Z, however many came after it | |
 | That Undo when `HISTORY_CAP` took the change off undo | to redo, since now; on neither again if the undo is refused, and its notice can still undo it | |
@@ -341,10 +342,23 @@ it got there. A press takes the entry that came last to its stack.
 | An undo is refused, could not read what it needs, or could not be queued | back on undo, since when it was there before | keep their places |
 | The same for a redo | back on redo, since when it was there before; on neither if a change was made after the press | keep their places |
 | Either of these when a later press has taken the entry | stays where that press put it | |
-| A replay's turn comes and its change is as it would leave it, since the replay before it sent nothing | stays where it is; the replay does not run | |
+| A replay's turn comes, or it has read its page, and its change is as it would leave it, since the replay before it sent nothing or was refused by the server | stays where it is; the replay does not run | |
 | A list change's replay finds nothing left to undo or redo | on neither | keep their places |
 | An outline edit's replay finds one of its words changed again since | on neither | keep their places, those on redo made after it too: each is judged when it is replayed |
 | The server refuses a list's change, or all its parts | on neither | |
+
+What an entry holds once a replay of it was sent (`replayedEntry`; for a list's
+change, `made` in `useTodoWrites`), and so what the next one of it goes by:
+
+| Of the entry | Is then |
+|---|---|
+| A text | the one that the replay found and the one that it left, as before and after for an undo's redo, and the other way round for a redo's undo |
+| A block that it took out | put back by the next one as it was found, whoever wrote in it, with the blocks that were under it |
+| A block that it put back | taken out by the next one, with all that is under it by then |
+| A block that it moved | as recorded: it goes by the block it is in front of |
+| The caret | at the same words of the text that it is for |
+| All of it, when the page could not be read or lacked a block that the replay changes | as it was before that replay |
+| A list's change | those of its todos that the replay changed, each between the two texts. One that it left alone is not in it any more |
 
 A replay starts once the one before it is over, in the order of the presses.
 The Undo of a notice that says the server refused an undo is not a press: it
@@ -371,11 +385,16 @@ splits them:
 
 | Case | Outcome |
 |---|---|
-| The block reads as the edit left it | the text from before the edit, exactly |
+| The block reads as the edit left it, or as the replay before this one did | the text from before that edit or replay, exactly |
 | Other words were changed since | the edit's words go back, and the others stay as they are |
-| A word is already as the replay would make it | it stays |
+| A word is already as the replay would make it | it stays. With another word beside it than there was, it may be told as `CHANGED_SINCE`, which leaves the same text |
+| The words beside a word that the edit changed were changed since, and it was not | it is changed back |
 | A word that the edit changed was changed again since | `CHANGED_SINCE`: nothing is sent, and the block keeps the later text |
 | Words were put in at the gap between two words where the replay would put words in | the same, since nothing says which come first |
+| The words on both sides of where the replay would put words in are gone | the same |
+| Words went on one side of a word that the edit changed, or of the word beside it, and came on the other, so that another word is where it was | the same where that leaves in doubt which word is which, else the edit's words go back |
+| The word to take out is the only one that is left of the text | the same, since the one space there was may have gone with either |
+| Cuts on both sides of a space left two spaces, or one at an end of the text | as for the words around it, or the same |
 | A word is there twice, and it is in doubt whether the one that the edit changed was changed again | the same |
 | A word is there twice, and it is in doubt which of the two an edit's words go beside | the same |
 | Two words would touch where neither text had either of them touch a word on that side | the same. A mark may still touch a word that it touched in one of them |
@@ -428,6 +447,8 @@ Where `CHANGED_SINCE` is told, as "Nothing to undo: it has changed since." or
 | The page has an outline open | in that outline |
 | It has none | in the page's outline, once the replay has brought the user there |
 | The next replay, pressed before this one was over, leads to another page | there and not here, as "Nothing to undo on "Page": it has changed since." |
+| A change is made, or an undo or redo is pressed while none is out and more than `UNREAD_MS` after it was told | gone, from every outline, with any other reason that an undo or redo was refused for |
+| An undo or redo is pressed while one is out, or sooner | stays, so that the second of two quick presses does not hide what the first one said |
 
 What a list's change does to its todo:
 

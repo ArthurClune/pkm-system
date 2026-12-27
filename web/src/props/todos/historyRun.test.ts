@@ -18,7 +18,7 @@ describe("the undo history property's runner", () => {
 
   it("knows an outline's edit between two of the list's", async () => {
     const { problems, reached } = await run(
-      LIST, { t: "outline" }, LIST, { t: "button", pick: 0 }, { t: "undo" },
+      LIST, { t: "outline", uploads: false }, LIST, { t: "button", pick: 0 }, { t: "undo" },
       { t: "undo" }, kept, { t: "end", as: "sent" }, { t: "redo" });
     expect(problems).toEqual([]);
     expect(reached).toContain("an Undo that is not the newest");

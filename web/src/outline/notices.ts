@@ -14,7 +14,8 @@ export type NoticeKind =
   /** Why the last edit was refused: a command past the depth cap or a text
    * limit, a keystroke the editor refused, a refused draft, or an undo or
    * redo that could not apply. One slot: the latest refusal is the one to
-   * tell. The next command that applies clears it. */
+   * tell. The next command that applies clears it. What an undo or redo said
+   * goes with the next change or press anywhere (clearNotices). */
   | "edit"
   /** The last refused clipboard copy, with the text to copy by hand. Cleared
    * when the next copy starts. */

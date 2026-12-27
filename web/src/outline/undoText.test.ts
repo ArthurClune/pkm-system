@@ -56,6 +56,7 @@ function open(...texts: string[]): Open {
     flushPending: () => true,
     applyFocus: (f) => { focus = f; },
     showNotice: (notice) => { notices.push(notice); },
+    clearNotice: () => undefined,
   });
   close = () => { unregister(); handle.release(); };
   const blocks = () => handle.getSnapshot().blocks;
@@ -264,7 +265,8 @@ describe("undo of words that were changed again since", () => {
       expect(paths).toEqual([pagePath(PAGE), pagePath(PAGE)]);
       const notices: string[] = [];
       close = registerOutlineHistory(PAGE, { flushPending: () => true,
-        applyFocus: () => undefined, showNotice: (n) => notices.push(n) });
+        applyFocus: () => undefined, showNotice: (n) => notices.push(n),
+    clearNotice: () => undefined });
       expect(notices).toEqual([NO_UNDO]);
       clear();
     });
@@ -289,7 +291,8 @@ describe("undo of words that were changed again since", () => {
         const notices: string[] = [];
         registerOutlineHistory(title, { flushPending: () => true,
           applyFocus: () => undefined,
-          showNotice: (n) => notices.push(n) })();
+          showNotice: (n) => notices.push(n),
+    clearNotice: () => undefined })();
         return notices;
       };
       expect(told(other)).toEqual(
@@ -316,7 +319,8 @@ describe("undo of words that were changed again since", () => {
         const notices: string[] = [];
         registerOutlineHistory(title, { flushPending: () => true,
           applyFocus: () => undefined,
-          showNotice: (n) => notices.push(n) })();
+          showNotice: (n) => notices.push(n),
+    clearNotice: () => undefined })();
         return notices;
       };
       expect(told(other)).toEqual([NO_UNDO]);

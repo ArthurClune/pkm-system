@@ -288,3 +288,121 @@ test("says so on the page it goes to, and in sight of a block far down it",
     await page.keyboard.press("ControlOrMeta+z");
     await expect(page.getByText(NOTHING)).toBeInViewport();
   });
+
+/** Many lines, one of which says "milk", the page open on them. */
+async function longPage(page: Page, title: RawTitle, mine: string,
+                        milkAt: number) {
+  await elsewhere(page, mine, Array.from({ length: 60 }, (_, i) => ({
+    op: "create", uid: uidOf(`${mine}b${i}`), page_title: title,
+    parent_uid: null, order_idx: i,
+    text: i === milkAt ? `${mine} milk` : `line ${i}` })));
+  await expect(page.locator(".block-text", { hasText: `${mine} milk` }))
+    .toHaveCount(1);
+}
+
+/** What the caret's line, in a block of one line, has over it. */
+const covered = (page: Page) => page.evaluate(() => {
+  const notice = document.querySelector(".edit-notice");
+  const input = document.querySelector("textarea.block-input");
+  if (!notice || !input) return `${notice ? "no editor" : "no notice"}`;
+  const [over, line] = [notice, input].map((el) => el.getBoundingClientRect());
+  return line.top < over.bottom && line.bottom > over.top
+    ? `"${(input as HTMLTextAreaElement).value}" at ${line.top}` : null;
+});
+
+for (const [name, viewport] of [
+  ["a desktop's width", { width: 1200, height: 800 }],
+  ["a phone's width", { width: 390, height: 844 }],
+] as const) {
+  test(`its notice leaves the caret's line in sight, at ${name}`,
+    async ({ page, ownPage }) => {
+      await page.setViewportSize(viewport);
+      const mine = `ut${Date.now()}`;
+      await longPage(page, ownPage.title, mine, 40);
+      await page.locator(".block-text", { hasText: `${mine} milk` }).click();
+      const editor = page.locator("textarea.block-input");
+      await editor.fill(`${mine} oat milk`);
+      await waitForServerText(page, ownPage.title, `${mine} oat milk`);
+      await elsewhere(page, `${mine}-1`, [{ op: "update_text",
+        uid: uidOf(`${mine}b40`), text: `${mine} goat milk` }]);
+      await expect(editor).toHaveValue(`${mine} goat milk`);
+      for (const top of [14, 46]) {
+        await editor.fill(`${mine} oat${top} milk`);
+        await waitForServerText(page, ownPage.title, `${mine} oat${top} milk`);
+        await elsewhere(page, `${mine}-${top}`, [{ op: "update_text",
+          uid: uidOf(`${mine}b40`), text: `${mine} goat${top} milk` }]);
+        await expect(editor).toHaveValue(`${mine} goat${top} milk`);
+        await expect(page.getByText(NOTHING)).toHaveCount(0);
+        // Where the notice comes.
+        await editor.evaluate((el, y) =>
+          window.scrollBy(0, el.getBoundingClientRect().top - y), top);
+        await page.keyboard.press("ControlOrMeta+z");
+        await expect(page.getByText(NOTHING)).toBeInViewport();
+        await expect.poll(() => covered(page), `at ${top}`).toBeNull();
+      }
+
+      const hidden: (string | null)[] = [];
+      for (let i = 39; i >= 0; i--) {
+        await page.keyboard.press("ArrowUp");
+        await expect(editor).toHaveValue(`line ${i}`);
+        hidden.push(await covered(page));
+      }
+      expect(hidden.filter((line) => line !== null)).toEqual([]);
+    });
+}
+
+test("its notice goes with the next edit, and with the next undo",
+  async ({ page, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    await longPage(page, ownPage.title, mine, 3);
+    const refused = async (n: number) => {
+      await rewrite(page, `${mine} `, `${mine} oat${n} milk`);
+      await waitForServerText(page, ownPage.title, `${mine} oat${n} milk`);
+      await elsewhere(page, `${mine}-${n}`, [{ op: "update_text",
+        uid: uidOf(`${mine}b3`), text: `${mine} goat${n} milk` }]);
+      await expect(page.locator(".block-text",
+                                { hasText: `${mine} goat${n} milk` }))
+        .toBeVisible();
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect(page.getByText(NOTHING)).toBeVisible();
+    };
+    await refused(1);
+    const editor = page.locator("textarea.block-input");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" now");
+    await expect(page.getByText(NOTHING)).toHaveCount(0);
+
+    await page.getByText("line 5", { exact: true }).click();
+    await editor.fill("line five");
+    await page.keyboard.press("Escape");
+    await waitForServerText(page, ownPage.title, "line five");
+    await refused(2);
+    // A quicker press leaves it to be read.
+    await page.waitForTimeout(1100);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByText("line 5", { exact: true })).toBeVisible();
+    await expect(page.getByText(NOTHING)).toHaveCount(0);
+  });
+
+test("and redo go back and forth between the same two texts",
+  async ({ page, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    const line = page.locator(".block-text", { hasText: mine });
+    const editor = page.locator("textarea.block-input");
+    await elsewhere(page, mine, [{ op: "create", uid: uidOf(`${mine}a`),
+      page_title: ownPage.title, parent_uid: null, order_idx: 0,
+      text: `${mine} buy` }]);
+    await rewrite(page, mine, `${mine} buy milk`);
+    await waitForServerText(page, ownPage.title, `${mine} buy milk`);
+    await elsewhere(page, `${mine}-1`, [{ op: "update_text",
+      uid: uidOf(`${mine}a`), text: `${mine} buy milk today` }]);
+    await expect(line).toHaveText(`${mine} buy milk today`);
+    for (const _ of [1, 2]) {
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect(editor).toHaveValue(`${mine} buy today`);
+      await page.keyboard.press("ControlOrMeta+Shift+z");
+      await expect(editor).toHaveValue(`${mine} buy milk today`);
+    }
+    await waitForServerText(page, ownPage.title, `${mine} buy milk today`);
+    expect(await conflictCopies(page, ownPage.title)).toEqual([]);
+  });

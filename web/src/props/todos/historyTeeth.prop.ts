@@ -12,7 +12,8 @@ import { exampleArb, runHistory, type Example } from "./historyRun";
 
 captureFaultWarnings("todos undo history teeth");
 
-const { dropEntry, recordEntry, restoreEntry, takeUndoOf } = { ...history };
+const { dropEntry, recordEntry, restoreEntry, takeUndo,
+        takeUndoOf } = { ...history };
 const { planChange, planUndo } = { ...writes };
 
 /** A change lost or misplaced shows at the first press that meets it, or as
@@ -63,6 +64,16 @@ const MUTANTS: Record<string, MutantCase> = {
   "one put back goes on top": mutant(() => {
     vi.spyOn(history, "restoreEntry").mockImplementation(
       (state, entry, kind) => restoreEntry(state, entry, kind, () => false));
+  }),
+  "an upload's undo that is kept leaves nothing to redo": mutant(() => {
+    vi.spyOn(history, "restoreCleared").mockImplementation((state) => state);
+  }),
+  "an upload's undo leaves what could be redone": mutant(() => {
+    vi.spyOn(history, "takeUndo").mockImplementation((state) => {
+      const taken = takeUndo(state);
+      return taken.entry && taken.entry.freshAssets.length > 0
+        ? { ...taken, state: { ...taken.state, redo: state.redo } } : taken;
+    });
   }),
   "one that was not replayed is not put back": mutant(() => {
     vi.spyOn(history, "restoreEntry").mockImplementation((state) => state);

@@ -8,7 +8,7 @@ import { noteOwnWrite } from "./ownWrites";
 import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { block, defer, makeSync, orderIdxOf, uidOf, shaOf, ticketIdOf, canonicalTitleOf } from "../test-helpers";
 import { acquireOutlineSession, isOutlineSessionActive } from "./outlineSessions";
-import { HISTORY_BLOCKED_NOTICE, historyIdle, performRedo, performUndo,
+import { dropHistory, HISTORY_BLOCKED_NOTICE, historyIdle, performRedo, performUndo,
          recordHistory, registerOutlineHistory, resetHistory,
          setAssetReleaser, setHistoryNavigator,
          setHistoryPageLoader, undoChange,
@@ -59,6 +59,7 @@ it("undo applies to a mounted session and restores focusBefore", () => {
     flushPending: () => true,
     applyFocus: (f) => focused.push(f),
     showNotice: () => undefined,
+    clearNotice: () => undefined,
   });
   recordHistory(entry());
   performUndo(sync);
@@ -85,6 +86,7 @@ it("an outline keeping a draft it may not save stops undo and redo",
     flushPending: () => false,
     applyFocus: () => undefined,
     showNotice: () => undefined,
+    clearNotice: () => undefined,
   });
   const told: string[] = [];
   expect(performUndo(sync, (n) => told.push(n))).toBe(false);
@@ -107,6 +109,7 @@ it("flushes registered drafts before undoing (pending draft becomes the undone e
     },
     applyFocus: () => undefined,
     showNotice: () => undefined,
+    clearNotice: () => undefined,
   });
   expect(performUndo(sync)).toBe(true); // flush recorded the entry it then undoes
   await historyIdle();
@@ -161,31 +164,30 @@ it("redo stamps against the current tree, not the recorded one", () => {
   // History deliberately records UNSTAMPED ops: a hash taken when the entry was
   // recorded is stale by the time it is replayed, and a stale hash would land a
   // spurious daily-note [[conflict]] header against the user's own later edit.
-  // So the hash must be of "two" — the text the server will actually be
-  // replacing —
-  // not of "one", the text the entry was recorded against.
+  // So the hash must be of "zero two", the text the server will actually be
+  // replacing, not of "zero", the text the entry was recorded against.
   const sync = makeSync();
   const handle = acquireOutlineSession(PAGE, [block("tuid-a", "one", { order_idx: orderIdxOf(0) })]);
   recordHistory({
     pageTitle: PAGE,
     ops: [{ op: "update_text", uid: uidOf("tuid-a"), text: "one" }],
     inverse: [{ op: "update_text", uid: uidOf("tuid-a"), text: "zero" }],
-    anchors: { ops: [null], inverse: [null] },
-  freshAssets: [],
+    anchors: { ops: [{ was: "zero" }], inverse: [{ was: "one" }] },
+    freshAssets: [],
     focusBefore: null,
     focusAfter: null,
   });
   performUndo(sync);
   // A later edit of the user's own moves the block on before the redo.
-  const later: BlockOp[] = [{ op: "update_text", uid: uidOf("tuid-a"), text: "two" }];
+  const later: BlockOp[] = [{ op: "update_text", uid: uidOf("tuid-a"), text: "zero two" }];
   handle.applyLocal(sync.enqueue(later, ["page", PAGE]), later);
-  expect(handle.getSnapshot().blocks[0].text).toBe("two");
+  expect(handle.getSnapshot().blocks[0].text).toBe("zero two");
 
   expect(performRedo(sync)).toBe(true);
 
   expect(sync.sent[sync.sent.length - 1][0]).toMatchObject({
-    op: "update_text", uid: "tuid-a", text: "one",
-    base_text_hash: sha256Hex("two"),
+    op: "update_text", uid: "tuid-a", text: "one two",
+    base_text_hash: sha256Hex("zero two"),
   });
   handle.release();
 });
@@ -464,6 +466,63 @@ it("redo after undoing an upload does nothing", async () => {
   expect(sync.sent).toHaveLength(1);
 });
 
+it.each([
+  ["refused, and can be tried again", TEXT_LENGTH_NOTICE,
+   "x".repeat(MAX_BLOCK_TEXT_CHARS + 1), true],
+  ["found changed since", "Nothing to undo: it has changed since.",
+   "before", false],
+])("an upload's undo that is %s leaves what could be redone",
+   async (_, notice, text, stays) => {
+  const release = spyReleaser();
+  const sync = makeSync();
+  const h = hooksFor();
+  const handle = acquireOutlineSession(PAGE, [block("tuid-a", "changed"),
+                                              block("tuid-b", "b2")]);
+  recordHistory({ ...upload(S1),
+    inverse: [{ op: "update_text", uid: uidOf("tuid-a"), text }],
+    anchors: { ops: [null],
+               inverse: [stays ? null : { was: "after" }] } });
+  const later = (): HistoryEntry => ({ ...entry(),
+    ops: [{ op: "update_text", uid: uidOf("tuid-b"), text: "b2" }],
+    inverse: [{ op: "update_text", uid: uidOf("tuid-b"), text: "b1" }] });
+  recordHistory(later());
+  recordHistory(later());
+  performUndo(sync);
+  performUndo(sync);
+  const { length } = sync.sent;
+  performUndo(sync);
+  expect(sync.sent).toHaveLength(length);
+  expect(h.notices).toEqual([notice]);
+  await expect(release.mock.calls[0][1][0]).resolves
+    .toMatchObject({ status: "failed" });
+  expect(performRedo(sync)).toBe(true);
+  expect(performRedo(sync)).toBe(true);
+  expect(performRedo(sync)).toBe(false);
+  expect(sync.sent).toHaveLength(length + 2);
+  expect(performUndo(sync)).toBe(true);
+  expect(performUndo(sync)).toBe(true);
+  expect(performUndo(sync)).toBe(stays);
+  handle.release();
+  h.unregister();
+});
+
+it("what an upload's refused undo cleared stays so after a new edit",
+   async () => {
+  spyReleaser();
+  const sync = makeSync();
+  recordHistory({ ...upload(S1), inverse: [{ op: "update_text",
+    uid: uidOf("tuid-a"), text: "x".repeat(MAX_BLOCK_TEXT_CHARS + 1) }] });
+  recordHistory(entry());
+  const gate = defer<BlockNode[]>();
+  setHistoryPageLoader(() => gate.promise);
+  performUndo(sync);
+  performUndo(sync);
+  recordHistory(entry());
+  gate.resolve([block("tuid-a", "after")]);
+  await historyIdle();
+  expect(performRedo(sync)).toBe(false);
+});
+
 it("undoing an entry without fresh assets releases nothing and stays redoable", async () => {
   const release = spyReleaser();
   const sync = makeSync();
@@ -545,6 +604,7 @@ function hooksFor(title = PAGE) {
     flushPending: () => true,
     applyFocus: (f) => focused.push(f),
     showNotice: (text) => notices.push(text),
+    clearNotice: () => undefined,
   });
   return { notices, focused, unregister };
 }
@@ -1097,4 +1157,82 @@ it("a page that cannot be read still judges the op limit", async () => {
   const h = hooksFor();
   expect(h.notices).toEqual([BATCH_TOO_LARGE_NOTICE]);
   h.unregister();
+});
+
+it("where a replay found nothing is forgotten once a list's change is undone",
+   async () => {
+  const sync = makeSync();
+  const tick = { freshAssets: [], replay: async () => "sent" as const };
+  recordHistory({ ...entry(), pageTitle: OTHER });
+  recordHistory(tick);
+  recordHistory({ ...entry(), anchors: { ops: [null],
+                                         inverse: [{ was: "after" }] } });
+  setHistoryPageLoader(async (title) =>
+    [block("tuid-a", title === PAGE ? "changed" : "after")]);
+  performUndo(sync);
+  performUndo(sync);
+  await historyIdle();
+  performUndo(sync);
+  await historyIdle();
+  const other = hooksFor(OTHER);
+  expect(other.notices).toEqual([]);
+  other.unregister();
+  const h = hooksFor();
+  expect(h.notices).toEqual(["Nothing to undo: it has changed since."]);
+  h.unregister();
+});
+
+it("what an undo said goes with a change or a press, but not a quick one",
+   async () => {
+  const sync = makeSync();
+  const said: string[] = [];
+  const unregister = registerOutlineHistory(PAGE, {
+    flushPending: () => true, applyFocus: () => undefined,
+    showNotice: () => { said.push("told"); },
+    clearNotice: () => { said.push("cleared"); },
+  });
+  recordHistory(entry());
+  recordHistory({ ...entry(), anchors: { ops: [null],
+                                         inverse: [{ was: "after" }] } });
+  setHistoryPageLoader(async () => [block("tuid-a", "changed")]);
+  said.length = 0;
+  performUndo(sync);
+  performUndo(sync);
+  await historyIdle();
+  expect(said).toEqual(["cleared", "told"]);
+  performRedo(sync);
+  await historyIdle();
+  expect(said).toEqual(["cleared", "told"]);
+  const now = performance.now();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(now + 1001);
+  performUndo(sync);
+  await historyIdle();
+  clock.mockRestore();
+  expect(said).toEqual(["cleared", "told", "cleared"]);
+  recordHistory(entry());
+  expect(said).toEqual(["cleared", "told", "cleared", "cleared"]);
+  unregister();
+});
+
+it.each([
+  ["put back by its own undo", "kept", true],
+  ["refused by the server", "sent", false],
+] as const)("an upload's undo that is kept leaves one %s where it is",
+   async (_, result, isLeft) => {
+  spyReleaser();
+  const sync = makeSync();
+  Object.assign(recordMove(indented(), outdentOps()), { freshAssets: [S1] });
+  const listed = defer<ListReplay>();
+  const change = { freshAssets: [], replay: vi.fn(() => listed.promise) };
+  recordHistory(change);
+  setHistoryPageLoader(async () => deepen(outdented()));
+  performUndo(sync);
+  performUndo(sync);
+  if (!isLeft) dropHistory(change);
+  listed.resolve(result);
+  await historyIdle();
+  expect(performRedo(sync)).toBe(false);
+  performUndo(sync);
+  await historyIdle();
+  expect(change.replay).toHaveBeenCalledTimes(isLeft ? 2 : 1);
 });

@@ -24,7 +24,7 @@ import { block, defer, jsonResponse, makeSync,
          pagePayload } from "../../test-helpers";
 import { canonicalTitleOf, orderIdxOf, ticketIdOf,
          uidOf } from "../../test-mint";
-import { copyOf, editWords, hasGone, keyFor, orderOf, orderWith, putsBack, repeatsIn,
+import { asReplayed, copyOf, editWords, hasGone, keyFor, orderOf, orderWith, putsBack, repeatsIn,
          subtreeOf, takesOut, textOf, verdictOn, withBlock, withPlace, withText,
          withoutSubtree, wordsOf, wrongText, type AnyEdit, type How, type Kind,
          type Page, type Part, type Row } from "./undoModel";
@@ -142,12 +142,25 @@ const cutScene: fc.Arbitrary<Step[]> = fc.record({
   { t: "other", block: 0, at, how: "add" },
   { t: "edit", block: 0, at, how: "cut", stored: isStored, with: null },
   ...replayed("undo"), ...replayed("undo")]);
+/** An edit undone beside another device's change, and redone and perhaps
+ * undone once more, straight away or beside one more change. */
+const backScene: fc.Arbitrary<Step[]> = fc.record({
+  edit: fc.record({ t: fc.constant("edit" as const), ...aim,
+                    block: fc.constant(0), stored, with: fc.constant(null) }),
+  others: fc.array(fc.record({ t: fc.constant("other" as const), ...aim,
+                               block: fc.constant(0) }),
+                   { minLength: 1, maxLength: 2 }),
+  more: fc.boolean() }).map(({ edit, others: [other, late], more }) => [
+  edit, ...DELIVERED, other, ...replayed("undo"),
+  ...(late ? [late] : []), ...replayed("redo"),
+  ...(more ? replayed("undo") : [])]);
 export const exampleArb: fc.Arbitrary<Example> = fc.record({
   replica: fc.boolean(),
   steps: fc.array(fc.oneof(
     { weight: 72, arbitrary: stepArb.map((step) => [step]) },
     { weight: 3, arbitrary: scene },
-    { weight: 1, arbitrary: cutScene }), { maxLength: 24, size: "max" })
+    { weight: 1, arbitrary: cutScene },
+    { weight: 1, arbitrary: backScene }), { maxLength: 24, size: "max" })
     .map((steps) => steps.flat()),
 });
 
@@ -169,6 +182,8 @@ interface Write {
   readonly meets: (page: Page) => void;
   readonly stored: boolean;
   readonly out: ReturnType<typeof defer<DeliveryOutcome>>;
+  /** For a replay that is refused. */
+  undone?: () => void;
   state: "waiting" | "taken" | "delivered" | "refused";
 }
 
@@ -182,7 +197,15 @@ interface Ask {
 }
 
 /** An edit, with whether it is made now by what was sent. */
-type Edit = AnyEdit & { made: boolean };
+interface Edit {
+  /** As its last replay left it, or as it was made. */
+  is: AnyEdit;
+  made: boolean;
+  /** One of its replays was made on texts that had changed since. */
+  beside: boolean;
+  /** Its last replay. */
+  last?: Write;
+}
 interface Pressed { readonly edit: Edit; readonly kind: Kind }
 
 /** What a replay is made over. */
@@ -219,10 +242,15 @@ export async function runUndo(
   let fromReplica = false;
   /** Whether its time to wait has run out. */
   let timeUp = false;
+  /** Whether its turn has only just come. */
+  let isNext = false;
   let made = 0;
   let nextId = BLOCKS;
   let refusals = 0;
   const theirs = new Set<string>();
+  /** Those of them that need no copy: the server has one, or another device
+   * took the word out itself. */
+  const settledFor = new Set<string>();
   /** Those that an edit here took out. */
   const cut = new Set<string>();
   /** The blocks that another device changed ever, and since an undo last put
@@ -265,13 +293,16 @@ export async function runUndo(
     pressed.shift();
     read = null;
     timeUp = false;
+    isNext = true;
     begin();
   };
 
-  /** Passes the first replay if what it undoes was never made. */
+  /** Passes the first replay if what it undoes was never made, or refused.
+   * That is asked at its turn, and again once it has read the page. */
   const passIdle = () => {
     for (let [first] = pressed; first; [first] = pressed) {
-      if (first.edit.made !== (first.kind === "redo")) return;
+      if (first.edit.made !== (first.kind === "redo")
+          || (!isNext && over() === null)) return;
       reached.add("nothing to reverse");
       next();
     }
@@ -279,7 +310,7 @@ export async function runUndo(
 
   const stopped = ({ edit, kind }: Pressed, { page }: Over) => {
     reached.add(`the ${kind} of a word changed again since`);
-    if ("parts" in edit && edit.parts.some((p) => {
+    if ("parts" in edit.is && edit.is.parts.some((p) => {
       const word = kind === "undo" ? p.to : p.from;
       return word !== null && wordsOf(textOf(page, p.block)).includes(word);
     })) reached.add("a step with only one of its words changed again");
@@ -291,7 +322,7 @@ export async function runUndo(
     next();
   };
 
-  const verdict = ({ edit, kind }: Pressed, { page }: Over) =>
+  const verdict = ({ edit: { is: edit }, kind }: Pressed, { page }: Over) =>
     verdictOn(edit, kind, page, repeated);
 
   /** Takes off the replays that told that there is nothing to undo. Each says
@@ -317,6 +348,7 @@ export async function runUndo(
   /** Once the app has done what it can: no replay that is read is left. */
   const pass = () => {
     passStopped();
+    isNext = false;
     if (pressed.length > 0 && over()) {
       problems.push(`order: ${pressed[0].kind} is read and did nothing`);
     }
@@ -393,7 +425,7 @@ export async function runUndo(
              places: ops.some((op) => op.op !== "update_text") };
   };
 
-  const wrongReplay = ({ edit, kind }: Pressed, { page, twice }: Over,
+  const wrongReplay = ({ edit: { is: edit }, kind }: Pressed, { page, twice }: Over,
                        sent: ReturnType<typeof sentBy>): string | null => {
     if (sent.wrong !== null) return sent.wrong;
     if ("parts" in edit) {
@@ -433,7 +465,7 @@ export async function runUndo(
 
   /** Judges a replay's delete on what the server has when it gets it, and
    * notes what one puts back. */
-  const copies = ({ edit, kind }: Pressed,
+  const copies = ({ edit: { is: edit }, kind }: Pressed,
                   ops: readonly BlockOp[]): Write["meets"] => {
     const id = takesOut(edit, kind);
     const back = putsBack(edit, kind);
@@ -451,7 +483,13 @@ export async function runUndo(
       }
       const keeps = op.base_subtree_hash != null
         && op.base_subtree_hash !== subtreeHash(pairsOf(rows));
-      const rule = copyOf(edit, rows, theirs, touched[kind]);
+      const rule = copyOf(edit, rows, new Set([...theirs]
+        .filter((word) => !settledFor.has(word))), touched[kind]);
+      if (keeps) {
+        for (const row of rows) {
+          for (const word of wordsOf(row.text)) settledFor.add(word);
+        }
+      }
       const what = kind === "undo" ? "a new block's undo" : "a delete's redo";
       if (rule === "must") {
         reached.add(`${what} takes another device's words`);
@@ -475,16 +513,26 @@ export async function runUndo(
     };
   };
 
-  const noteReplay = ({ edit, kind }: Pressed, { page, twice }: Over,
+  const noteReplay = ({ edit: of, kind }: Pressed, { page, twice }: Over,
                       now: Page) => {
+    const edit = of.is;
     if ("moved" in edit) {
       reached.add(`the ${kind} of a move`);
       if (twice) reached.add("a move put on an answer that had it");
     }
+    const back = putsBack(edit, kind);
+    if (back?.some((row) => wordsOf(row.text).some((w) => theirs.has(w)))) {
+      reached.add(`${kind} puts back another device's words with a block`);
+    }
     if (!("parts" in edit)) return;
     const parts = edit.parts;
     const was = kind === "undo" ? edit.after : edit.before;
+    if (of.beside && parts.every((p) =>
+      textOf(page, p.block) === textOf(was, p.block))) {
+      reached.add(`${kind} straight after one beside another change`);
+    }
     if (parts.some((p) => textOf(page, p.block) !== textOf(was, p.block))) {
+      of.beside = true;
       reached.add(`${kind} beside another change`);
       if (parts.some((p) => p.how !== "swap")) {
         reached.add(`${kind} of a word added or cut, beside another change`);
@@ -516,9 +564,18 @@ export async function runUndo(
     if (wrong !== null) problems.push(wrong);
     noteReplay(first, on, sent.now);
     noteRepeats(sent.now);
-    first.edit.made = first.kind === "redo";
     const ticket = send(sent.putOn, sent.places, true, ops,
                         copies(first, ops));
+    const { edit, kind } = first;
+    edit.is = asReplayed(edit.is, kind, on.page, sent.now);
+    edit.made = kind === "redo";
+    const write = writes.at(-1)!;
+    edit.last = write;
+    write.undone = () => {
+      if (edit.last !== write) return;
+      edit.made = !edit.made;
+      reached.add(`the ${kind} of an edit is refused`);
+    };
     next();
     return ticket;
   };
@@ -616,7 +673,7 @@ export async function runUndo(
   };
   const record = (entry: ReturnType<typeof command>, edit: AnyEdit) => {
     recordHistory(entry);
-    stacks.undo.push({ ...edit, made: true });
+    stacks.undo.push({ is: edit, made: true, beside: false });
     stacks.redo = [];
   };
 
@@ -661,7 +718,11 @@ export async function runUndo(
         const on = { ...s, block: aimed(server, s.block) };
         theirs.add(`x${made}`);
         touch(on.block);
-        [server] = edited(server, on, `x${made}`);
+        const [after, { from }] = edited(server, on, `x${made}`);
+        server = after;
+        if (from !== null && !wordsOf(textOf(server, on.block)).includes(from)) {
+          settledFor.add(from);
+        }
         reached.add("another device's write");
         break;
       }
@@ -678,7 +739,7 @@ export async function runUndo(
         const page = mine();
         const row = newRow(page, s.block, `n${made}a n${made}b`);
         const entry = command(page, [createOp(row)], s.stored);
-        if (s.t === "make") record(entry, { makes: row });
+        if (s.t === "make") record(entry, { makes: [row] });
         break;
       }
       case "remove": {
@@ -695,7 +756,10 @@ export async function runUndo(
         const edit = stacks[s.t].pop();
         if (edit) {
           if (pressed.length > 0) reached.add("pressed while a replay is out");
-          else begin();
+          else {
+            isNext = true;
+            begin();
+          }
           stacks[s.t === "undo" ? "redo" : "undo"].push(edit);
           pressed.push({ edit, kind: s.t });
         }
@@ -725,6 +789,7 @@ export async function runUndo(
         if (s.t === "refuse") {
           refusals += 1;
           first.state = "refused";
+          first.undone?.();
           first.out.resolve({ status: "failed", error: "no" });
           break;
         }
@@ -756,6 +821,7 @@ export async function runUndo(
     registerOutlineHistory(PAGE, {
       flushPending: () => true, applyFocus: () => undefined,
       showNotice: (text) => { notice = text; },
+    clearNotice: () => undefined,
     })();
     if (notice !== said) {
       problems.push(`notice: ${notice ?? "none"}, not ${said ?? "none"}`);

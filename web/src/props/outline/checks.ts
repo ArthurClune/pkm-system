@@ -128,9 +128,9 @@ function replayAll(tree: BlockNode[], history: HistoryState, own: OwnBlocks,
     const { state, entry } = direction === "undo" ? takeUndo(history) : takeRedo(history);
     if (!entry) return { tree, history };
     history = state;
-    const { blocks, wireOps } = replayEntry(tree, entry, direction, own);
+    const { blocks, wireOps, recorded } = replayEntry(tree, entry, direction, own);
     problems.push(...copyProblems(tree, wireOps));
-    noteOwnOps(own, wireOps, direction === "undo" ? entry.inverse : entry.ops);
+    noteOwnOps(own, wireOps, recorded);
     tree = blocks;
     for (const p of treeProblems(tree)) problems.push(`${property}: ${direction} ${k}: ${p}`);
   }

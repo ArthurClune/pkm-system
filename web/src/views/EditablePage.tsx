@@ -9,12 +9,13 @@ import { FloatingTocContext, TocFloatRoomContext } from "../contexts";
 import { useDnd } from "../dnd/DndContext";
 import { useDropZone } from "../dnd/useDropZone";
 import type { DropTarget } from "../outline/dnd";
-import type { NoticeKind } from "../outline/notices";
+import { noticeOf, type NoticeKind } from "../outline/notices";
 import { selectionDragUids } from "../outline/blockSelection";
 import { subtreeHeight } from "../outline/depthCap";
 import { isOutlineEditorActive } from "../outline/outlineSessions";
 import { findNode, hidingAncestors } from "../outline/tree";
 import { useConfirm } from "../components/ConfirmDialog";
+import { useRoomForNotice } from "../components/useRoomForNotice";
 import { DismissibleNotice } from "../components/DismissibleNotice";
 import { useOutline } from "../outline/useOutline";
 import { PAGE_TEMPLATES } from "../templates/load";
@@ -165,6 +166,9 @@ export function EditablePage({ title, initial, stamps = false, refCounts, reveal
   const handlers = useMemo(
     () => ({ ...outline.handlers, onDragStartBlock, onDragEndBlock }),
     [outline.handlers, onDragStartBlock, onDragEndBlock]);
+
+  useRoomForNotice(containerRef,
+                   ownsEditor ? noticeOf(outline.notices, "edit") : null);
 
   const tocRoom = useContext(TocFloatRoomContext);
   const floatingToc = floatToc && tocRoom ? firstTocUid(outline.blocks) : null;

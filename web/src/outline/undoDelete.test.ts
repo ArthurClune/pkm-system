@@ -52,6 +52,7 @@ beforeEach(() => {
   unregister = registerOutlineHistory(PAGE, {
     flushPending: () => true, applyFocus: () => undefined,
     showNotice: (notice) => { notices.push(notice); },
+    clearNotice: () => undefined,
   });
 });
 const leave = () => { unregister(); handle?.release(); handle = null; };

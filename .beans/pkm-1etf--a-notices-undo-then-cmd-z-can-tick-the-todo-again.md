@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T10:19:23Z
-updated_at: 2026-12-27T21:07:57Z
+updated_at: 2026-12-27T22:55:15Z
 parent: pkm-1aqj
 ---
 
@@ -42,3 +42,10 @@ A fix would have the outline's undo of a text edit work on the text the block ha
 had made it "buy milk today" gave "buy miltoday". A step that would join two
 words that both texts had apart is now refused like one whose words were
 changed again.
+
+
+**A redo that lost words.** "buy" made "buy milk" here, then "buy milk today" on another device: Cmd-Z gave "buy today", and Shift-Cmd-Z then said "Nothing to redo: it has changed since." and dropped the step, so "milk" was gone. The redo was made from what the edit had changed, which cannot say which of two words put in at one place comes first. Each replay now records in its entry what it found and what it left (`replayedEntry`), and the next one is made from that, for texts, blocks and a list's change alike. A replay that the server refused is not reversed by the next press. A list's redo no longer changes a todo that its undo had left alone.
+
+**Its notice.** It stayed until the next edit in the same outline, could turn up on another page after an undo that had worked, and lay over the caret's line. It now goes with the next change, or with a press more than a second later, and `useRoomForNotice` keeps the caret's line clear of it.
+
+**An upload's undo that was refused** took everything off redo. What it took goes back.

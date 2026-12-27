@@ -10,7 +10,7 @@ import * as history from "../../outline/history";
 import * as notices from "../../outline/notices";
 import * as sessions from "../../outline/outlineSessions";
 import * as owning from "../../outline/ownText";
-import type { WriteTicket } from "../../sync/opQueue";
+import { QueueDisposedError, type WriteTicket } from "../../sync/opQueue";
 import { expectMutantsCaught, type MutantCase } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
 import { exampleArb, runUndo, type Example } from "./undoRun";
@@ -42,14 +42,16 @@ const notPut = (w: Waiting): Waiting =>
 
 /** The edit is made as `carry` does, once something else changed. */
 const carryMutant = (
-  carry: (from: string, to: string, live: string) => string,
+  carry: (from: string, to: string, live: string) => string | null,
   ...catches: string[]
 ): MutantCase => ({
   catches,
   arm: () => {
-    vi.spyOn(carrying, "carryEdit").mockImplementation((from, to, live) =>
-      (live === from ? carryEdit(from, to, live)
-        : { text: carry(from, to, live), at: (o) => o }));
+    vi.spyOn(carrying, "carryEdit").mockImplementation((from, to, live) => {
+      if (live === from) return carryEdit(from, to, live);
+      const text = carry(from, to, live);
+      return text === null ? null : { text, at: (o) => o };
+    });
   },
   disarm: () => { vi.restoreAllMocks(); },
 });
@@ -57,9 +59,9 @@ const historyMutant = (arm: () => void, ...catches: string[]): MutantCase =>
   ({ catches, arm, disarm: () => { vi.restoreAllMocks(); } });
 
 /** What a page that is not the right one can also lead to: words that seem to
- * be changed again and are not, or the other way round, and a block put in
- * front of the wrong one. */
-const MISREAD = ["order", "notice", "place", "copy"];
+ * be changed again and are not, or the other way round, a block put in front
+ * of the wrong one, and one put back as it was not. */
+const MISREAD = ["order", "notice", "place", "copy", "block"];
 
 /** The words of `live` that are at their old place and as the edit was made
  * on, changed: what knows nothing of words put in or taken out. */
@@ -68,6 +70,13 @@ const byPlace = (from: string, to: string, live: string): string => {
   return live.split(" ").map((word, i) =>
     (word === old[i] && own[i] !== undefined ? own[i] : word)).join(" ");
 };
+/** Whether a word beside one that the edit changed is not there any more. */
+function besideChanged(from: string, to: string, live: string): boolean {
+  const [old, own, now] = [from, to, live].map((text) => text.split(" "));
+  return old.some((word, i) => !own.includes(word)
+    && [old[i - 1], old[i + 1]].some((next) =>
+      next !== undefined && !now.includes(next)));
+}
 /** A replay's deletes are hashed as `stamp` has it. */
 const deleteMutant = (stamp: (op: BlockOp) => BlockOp): MutantCase =>
   historyMutant(() => {
@@ -82,6 +91,23 @@ const ownMutant = (note: typeof noteOwnOps): MutantCase =>
 const MADE = sessions.writesMadeOn([]);
 
 const MUTANTS: Record<string, MutantCase> = {
+  "the reverse of a replay is as it was recorded": historyMutant(() => {
+    vi.spyOn(history, "replayedEntry").mockImplementation((entry) => entry);
+  }, "text", "order", "block"),
+  "words are left when the one beside them changed": carryMutant(
+    (from, to, live) => (besideChanged(from, to, live) ? null
+      : carryEdit(from, to, live)?.text ?? null), "order"),
+  "one that the server refused counts as made": {
+    catches: ["order", "text", "place", "base", "notice"],
+    // As one whose fate the queue never heard does.
+    arm: () => {
+      Object.defineProperty(QueueDisposedError, Symbol.hasInstance,
+                            { value: () => true, configurable: true });
+    },
+    disarm: () => {
+      Reflect.deleteProperty(QueueDisposedError, Symbol.hasInstance);
+    },
+  },
   "a delete goes by what its block holds now": deleteMutant((op) => op),
   "a delete carries no hash": deleteMutant((op) => (op.op === "delete"
     ? { op: "delete", uid: op.uid } : op)),

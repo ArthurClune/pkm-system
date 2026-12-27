@@ -26,7 +26,7 @@ import { backspaceAtStart, deleteSelection, indentBlock, indentSelection,
 import { emptyHistory, invertOps, recordEntry, takeRedo, takeUndo,
          type HistoryEntry, type HistoryState } from "../../outline/history";
 import { openDraft, type PendingDraft } from "../../outline/draft";
-import { forRedo, forUndo, noteOwnOps,
+import { noteOwnOps,
          type OwnBlocks } from "../../outline/ownText";
 import { isOutlinePaste, planOutlinePaste,
          type PastedNode } from "../../outline/paste";
@@ -142,14 +142,14 @@ function countNodes(forest: readonly PastedNode[]): number {
  * `ops` the batch as applied after re-keying, `wireOps` as sent. */
 export function replayEntry(tree: BlockNode[], entry: HistoryEntry,
                             direction: "undo" | "redo", blocks: OwnBlocks):
-    { blocks: BlockNode[]; ops: BlockOp[]; wireOps: BlockOp[] } {
-  const undoing = direction === "undo";
-  const plan = planReplay(tree, undoing ? entry.inverse : entry.ops,
-                          undoing ? entry.anchors.inverse : entry.anchors.ops, PAGE_TITLE,
-                          null, { blocks, textOf: undoing ? forUndo : forRedo });
+    { blocks: BlockNode[]; ops: BlockOp[]; wireOps: BlockOp[];
+      recorded: BlockOp[] } {
+  const plan = planReplay(tree, entry, direction, blocks);
   if (plan.refusal !== null) throw new Error(`runner: replay refused (${String(plan.refusal)})`);
   if (plan.next === null) throw new Error("runner: a replay onto a tree left none");
-  return { blocks: plan.next, ops: plan.resolved, wireOps: plan.wireOps };
+  Object.assign(entry, plan.entry);
+  return { blocks: plan.next, ops: plan.resolved, wireOps: plan.wireOps,
+           recorded: plan.recorded };
 }
 
 /** The batches a client without the editor's guard would send: the
@@ -236,7 +236,7 @@ export function runSequence(start: BlockNode[], commands: readonly Command[],
     const replayed = replayEntry(base, entry, command.kind, own);
     tree = replayed.blocks;
     batches.push({ pre: base, ops: replayed.wireOps, after: tree });
-    noteOwnOps(own, replayed.wireOps, undoing ? entry.inverse : entry.ops);
+    noteOwnOps(own, replayed.wireOps, replayed.recorded);
     // useOutline's applyFocus: the entry's focus, validated as useOutline does.
     focus = validateOutlineFocus(undoing ? entry.focusBefore : entry.focusAfter, tree);
     const rows = entryRows.get(entry);

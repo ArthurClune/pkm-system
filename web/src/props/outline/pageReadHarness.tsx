@@ -401,7 +401,9 @@ class PageReads {
 
   /** What the replica would show if it had every batch this tab knows of. For
    * an `ask`, the replica as it was asked: this tab is not told of a pull that
-   * came since. */
+   * came since. So an offline page may lack what a pull brought if the socket
+   * came up and went down again while the replica was asked. That is accepted,
+   * since a replica answers in far less time than a reconnect waits. */
   private pageKnown(ask?: Ask): BlockNode[] {
     const lacks = new Set([...ask?.lacks ?? [], ...this.lacks]);
     return applyAll(ask?.server ?? this.pulled, [

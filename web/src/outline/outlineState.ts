@@ -314,6 +314,13 @@ export const deletedBy = (blocks: BlockNode[], ops: readonly BlockOp[]) =>
     return gone === null ? [] : uidsIn([gone]);
   });
 
+/** The blocks of a page that a drop on another page takes off it. */
+export function draggedOff(before: readonly BlockNode[],
+                           after: readonly BlockNode[]): BlockUid[] {
+  const stay = new Set(uidsIn(after));
+  return uidsIn(before).filter((uid) => !stay.has(uid));
+}
+
 /** Whether a batch can concern the page: it names the title, or a block of
  * the page as `blocks` has it. Asked of an answer that may lack the batch, so
  * a block that only a refused write took off the tree counts too. Asked too of

@@ -22,6 +22,7 @@ import {
   concerns,
   createOutlineState,
   deletedBy,
+  draggedOff,
   NO_TREE,
   judgeAnswer,
   mayTakeTemplate,
@@ -237,9 +238,10 @@ interface Session {
   /** The leftovers not known to be on this page. One that has ended stays,
    * with the first read sent since: an earlier one may have it wrong. */
   leftovers: Map<Leftover, RequestId | null>;
-  /** The blocks named by the leftovers that are, and those deleted here: a
-   * later one may move a block that an earlier one made, which the server does
-   * not have, or that this tab deleted before it was told of the leftover. */
+  /** The blocks named by the leftovers that are, and those deleted or dragged
+   * to another page here: a later one may move a block that an earlier one
+   * made, which the server does not have, or that this tab took off the page
+   * before it was told of the leftover. */
   leftBlocks: Set<BlockUid>;
   manualReads: Set<RequestId>;
   readers: Set<WaitingReader>;
@@ -1010,6 +1012,9 @@ export function acquireOutlineSession(
     },
     applyOptimistic: (blocks) => {
       if (released) return;
+      for (const uid of draggedOff(session.state.blocks, blocks)) {
+        session.leftBlocks.add(uid);
+      }
       applyTransition(session, transitionOutline(session.state, {
         type: "local-tree", blocks,
       }));

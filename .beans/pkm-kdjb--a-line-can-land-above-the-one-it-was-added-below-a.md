@@ -12,8 +12,8 @@ updated_at: 2026-12-27T12:18:38Z
 
 A line added below another can land above it. It takes a line that was moved
 up while offline, a reload before that move was delivered, and the moved line
-deleted just after the reload, before the queue is up. The page looks right
-until then, because the moved line is gone from it.
+deleted, or dragged to another page, just after the reload, before the queue is
+up. The page looks right until then, because the moved line is gone from it.
 
 ## Cause
 
@@ -25,13 +25,16 @@ The next line was placed by those.
 ## Checklist
 
 - [x] A page knows such a write by a line deleted there since it was opened
-- [x] The property suite reaches the case and fails with the bug put back
+- [x] The same for a line dragged to another page
+- [x] The property suite reaches the case and fails with the bug put back. Its
+      drags stay on the page, so unit tests cover the drag to another
 
 ## Summary of Changes
 
-The session keeps the blocks deleted here (`deletedBy` in
-web/src/outline/outlineState.ts), those below a deleted one included, and
-matches undelivered writes against them. Found by the page-read property suite:
+The session keeps the blocks deleted here or dragged to another page
+(`deletedBy` and `draggedOff` in web/src/outline/outlineState.ts), those below
+one included, and matches undelivered writes against them. Found by the
+page-read property suite:
 "read: expected".
 
 Rule: docs/architecture/frontend-editor.md, "Reading a page while a write to

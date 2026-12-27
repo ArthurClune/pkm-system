@@ -38,8 +38,10 @@ reason that belongs to one row sits in that row.
 its `settled` says `persisted`, and "in memory" once it says `failed`. One that
 an earlier page load left counts from when the session finds that it is on the
 page, and goes before the others. It is on the page when an op names the page,
-a block of the tree or of an answer, a block this tab deleted from the tree
-(`deletedBy`), or a block of a leftover already found.
+a block of the tree or of an answer, a block this tab took off the tree, or a
+block of a leftover already found. A block is taken off by a delete
+(`deletedBy`) or by a drag to another page (`draggedOff`), of it or of one above
+it.
 
 A tree is "not current" when `OutlineState.tree` is `unread` or `behind`, and
 "may lack" something while `OutlineState.mayLack` is set. An answer is "late"
@@ -139,7 +141,9 @@ panel alike:
 | nothing happens | shows the error, and reads no more | a failing server would get a steady stream of requests |
 | the socket goes or comes back, or a poison repair starts, fails or ends (`retryPutOffReads`) | reads again | |
 | a repair epoch ends, whether it read the page or failed | reads again | the epoch's answer has blocks and no page, so it cannot be shown |
-| that read fails too | shows the error, and waits again | |
+| that read fails too, and the view has never had the page | shows the error, and waits again | |
+| it has had the page, as one in the main pane that a resync read again | shows its old blocks, read-only, while it reads | their outline reads the page for the session, and that read takes the place of the view's |
+| it has had the page, and the read for the session fails too | keeps the old blocks, read-only, with "Could not load" and "Try again". The button or a resync reads again, and a change of the socket does not | the view's own read did not fail, so it is not registered |
 
 What else asks for a read:
 

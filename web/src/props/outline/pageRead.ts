@@ -266,17 +266,17 @@ const deniedArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
     { kind: "write", command: second }, { kind: "deny" }, { kind: "answer" },
   ]);
 
-/** Offline, the replica refuses a write, and another is stored while the repair
- * reads the page. The socket is back before the replica answers, but the server
- * is not, so the replica is asked again. */
+/** Offline, the replica refuses a write, and one that waits behind it is stored
+ * while the repair reads the page. The socket is back before the replica
+ * answers, but the server is not, so the replica is asked again. */
 const outrunArb: fc.Arbitrary<Step[]> = fc.tuple(
   commandArb, fc.oneof(commandArb, fc.record({
     kind: fc.constant("moveUp" as const), row: fc.nat({ max: 8 }) })),
 ).map(([first, second]) => [
   { kind: "open", day: false }, { kind: "answer" }, { kind: "reach", ok: false },
   { kind: "link", pull: "offline" },
-  { kind: "write", command: first }, { kind: "deny" },
-  { kind: "write", command: second }, { kind: "store", memory: false },
+  { kind: "write", command: first }, { kind: "write", command: second },
+  { kind: "deny" }, { kind: "store", memory: false },
   { kind: "link", pull: "works" }, { kind: "answer" }, { kind: "answer" },
   { kind: "answer" },
 ]);

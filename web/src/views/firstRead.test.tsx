@@ -7,6 +7,7 @@ import { setOfflineGateway } from "../api/offlineGateway";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { EditableSidebarPanel } from "../components/EditableSidebarPanel";
+import { DndProvider, useDnd } from "../dnd/DndContext";
 import { acquireOutlineSession, isOutlineSessionActive,
          peekOutlineSession, repairActiveOutlineSessions, retryPutOffReads,
          trackActiveOutlineWrite, trackLeftoverWrite }
@@ -211,7 +212,7 @@ async function mountList(sync: SyncFake, beside: React.ReactNode = null) {
   const tree = () => (
     <SyncContext.Provider value={{ ...sync }}>
       <MemoryRouter>
-        <TodoFeedProvider>
+        <TodoFeedProvider><DndProvider>
           <Routes>
             <Route path="/" element={<TodoList />} />
             <Route path="/journal" element={<Journal />} />
@@ -220,7 +221,7 @@ async function mountList(sync: SyncFake, beside: React.ReactNode = null) {
           <Link to="/journal">open the journal</Link>
           <Link to="/">back to the list</Link>
           {beside}
-        </TodoFeedProvider>
+        </DndProvider></TodoFeedProvider>
       </MemoryRouter>
     </SyncContext.Provider>);
   const { rerender } = render(tree());
@@ -1561,7 +1562,7 @@ describe("a page on screen that is read from a replica that is behind", () => {
   const leftover = (...ops: BlockOp[]) => act(async () => {
     const delivered = defer<DeliveryOutcome>();
     undelivered.push(() => delivered.resolve({ status: "delivered" }));
-    stored.push(ops);
+    stored.unshift(ops);
     trackLeftoverWrite({
       id: ticketIdOf(`left-${minted++}`), scope: [],
       settled: Promise.resolve(PERSISTED), delivered: delivered.promise,
@@ -1620,6 +1621,37 @@ describe("a page on screen that is read from a replica that is behind", () => {
        expect(screen.getByRole("textbox"))
          .toHaveValue("from elsewhere, and mine");
      });
+
+  it.each([["the line", uidOf("tuid-last")],
+           ["the line above it", uidOf("tuid-child")]])(
+    "is as a move that was left has it, with %s dragged to another page",
+    async (_, moved) => {
+      const last = { ...at("tuid-last", "last line", 2),
+                     children: [at("tuid-child", "child", 0)] };
+      const page = [...notes().slice(0, 2), last];
+      serve({ [NOTES]: page });
+      const { sync } = holdingSync();
+      let dnd: ReturnType<typeof useDnd> | undefined;
+      const Drag = () => { dnd = useDnd(); return null; };
+      await mountList(sync, <Drag />);
+      await open("open the page");
+      act(() => dnd?.drop(
+        { kind: "blocks", height: 0, uid: last.uid, pageTitle: NOTES },
+        { parent_uid: null, order_idx: orderIdxOf(0),
+          page_title: canonicalTitleOf("Other") }));
+      const dragged = sync.sent.flat();
+      expect(dragged).toMatchObject([{ op: "move", uid: last.uid }]);
+      const left: BlockOp = { op: "move", uid: moved, parent_uid: null,
+                              order_idx: orderIdxOf(0) };
+      await leftover(left);
+      await wait();
+      const places = (blocks: readonly BlockNode[] = []) =>
+        blocks.map(({ uid, order_idx }) => [uid, order_idx]);
+      const session = peekOutlineSession(NOTES);
+      expect(places(session?.getSnapshot().blocks))
+        .toEqual(places(applyOps(page, [left, ...dragged], NOTES)));
+      session?.release();
+    });
 
   it.each(["late", "offline"])(
     "%s, does not show a line whose delete an earlier page load left",

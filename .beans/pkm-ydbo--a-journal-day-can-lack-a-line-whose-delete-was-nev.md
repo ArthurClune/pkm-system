@@ -32,7 +32,9 @@ that the delete was about it, and the day was taken as it was.
 
 `captureActiveOutlineReads` (web/src/outline/outlineSessions.ts) tells a
 refused leftover from a delivered one. A refused one sends every day that had
-no session back, as a single page already did. Found by the page-read property
+no session back, as a single page already did. With the replica lost and no
+server in reach, those days show "Could not load" until the resync after the
+reconnect. Found by the page-read property
 suite: "shown: expected".
 
 Rule: the contract docs/architecture/contracts/frontend-editor.md, "What else

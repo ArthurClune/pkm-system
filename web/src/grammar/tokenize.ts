@@ -17,6 +17,7 @@ import {
   QUERY_OPENER, splitMacroOptions, type MacroOptions,
 } from "./macroOptions";
 import { markdownLinkScanner, type MarkdownSpan } from "./markdown";
+import { quoteContent } from "./quote";
 import {
   isRefTitle, normalizeRefTitle, scanGrammar, type GrammarToken, type TodoState,
 } from "./scan";
@@ -36,7 +37,8 @@ export type InlineSegment =
   | { kind: "math"; tex: string; display: boolean }
   | { kind: EmphasisKind; children: InlineSegment[] };
 
-export type BlockSegment =
+/** What a block holds, its quote prefix aside. */
+export type ContentSegment =
   | InlineSegment
   | { kind: "todo"; done: boolean }
   // Always last, and only for a todo with a status or date to show. It holds
@@ -50,6 +52,12 @@ export type BlockSegment =
   | { kind: "query"; expr: string; options: MacroOptions;
       span: [number, number]; source: string }
   | { kind: "pdf-embed"; href: string };
+
+/** A quoted block is one `quote` segment around all its content, so whatever
+ * draws segments cannot show the `> ` or miss that the block is a quote. */
+export type BlockSegment =
+  | ContentSegment
+  | { kind: "quote"; children: ContentSegment[] };
 
 const QUERY_PREFIX = new RegExp(String.raw`^\{\{` + QUERY_OPENER.source.slice(1));
 const PDF_PREFIX = /^\{\{(?:\[\[)?pdf(?:\]\])?:\s*/;
@@ -108,7 +116,7 @@ function scanMacro(
   return [text.slice(i + m[0].length, close - 1), close + 1];
 }
 
-function parseFence(body: string): BlockSegment {
+function parseFence(body: string): ContentSegment {
   const nl = body.indexOf("\n");
   if (nl === -1) return { kind: "code-block", lang: null, code: body };
   const lang = body.slice(0, nl).trim();
@@ -325,12 +333,8 @@ function tokenizeInline(
 // Module-level cache in front of tokenizeBlock, keyed on raw block text.
 // tokenizeBlock is a pure function of its input (no scope/theme/context
 // dependency), so memoizing it at module scope introduces no I/O and no
-// external state dependency -- this file stays Functional Core. Every call
-// site (EditableBlockTree, BlockRef, QueryBlock, BacklinkGroupList,
-// UnlinkedSection, roamTable, AssistantPanel) passes the returned array
-// straight into <InlineSegments> as a read-only prop and never mutates it
-// (audited), so the same cached array can safely be shared across
-// callers and across renders.
+// external state dependency -- this file stays Functional Core. No caller
+// may mutate the returned array: it is shared across callers and renders.
 //
 // Bounded by a whole-map clear rather than an LRU: an LRU only earns its
 // complexity when eviction order matters, and it doesn't here -- once the
@@ -339,13 +343,38 @@ function tokenizeInline(
 export const TOKENIZE_CACHE_LIMIT = 2000;
 const tokenizeCache = new Map<string, BlockSegment[]>();
 
+/** A block's whole stored text as segments. */
 export function tokenizeBlock(text: string): BlockSegment[] {
   const cached = tokenizeCache.get(text);
   if (cached) return cached;
-  const result = tokenizeBlockUncached(text);
+  const quoted = quoteContent(text);
+  const result: BlockSegment[] = quoted === null
+    ? tokenizeContent(text)
+    : [{ kind: "quote",
+         children: tokenizeContent(quoted, text.length - quoted.length) }];
   if (tokenizeCache.size >= TOKENIZE_CACHE_LIMIT) tokenizeCache.clear();
   tokenizeCache.set(text, result);
   return result;
+}
+
+/** The segments of an attribute's value. Only the start of a block makes a
+ * quote, so the `> ` of `Accuracy:: > 90%` is text here, as it is on the
+ * page. */
+export function tokenizeValue(value: string): BlockSegment[] {
+  return quoteContent(value) === null
+    ? tokenizeBlock(value) : tokenizeContent(value);
+}
+
+/** For a surface that styles its own container as the quote: whether the
+ * block is one, and the content to draw inside. */
+export function splitQuote(segments: BlockSegment[]):
+    { quote: boolean; content: ContentSegment[] } {
+  const content: ContentSegment[] = [];
+  for (const seg of segments) {
+    if (seg.kind === "quote") return { quote: true, content: seg.children };
+    content.push(seg);
+  }
+  return { quote: false, content };
 }
 
 /** Whether the editor shows `text` in the code font: the block renders as
@@ -365,7 +394,8 @@ export function editsAsCode(text: string): boolean {
     || (seg.kind === "math" && seg.display);
 }
 
-function tokenizeBlockUncached(text: string): BlockSegment[] {
+/** `offset` is where `text` starts in the block, for a query's span. */
+function tokenizeContent(text: string, offset = 0): ContentSegment[] {
   const blockMath = BLOCK_MATH_RE.exec(text.trim());
   if (blockMath && !blockMath[1].includes("$$") && blockMath[1].trim() !== "") {
     return [{ kind: "math", tex: blockMath[1], display: true }];
@@ -390,7 +420,7 @@ function tokenizeBlockUncached(text: string): BlockSegment[] {
   let braces: Int32Array | null = null;
   const closeOf = (at: number) => (braces ??= braceCloses(text))[at];
 
-  const out: BlockSegment[] = [];
+  const out: ContentSegment[] = [];
   const todo = tokens.find((t) => t.kind === "todo");
   const start = todo ? todo.suffixEnd : 0;
   if (todo) out.push({ kind: "todo", done: todo.state === "DONE" });
@@ -420,7 +450,8 @@ function tokenizeBlockUncached(text: string): BlockSegment[] {
       if (q) {
         flush(i);
         const { head, options } = splitMacroOptions(q[0]);
-        out.push({ kind: "query", expr: head, options, span: [i, q[1]],
+        out.push({ kind: "query", expr: head, options,
+                   span: [offset + i, offset + q[1]],
                    source: text.slice(i, q[1]) });
         i = q[1];
         chunkStart = i;

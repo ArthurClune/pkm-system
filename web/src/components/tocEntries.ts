@@ -5,13 +5,17 @@
 // the list immediately.
 import type { BlockUid } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
-import { tokenizeBlock, type BlockSegment } from "../grammar/tokenize";
+import {
+  splitQuote, tokenizeBlock, type ContentSegment,
+} from "../grammar/tokenize";
 
 export interface TocEntry {
   uid: BlockUid;
   /** The heading as plain text: refs reduced to their titles, emphasis
    * unwrapped, so a `## [[Mathematics]]` heading lists as "Mathematics". */
   text: string;
+  /** Whether the heading is a quoted block. */
+  quote: boolean;
   level: 1 | 2 | 3;
   children: TocEntry[];
 }
@@ -27,8 +31,8 @@ export function isTocMacro(text: string): boolean {
  * renders from, so the toc lists what the heading says minus its markup.
  * Block-level segments (todo marker and chip, code fence, query, pdf) add
  * nothing: none of them is heading prose. */
-export function headingText(text: string): string {
-  const flat = (seg: BlockSegment): string => {
+function headingText(content: ContentSegment[]): string {
+  const flat = (seg: ContentSegment): string => {
     switch (seg.kind) {
       case "text": return seg.text;
       case "linebreak": return " ";
@@ -47,7 +51,7 @@ export function headingText(text: string): string {
         return "";
     }
   };
-  return tokenizeBlock(text).map(flat).join("").trim();
+  return content.map(flat).join("").trim();
 }
 
 function isHeading(node: BlockNode): node is BlockNode & { heading: 1 | 2 | 3 } {
@@ -71,10 +75,12 @@ export function tocEntries(blocks: BlockNode[], selfUid: BlockUid): TocEntry[] {
   const top: TocEntry[] = [];
   const walk = (nodes: BlockNode[], into: TocEntry[]) => {
     for (const node of nodes) {
-      const text = isHeading(node) ? headingText(node.text) : "";
+      const { quote, content } = isHeading(node)
+        ? splitQuote(tokenizeBlock(node.text)) : { quote: false, content: [] };
+      const text = headingText(content);
       if (node.uid !== selfUid && isHeading(node) && text !== "") {
         const entry: TocEntry = {
-          uid: node.uid, text, level: node.heading, children: [],
+          uid: node.uid, text, quote, level: node.heading, children: [],
         };
         into.push(entry);
         walk(node.children, entry.children);

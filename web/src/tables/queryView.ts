@@ -13,7 +13,7 @@ import {
   formatMacroOptions, normaliseMacroOptions, optionsRefusal,
   rewriteMacroOptions,
 } from "../grammar/macroOptionsWrite";
-import { tokenizeBlock } from "../grammar/tokenize";
+import { splitQuote, tokenizeBlock } from "../grammar/tokenize";
 import { orderIdxAfter } from "../outline/orderIdx";
 import { sha256Hex } from "../replica/sha256";
 import { subtreeHash } from "../replica/subtreeHash";
@@ -79,6 +79,7 @@ export function shownRows(
   const labels = new Map(columns.map((c) => [c.key, c.label]));
   const { rows, matching } = viewRows(
     records, (r) => r.key, (r) => recordRow(r, labels),
+    (r, col) => col === RESULT && r.kind === "line",
     [RESULT, SOURCE, ...columns.map((c) => c.name)], live, frozen, held);
   return { rows: rows.map(({ item, row, stale }) => ({ record: item, row, stale })),
            matching };
@@ -118,19 +119,19 @@ const NO_ROUND_TRIP = "This view would not read back from the block's text, "
 /** The host block's text with `next` saved into this query's macro, found
  * by its expression and current options in the host's own text: the
  * tokenizer's span for a rendered query is relative to the text it was
- * given, which a quote prefix or a block ref makes another text. */
+ * given, which behind a block ref is another block's. */
 export function planQuerySave(
   hostText: string, expr: string, own: MacroOptions, next: MacroOptions,
 ): { text: string } | { refusal: string } {
   const refused = optionsRefusal(next);
   if (refused !== null) return { refusal: refused };
-  const found = tokenizeBlock(hostText).flatMap((s) =>
+  const found = splitQuote(tokenizeBlock(hostText)).content.flatMap((s) =>
     s.kind === "query" && s.expr === expr && sameOptions(s.options, own)
       ? [s.span] : []);
   if (found.length !== 1) return { refusal: NOT_FOUND };
   const span = found[0]!;
   const text = rewriteMacroOptions(hostText, span, next);
-  const back = tokenizeBlock(text).find((s) =>
+  const back = splitQuote(tokenizeBlock(text)).content.find((s) =>
     s.kind === "query" && s.span[0] === span[0]);
   if (back?.kind !== "query" || back.expr !== expr
       || !sameOptions(back.options, normaliseMacroOptions(next))) {

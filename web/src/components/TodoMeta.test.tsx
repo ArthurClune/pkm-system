@@ -6,7 +6,6 @@ import { BlockEditContext } from "../contexts";
 import { tokenizeBlock } from "../grammar/tokenize";
 import { popoverTop } from "../test-helpers";
 import { isoDateOf as iso } from "../test-mint";
-import { quoteContent } from "./blockPresentation";
 import { InlineSegments } from "./InlineSegments";
 import { TodoMeta } from "./TodoMeta";
 
@@ -86,7 +85,7 @@ describe("the chip where the block can be edited", () => {
     };
     return (
       <BlockEditContext.Provider value={paused ? null : edit}>
-        <InlineSegments segments={tokenizeBlock(quoteContent(text) ?? text)} />
+        <InlineSegments segments={tokenizeBlock(text)} />
       </BlockEditContext.Provider>
     );
   }

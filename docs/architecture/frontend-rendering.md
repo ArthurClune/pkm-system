@@ -62,6 +62,7 @@ and the only place a segment becomes a component.
 |---|---|
 | `text`, `linebreak`, `inline-code` | the text, `<br>`, `<code class="inline-code">` |
 | `bold` / `italic` / `strike` / `highlight` | `<strong>` / `<em>` / `<s>` / `<mark>` around a nested `InlineSegments` |
+| `quote` | `span.quote` around a nested `InlineSegments` ([Quotes](#quotes)) |
 | `page-ref` | `PageLink`; `attribute` wraps the same link in `span.attribute` |
 | `block-ref` | `BlockRef` |
 | `image`, `asset-link` | `AssetImage`, `AssetLink` |
@@ -93,6 +94,22 @@ wide enough (`tocFloatRoom`). The row then renders a `.toc-marker`, because
 `EditablePage` names the floating uid in `FloatingTocContext`, so the list is
 on screen once. `PageView` opts in with `floatToc`; sidebar panels and
 journal days keep the card.
+
+### Quotes
+
+A block is a quote when its text starts with an exact `> ` (`quoteContent`,
+`grammar/quote.ts`). `tokenizeBlock` returns one `quote` segment around all
+its content, so **a surface that draws a block's text gets the quote without
+asking for it**. An exhaustive switch over segments does not compile until it
+says what a quote is there. Stored text keeps its `> `: editors, writes and
+text offsets work on it whole.
+
+| Text | Read with |
+|---|---|
+| a block's, on a surface that styles its own box as the quote (the outline row, `BlockRef`) or shows only the content (a todo list's row) | `splitQuote(tokenizeBlock(text))` |
+| an attribute's value, in a query's cell | `tokenizeValue`: only a block's start makes a quote, so the `>` of `Accuracy:: > 90%` shows, as on its page |
+| an assistant reply | `replyBlocks` first: a reply is markdown, whose quote ends with its `> ` lines, so tokenized whole it would be one quote to its end |
+| source text drawn with its markup as written (breadcrumbs, search snippets) | `quoteContent`, in `SourceText` and `SearchBar`. No type asks for it there |
 
 ### Media in table cells
 
@@ -292,10 +309,9 @@ hold, in the order they first appear (`queryDefaults`, `defaultColumns`).
 
 Save finds its macro again in the host block's own text
 (`BlockEditApi.text`, `planQuerySave`), by expression and current options,
-and refuses unless exactly one macro matches. The segment's `span` is
-relative to the text the tokenizer was given, which a `> ` quote prefix
-makes a different text. A query shown through a block ref is not in the
-host's text at all.
+and refuses unless exactly one macro matches. The rendered segment's `span`
+will not do, because a query shown through a block ref is not in the host's
+text at all.
 
 ## Mermaid
 

@@ -90,3 +90,10 @@ it("a ref to a quoted todo keeps its checkbox", () => {
   expect(within(ref).getByRole("checkbox")).toBeInTheDocument();
   expect(ref.textContent).not.toContain(">");
 });
+
+it("a ref to a quote is the quote itself, with none drawn inside", () => {
+  mount({ ref_aa1: { text: "> said", page_title: canonicalTitleOf("Paper") } });
+  const ref = screen.getByRole("link", { name: "said" });
+  expect(ref).toHaveClass("quote-ref");
+  expect(ref.querySelector(".quote")).toBeNull();
+});

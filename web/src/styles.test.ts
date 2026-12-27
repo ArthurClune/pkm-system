@@ -1103,6 +1103,13 @@ describe("row hover beside tables and panels", () => {
   });
 });
 
+// an inline-block takes no underline from the link around it
+test("a quoted contents entry underlines on hover as a plain one does", () => {
+  for (const rule of [".toc-link:hover", ".toc-link:hover > .quote"]) {
+    expect(ruleFor(rule)).toContain("text-decoration: underline");
+  }
+});
+
 test("a ref to a quote reads as a quote and keeps the reference marker", () => {
   const rule = ruleFor(".block-ref.quote-ref");
   expect(rule).toContain("display: inline-block");

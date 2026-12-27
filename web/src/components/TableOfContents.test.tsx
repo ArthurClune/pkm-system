@@ -10,7 +10,7 @@ import type { TocEntry } from "./tocEntries";
 
 function entry(entryUid: string, text: string, level: 1 | 2 | 3,
                children: TocEntry[] = []): TocEntry {
-  return { uid: uidOf(entryUid), text, level, children };
+  return { uid: uidOf(entryUid), text, quote: false, level, children };
 }
 
 function mount(entries: TocEntry[]) {

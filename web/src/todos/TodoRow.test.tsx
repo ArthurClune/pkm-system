@@ -55,6 +55,14 @@ it("the checkbox and the chip ask for the change, once each", () => {
     .toEqual([[{ kind: "toggle" }], [{ kind: "due", due: null }]]);
 });
 
+it("a quoted todo has the row's own checkbox and date, not a quote's", () => {
+  const { container } = render(row(DATED.replace("TODO", "DONE")));
+  expect(container.querySelector(".todo-row.done > input[type=checkbox]"))
+    .toBeChecked();
+  expect(container.querySelector(".todo-row-when .todo-due")).not.toBeNull();
+  expect(container.querySelector(".quote")).toBeNull();
+});
+
 it("both are plain where editing is off", () => {
   const { container } = render(row(DATED, false));
   expect(screen.getByRole("checkbox")).toBeDisabled();

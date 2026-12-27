@@ -374,7 +374,8 @@ its recorded text would undo that too. So a text edit is made again on the text
 the block has by then (`carryEdit`), as a list's change is. It goes by whole
 words, with a link as one word: by letters, two changes to one word would make
 a word that nobody wrote. Text written without spaces, as Japanese is, is one
-word up to the next space.
+word up to the next space. Two words that both texts had apart may not run
+together either: a step that would join them is refused.
 
 Where the edit's own words were changed again since, the later text stays and
 the user is told that there is nothing to undo. No part of such a step is made:
@@ -387,8 +388,14 @@ or a block. **Such a read must hold this tab's own writes that are still on
 their way** (`readOwnWrites`). A hash of older text would come back as a
 conflict with the user's own change. The replica has the writes, so it is asked
 while there are any. A second tab has no replica, so there they are put on the
-server's answer. No replay waits for them to be delivered, or Cmd-Z would seem
-dead on a slow link.
+server's answer. A replay does not wait for a changed text to be delivered, or
+Cmd-Z would seem dead on a slow link.
+
+**A write that creates, moves or deletes a block is waited for.** An answer
+does not say which writes it has. A text put on it twice is the same text, but
+a block placed twice moves the ones after it along twice, and the next undo
+would then put its block in front of the wrong one. The wait has a limit
+(`REFRESH_WAIT_MS`), since the write may be waiting for a connection.
 
 A block that a late replica lacks may only not have reached it, so the server
 is asked for it too. Offline such a block counts as gone, since nothing knows

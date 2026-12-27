@@ -99,3 +99,51 @@ it("with a word there twice, it is made only where it can be told", async () => 
     if (carried) expect([...texts]).toEqual([carried.text]);
   }), { numRuns: 5_000 });
 });
+
+// A capital starts each word, so where one ends shows with no space after it.
+const NAMES = ["Ab", "Cd", "Ef", "Gh", "[[Ij]]", "[[Kl [[Mn]]]]"] as const;
+/** A text as its words, each with what comes after it. */
+type Pieces = readonly (readonly [string, string])[];
+
+const after = fc.constantFrom("", " ", " ", " ", "  ", ", ", "\n");
+const pieces: fc.Arbitrary<Pieces> = fc.shuffledSubarray([...NAMES],
+  { minLength: 1, maxLength: 5 }).chain((words) =>
+  fc.tuple(...words.map((word) => fc.tuple(fc.constant(word), after))));
+
+/** One change of a text, `made` telling its new words from the other's. */
+const editArb = (made: string) => fc.record({
+  at: fc.nat({ max: 5 }), put: after,
+  how: fc.constantFrom("swap", "add", "remove", "space"),
+}).map(({ at, put, how }) => (text: Pieces): Pieces => {
+  if (at >= text.length) return [...text, [made, put]];
+  const [word, then] = text[at];
+  const here: Pieces = how === "swap" ? [[made, then]]
+    : how === "add" ? [[word, then], [made, put]]
+      : how === "space" ? [[word, put]] : [];
+  return [...text.slice(0, at), ...here, ...text.slice(at + 1)];
+});
+const editsArb = (names: readonly [string, string]) =>
+  fc.tuple(editArb(names[0]), fc.option(editArb(names[1])))
+    .map(([one, two]) => (text: Pieces) => two ? two(one(text)) : one(text));
+
+/** The pairs of words that touch in a text. */
+const touching = (text: string): [string, string][] => {
+  const runs = text.split(/[\s,]+/).map((run) =>
+    run.match(/\[\[Kl \[\[Mn\]\]\]\]|\[\[[A-Z][a-z]\]\]|[A-Z][a-z]/g) ?? []);
+  return runs.flatMap((run) =>
+    run.slice(1).map((right, i): [string, string] => [run[i], right]));
+};
+
+it("no two words run together that both texts had apart", async () => {
+  await fc.assert(fc.property(pieces, editsArb(["Op", "Qr"]),
+    editsArb(["St", "Uv"]), (base, mine, other) => {
+      const [from, to, live] = [base, mine(base), other(base)]
+        .map((text) => text.map((piece) => piece.join("")).join(""));
+      const carried = carryEdit(from, to, live);
+      if (!carried || live === from || live === to) return;
+      const had = [...touching(to), ...touching(live)];
+      const joined = touching(carried.text).filter(([left, right]) =>
+        !had.some(([l]) => l === left) && !had.some(([, r]) => r === right));
+      expect(joined).toEqual([]);
+    }), { numRuns: 5_000 });
+});

@@ -17,8 +17,9 @@ a change in behaviour edits the row here and the models together:
   (`draft.prop.ts`) checks the real editor against;
 - `web/src/props/todos/historyRun.ts`, which `history.prop.ts` checks the
   undo history in `outline/undoManager.ts` against;
-- `web/src/props/outline/undoRun.ts`, which `undo.prop.ts` checks the replays
-  of outline edits, and the read each is planned on, against;
+- `web/src/props/outline/undoModel.ts`, and `undoRun.ts` for the read that each
+  is planned on, which `undo.prop.ts` checks the replays of outline edits
+  against;
 - `web/src/outline/carryEdit.props.test.ts`, which checks `carryEdit` against
   every way that small texts with repeated words can be told apart;
 - `web/src/props/tables/model.ts`, which `viewState.prop.ts` checks
@@ -355,9 +356,12 @@ writes are this tab's, to the page and not yet delivered or refused:
 | None does, and no write is waiting | the server has it |
 | None does, every waiting write is stored, and the replica can answer | the replica has it |
 | None does, and one is in memory only, or no replica can answer | the server has it, with the waiting writes put on it in their order. The replay does not wait for them to be delivered |
-| The same, and one is refused before the server answers | the same without that write |
-| The same, and one is delivered before the server answers | the same with that write, since the answer may be from before it |
-| A write is made while the page is read | read again |
+| The same, and one of them creates, moves or deletes a block | the same, but the server is asked only once every such write is delivered or refused, or `REFRESH_WAIT_MS` after the first wait of this replay began |
+| One is refused before the server answers | the same without that write |
+| One that places nothing is delivered before the server answers | the same with that write, since the answer may be from before it |
+| One that creates, moves or deletes is delivered while the server is asked, after that time | read again |
+| Such a write is still waiting when the server answers | put on the answer. If the server had it and had not said so, blocks after the one it places may be one place off |
+| A write is made while the page is read, or waited for, even if it is delivered by then | read again |
 
 What an outline edit's replay does to a block's text. Words are as `carryEdit`
 splits them:
@@ -371,11 +375,20 @@ splits them:
 | Words were put in at the gap between two words where the replay would put words in | the same, since nothing says which come first |
 | A word is there twice, and it is in doubt whether the one that the edit changed was changed again | the same |
 | A word is there twice, and it is in doubt which of the two an edit's words go beside | the same |
+| Two words would touch where neither text had either of them touch a word on that side | the same. A mark may still touch a word that it touched in one of them |
 | One text of a step with several is `CHANGED_SINCE` | none of the step is sent |
 | The page cannot be read | the recorded text, hashed on the text that the edit left. If the block has another by then, the server keeps a copy of it |
 | The block is gone | the recorded text, with no hash |
 | The caret | goes to the words it was at, wherever they are now |
 | A redo | as an undo, with before and after exchanged |
+
+Where an outline edit's replay puts a block that the edit moved:
+
+| Case | The block goes |
+|---|---|
+| An undo | in front of the block that it was in front of before the move, wherever that is now |
+| A redo | in front of the block that the move put it in front of |
+| It was, or was put, last | last |
 
 Where `CHANGED_SINCE` is told, as "Nothing to undo: it has changed since." or
 "Nothing to redo: it has changed since.":

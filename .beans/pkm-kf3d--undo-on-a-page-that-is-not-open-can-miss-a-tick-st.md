@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: low
 created_at: 2026-12-24T00:40:12Z
-updated_at: 2026-12-27T16:01:07Z
+updated_at: 2026-12-27T19:09:22Z
 parent: pkm-1aqj
 ---
 
@@ -32,6 +32,15 @@ With no session for the page, `dispatchUnmounted` (`web/src/outline/undoManager.
 
 **What was left of the bean.** The case it describes no longer happens in a tab that has the replica: the undo then reads the page from the replica, which has the waiting write. A tick is also in the history itself now, so the first Cmd-Z undoes the tick. The bug was left in a tab with no replica, which waited two seconds for its writes and then took the server's page without them.
 
-**Fix.** `readOwnWrites` no longer waits. When the replica cannot answer, it puts the waiting writes on the server's answer, as an outline session does with its own, and leaves out one that is refused meanwhile. The lists' Undo reads the same way.
+**Fix.** When the replica cannot answer, `readOwnWrites` puts the waiting
+writes on the server's answer, as an outline session does with its own, and
+leaves out one that is refused meanwhile. The lists' Undo reads the same way.
+
+A waiting write that creates, moves or deletes a block is still waited for, up
+to two seconds, since the answer does not say whether it has the write. Put on
+twice, a move shifts the blocks after it twice: in a second tab, a block moved
+up and then down, then two quick Cmd-Z from another view, came back one place
+off. A write that was made and delivered while the page was being read makes
+it be read again.
 
 **Rule.** docs/architecture/frontend-editor.md, The undo history; the cases are in contracts/frontend-editor.md under the same name. Checked by `web/src/props/outline/undo.prop.ts`, with teeth, and `web/e2e/undo-text.spec.ts`.

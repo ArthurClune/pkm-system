@@ -961,6 +961,27 @@ describe("Cmd-Z", () => {
       expect(local).toHaveBeenCalled();
     });
 
+  it("finds nothing to undo under a block that a waiting write deletes",
+    async () => {
+      const PARENT = uidOf("tuid-parent");
+      const { sync, server } = await mount({ Alpha: [
+        { ...at("tuid-parent", "shop", 0), children: PAGES.Alpha }] });
+      await tick(0);
+      await wait(1000);
+      const answer = defer<DeliveryOutcome>();
+      deliverAs(sync, server, answer.promise);
+      act(() => {
+        sync.enqueue([{ op: "delete", uid: PARENT }], ["page", ALPHA]);
+      });
+      const { length } = sync.sent;
+      await press();
+      await wait(100);
+      answer.resolve({ status: "delivered" });
+      await wait(100);
+      expect(sync.sent).toHaveLength(length);
+      expect(notice()).toContain("Nothing to undo: it has changed since.");
+    });
+
   it("goes by its own waiting write, which the server lacks",
     async () => {
       const { sync, server } = await mount(PAGES);

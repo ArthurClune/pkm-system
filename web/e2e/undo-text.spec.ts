@@ -43,6 +43,12 @@ async function conflictCopies(page: Page, title: RawTitle) {
     .filter((b) => b.snippet.includes("[[conflict]]"));
 }
 
+/** The page's blocks, as the server has them. */
+async function blocksOf(page: Page, title: RawTitle) {
+  return (await serverJson<PagePayload>(await page.request.get(
+    `/api/page/${encodeURIComponent(title)}`))).blocks;
+}
+
 async function rewrite(page: Page, from: string, to: string) {
   await page.locator(".block-text", { hasText: from }).click();
   await page.locator("textarea.block-input").fill(to);
@@ -105,6 +111,58 @@ test("in a second tab, on a slow link, takes in the tab's own waiting write",
     expect(await conflictCopies(page, record)).toEqual([]);
   });
 
+test("in a second tab, puts two moved blocks back in their places",
+  async ({ page: first, context, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    const names = ["a", "b", "c", "d", "e"].map((x) => `${mine} ${x}`);
+    await elsewhere(first, mine, names.map((text, i) => ({
+      op: "create", uid: uidOf(`${mine}m${i}`), page_title: ownPage.title,
+      parent_uid: null, order_idx: i, text })));
+    const page = await context.newPage();
+    await page.goto(`/page/${encodeURIComponent(ownPage.title)}`);
+    await expect(page.getByText("Working online only")).toBeVisible();
+    const texts = page.locator(".block-text");
+    const onServer = async () =>
+      (await blocksOf(page, ownPage.title)).map((b) => b.text);
+    await expect(texts).toHaveText(names);
+
+    const [a, b, c, d, e] = names;
+    await texts.filter({ hasText: b }).click();
+    await page.keyboard.press("ControlOrMeta+Shift+ArrowUp");
+    await expect.poll(onServer).toEqual([b, a, c, d, e]);
+    await page.keyboard.press("ControlOrMeta+Shift+ArrowDown");
+    await expect.poll(onServer).toEqual(names);
+    await page.keyboard.press("Escape");
+    await page.locator("#left-nav").getByRole("link", { name: /^Todos/ })
+      .click();
+    await expect(page.locator(".todos-page")).toBeVisible();
+
+    // The server has each undo well before it says so, and a page that is
+    // asked for just after one has it.
+    const delay = (ms: number) =>
+      new Promise((resolve) => { setTimeout(resolve, ms); });
+    await page.route("**/api/page/**", async (route) => {
+      await delay(100);
+      await route.continue();
+    });
+    await page.route("**/api/ops", async (route) => {
+      const response = await route.fetch();
+      await delay(400);
+      await route.fulfill({ response });
+    });
+    const sent: string[] = [];
+    page.on("response", (r) => {
+      if (r.url().endsWith("/api/ops")) sent.push(r.url());
+    });
+    await page.keyboard.press("ControlOrMeta+z");
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => sent.length).toBe(2);
+    await expect(page).toHaveURL(new RegExp(encodeURIComponent(ownPage.title)));
+    expect(await onServer()).toEqual(names);
+    await page.keyboard.press("Escape");
+    await expect(texts).toHaveText(names);
+  });
+
 test("does not tick a todo again whose tick was taken back since",
   async ({ page, ownPage }) => {
     const milk = `milk ut${Date.now()}`;
@@ -160,12 +218,6 @@ test("and its redo leave what another device wrote in the same block",
 
 const NOTHING = "Nothing to undo: it has changed since.";
 
-/** The page's first blocks, as the server has them. */
-async function blocksOf(page: Page, title: RawTitle) {
-  return (await serverJson<PagePayload>(await page.request.get(
-    `/api/page/${encodeURIComponent(title)}`))).blocks;
-}
-
 test("leaves words that another device changed again, and says so",
   async ({ page, ownPage }) => {
     const mine = `ut${Date.now()}`;
@@ -187,6 +239,25 @@ test("leaves words that another device changed again, and says so",
     await expect(page.getByText(NOTHING)).toBeInViewport();
     await waitForServerText(page, ownPage.title, `${mine} buy goat milk`);
     expect(await conflictCopies(page, ownPage.title)).toEqual([]);
+  });
+
+test("does not join a word that another device put after a space",
+  async ({ page, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    await page.getByText("Click to start writing…").click();
+    await page.locator("textarea.block-input").fill(`${mine} buy mil`);
+    await page.keyboard.press("Escape");
+    await rewrite(page, mine, `${mine} buy milk `);
+    await waitForServerText(page, ownPage.title, `${mine} buy milk `);
+    const [block] = await blocksOf(page, ownPage.title);
+    await elsewhere(page, `${mine}-1`, [{ op: "update_text", uid: block.uid,
+      text: `${mine} buy milk today` }]);
+    await expect(page.locator(".block-text"))
+      .toHaveText(`${mine} buy milk today`);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(page.getByText(NOTHING)).toBeInViewport();
+    await waitForServerText(page, ownPage.title, `${mine} buy milk today`);
   });
 
 test("says so on the page it goes to, and in sight of a block far down it",

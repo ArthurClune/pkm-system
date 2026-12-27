@@ -22,7 +22,9 @@ interface Change {
   toEnd: number;
 }
 
-const WORDS = /\[\[[^[\]\n]*\]\]|\s+|[{}|]+|[^\s{}|[]+|\[/g;
+/** A link is one word, with a link inside it too. */
+const WORDS =
+  /\[\[(?:[^[\]\n]|\[\[[^[\]\n]*\]\])*\]\]|\s+|[{}|]+|[^\s{}|[]+|\[/g;
 
 const wordsOf = (text: string): string[] => text.match(WORDS) ?? [];
 
@@ -119,6 +121,9 @@ function changesFromEnd(a: readonly string[], b: readonly string[]): Change[] {
   })).reverse();
 }
 
+const isWord = (word: string | undefined): boolean =>
+  word !== undefined && word.trim() !== "";
+
 /** What a change put in, in the text it leads to. */
 const wordsIn = (to: readonly string[], change: Change): string =>
   to.slice(change.toStart, change.toEnd).join("");
@@ -134,8 +139,7 @@ const atSamePlace = (x: Change, y: Change): boolean =>
  * which `changes` put in more words than they take. */
 function growths(old: readonly string[], to: readonly string[],
                  changes: readonly Change[]): { from: number; until: number }[] {
-  const words = (t: readonly string[]) =>
-    t.filter((word) => word.trim() !== "").length;
+  const words = (t: readonly string[]) => t.filter(isWord).length;
   const spans: { from: number; until: number; grows: number }[] = [];
   for (const c of changes) {
     const from = words(old.slice(0, c.start));
@@ -167,84 +171,134 @@ export function carryEdit(
     && x.end === y.end && wordsIn(own, x) === wordsIn(now, y);
   const mine = [changesOf(old, own), changesFromEnd(old, own)];
   const others = [changesOf(old, now), changesFromEnd(old, now)];
-  const readings = mine.flatMap((m) => others.map((o) => {
+  const readings = mine.flatMap((m) => others.map((o): Reading => {
     // One that both made is made once.
     const rest = o.filter((y) => !m.some((x) => alike(x, y)));
     return { m, rest, onlyMine: m.filter((x) => !o.some((y) => alike(x, y))) };
   }));
-  const carry = ({ m, rest }: typeof readings[number]) =>
-    merged(old, own, now, m, rest);
+  const both = readings.flatMap(({ m, onlyMine }) =>
+    m.filter((x) => !onlyMine.includes(x)));
   // Where both put words in at one gap between two words, nothing says which
   // come first: the space there may be the one before them or after.
-  const last = old.filter((word) => word.trim() !== "").length - 1;
-  const sameGap = ({ onlyMine, rest }: typeof readings[number]) =>
+  const last = old.filter(isWord).length - 1;
+  const sameGap = ({ onlyMine, rest }: Reading) =>
     growths(old, own, onlyMine).some((x) => growths(old, now, rest).some((y) =>
       Math.max(x.from, y.from, 1) <= Math.min(x.until, y.until, last)));
   if (readings.some((r) => some(r.m, r.rest, atSamePlace) || sameGap(r))
-      || disputed(old, now, readings.map((r) => r.onlyMine))
-      || disputed(old, own, readings.map((r) => r.rest))) return null;
+      || disputed(old, now, readings.flatMap((r) => r.onlyMine), both)
+      || disputed(old, own, readings.flatMap((r) => r.rest), both)) return null;
   const apart = readings.filter(({ m, rest }) => !some(m, rest, toSameWords))
-    .map(carry);
+    .map((reading) => merged(old, own, now, reading));
   // Told in two ways, it must come to one text, or this would be a guess.
-  return apart.length > 0 && apart.every((c) => c.text === apart[0].text)
+  return apart.length > 0 && apart.every((c) => c?.text === apart[0]?.text)
     ? apart[0] : null;
 }
 
 /** Whether `b` does not clearly have the words that `changes` are to, or it is
- * in doubt where it has the words beside them, and so where they are. */
+ * in doubt where it has the words beside them, and so where they are. `both`
+ * are to words that `b` changed too, if that is not in doubt. */
 function disputed(a: readonly string[], b: readonly string[],
-                  changes: readonly (readonly Change[])[]): boolean {
+                  changes: readonly Change[],
+                  both: readonly Change[]): boolean {
   if (a.length * b.length > MAX_COMPARED) return false;
   const fate = fateIn(a, b);
-  const isWord = (i: number) => a[i].trim() !== "";
-  const places = a.map((_, i) => i).filter(isWord);
-  return changes.flat().some((x) => {
+  const places = a.map((_, i) => i).filter((i) => isWord(a[i]));
+  const inIt = (x: Change) => places.filter((i) => i >= x.start && i < x.end);
+  return changes.some((x) => {
     const beside = [places.filter((i) => i < x.start).at(-1),
                     places.find((i) => i >= x.end)];
-    return places.some((i) => i >= x.start && i < x.end && fate(i) !== "kept")
+    return inIt(x).some((i) => fate(i) !== "kept")
       || beside.some((i) => i !== undefined && fate(i) === "in doubt");
+  }) || both.some((x) => inIt(x).some((i) => fate(i) === "in doubt"));
+}
+
+/** One way to tell the two changes apart: `m` is what the edit did, and
+ * `rest` what the other did that it did not do too. */
+interface Reading {
+  m: readonly Change[];
+  rest: readonly Change[];
+  onlyMine: readonly Change[];
+}
+
+/** A word of the merged text, with where `own` and `now` have it. */
+interface Placed { word: string; inOwn: number | null; inNow: number | null }
+
+/** With a letter or digit: what a mark beside it may be close to. */
+const isName = (word: string | undefined): boolean =>
+  word !== undefined && /[\p{L}\p{N}]/u.test(word);
+
+/** Whether two words touch where neither text had one of them touch another:
+ * the space between them went, and a word that needs it came. A comma that a
+ * word touched is no reason for the next word to touch it. */
+function runTogether(all: readonly Placed[], own: readonly string[],
+                     now: readonly string[]): boolean {
+  const touches = ({ inOwn, inNow }: Placed, side: 1 | -1,
+                   other: Placed): boolean => {
+    const like = isName(other.word) ? isName : isWord;
+    return (inOwn !== null && like(own[inOwn + side]))
+      || (inNow !== null && like(now[inNow + side]));
+  };
+  return all.some((right, i) => {
+    const left = all[i - 1];
+    return left && isWord(left.word) && isWord(right.word)
+      && !touches(left, 1, right) && !touches(right, -1, left);
   });
 }
 
-function merged(
-  old: readonly string[], own: readonly string[], now: readonly string[],
-  mine: readonly Change[], others: readonly Change[],
-): CarriedEdit {
-  let text = "";
-  // Where each stretch that `own` has too begins, in it and in `text`.
-  const stretches: { from: number; at: number; length: number }[] = [];
-  let ownAt = 0;
-  const add = (words: readonly string[], inOwn: boolean) => {
-    const more = words.join("");
-    if (inOwn) {
-      stretches.push({ from: ownAt, at: text.length, length: more.length });
-      ownAt += more.length;
+/** Null when it would run two words together. */
+function merged(old: readonly string[], own: readonly string[],
+                now: readonly string[],
+                { m, rest, onlyMine }: Reading): CarriedEdit | null {
+  const all: Placed[] = [];
+  let [at, ownAt, nowAt] = [0, 0, 0];
+  const keep = (end: number) => {
+    for (; at < end; at++) {
+      all.push({ word: old[at], inOwn: ownAt++, inNow: nowAt++ });
     }
-    text += more;
   };
-  const all = [
-    ...mine.map((change) => ({ change, isMine: true })),
-    ...others.map((change) => ({ change, isMine: false })),
+  const changes = [
+    ...m.map((change) => ({ change, from: own, isMine: true })),
+    ...rest.map((change) => ({ change, from: now, isMine: false })),
   // Words put in where a changed stretch starts come before it.
   ].sort((x, y) => x.change.start - y.change.start
     || x.change.end - y.change.end);
-  let at = 0;
-  for (const { change, isMine } of all) {
-    add(old.slice(at, change.start), true);
-    if (isMine) add(own.slice(change.toStart, change.toEnd), true);
-    else {
-      add(now.slice(change.toStart, change.toEnd), false);
-      // `own` has the old words here.
-      ownAt += old.slice(change.start, change.end).join("").length;
+  for (const { change, from, isMine } of changes) {
+    keep(change.start);
+    const inBoth = isMine && !onlyMine.includes(change);
+    for (const word of from.slice(change.toStart, change.toEnd)) {
+      all.push({ word, inOwn: isMine ? ownAt++ : null,
+                 inNow: !isMine || inBoth ? nowAt++ : null });
     }
     at = change.end;
+    // The other text has the old words here.
+    if (!isMine) ownAt += change.end - change.start;
+    else if (!inBoth) nowAt += change.end - change.start;
   }
-  add(old.slice(at), true);
-  return {
-    text,
-    at: (offset) => {
-      const s = stretches.find((x) => offset <= x.from + x.length);
-      return s ? s.at + Math.max(0, offset - s.from) : text.length;
-    },
+  keep(old.length);
+  if (runTogether(all, own, now)) return null;
+  const text = all.map(({ word }) => word).join("");
+  return { text, at: caretIn(all, own, text.length) };
+}
+
+/** Where in the merged text a caret goes that was at an offset in `own`: to
+ * the same place in the same word, or else before the next one that is
+ * there. */
+function caretIn(all: readonly Placed[], own: readonly string[],
+                 end: number): (offset: number) => number {
+  const starts: number[] = [];
+  let sum = 0;
+  for (const word of own) {
+    starts.push(sum);
+    sum += word.length;
+  }
+  const kept: { from: number; at: number; length: number }[] = [];
+  let at = 0;
+  for (const { word, inOwn } of all) {
+    if (inOwn !== null) kept.push({ from: starts[inOwn], at, length: word.length });
+    at += word.length;
+  }
+  return (offset) => {
+    const s = kept.find((x) => offset <= x.from + x.length);
+    return s ? s.at + Math.max(0, offset - s.from) : end;
   };
 }

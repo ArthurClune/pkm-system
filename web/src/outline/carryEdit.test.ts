@@ -46,6 +46,27 @@ describe("carryEdit", () => {
       .toBe("please buy oat milk now");
   });
 
+  it.each([
+    ["a space went that a later word needs",
+     "buy milk ", "buy mil", "buy milk today"],
+    ["a space is to go that another word was put after",
+     "[[Milk]] ", "[[Milk]]", "[[Milk]] today"],
+    ["a comma went that a later word was put after",
+     "[[Milk]], ", "[[Milk]]", "[[Milk]], tea"],
+  ])("gives nothing where %s", (_, from, to, live) => {
+    expect(text(from, to, live)).toBeNull();
+  });
+
+  it("keeps what was put right after a word with it", () => {
+    expect(text("[[Milk]]", "[[Oat milk]]", "[[Milk]], tea"))
+      .toBe("[[Oat milk]], tea");
+  });
+
+  it("takes a link in a link as one word", () => {
+    expect(text("[[project [[x]] plan]]", "[[work [[x]] plan]]",
+                "[[project [[x]] idea]]")).toBeNull();
+  });
+
   it("takes back two parts of one edit", () => {
     expect(text("one X three Y five", "one two three four five",
                 "one X THREE Y five")).toBe("one two THREE four five");
@@ -65,6 +86,7 @@ describe("carryEdit", () => {
     // "the" may be the old one, now first, or a new one in place of "a".
     ["what may be the word, which is there twice", "a the c", "a this c",
      "the that c"],
+    ["which of two equal words both took out", "a b b d", "c b d", "c b d a"],
     ["what tells which of two places a word goes to", "b c ", "b b c ",
      "a a"],
   ])("gives nothing when something else changed %s", (_, from, to, live) => {

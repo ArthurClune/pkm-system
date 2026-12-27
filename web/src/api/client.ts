@@ -6,6 +6,7 @@
 // state instead of a network failure.
 import type { components } from "./types";
 import { noteServedBuild } from "../staleBuild";
+import { currentGateway, isOffline, type GatewayResult } from "./offlineGateway";
 
 /** The server's build id on every response (server build_stamp.py). */
 const BUILD_HEADER = "X-Pkm-Build";
@@ -127,38 +128,8 @@ export function callUnauthorizedHandler(): void {
   onUnauthorized();
 }
 
-export interface GatewayResult {
-  handled: boolean;
-  status?: number;
-  body?: unknown;
-  /** Set when the replica was asked to catch up and had not in time, so the
-   * answer may lack what the server has: resolves once it has. */
-  behindUntil?: Promise<void>;
-}
-
-export interface OfflineGateway {
-  /** True when requests should be served locally (socket not connected). */
-  offline(): boolean;
-  /** With `caughtUp`, first pulls what the server has and the replica lacks,
-   * but waits only so long for it (GatewayResult.behindUntil). */
-  handle(path: string, init?: RequestInit,
-         opts?: { caughtUp: boolean }): Promise<GatewayResult>;
-}
-
-let gateway: OfflineGateway | null = null;
-
-/** Installed by SyncProvider once the replica is ready; null tears down. */
-export function setOfflineGateway(gw: OfflineGateway | null): void {
-  gateway = gw;
-}
-
-async function localFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await gateway!.handle(path, init);
-  if (!res.handled) throw new OfflineError(path);
-  return localBody<T>(res, path);
-}
-
 function localBody<T>(res: GatewayResult, path: string): T {
+  if (!res.handled) throw new OfflineError(path);
   if (res.status !== undefined && res.status >= 400) {
     throw new ApiError(res.status, path, detailFromBody(res.body), res.body);
   }
@@ -166,27 +137,42 @@ function localBody<T>(res: GatewayResult, path: string): T {
   return res.body as T;
 }
 
+/** Told of a replica's answer that may lack what the server has: `until`
+ * resolves once the replica has caught up, and is `offline` when no server
+ * can be reached, though the socket may still count as connected. */
+export type OnBehind = (until: Promise<void> | "offline") => void;
+
 /** A GET answered by this device's replica even while connected, for a read
  * that must hold the writes still waiting to be delivered: the replica stores
  * each one before it is sent, and no other source can say which it holds.
  * Null when the replica cannot answer. An answer that is an error throws
  * ApiError, as apiFetch does. `onBehind` is told of an answer that may lack
- * what the server has, before it is given; an error is null then, since the
- * replica may not have heard yet of what was asked for. */
+ * what the server has, before it is given; an error is null then if the
+ * replica was to catch up, since it may not have heard yet of what was asked
+ * for. */
 export async function replicaFetch<T>(
-  path: string, onBehind: (until: Promise<void>) => void,
+  path: string, onBehind: OnBehind,
 ): Promise<T | null> {
+  const gateway = currentGateway();
   if (gateway === null) return null;
   let res: GatewayResult;
+  const askedOffline = isOffline();
   try {
-    res = await gateway.handle(path, undefined,
-                               { caughtUp: !gateway.offline() });
+    res = await gateway.handle(path, undefined, { caughtUp: !askedOffline });
   } catch (e: unknown) {
     console.warn("the replica could not answer", path, e);
     return null;
   }
   if (!res.handled) return null;
-  if (res.behindUntil !== undefined) {
+  // The reconnect's own read may have joined this one, and would bring no
+  // more than it.
+  if (askedOffline && !isOffline()) return replicaFetch(path, onBehind);
+  if (askedOffline) onBehind("offline");
+  else if (res.behindUntil !== undefined) {
+    // The pull can have hung because the network went, and nobody would come
+    // back to a read that waits for it. It can also have ended since this was
+    // read, so the replica's last word is what it has now.
+    if (isOffline()) return replicaFetch(path, onBehind);
     onBehind(res.behindUntil);
     if ((res.status ?? 200) >= 400) return null;
   }
@@ -221,6 +207,10 @@ export interface ApiFetchOptions {
   stallMs?: number;
   /** Runs once per body chunk received. */
   onProgress?: () => void;
+  /** Runs before the answer, or its error, when the replica gives it for the
+   * server. With this, one asked for offline that comes after the reconnect is
+   * dropped, and the server asked. */
+  onOffline?: () => void;
 }
 
 /** A read that went silent for `stallMs`. Not an ApiError: the stall is the
@@ -294,8 +284,12 @@ function readTimeoutSignal(
 export async function apiFetch<T>(
   path: string, init?: RequestInit, opts?: ApiFetchOptions,
 ): Promise<T> {
-  if (gateway?.offline()) {
-    return localFetch<T>(path, init);
+  if (isOffline()) {
+    const res = await currentGateway()!.handle(path, init);
+    if (!opts?.onOffline || isOffline()) {
+      opts?.onOffline?.();
+      return localBody<T>(res, path);
+    }
   }
   const timeout = readTimeoutSignal(init, opts);
   const stallMs = opts?.stallMs;
@@ -318,9 +312,12 @@ export async function apiFetch<T>(
       if (watch?.fired()) throw e;
       // the socket status lags a just-dropped network by up to its reconnect
       // timer; a failed fetch inside that window falls back to the shim
+      const gateway = currentGateway();
       if (gateway) {
         watch?.clear();
-        return await localFetch<T>(path, init);
+        const local = await gateway.handle(path, init);
+        opts?.onOffline?.();
+        return localBody<T>(local, path);
       }
       throw e;
     }
@@ -372,7 +369,7 @@ function dispositionFilename(header: string | null): string | undefined {
 export async function apiDownload(
   path: string,
 ): Promise<{ blob: Blob; filename: string | undefined }> {
-  if (gateway?.offline()) throw new OfflineError(path);
+  if (isOffline()) throw new OfflineError(path);
   const res = await fetch(path);
   noteServedBuild(res.headers.get(BUILD_HEADER));
   if (res.status === 401) {

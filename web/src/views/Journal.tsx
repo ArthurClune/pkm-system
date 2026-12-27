@@ -1,7 +1,7 @@
 // pattern: Imperative Shell
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CanonicalTitle } from "../api/brands";
-import { apiGet, apiPost } from "../api/typedClient";
+import { apiPost, serverGet } from "../api/typedClient";
 import type { BlockRefText, JournalDay } from "../api/payloads";
 import { BlockRefProvider } from "../components/BlockRefProvider";
 import { JournalDayReferences } from "../components/JournalDayReferences";
@@ -10,6 +10,7 @@ import { loadOutlineBlocks } from "../outline/loadOutlineBlocks";
 import { substituteMissingDay } from "../outline/missingPage";
 import { acquireOutlineSession,
          captureActiveOutlineReads,
+         type BehindUntil,
          type CapturedOutlineReads,
          type OutlineLoader,
          type OutlineSessionHandle } from "../outline/outlineSessions";
@@ -79,14 +80,16 @@ export function Journal() {
     const live = () =>
       mountedRef.current && loadInFlight(current(), load.id) !== null;
     try {
-      const p = await apiGet("/api/journal", {
+      let behindUntil: BehindUntil = false;
+      const onBehind = (until: BehindUntil) => { behindUntil = until; };
+      const p = await serverGet(onBehind, "/api/journal", {
         query: { days: load.want, before: load.before },
       });
       if (!live()) return;
       const received = p.days.map((day) => {
         // The outline shows a read of its own that fails.
         reads.receive(day.title, day.blocks, () => sessionFor(day.title),
-                      dayLoader(day.title));
+                      dayLoader(day.title), behindUntil);
         return { ...day, blocks: sessionFor(day.title).getSnapshot().blocks };
       });
       // A head load replaces the ref-text map so stale resolutions can't

@@ -1,14 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanonicalTitle } from "../api/brands";
-import { setOfflineGateway } from "../api/client";
+import { setOfflineGateway } from "../api/offlineGateway";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { EditableSidebarPanel } from "../components/EditableSidebarPanel";
+import { DndProvider, useDnd } from "../dnd/DndContext";
 import { acquireOutlineSession, isOutlineSessionActive,
-         peekOutlineSession, repairActiveOutlineSessions,
-         trackActiveOutlineWrite } from "../outline/outlineSessions";
+         peekOutlineSession, repairActiveOutlineSessions, retryPutOffReads,
+         trackActiveOutlineWrite, trackLeftoverWrite }
+  from "../outline/outlineSessions";
 import { applyOps } from "../outline/tree";
 import { performUndo, resetHistory } from "../outline/undoManager";
 import { handleLocalApi } from "../replica/localApi/router";
@@ -88,6 +91,12 @@ interface Server {
   down: boolean;
   /** The replica answers. */
   replica: boolean;
+  /** The socket is known to be down. */
+  offline: boolean;
+  /** Requests fail, though the socket still counts as connected. */
+  unreachable: boolean;
+  /** This device made its page, and the server has not told it so. */
+  madeHere: CanonicalTitle[];
   /** Runs before the replica's answer is sent, already read. */
   holdReplica: (() => Promise<void>) | null;
   /** The pull did not finish in time: the replica's own older pages, and
@@ -100,46 +109,56 @@ interface Server {
 const titleIn = (path: string) => canonicalTitleOf(
   decodeURIComponent(path.slice("/api/page/".length)));
 
+const TODAY = canonicalTitleOf("December 23rd, 2026");
+
+const journalOf = (pages: Server["pages"]) => ({
+  days: [{ date: isoDateOf("2026-12-23"), title: TODAY, exists: true,
+           blocks: pages[TODAY] ?? [], backlinks: journalBacklinks() }],
+  block_ref_texts: {},
+});
+
 /** The replica's page: the server's, with every stored write on it. */
-async function askReplica(server: Server, path: string) {
+async function askReplica(server: Server, path: string, caughtUp = false) {
   if (!server.replica) return { handled: false as const };
   server.replicaReads++;
   if (server.down) return { handled: true as const, status: 500, body: {} };
+  if (path.startsWith("/api/journal")) {
+    return { handled: true as const, status: 200,
+             body: journalOf(server.behind?.pages ?? server.pages) };
+  }
   const title = titleIn(path);
+  const own = server.madeHere.includes(title)
+    ? { page: { id: pageIdOf(-1), title, created_at: 1, updated_at: 1 } } : {};
   const pages = server.behind?.pages ?? server.pages;
-  const behindUntil = server.behind?.until;
+  const behindUntil = caughtUp ? server.behind?.until : undefined;
   const made = title in pages || stored.flat().some(
     (op) => op.op === "create" && op.page_title === title);
   const blocks = stored.reduce((tree, ops) => applyOps(tree, ops, title),
                                pages[title] ?? []);
   if (server.holdReplica) await server.holdReplica();
   return made
-    ? { handled: true as const, status: 200, body: pagePayload(title, blocks),
+    ? { handled: true as const, status: 200, body: pagePayload(title, blocks, own),
         behindUntil }
     : { handled: true as const, status: 404, body: { detail: "not found" },
         behindUntil };
 }
 
-const TODAY = canonicalTitleOf("December 23rd, 2026");
-
 function serve(pages: Server["pages"]): Server {
   const server: Server = {
     pages, hold: null, holdJournal: null, down: false, replica: true,
+    offline: false, unreachable: false, madeHere: [],
     holdReplica: null, behind: null, reads: 0, replicaReads: 0,
   };
   setOfflineGateway({
-    offline: () => false, handle: (path) => askReplica(server, path),
+    offline: () => server.offline,
+    handle: (path, _init, opts) => askReplica(server, path, opts?.caughtUp),
   });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://app.test");
     if (url.pathname === "/api/journal") {
-      const answer = jsonResponse({
-        days: [{ date: isoDateOf("2026-12-23"), title: TODAY, exists: true,
-                 blocks: server.pages[TODAY] ?? [],
-                 backlinks: journalBacklinks() }],
-        block_ref_texts: {},
-      });
+      const answer = jsonResponse(journalOf(server.pages));
       if (server.holdJournal) await server.holdJournal();
+      if (server.unreachable) throw new TypeError("Failed to fetch");
       return answer;
     }
     if (url.pathname === "/api/todos") {
@@ -155,6 +174,7 @@ function serve(pages: Server["pages"]): Server {
     if (!url.pathname.startsWith("/api/page/")) return jsonResponse({}, 404);
     server.reads++;
     if (server.hold) await server.hold();
+    if (server.unreachable) throw new TypeError("Failed to fetch");
     if (server.down) return jsonResponse({ detail: "down" }, 500);
     const title = titleIn(url.pathname);
     return title in server.pages
@@ -192,7 +212,7 @@ async function mountList(sync: SyncFake, beside: React.ReactNode = null) {
   const tree = () => (
     <SyncContext.Provider value={{ ...sync }}>
       <MemoryRouter>
-        <TodoFeedProvider>
+        <TodoFeedProvider><DndProvider>
           <Routes>
             <Route path="/" element={<TodoList />} />
             <Route path="/journal" element={<Journal />} />
@@ -201,7 +221,7 @@ async function mountList(sync: SyncFake, beside: React.ReactNode = null) {
           <Link to="/journal">open the journal</Link>
           <Link to="/">back to the list</Link>
           {beside}
-        </TodoFeedProvider>
+        </DndProvider></TodoFeedProvider>
       </MemoryRouter>
     </SyncContext.Provider>);
   const { rerender } = render(tree());
@@ -645,6 +665,59 @@ describe("a page the replica cannot answer for", () => {
     expect(screen.getByRole("checkbox")).toBeChecked();
   });
 
+  it("loads until the replica answers, though the writes still wait",
+     async () => {
+       const server = serve({ [NOTES]: notes() });
+       server.replica = false;
+       const { sync } = holdingSync();
+       await mountList(sync);
+       tick();
+       await open("open the page");
+       loading();
+       server.replica = true;
+       await act(async () => { retryPutOffReads(); await wait(); });
+       expect(rows()).toHaveLength(3);
+       expect(screen.getByRole("checkbox")).toBeChecked();
+     });
+
+  it("loads until a line is stored on it, if it was empty and behind",
+     async () => {
+       const server = serve({ [NOTES]: [] });
+       server.behind = { pages: { [NOTES]: [] }, until: new Promise(() => {}) };
+       const { sync } = holdingSync();
+       await mountList(sync);
+       act(() => { sync.enqueue([{ op: "delete", uid: MILK }],
+                                ["page", NOTES]); });
+       await open("open the page");
+       loading();
+       act(() => { sync.enqueue([
+         { op: "create", uid: uidOf("tuid-line"), parent_uid: null,
+           text: "line", order_idx: orderIdxOf(0), page_title: NOTES },
+       ], ["page", NOTES]); });
+       await wait();
+       expect(rows()).toEqual(["line"]);
+     });
+
+  it("lets a journal day be edited once the replica answers", async () => {
+    const server = serve({ [TODAY]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    await open("open the journal");
+    fireEvent.click(screen.getByText("intro"));
+    typeInto("my intro");
+    await open("back to the list");
+    server.replica = false;
+    await open("open the journal");
+    fireEvent.click(screen.getByText("last line"));
+    expect(screen.queryByRole("textbox")).toBeNull();
+
+    server.replica = true;
+    await act(async () => { retryPutOffReads(); await wait(); });
+    expect(rows()).toEqual(["my intro", "milk", "last line"]);
+    fireEvent.click(screen.getByText("last line"));
+    expect(screen.getByRole("textbox")).toHaveValue("last line");
+  });
+
   it("loads in every view of the page until the writes settle", async () => {
     const server = serve({ [NOTES]: notes() });
     server.replica = false;
@@ -701,6 +774,106 @@ describe("a page the replica cannot answer for", () => {
     await queue.deliver();
     fireEvent.click(screen.getByText("last line"));
     expect(screen.getByRole("textbox")).toHaveValue("last line");
+  });
+});
+
+describe("a page opened again just as the network drops", () => {
+  const LINE = uidOf("tuid-line");
+  const never = new Promise<void>(() => undefined);
+
+  /** Leaves the page with its only line deleted, and opens it again while the
+   * pull that the read waits for hangs. */
+  async function emptyAndReopen() {
+    const server = serve({ [NOTES]: [at(LINE, "only line", 0)] });
+    const { sync, deliver } = holdingSync();
+    await mountList(sync);
+    await open("open the page");
+    fireEvent.click(screen.getByText("only line"));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "Backspace" });
+    await open("back to the list");
+    expect(sync.sent.flat().at(-1)).toMatchObject({ op: "delete", uid: LINE });
+    server.behind = { pages: server.pages, until: never };
+    await open("open the page");
+    return { server, sync, deliver };
+  }
+  const drop = (server: Server) => act(async () => {
+    server.offline = true;
+    retryPutOffReads();
+    await wait();
+  });
+
+  it("is empty once the socket is known to be down", async () => {
+    const { server } = await emptyAndReopen();
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    await drop(server);
+    expect(screen.getByRole("button", { name: START })).toBeEnabled();
+  });
+
+  it("is empty when the read ends after that", async () => {
+    const { server } = await emptyAndReopen();
+    await open("back to the list");
+    const answer = defer();
+    server.holdReplica = () => answer.promise;
+    await open("open the page");
+    await drop(server);
+    await act(async () => { answer.resolve(); await wait(); });
+    expect(screen.getByRole("button", { name: START })).toBeEnabled();
+  });
+
+  it("is not empty when another device has put a line on it", async () => {
+    const { server, sync, deliver } = await emptyAndReopen();
+    const theirs: BlockOp[] = [{
+      op: "create", uid: uidOf("tuid-theirs"), parent_uid: null,
+      text: "from elsewhere", order_idx: orderIdxOf(0), page_title: NOTES }];
+    act(() => { sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                            ops: theirs }); });
+    await drop(server);
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByText(START)).toBeNull();
+
+    server.offline = false;
+    server.pages[NOTES] = applyOps([], theirs, NOTES);
+    server.behind = null;
+    await act(async () => { retryPutOffReads(); await wait(); });
+    expect(rows()).toEqual(["from elsewhere"]);
+    await deliver();
+    expect(rows()).toEqual(["from elsewhere"]);
+  });
+
+  it("shows the line a pull brought just before that", async () => {
+    const { server, sync } = await emptyAndReopen();
+    const theirs: BlockOp[] = [{
+      op: "create", uid: uidOf("tuid-theirs"), parent_uid: null,
+      text: "from elsewhere", order_idx: orderIdxOf(0), page_title: NOTES }];
+    act(() => { sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                            ops: theirs }); });
+    await open("back to the list");
+    const [answer, pulled] = [defer(), defer()];
+    server.behind = { pages: { ...server.pages }, until: pulled.promise };
+    server.holdReplica = () => answer.promise;
+    await open("open the page");
+    server.behind = null;
+    server.pages[NOTES] = applyOps(server.pages[NOTES], theirs, NOTES);
+    pulled.resolve();
+    await drop(server);
+    await act(async () => { answer.resolve(); await wait(); });
+    expect(rows()).toEqual(["from elsewhere"]);
+  });
+
+  it("is not empty when it had a line this device's copy lacks", async () => {
+    const server = serve({ [NOTES]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    await open("open the page");
+    act(() => { sync.enqueue([{ op: "delete", uid: uidOf("tuid-none") }],
+                             ["page", NOTES]); });
+    await open("back to the list");
+    server.offline = true;
+    server.behind = { pages: { [NOTES]: [] }, until: never };
+    await open("open the page");
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByText(START)).toBeNull();
   });
 });
 
@@ -771,6 +944,21 @@ it("a journal day shows a write that landed while the journal was being read",
      await act(async () => { journal.resolve(); await wait(); });
      expect(rows()).toHaveLength(3);
      expect(screen.getByRole("checkbox")).toBeChecked();
+   });
+
+it("a journal day from the replica, for a server out of reach, is read again",
+   async () => {
+     const server =
+       serve({ [TODAY]: [at("tuid-other", "from elsewhere", 0)] });
+     server.behind = { pages: { [TODAY]: [] }, until: new Promise(() => {}) };
+     server.unreachable = true;
+     await mountList(holdingSync().sync);
+     await open("open the journal");
+     expect(rows()).toEqual([]);
+
+     server.unreachable = false;
+     await wait(1_000);
+     expect(rows()).toEqual(["from elsewhere"]);
    });
 
 it("a journal day that cannot be read says so, and tries again when asked",
@@ -1109,5 +1297,443 @@ describe("another device's batch that comes before the outline is there", () => 
                           ops: [added(TODAY)] }));
     await act(async () => { journal.resolve(); await wait(); });
     expect(rows()).toEqual(["intro", "milk", "last line", "from elsewhere"]);
+  });
+});
+
+/** The page or the sidebar panel that a followed link opens. */
+const SURFACES = ["a page", "a sidebar panel"] as const;
+type Surface = typeof SURFACES[number];
+
+async function mountBook(surface: Surface, sync: SyncFake) {
+  if (surface === "a page") {
+    const refetch = await mountList(sync, openBook);
+    return { refetch, openIt: () => open("open the book"),
+             leave: () => open("back to the list") };
+  }
+  function Panel() {
+    const [shown, setShown] = useState(false);
+    const [seed, setSeed] = useState(true);
+    return <>
+      <button onClick={() => setShown(!shown)}>panel</button>
+      {shown && <EditableSidebarPanel title={BOOK} seedTemplate={seed}
+        onSeedTemplateHandled={() => setSeed(false)} />}
+    </>;
+  }
+  const refetch = await mountList(sync, <Panel />);
+  const toggle = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "panel" }));
+    await wait();
+  };
+  return { refetch, openIt: toggle, leave: toggle };
+}
+
+const theirLine: BlockOp[] = [{
+  op: "create", uid: uidOf("tuid-theirs"), page_title: BOOK, parent_uid: null,
+  order_idx: orderIdxOf(0), text: "from elsewhere" }];
+
+describe.each(SURFACES)("another device's line that %s lacks", (surface) => {
+  /** Opens the book, empty, and has a line put on it once it is read and
+   * before it is drawn. The read that follows the batch fails. */
+  async function openInTheGap(server: Server) {
+    const { sync } = holdingSync();
+    const view = await mountBook(surface, sync);
+    const answer = defer();
+    server.hold = () => answer.promise;
+    await view.openIt();
+    await act(async () => {
+      answer.resolve();
+      for (let read = false; !read;) {
+        await Promise.resolve();
+        const session = peekOutlineSession(BOOK);
+        read = session !== null;
+        session?.release();
+      }
+      server.hold = null;
+      server.down = true;
+      server.pages[BOOK] = applyOps([], theirLine, BOOK);
+      sync.emit({ client_id: clientIdOf("other"), ts: 1, ops: theirLine });
+    });
+    await wait();
+    return { ...view, sync };
+  }
+
+  it("is read again after a read that failed, with no template above it",
+     async () => {
+       const server = serve({ [BOOK]: [] });
+       const { sync } = await openInTheGap(server);
+       expect(server.reads).toBe(2);
+       expect(rows()).toEqual([]);
+       server.down = false;
+       await wait(1_000);
+       expect(rows()).toEqual(["from elsewhere"]);
+       expect(sync.sent).toEqual([]);
+       await wait(60_000);
+       expect(server.reads).toBe(3);
+     });
+
+  it("is asked for only so many times", async () => {
+    const server = serve({ [BOOK]: [] });
+    await openInTheGap(server);
+    await wait(600_000);
+    expect(server.reads).toBe(5);
+  });
+
+  it("is not asked for once the page is left", async () => {
+    const server = serve({ [BOOK]: [] });
+    const { leave } = await openInTheGap(server);
+    await leave();
+    await wait(600_000);
+    expect(server.reads).toBe(2);
+  });
+
+  it("is not asked for while offline, and is after that", async () => {
+    const server = serve({ [BOOK]: [] });
+    await openInTheGap(server);
+    server.offline = true;
+    act(() => { retryPutOffReads(); });
+    await wait(600_000);
+    expect([server.reads, server.replicaReads]).toEqual([2, 0]);
+    Object.assign(server, { offline: false, down: false });
+    act(() => { retryPutOffReads(); });
+    await wait(1_000);
+    expect(rows()).toEqual(["from elsewhere"]);
+  });
+
+  it("leaves what is typed meanwhile", async () => {
+    const server = serve({ [BOOK]: [] });
+    const { sync } = await openInTheGap(server);
+    fireEvent.click(screen.getByRole("button", { name: START }));
+    typeInto("typed here");
+    server.down = false;
+    await wait(1_000);
+    expect(screen.getByRole("textbox")).toHaveValue("typed here");
+    expect(sync.sent.flat().filter((op) => op.op === "create"))
+      .toMatchObject([{ text: "" }]);
+  });
+});
+
+describe.each(SURFACES)("%s whose first read found no source", (surface) => {
+  /** Neither the server nor the replica answers, and then the server does. */
+  async function openInVain() {
+    const server = serve({ [BOOK]: notes() });
+    Object.assign(server, { unreachable: true, replica: false });
+    const { openIt } = await mountBook(surface, holdingSync().sync);
+    await openIt();
+    expect(document.querySelector(".error")).toBeInTheDocument();
+    const { reads } = server;
+    await wait(60_000);
+    expect(server.reads).toBe(reads);
+    server.unreachable = false;
+    return server;
+  }
+
+  it("shows the page once a repair has ended", async () => {
+    await openInVain();
+    await act(() => repairActiveOutlineSessions());
+    await wait();
+    expect(document.querySelector(".error")).toBeNull();
+    expect(rows()).toEqual(["intro", "milk", "last line"]);
+  });
+
+  it("shows the page once the socket is back", async () => {
+    await openInVain();
+    act(() => retryPutOffReads());
+    await wait();
+    expect(document.querySelector(".error")).toBeNull();
+    expect(rows()).toEqual(["intro", "milk", "last line"]);
+  });
+
+  it("tries as often as when opened, and says so when that fails too",
+     async () => {
+       const server = await openInVain();
+       server.unreachable = true;
+       const { reads } = server;
+       act(() => retryPutOffReads());
+       await wait(60_000);
+       expect(server.reads).toBe(2 * reads);
+       expect(document.querySelector(".error")).toBeInTheDocument();
+       server.unreachable = false;
+       act(() => retryPutOffReads());
+       await wait();
+       expect(rows()).toEqual(["intro", "milk", "last line"]);
+     });
+});
+
+it("a page that cannot be read says so in each view of it", async () => {
+  const server = serve({ [NOTES]: notes() });
+  Object.assign(server, { unreachable: true, replica: false });
+  function Panel() {
+    const [shown, setShown] = useState(false);
+    return shown ? <aside><EditableSidebarPanel title={NOTES} /></aside>
+      : <button onClick={() => setShown(true)}>panel</button>;
+  }
+  await mountList(holdingSync().sync, <Panel />);
+  await open("open the page");
+  expect(document.querySelectorAll(".error")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "panel" }));
+  await wait();
+  expect(document.querySelectorAll(".error")).toHaveLength(2);
+
+  server.unreachable = false;
+  act(() => retryPutOffReads());
+  await wait();
+  expect(rows()).toHaveLength(6);
+});
+
+describe.each(SURFACES)("a template on %s", (surface) => {
+  const sentTexts = (sync: SyncFake) => sync.sent.flat().map(
+    (op) => "text" in op ? op.text : op.op);
+  const start = () =>
+    fireEvent.click(screen.getByRole("button", { name: START }));
+
+  it("is not written while the server cannot be reached, and its blocks show "
+     + "once it can", async () => {
+    const server = serve({ [BOOK]: applyOps([], theirLine, BOOK) });
+    server.behind = { pages: { [BOOK]: [] }, until: new Promise(() => {}) };
+    server.unreachable = true;
+    const { sync } = holdingSync();
+    const { openIt } = await mountBook(surface, sync);
+    await openIt();
+    expect(screen.getByRole("button", { name: START })).toBeEnabled();
+    expect(sync.sent).toEqual([]);
+    server.unreachable = false;
+    await wait(1_000);
+    expect(rows()).toEqual(["from elsewhere"]);
+    expect(sync.sent).toEqual([]);
+  });
+
+  it("is not written offline on a page made elsewhere, nor by a click",
+     async () => {
+       const server = serve({ [BOOK]: [] });
+       server.offline = true;
+       const { sync } = holdingSync();
+       const { openIt } = await mountBook(surface, sync);
+       await openIt();
+       expect(sync.sent).toEqual([]);
+       start();
+       expect(sentTexts(sync)).toEqual([""]);
+     });
+
+  it("is written offline on a page made here", async () => {
+    const server = serve({ [BOOK]: [] });
+    Object.assign(server, { offline: true, madeHere: [BOOK] });
+    const { sync } = holdingSync();
+    const { openIt } = await mountBook(surface, sync);
+    await openIt();
+    expect(sentTexts(sync)).toHaveLength(6);
+  });
+
+  it("is not written offline on a page made here that another device has put "
+     + "a line on", async () => {
+    const server = serve({ [BOOK]: [] });
+    Object.assign(server, { offline: true, madeHere: [BOOK] });
+    const { sync } = holdingSync();
+    const { openIt } = await mountBook(surface, sync);
+    const answer = defer();
+    server.holdReplica = () => answer.promise;
+    await openIt();
+    act(() => { sync.emit({ client_id: clientIdOf("other"), ts: 1,
+                            ops: theirLine }); });
+    await act(async () => { answer.resolve(); await wait(); });
+    expect(sync.sent).toEqual([]);
+  });
+
+  it("is written once online", async () => {
+    serve({ [BOOK]: [] });
+    const { sync } = holdingSync();
+    const { openIt } = await mountBook(surface, sync);
+    await openIt();
+    expect(sentTexts(sync)).toHaveLength(6);
+  });
+});
+
+describe("a page on screen that is read from a replica that is behind", () => {
+  const theirs = uidOf("tuid-theirs");
+  const lineComes = (sync: SyncFake) => act(() => {
+    sync.emit({ client_id: clientIdOf("other"), ts: 2, ops: [
+      { op: "create", uid: theirs, page_title: NOTES, parent_uid: null,
+        order_idx: orderIdxOf(3), text: "from elsewhere" }] });
+  });
+  const typeInTheirs = () => {
+    fireEvent.click(screen.getByText("from elsewhere"));
+    typeInto("from elsewhere, and mine");
+  };
+  /** A write an earlier page load left, which this one is told of now. */
+  const leftover = (...ops: BlockOp[]) => act(async () => {
+    const delivered = defer<DeliveryOutcome>();
+    undelivered.push(() => delivered.resolve({ status: "delivered" }));
+    stored.unshift(ops);
+    trackLeftoverWrite({
+      id: ticketIdOf(`left-${minted++}`), scope: [],
+      settled: Promise.resolve(PERSISTED), delivered: delivered.promise,
+    }, ops);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("keeps another device's line, and what is typed in it", async () => {
+    const server = serve({ [NOTES]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    const answer = defer();
+    server.hold = () => answer.promise;
+    await open("open the page");
+    // A batch lands between the read and the outline, and the next read fails.
+    await act(async () => {
+      answer.resolve();
+      for (let read = false; !read;) {
+        await Promise.resolve();
+        const session = peekOutlineSession(NOTES);
+        read = session !== null;
+        session?.release();
+      }
+      server.hold = null;
+      server.down = true;
+      sync.emit({ client_id: clientIdOf("other"), ts: 1, ops: [
+        { op: "update_text", uid: uidOf("tuid-intro"), text: "theirs" }] });
+    });
+    await wait();
+    lineComes(sync);
+    typeInTheirs();
+    await wait(600);
+    server.down = false;
+    server.behind = { pages: { [NOTES]: notes() },
+                      until: new Promise(() => undefined) };
+    const before = server.replicaReads;
+    await wait(15_000);
+    expect(server.replicaReads).toBeGreaterThan(before);
+    expect(screen.getByRole("textbox")).toHaveValue("from elsewhere, and mine");
+  });
+
+  it("keeps them too when a write an earlier page load left is found on it",
+     async () => {
+       const server = serve({ [NOTES]: notes() });
+       const { sync } = holdingSync();
+       await mountList(sync);
+       await open("open the page");
+       lineComes(sync);
+       typeInTheirs();
+       server.behind = { pages: { [NOTES]: notes() },
+                         until: new Promise(() => undefined) };
+       await leftover({ op: "update_text", uid: uidOf("tuid-intro"),
+                        text: "left" });
+       await wait(15_000);
+       expect(server.replicaReads).toBeGreaterThan(0);
+       expect(screen.getByRole("textbox"))
+         .toHaveValue("from elsewhere, and mine");
+     });
+
+  it.each([["the line", uidOf("tuid-last")],
+           ["the line above it", uidOf("tuid-child")]])(
+    "is as a move that was left has it, with %s dragged to another page",
+    async (_, moved) => {
+      const last = { ...at("tuid-last", "last line", 2),
+                     children: [at("tuid-child", "child", 0)] };
+      const page = [...notes().slice(0, 2), last];
+      serve({ [NOTES]: page });
+      const { sync } = holdingSync();
+      let dnd: ReturnType<typeof useDnd> | undefined;
+      const Drag = () => { dnd = useDnd(); return null; };
+      await mountList(sync, <Drag />);
+      await open("open the page");
+      act(() => dnd?.drop(
+        { kind: "blocks", height: 0, uid: last.uid, pageTitle: NOTES },
+        { parent_uid: null, order_idx: orderIdxOf(0),
+          page_title: canonicalTitleOf("Other") }));
+      const dragged = sync.sent.flat();
+      expect(dragged).toMatchObject([{ op: "move", uid: last.uid }]);
+      const left: BlockOp = { op: "move", uid: moved, parent_uid: null,
+                              order_idx: orderIdxOf(0) };
+      await leftover(left);
+      await wait();
+      const places = (blocks: readonly BlockNode[] = []) =>
+        blocks.map(({ uid, order_idx }) => [uid, order_idx]);
+      const session = peekOutlineSession(NOTES);
+      expect(places(session?.getSnapshot().blocks))
+        .toEqual(places(applyOps(page, [left, ...dragged], NOTES)));
+      session?.release();
+    });
+
+  it.each(["late", "offline"])(
+    "%s, does not show a line whose delete an earlier page load left",
+    async (behind) => {
+      const server = serve({ [NOTES]: [at("tuid-intro", "deleted", 0)] });
+      const { sync } = holdingSync();
+      await mountList(sync);
+      await open("open the page");
+      expect(rows()).toEqual(["deleted"]);
+      server.offline = behind === "offline";
+      server.behind = { pages: { ...server.pages },
+                        until: new Promise(() => undefined) };
+      await leftover({ op: "delete", uid: uidOf("tuid-intro") });
+      expect(rows()).toEqual([]);
+      expect(screen.getByRole("button", { name: START })).toBeEnabled();
+      expect(sync.sent).toEqual([]);
+    });
+});
+
+describe("a repair that finds a page's blocks nowhere", () => {
+  /** Types in a line of the panel while another write waits, and has a repair
+   * ask a replica without the page's blocks, with no server in reach. The
+   * panel is there before the page, so it has the editor. */
+  async function typeThroughRepair(typed: string) {
+    const server = serve({ [NOTES]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync, <>
+      <input aria-label="search" />
+      <aside><EditableSidebarPanel title={NOTES} /></aside>
+    </>);
+    await open("open the page");
+    const panel = within(screen.getByRole("complementary"));
+    const typeIn = (line: string, value: string) => {
+      fireEvent.click(panel.getByText(line));
+      const box = panel.getByRole<HTMLTextAreaElement>("textbox");
+      fireEvent.change(box, { target: { value } });
+      return box;
+    };
+    typeIn("last line", "last line, waiting");
+    await wait(1_000);
+    const box = typeIn("intro", typed);
+    const pulled = defer();
+    Object.assign(server, { unreachable: true, behind: {
+      pages: { [NOTES]: [] }, until: pulled.promise } });
+    await act(() => repairActiveOutlineSessions());
+    const back = () => {
+      Object.assign(server, { unreachable: false, behind: null });
+      pulled.resolve();
+      return wait();
+    };
+    return { sync, box, back, server };
+  }
+
+  it("leaves the box and the caret where someone is typing", async () => {
+    const { sync, box, back } =
+      await typeThroughRepair("intro and more");
+    box.setSelectionRange(9, 9);
+    await wait(1_000);
+    expect(sync.sent.flat()).toMatchObject([
+      { op: "update_text", text: "last line, waiting" },
+      { op: "update_text", text: "intro and more" }]);
+    await back();
+    expect([...document.querySelectorAll("textarea")]).toEqual([box]);
+    expect(box).toHaveFocus();
+    expect([box.value, box.selectionStart]).toEqual(["intro and more", 9]);
+  });
+
+  it("does not take the focus from another field once they are back",
+     async () => {
+       const { back } = await typeThroughRepair("intro and more");
+       await wait(1_000);
+       screen.getByLabelText("search").focus();
+       await back();
+       expect(screen.getByLabelText("search")).toHaveFocus();
+     });
+
+  it("has the page read again, though its lines can be edited", async () => {
+    const { server, back } = await typeThroughRepair("intro");
+    server.pages[NOTES] = [...notes(), at("tuid-other", "from elsewhere", 3)];
+    expect(rows()).not.toContain("from elsewhere");
+    await back();
+    await wait(1_000);
+    expect(rows()).toContain("from elsewhere");
   });
 });

@@ -212,6 +212,21 @@ function replayPending(db: ReplicaDb, nowMs: number, freed: FreedPages): void {
   }
 }
 
+/** Takes the refused batches' effects off the rows, as the next window would,
+ * and leaves what waits behind them. The batches stay queued for the repair.
+ * Reading a page around them instead, by the pages they name, would miss a
+ * refused block that a later batch has moved. */
+export function takeOffRefused(db: ReplicaDb, nowMs: number): void {
+  const shown = db.select(
+    "SELECT 1 AS n FROM pending_ops p WHERE p.poisoned != 0 AND EXISTS" +
+    " (SELECT 1 FROM replay_log WHERE batch_id = p.batch_id) LIMIT 1", ["n"]);
+  if (shown.length === 0) return;
+  db.transaction(() => {
+    db.exec("PRAGMA defer_foreign_keys = ON");
+    replayPending(db, nowMs, rewind(db, "pending"));
+  });
+}
+
 /** Whether a batch just replayed may have added an FK violation, read from
  * the rows it touched alone; false guarantees `foreign_key_check` gained no
  * key, a hit only sends the batch to the whole-database comparison.

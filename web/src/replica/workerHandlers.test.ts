@@ -2022,3 +2022,65 @@ test("a reset whose discard throws reopens the file on the next call", async () 
   await expect(handlers.pendingCount(undefined)).resolves.toBe(0);
   expect(opens).toBe(before + 1);
 });
+
+/** The text of a page's top blocks, as a read from the replica gives them. */
+async function readTexts(
+  handlers: ReturnType<typeof buildHandlers>, page: "AI" | "Other",
+): Promise<string[]> {
+  const answer = await handlers.localApi({
+    method: "GET", path: `/api/page/${page}`, nowMs: 20,
+  });
+  expect(answer).toMatchObject({ handled: true, status: 200 });
+  const { body } = answer as { body: { blocks: { text: string }[] } };
+  return body.blocks.map((b) => b.text);
+}
+
+test("a page is read without a refused batch, and with what waits behind it",
+async () => {
+  const t = await openRawTestDb();
+  const handlers = buildHandlers({ openDb: async () => t.db, nowMs: () => 10 });
+  await handlers.init(undefined);
+  await handlers.applySnapshot({
+    snapshot: { ...SNAP, pages: [...SNAP.pages, {
+      id: pageIdOf(2), title: canonicalTitleOf("Other"),
+      created_at: 1, updated_at: 1 }] },
+    expectedPendingIds: [],
+  });
+  await handlers.enqueue({ batchId: bid("refused"), ops: [
+    { op: "update_text", uid: uidOf("uid_b1"), text: "refused" },
+    { op: "create", uid: uidOf("uid_x1"), page_title: canonicalTitleOf("AI"),
+      parent_uid: null, order_idx: orderIdxOf(1), text: "refused line" },
+  ] });
+  // The refused line goes to a page the refused batch does not name.
+  await handlers.enqueue({ batchId: bid("later"), ops: [
+    { op: "move", uid: uidOf("uid_x1"), page_title: canonicalTitleOf("Other"),
+      parent_uid: null, order_idx: orderIdxOf(0) },
+    { op: "create", uid: uidOf("uid_y1"), page_title: canonicalTitleOf("Other"),
+      parent_uid: null, order_idx: orderIdxOf(1), text: "waits" },
+  ] });
+  expect(await readTexts(handlers, "Other")).toEqual(["refused line", "waits"]);
+
+  await handlers.markPoisoned({
+    id: pid(1), error: "{}", batchId: bid("refused"),
+  });
+
+  expect(await readTexts(handlers, "Other")).toEqual(["waits"]);
+  expect(await readTexts(handlers, "AI")).toEqual(["hello"]);
+  // Both rows are still there: one to repair, one to deliver.
+  expect((await handlers.poisonedBatches(undefined)).map((b) => b.batch_id))
+    .toEqual(["refused"]);
+  await expect(handlers.nextBatch(undefined))
+    .resolves.toMatchObject({ batch_id: "later" });
+});
+
+test("a read writes nothing while no batch is refused", async () => {
+  const t = await openRawTestDb();
+  const handlers = buildHandlers({ openDb: async () => t.db, nowMs: () => 10 });
+  await handlers.init(undefined);
+  await handlers.applySnapshot({ snapshot: SNAP, expectedPendingIds: [] });
+  await handlers.enqueue({ batchId: bid("waits"), ops: [
+    { op: "update_text", uid: uidOf("uid_b1"), text: "typed" }] });
+  const transaction = vi.spyOn(t.db, "transaction");
+  expect(await readTexts(handlers, "AI")).toEqual(["typed"]);
+  expect(transaction).not.toHaveBeenCalled();
+});

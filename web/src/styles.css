@@ -506,6 +506,8 @@ button { font: inherit; }
 .search-field-input { width: 100%; box-sizing: border-box;
   padding: 4px 12px 4px 30px; border-radius: var(--radius-pill);
   font-size: 14px; outline: none; }
+/* what the results are placed against: the box, or on a phone the whole bar */
+.top-bar-search { position: relative; display: flex; }
 /* top-bar-only: the width growth on focus, and room on the right for the ⌘U
  * hint chip. Everything else is .search-field-input. */
 .top-bar-search-input { width: 220px; padding-right: 44px;
@@ -1238,7 +1240,7 @@ button.todo-due:focus-visible { outline: 2px solid var(--color-link);
   color: var(--color-text-secondary); }
 
 /* == Search == */
-/* results dropdown, anchored under the top-bar search input */
+/* results dropdown, under the search box; on a phone, under the whole bar */
 .search-results { position: absolute; top: 100%; right: 0; z-index: var(--z-dropdown);
   width: min(480px, 80vw); margin: 4px 0 0; padding: 4px 0; list-style: none;
   max-height: 60vh; overflow-y: auto;
@@ -1701,22 +1703,28 @@ button.file-badge.status-failed:hover { color: var(--color-error); }
   .left-nav.collapsed { display: flex; }
   .sidebar-toggle-button { display: none; }
   /* extra left padding clears the fixed hamburger button */
-  .top-bar { width: auto; margin: 0; padding: 8px 16px 8px 52px; }
+  .top-bar { position: relative; width: auto; margin: 0;
+    padding: 8px 16px 8px 52px; }
   .top-bar-error { width: auto; margin: 0 16px 8px; padding: 0; }
   .main-pane { width: auto; margin: 0; padding: 24px 16px 120px;
     border: none; border-radius: 0; box-shadow: none; }
   .sidebar { width: 100vw; }
-  /* search field: .search-field is the flex item that actually
-   * overflowed -- with no width of its own, a flex item's default min-width
-   * sizes to its content, so it never shrank below the focused input's fixed
-   * 320px, pushing the field past 320/390px viewports. min-width:
-   * 0 lets the flex algorithm squeeze it into whatever room the title and
-   * buttons leave. Desktop's fixed widths on .top-bar-search-input are
-   * untouched; they just act as a cap the flex item can no longer be forced
-   * past. Losing that growth cue also loses its only focus signal here
-   * (.top-bar-search-input:focus-visible normally opts out), so
-   * the themed ring the field family carries everywhere else comes back. */
-  .search-field { min-width: 0; }
+  /* The bar is narrower than the search and the title want. Without a
+   * min-width of 0, a flex item is no smaller than its content, here the
+   * input's fixed width: it then covers the buttons and widens the page. The
+   * fixed widths stay as caps. Idle, the box keeps room for "Search…"; focused,
+   * the title gives way to it. */
+  .top-bar-search { position: static; min-width: 132px; }
+  .search-field, .top-bar-search-input { min-width: 0; }
+  /* with side padding it would keep a sliver of its first letter */
+  .top-bar-title { padding: 0; }
+  .top-bar:has(.top-bar-search-input:focus) .top-bar-title { flex-shrink: 1000; }
+  /* the chip's room, once it is hidden */
+  .top-bar-search-input:is(:focus, :not(:placeholder-shown)) { padding-right: 12px; }
+  /* The results are placed against the bar, which spans the window: the
+   * buttons to the right of the box would push them off its left edge. */
+  .search-results { left: 16px; right: 16px; width: auto; margin-top: 0; }
+  /* the box may hardly widen here, so its focus needs the ring */
   .top-bar-search-input:focus-visible { outline: 2px solid var(--color-link); outline-offset: 1px; }
   /* A ~68px gutter is too much of a phone line, and the page-menu toggle is
    * a desktop affordance. */

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { BlockStampsContext, SidebarContext } from "../contexts";
-import { setOfflineGateway } from "../api/client";
+import { setOfflineGateway } from "../api/offlineGateway";
 import { stubFetch } from "../test-helpers";
 import { TopBar } from "./TopBar";
 

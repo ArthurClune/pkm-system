@@ -18,6 +18,7 @@ function startedSession(): SyncSession {
       track: () => undefined,
       trackLeftover: () => undefined,
       forgetLeftovers: () => undefined,
+      retryPutOffReads: () => undefined,
       attachReplay: () => undefined,
       repairSessions: async () => undefined,
     },

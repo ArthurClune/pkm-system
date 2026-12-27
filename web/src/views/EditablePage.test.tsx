@@ -1569,9 +1569,9 @@ test("the unload prompt covers a held refused draft and a dropped one, and "
   mountRouted(sync);
   focusBlock("first");
   caretAt(5);
-  typeKeys("[[a");
   expect(unloadCalls(added)).toBe(0);
-  expect(unloadAsks()).toBe(false);
+  typeKeys("[[a"); // any draft attaches it; the next tests say what it does
+  expect(unloadCalls(added)).toBe(1);
 
   typeKeys("#b"); // held: admitted, not yet saved
   expect(unloadAsks()).toBe(true);
@@ -1583,6 +1583,37 @@ test("the unload prompt covers a held refused draft and a dropped one, and "
   expect(unloadAsks()).toBe(false);
   expect(unloadCalls(added)).toBe(1);
   expect(unloadCalls(removed)).toBe(1);
+});
+
+test("a draft is saved as the page unloads, and nothing is asked", () => {
+  const sync = makeSync();
+  mountRouted(sync);
+  focusBlock("first");
+  typeKeys("!");
+  expect(sync.sent).toEqual([]);
+
+  expect(unloadAsks()).toBe(false);
+  expect(sync.sent.flat()).toEqual([expect.objectContaining(
+    { op: "update_text", text: "first!" })]);
+});
+
+test("a draft is asked about, and left alone, while storage is behind", () => {
+  const sync = makeSync("connected", { storesAtOnce: () => false });
+  mountRouted(sync);
+  focusBlock("first");
+  typeKeys("!");
+  expect(unloadAsks()).toBe(true);
+  expect(sync.sent).toEqual([]);
+  expect(textbox().value).toBe("first!");
+
+  // Typed back to what it was: nothing to lose.
+  fireEvent.change(textbox(), { target: { value: "first" } });
+  expect(unloadAsks()).toBe(false);
+
+  typeKeys("!");
+  fireEvent.blur(textbox());
+  expect(sync.sent).toHaveLength(1);
+  expect(unloadAsks()).toBe(false); // the queue's to guard from here
 });
 
 test("stepping over a closer in a block holding a refused link is no edit",

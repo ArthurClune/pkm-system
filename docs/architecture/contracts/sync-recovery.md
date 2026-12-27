@@ -44,7 +44,28 @@ policy as durable rows. `headPrecedes` (`sync/outbox.ts`) orders the two:
 | a persist reply is lost | the durable row and its lane copy share one id, and whichever arrives second replays, since `batch_replay_hash` leaves out the fields the worker fills ([write-path.md § Planning](../write-path.md#planning), Idempotency) |
 | a lane copy posts | without `seen_seq`, so it is never treated as stale |
 | a terminal 4xx on a lane entry | discards it and runs `onDesync`'s outline repair (`sync/outlineRepair.ts`) |
-| a reload | destroys the lane; `useUnloadGuard` (`sync/unloadGuard.ts`) arms from `onUnsentInMemory`, the lane's own length |
+| a reload | destroys the lane, and every batch not yet sent to the replica |
+
+A batch is at risk (`OpQueue.atRisk`) while it is only in this tab.
+`useUnloadGuard` (`sync/unloadGuard.ts`) is attached exactly then:
+
+| A batch | At risk |
+|---|---|
+| enqueued, its persist not finished, the replica still opening included | yes |
+| stored, delivered or not | no |
+| refused by the replica or over a text limit | no |
+| in the lane | until it is acked or discarded |
+| in the lane after a lost persist reply, its row stored | yes until the lane copy is answered, though a reload would lose nothing |
+
+Attached, it asks unless the session keeps up (`SyncSession.keepsUp`):
+
+| At a reload | The browser asks |
+|---|---|
+| `ReplicaState.mode` is not `ready` | yes |
+| the lane holds an entry | yes |
+| two or more batches wait for the replica | yes |
+| one batch waits, for `KEEPS_UP_MS` or longer | yes |
+| one batch waits, for less | no |
 
 ## What the UI shows
 
@@ -83,7 +104,8 @@ The `replica-unusable` banner's wording (`OfflineIndicator.tsx`):
 | offline, `unsentInMemory > 0` | names them (`memoryOnlySentence`); Reload asks to confirm |
 | the replica opens, then fails every write | no problem banner mounts; the offline `ConnectivityBanner` gives the same warning |
 
-`unsentInMemory` is the lane's share of `pending`. The session reads the
+`unsentInMemory` is the lane's share of `pending`. A batch waiting for the
+replica is in neither. The session reads the
 claim from the queue (`onBarrier`), not from the problem that took it.
 
 ## Replica mode

@@ -7,10 +7,9 @@
 // text outlives the outline that dropped it.
 //
 // While a dropped draft is listed, or an outline holds a pending draft with a
-// refused title, a beforeunload listener asks before a reload or close loses
-// it. It is attached only then: Firefox keeps a page with one out of its
-// back/forward cache.
+// refused title, the unload guard asks before a reload or close loses it.
 import type { CanonicalTitle } from "../api/brands";
+import { guardUnload } from "../sync/unloadGuard";
 
 export interface DroppedDraft {
   id: number;
@@ -25,16 +24,11 @@ let nextId = 1;
 const listeners = new Set<() => void>();
 
 const refusedPending = new Set<symbol>();
-let guarding = false;
-
-const askBeforeUnload = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+const unloadOwner = Symbol("dropped drafts");
 
 function updateUnloadGuard(): void {
   const needed = drafts.length > 0 || refusedPending.size > 0;
-  if (needed === guarding) return;
-  guarding = needed;
-  if (needed) window.addEventListener("beforeunload", askBeforeUnload);
-  else window.removeEventListener("beforeunload", askBeforeUnload);
+  guardUnload(unloadOwner, needed ? () => true : null);
 }
 
 function publish(next: readonly DroppedDraft[]): void {

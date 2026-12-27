@@ -38,11 +38,11 @@ export interface SyncHealth {
   replicaMode: ReplicaState["mode"];
   /** Queued (non-poisoned) batches not yet acknowledged by the server. */
   pending: number;
-  /** Ops stranded ONLY in this tab's memory — the subset of `pending` a
-   * reload actually destroys. Durable replica rows count toward
-   * `pending` too but survive a reload fine, which is why the beforeunload
-   * guard (wired in SyncProvider, not here) is gated on this and not on
-   * `pending`. */
+  /** Ops stranded in the queue's in-memory lane — the subset of `pending` a
+   * reload actually destroys. Durable replica rows count toward `pending`
+   * too but survive a reload fine. The beforeunload guard is gated on the
+   * queue's atRisk() instead, which also covers a batch the replica has not
+   * stored yet. */
   unsentInMemory: number;
   /** Delivery health is separate from websocket connectivity. */
   problem?: SyncProblem;
@@ -81,6 +81,7 @@ const DEFAULT_ACTIONS: SyncActions = {
   subscribeLocal: () => () => undefined,
   subscribeOtherWrites: () => () => undefined,
   settled: () => Promise.resolve(),
+  storesAtOnce: () => false,
 };
 const DEFAULT_HEALTH: SyncHealth = {
   status: "connecting", replicaMode: "starting", pending: 0, unsentInMemory: 0,
@@ -273,7 +274,7 @@ export function SyncProvider({ children, replica }: {
 
   // Live for the provider's whole lifetime, independent of whether any
   // banner component is mounted to show the corresponding copy.
-  useUnloadGuard(unsentInMemory);
+  useUnloadGuard(session.queue, session.keepsUp);
 
   const health = useMemo<SyncHealth>(
     () => ({ status, replicaMode: replicaState.mode, pending, unsentInMemory,

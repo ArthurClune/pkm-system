@@ -306,6 +306,9 @@ by row:
 | plain typing | debounces (`TEXT_DEBOUNCE_MS` in `useOutline.ts`) |
 | a structural edit, blur, undo, tab hide, or in-editor navigation (`onFlushDraft`) | flushes first |
 | the caret inside a half-typed `[[ref` or `#tag` | is held |
+| a reload or closing the tab (`beforeunload`), the replica ready and no batch waiting (`storesAtOnce`) | flushes, held or not, and nothing is asked |
+| the same, the replica not ready or a batch waiting | stays pending, and the browser asks |
+| the same, the draft sending nothing (`pendingTextOps`) | stays pending, and nothing is asked |
 
 | Case | Rule | Reason |
 |---|---|---|

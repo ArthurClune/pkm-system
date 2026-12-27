@@ -40,8 +40,9 @@ import { memReplica } from "../../sync/memReplica";
 import { createOpQueue, type DeliveryOutcome } from "../../sync/opQueue";
 import { batchIdOf, pendingRowIdOf, seqOf, uidOf } from "../../test-helpers";
 import { accepted, claimProblems, deliveryProblems, holders, initialModel, noteApplied,
-         notePoisonRelease, notePost, noteRepairDelete, releaseProblems, type BatchInfo,
-         type Mark, type Owner, type Persist, type Refusal } from "./queueModel";
+         notePoisonRelease, notePost, noteRepairDelete, noteSafe, releaseProblems,
+         unloadProblems, type BatchInfo, type Mark, type Owner, type Persist,
+         type Refusal } from "./queueModel";
 
 export type Respond = "ack" | "lostAck" | "netFail";
 
@@ -132,6 +133,8 @@ export async function runQueueExample(
     pump();
   });
   const live = (): number => rows.filter((r) => !r.poisoned).length;
+  /** Edits made while the gate was held: reach only. */
+  const heldEdits = new Set<number>();
   // Lane entries not yet answered, by enqueue position: reach only.
   const laneWaiting = new Set<BatchId>();
   let lastHanded: BatchId | null = null;
@@ -160,12 +163,16 @@ export async function runQueueExample(
         count("lost reply: an earlier lane entry is waiting");
       }
       const stored = work(() => {
+        if (heldEdits.delete(info.idx)) count("unload: a held batch leaves the gate");
         if (info.refusal === "replicaRejected") {
+          noteSafe(model, info.idx, true);
           throw new ReplicaError("unsupported title", { rejected: true });
         }
         if (info.persist === "writeFails") throw new Error("SQLITE_IOERR: disk I/O error");
         rows.push({ id: pendingRowIdOf(nextRow), batch_id: batchId, ops, poisoned: false });
         nextRow += 1;
+        // A lost reply's lane copy may have been answered first.
+        if (!lost || model.tabOnly.has(info.idx)) noteSafe(model, info.idx, !lost);
         return { pending: live(), batchId };
       });
       if (!lost) return stored;
@@ -254,6 +261,9 @@ export async function runQueueExample(
   });
   let unsent = 0;
   queue.onUnsentInMemory((n) => { unsent = n; });
+  // As useUnloadGuard hears it: asked only when the queue says it changed.
+  let asks = queue.atRisk();
+  queue.onAtRisk(() => { asks = queue.atRisk(); });
 
   const rebases: { resolve: () => void; reject: (e: unknown) => void }[] = [];
   const runtime = createClientRuntime({
@@ -310,7 +320,14 @@ export async function runQueueExample(
         const ops: BlockOp[] = c.refusal === "overLimit"
           ? [{ op: "update_text", uid, text: NESTED }]
           : [{ op: "delete", uid }];
-        if (c.refusal !== "overLimit") pending.minted.push(info);
+        if (c.refusal !== "overLimit") {
+          pending.minted.push(info);
+          model.tabOnly.add(edits);
+          if (gateHeld()) {
+            heldEdits.add(edits);
+            count("unload: an edit waits for the replica");
+          }
+        }
         const entry = { info, outcome: null as DeliveryOutcome | null };
         outcomes.push(entry);
         const ticket = queue.enqueue(ops);
@@ -339,6 +356,7 @@ export async function runQueueExample(
             }
             if (p.leased) laneAheadRejected = true;
             laneWaiting.delete(p.batchId);
+            noteSafe(model, info.idx, true);
             model.lane = true;
           }
           p.reject(new ApiError(400, "/api/ops", "bad batch"));
@@ -350,7 +368,10 @@ export async function runQueueExample(
           return true;
         }
         noteApplied(model, p.batchId);
-        if (p.copy === "lane") laneWaiting.delete(p.batchId);
+        if (p.copy === "lane") {
+          laneWaiting.delete(p.batchId);
+          noteSafe(model, info.idx, c.kind === "ack");
+        }
         if (c.kind === "ack") p.resolve({ ok: true, ts: 1, applied: 1, seq: seqOf(1) });
         else p.reject(new TypeError("network error"));
         return true;
@@ -520,7 +541,8 @@ export async function runQueueExample(
       count(ran ? showCmd(c).replace(/\(.*/, "") : `${c.t} skipped`);
       if (ran) transcript.push(showCmd(c));
       await settle();
-      for (const problem of claimProblems(model, queue.holds)) {
+      for (const problem of [...claimProblems(model, queue.holds),
+                             ...unloadProblems(model, asks)]) {
         if (!model.violations.includes(problem)) model.violations.push(problem);
       }
     }
@@ -552,6 +574,7 @@ export async function runQueueExample(
         `lane ${unsent}, held ${holders(model).join(", ") || "none"}`);
     }
     findings.push(...releaseProblems(model, queue.holds));
+    findings.push(...unloadProblems(model, asks));
     findings.push(...deliveryProblems(model));
     for (const { info, outcome } of outcomes) {
       if (outcome === null) continue;

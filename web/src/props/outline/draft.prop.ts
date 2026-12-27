@@ -2,15 +2,16 @@
 // pattern: Imperative Shell
 // The outline draft property: one block in the real editor (useOutline and
 // EditableBlockTree in jsdom) takes a random interleaving of typing, erasing,
-// debounce ticks, remote edits, replays landing through an authoritative
-// read, a flush-and-splice command, undo, blur, refocus, IME composition
-// start and end, and Enter or Escape keydowns in each engine's composition
-// shape. After every step the editor must agree with draftModel.ts: the
-// outline holds a pending draft exactly when the model does, the textarea
-// shows that draft or else the tree's text (or, mid-composition, what it
-// showed), every flush hashes the text its draft was typed over, a conflict
-// arises only under a remote edit or replay, and a keydown the IME owns sends
-// and splits nothing while any other Enter splits.
+// debounce ticks, remote edits, replays landing through an authoritative read,
+// a flush-and-splice command, undo, blur, refocus, IME composition start and
+// end, a page about to unload, and Enter or Escape keydowns in each engine's
+// composition shape. After every step the editor must agree with
+// draftModel.ts: the outline holds a pending draft exactly when the model
+// does, the textarea shows that draft or else the tree's text (or,
+// mid-composition, what it showed), an unload asks exactly when the draft
+// could not be stored, every flush hashes the text its draft was typed over, a
+// conflict arises only under a remote edit or replay, and a keydown the IME
+// owns sends and splits nothing while any other Enter splits.
 //
 // A failure prints the seed, the path, the shrunk example and a replay line.
 import { test } from "vitest";
@@ -33,8 +34,9 @@ const tally: Tally = new Map();
 const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 30 unseeded gate runs, 2026-11-10.
+  // The unload labels: the same, 2026-12-27.
   // No floor, under ten in some run, so half of it is noise:
-  //   "Enter-229-late"
+  //   "Enter-229-late", "unload-nothing-to-lose"
   floors: {
     "Enter-229-unowned": 0.037,
     "Enter-right-after-end": 0.002,
@@ -65,6 +67,8 @@ const REACH: Reach = {
     "undo-applied": 0.043,
     "undo-over-draft": 0.035,
     "undo-while-composing": 0.024,
+    "unload-asks": 0.007,
+    "unload-flushes": 0.008,
   },
 };
 

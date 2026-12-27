@@ -32,6 +32,9 @@
 //   lane not terminal    a leased flush reads a lane entry ahead's rejection
 //                        as a failure to retry: the entry stays and the flush
 //                        throws before its batch (claim, or barrier as above)
+//   waiting not counted  only the lane arms the unload guard, so a batch the
+//                        replica has not stored yet does not (unload)
+//   guard never lifts    once armed, the unload guard stays (unload)
 import { afterEach, beforeEach, vi } from "vitest";
 import type { ClientRuntimeDeps } from "../../sync/clientRuntime";
 import type { BarrierOwner } from "../../sync/queueState";
@@ -55,6 +58,8 @@ const mutants = vi.hoisted(() => ({
   skipLaneAhead: false,
   leasedNotTerminal: false,
   laneAheadNotTerminal: false,
+  waitingNotCounted: false,
+  guardStays: false,
   inLeased: false,
   /** The batch the running leased flush delivers. */
   leasedBatch: null as string | null,
@@ -116,8 +121,16 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
           });
         },
       });
+      let lane = 0;
+      queue.onUnsentInMemory((n) => { lane = n; });
+      let armed = false;
       return {
         ...queue,
+        atRisk: () => {
+          armed ||= queue.atRisk();
+          if (mutants.guardStays) return armed;
+          return mutants.waitingNotCounted ? lane > 0 : queue.atRisk();
+        },
         holds: (o: BarrierOwner) => !mutants.holdsNothing && queue.holds(o),
         deliverLeased: async (...[batch, beforePost]: Parameters<typeof queue.deliverLeased>) => {
           mutants.inLeased = true;
@@ -188,6 +201,8 @@ const disarm = (): void => {
   mutants.skipLaneAhead = false;
   mutants.leasedNotTerminal = false;
   mutants.laneAheadNotTerminal = false;
+  mutants.waitingNotCounted = false;
+  mutants.guardStays = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -244,6 +259,14 @@ expectMutantsCaught({
     "a leased flush that ignores a lane entry's rejection breaks the claim": {
       catches: ["claim", "barrier"], disarm,
       arm: () => { mutants.laneAheadNotTerminal = true; },
+    },
+    "an unload guard armed by the lane alone misses a waiting batch": {
+      catches: ["unload"], disarm,
+      arm: () => { mutants.waitingNotCounted = true; },
+    },
+    "an unload guard that never lifts asks with nothing to lose": {
+      catches: ["unload"], disarm,
+      arm: () => { mutants.guardStays = true; },
     },
   },
   arbs: [queueCommands],

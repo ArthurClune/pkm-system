@@ -162,8 +162,8 @@ the host.
 ## Lazy renderers and their caches
 
 KaTeX, beautiful-mermaid, stock mermaid, pdf.js, highlight.js, the
-`/link-local-file` picker, the tables chunk, the Todos page and the due strip's
-rows each load behind a cached module-level `import()` promise, so Vite emits
+`/link-local-file` picker, the tables chunk, the Todos page, the due strip's
+rows and the assistant panel each load behind a cached module-level `import()` promise, so Vite emits
 each as its own chunk. A
 rejected promise is cleared, so one failed fetch cannot wedge every later
 render. For a component, `lazyLoader` (`components/lazyComponent.ts`) is

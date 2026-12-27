@@ -41,10 +41,9 @@ export function useAssistant() {
     return () => window.removeEventListener("pagehide", onPageHide);
   }, [driver]);
 
-  // Called by the panel when it opens (not at app load: the panel component
-  // is always mounted, and most loads never open it). One fetch per success;
-  // a failure re-arms so the next open retries instead of pinning the
-  // fallback models for the tab's lifetime.
+  // Called by the panel each time it opens. One fetch per success; a failure
+  // re-arms so the next open retries instead of pinning the fallback models
+  // for the tab's lifetime.
   const ensureModels = useCallback(() => {
     if (modelsRequested.current) return;
     modelsRequested.current = true;

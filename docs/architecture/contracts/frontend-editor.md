@@ -128,6 +128,16 @@ What a view does on `reload`:
 | it shows the page | takes only the answer to its own read | the session shows any other |
 | it shows no page yet | takes the answer to whichever read of the page is newest | a read the session starts replaces the view's own |
 
+What a view whose own read failed does (`whenToldAgain`), a page and a sidebar
+panel alike:
+
+| Case | The view | Reason |
+|---|---|---|
+| nothing happens | shows the error, and reads no more | a failing server would get a steady stream of requests |
+| the socket goes or comes back, or a poison repair starts, fails or ends (`retryPutOffReads`) | reads again | |
+| a repair epoch ends, whether it read the page or failed | reads again | the epoch's answer has blocks and no page, so it cannot be shown |
+| that read fails too | shows the error, and waits again | |
+
 What else asks for a read:
 
 | Case | The session | Reason |
@@ -199,6 +209,7 @@ What the page shows:
 | Case | Shown | Can it be edited? |
 |---|---|---|
 | `unread` | "Loading…" | no |
+| a view's own read failed | the error, until the view reads again | no |
 | `unread` or `behind`, and the session's own read failed | "Could not load", with "Try again" | no |
 | `behind`, on a journal day | its old blocks | no |
 | `behind`, on a page or a sidebar panel opened again | "Loading…" | no |

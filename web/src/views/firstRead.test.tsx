@@ -1391,6 +1391,74 @@ describe.each(SURFACES)("another device's line that %s lacks", (surface) => {
   });
 });
 
+describe.each(SURFACES)("%s whose first read found no source", (surface) => {
+  /** Neither the server nor the replica answers, and then the server does. */
+  async function openInVain() {
+    const server = serve({ [BOOK]: notes() });
+    Object.assign(server, { unreachable: true, replica: false });
+    const { openIt } = await mountBook(surface, holdingSync().sync);
+    await openIt();
+    expect(document.querySelector(".error")).toBeInTheDocument();
+    const { reads } = server;
+    await wait(60_000);
+    expect(server.reads).toBe(reads);
+    server.unreachable = false;
+    return server;
+  }
+
+  it("shows the page once a repair has ended", async () => {
+    await openInVain();
+    await act(() => repairActiveOutlineSessions());
+    await wait();
+    expect(document.querySelector(".error")).toBeNull();
+    expect(rows()).toEqual(["intro", "milk", "last line"]);
+  });
+
+  it("shows the page once the socket is back", async () => {
+    await openInVain();
+    act(() => retryPutOffReads());
+    await wait();
+    expect(document.querySelector(".error")).toBeNull();
+    expect(rows()).toEqual(["intro", "milk", "last line"]);
+  });
+
+  it("tries as often as when opened, and says so when that fails too",
+     async () => {
+       const server = await openInVain();
+       server.unreachable = true;
+       const { reads } = server;
+       act(() => retryPutOffReads());
+       await wait(60_000);
+       expect(server.reads).toBe(2 * reads);
+       expect(document.querySelector(".error")).toBeInTheDocument();
+       server.unreachable = false;
+       act(() => retryPutOffReads());
+       await wait();
+       expect(rows()).toEqual(["intro", "milk", "last line"]);
+     });
+});
+
+it("a page that cannot be read says so in each view of it", async () => {
+  const server = serve({ [NOTES]: notes() });
+  Object.assign(server, { unreachable: true, replica: false });
+  function Panel() {
+    const [shown, setShown] = useState(false);
+    return shown ? <aside><EditableSidebarPanel title={NOTES} /></aside>
+      : <button onClick={() => setShown(true)}>panel</button>;
+  }
+  await mountList(holdingSync().sync, <Panel />);
+  await open("open the page");
+  expect(document.querySelectorAll(".error")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "panel" }));
+  await wait();
+  expect(document.querySelectorAll(".error")).toHaveLength(2);
+
+  server.unreachable = false;
+  act(() => retryPutOffReads());
+  await wait();
+  expect(rows()).toHaveLength(6);
+});
+
 describe.each(SURFACES)("a template on %s", (surface) => {
   const sentTexts = (sync: SyncFake) => sync.sent.flat().map(
     (op) => "text" in op ? op.text : op.op);

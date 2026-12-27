@@ -174,7 +174,8 @@ surfaces, `PageView` and `EditableSidebarPanel`. Both wrap their content in
 `BlockRefContext.Provider`. `PageView` answers a `resyncGeneration` bump with
 `reload("resync")`; the sidebar does not. A view that shows nothing yet must
 hear of every read of its page, not only its own, or it can say "Loading…"
-for good.
+for good. For the same reason a view whose read failed stays registered with
+its session, which tells it when to read again (`whenToldAgain`).
 
 The hook keys its session by the page's canonical title, which the main
 thread cannot compute. A first read that reports a different

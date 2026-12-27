@@ -119,6 +119,10 @@ export interface OutlineSessionHandle {
   /** Runs `read` once, when no write waits, the replica has caught up or may
    * have an answer after all: for a replica that had none. */
   whenAnswerable(read: () => void, behindUntil: BehindUntil): () => void;
+  /** For a view whose read failed: runs `read` once something says that the
+   * page may be there now, and not before, or a failing server would get a
+   * steady stream of requests. */
+  whenToldAgain(read: () => void): () => void;
   beginAuthoritativeRead(source?: ReadSource): ReadToken;
   /** What to do with the answer to `token` (outlineState's judgeAnswer). One
    * that a newer read has superseded is shown, which receiving it refuses. */
@@ -176,10 +180,10 @@ interface RegisteredLoader {
   load: OutlineLoader;
 }
 
-/** A read put off: until the page can be read from somewhere, or because the
- * replica had no answer. */
+/** A read put off: until the page can be read from somewhere, because the
+ * replica had no answer, or because the last one failed. */
 interface PutOff {
-  until: "readable" | "answerable";
+  until: "readable" | "answerable" | "told";
   /** OutlineState.changes then. A write made since may be the page's first
    * block, and the replica has an answer once it holds it. */
   changes: number;
@@ -325,12 +329,15 @@ function awaitRead(session: Session, reader: WaitingReader): () => void {
 }
 
 const isDue = ({ state }: Session, putOff: PutOff): boolean =>
-  state.relevantWrites.size === 0 || (readSource(state) !== null &&
-    (putOff.until === "readable" || putOff.changes !== state.changes));
+  putOff.until !== "told" &&
+  (state.relevantWrites.size === 0 || (readSource(state) !== null &&
+    (putOff.until === "readable" || putOff.changes !== state.changes)));
 
 /** The readers whose wait is over, taken off the session. */
-function takeReaders(session: Session): WaitingReader[] {
-  const due = [...session.readers].filter((reader) => isDue(session, reader));
+function takeReaders(
+  session: Session, over = (reader: PutOff) => isDue(session, reader),
+): WaitingReader[] {
+  const due = [...session.readers].filter(over);
   for (const reader of due) session.readers.delete(reader);
   return due;
 }
@@ -629,6 +636,8 @@ const repairCohort: RepairCohort = {
       if (session.state.mayLack) {
         void requestAuthoritative(session).catch(() => undefined);
       } else scheduleRetry(session);
+      const failed = takeReaders(session, ({ until }) => until === "told");
+      for (const { read } of failed) read();
       maybeDeleteSession(session);
     }
   },
@@ -805,7 +814,8 @@ function createSession(
       manualReadCount: () => session.manualReads.size,
       hasManualRead: (requestId) => session.manualReads.has(requestId),
       repairActive: isRepairActive,
-      readPutOff: () => session.readers.size > 0,
+      readPutOff: () =>
+        [...session.readers].some(({ until }) => until !== "told"),
       publishedBlocks: () => session.snapshot.blocks,
     }),
     repairTarget: repairTargetFor(() => session),
@@ -915,6 +925,7 @@ export function acquireOutlineSession(
     whenReadable: (read) => putOff("readable", read),
     whenAnswerable: (read, behindUntil) =>
       putOff("answerable", read, behindUntil),
+    whenToldAgain: (read) => putOff("told", read),
     judgeAnswer: (token, blocks, behindUntil) => {
       const newest = () => token.requestId === session.state.latestRequestId;
       if (newest()) noteLeftovers(session, blocks, token);

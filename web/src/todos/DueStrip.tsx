@@ -5,6 +5,7 @@
 import type { RefObject } from "react";
 import type { CanonicalTitle, IsoDate } from "../api/brands";
 import { lazyLoader, useLazy } from "../components/lazyComponent";
+import { LoadFailure } from "../components/LoadFailure";
 import { dateForTitle } from "../replica/daily";
 import { useToday } from "../useToday";
 import { stripNote } from "./openTodos";
@@ -34,15 +35,17 @@ export function DueStrip({ note, titleRef }: {
   const failed = useStill(noFeed || box.status === "error", held, false);
 
   if (failed) {
+    // With a second button, a phone has one line's room for fewer words.
+    const again = box.status === "error" && box.again;
     const retry = () => {
       if (noFeed) retryFeed();
       if (box.status === "error") box.retry();
     };
     return (
       <p className="due-strip-failed" role="status">
-        Could not load what is due.
-        <button type="button" className="btn-secondary btn-compact"
-                onClick={retry}>Retry</button>
+        <LoadFailure retry={retry} again={again}
+                     message={again ? "Todos not loaded."
+                       : "Could not load what is due."} />
       </p>
     );
   }

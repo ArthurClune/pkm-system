@@ -316,7 +316,7 @@ button { font: inherit; }
   outline: 2px solid var(--color-link); outline-offset: 1px; }
 /* a small button beside text: notices, file cards. Later than .btn-secondary,
  * which it overrides at equal specificity. */
-.btn-compact { padding: 1px 8px; font-size: 13px; }
+.btn-compact { padding: 1px 8px; font-size: 13px; white-space: nowrap; }
 /* the input counterpart of .btn-secondary: text/search/date inputs,
  * selects and textareas. There is no base input/select rule -- a blanket one
  * would hit checkboxes and the outline's own editors -- so form controls opt in

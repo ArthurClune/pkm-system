@@ -66,6 +66,22 @@ const inCore = (catches: readonly string[], core: Core): Mutant => ({
 const MUTANTS: Record<string, Mutant> = {
   "a failed load is tried again after the wait": inCore(
     ["cause", "quiet"], { failureCause: () => "change" }),
+  "a first load is not tried again": inCore(["late"], {
+    failureCause: (before) => before.wanted ? "change" : "failure",
+  }),
+  "a first load is tried again until one lands": {
+    catches: ["cause", "quiet"],
+    make: (connected) => {
+      const store = createFeedStore(connected);
+      let failure: string | null = null;
+      store.subscribe(() => {
+        if (store.error() === failure) return;
+        failure = store.error();
+        if (failure !== null && store.entries() === null) store.outdated();
+      });
+      return store;
+    },
+  },
   "a failed load is tried again at once": inCore(["cause", "wait"], {
     plan: (real, cause, feed, done) =>
       cause === "failure" ? "now" : real(cause, feed, done),

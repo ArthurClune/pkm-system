@@ -30,13 +30,17 @@ const tally: Tally = new Map();
 const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 32 unseeded gate runs, 2026-12-23, to
-  // four places where three would round to nothing.
+  // four places where three would round to nothing. The first load's three:
+  // over 55 runs, 2026-12-26.
   floors: {
     "at rest": 0.07,
     "at rest with finished todos needed": 0.006,
     "batch refused": 0.02,
     "delete or move stored after a failure": 0.0009,
     "delete or move stored offline": 0.018,
+    "first load fails again": 0.002,
+    "first load fails offline": 0.049,
+    "first load tried again": 0.034,
     "load answered by the replica": 0.168,
     "load fails with news told during it": 0.016,
     "load fails with no news": 0.102,

@@ -1,5 +1,6 @@
-import { afterEach, expect, it, vi } from "vitest";
-import { HEALTH_PROBE_TIMEOUT_MS, cleanReload } from "./cleanReload";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HEALTH_PROBE_TIMEOUT_MS, cleanReload,
+         reloadPage } from "./cleanReload";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -101,4 +102,107 @@ it("treats a health probe that never answers as unreachable", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe("reloadPage", () => {
+  it("reloads in place, keeping the service worker and the caches",
+     async () => {
+    const s = stub();
+    expect(await reloadPage(() => true)).toBe(true);
+    expect(s.location.reload).toHaveBeenCalledOnce();
+    expect(s.location.assign).not.toHaveBeenCalled();
+    expect(s.unregisterMock).not.toHaveBeenCalled();
+    expect(s.deleteMock).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Stubs["health"]]>([
+    ["does not answer", async () => { throw new TypeError("Failed"); }],
+    ["answers an error", async () => new Response("", { status: 502 })],
+  ])("does nothing when the server %s", async (_, health) => {
+    const s = stub({ health });
+    expect(await reloadPage(() => true)).toBe(false);
+    expect(s.location.reload).not.toHaveBeenCalled();
+  });
+
+  describe("with a chunk's preload link on the page", () => {
+    const CHUNK = "http://localhost/app-assets/Part-1.js";
+    beforeEach(() => {
+      const link = document.createElement("link");
+      link.rel = "modulepreload";
+      link.href = CHUNK;
+      document.head.append(link);
+    });
+    afterEach(() => { document.head.replaceChildren(); });
+
+    it("asks for the chunk again before it reloads", async () => {
+      let answer!: (r: Response) => void;
+      const chunk = new Promise<Response>((ok) => { answer = ok; });
+      const s = stub({ health: (url) =>
+        url === CHUNK ? chunk : Promise.resolve(new Response("ok")) });
+      const done = reloadPage(() => true);
+      await vi.waitFor(() => {
+        expect(s.fetchMock.mock.calls.map((c) => c[0]))
+          .toEqual([CHUNK, "/healthz"]);
+      });
+      expect(s.location.reload).not.toHaveBeenCalled();
+      answer(new Response(""));
+      expect(await done).toBe(true);
+      expect(s.location.reload).toHaveBeenCalledOnce();
+    });
+
+    it("asks whether it is still wanted after the last wait", async () => {
+      let answer!: (r: Response) => void;
+      const chunk = new Promise<Response>((ok) => { answer = ok; });
+      const s = stub({ health: (url) =>
+        url === CHUNK ? chunk : Promise.resolve(new Response("ok")) });
+      let wanted = true;
+      const done = reloadPage(() => wanted);
+      await vi.waitFor(() => { expect(s.fetchMock).toHaveBeenCalledTimes(2); });
+      wanted = false;
+      answer(new Response(""));
+      await done;
+      expect(s.location.reload).not.toHaveBeenCalled();
+    });
+
+    it("waits once, though the server and the chunk are both slow",
+       async () => {
+      vi.useFakeTimers();
+      try {
+        const s = stub({ health: (url, init) =>
+          new Promise<Response>((ok, reject) => {
+            if (url !== CHUNK) {
+              setTimeout(() => ok(new Response("ok")),
+                         HEALTH_PROBE_TIMEOUT_MS - 1);
+            }
+            init?.signal?.addEventListener("abort", () => {
+              reject(init.signal?.reason);
+            });
+          }) });
+        void reloadPage(() => true);
+        await vi.advanceTimersByTimeAsync(HEALTH_PROBE_TIMEOUT_MS);
+        expect(s.location.reload).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("reloads though the chunk never answers", async () => {
+      vi.useFakeTimers();
+      try {
+        const s = stub({ health: (url, init) => url === CHUNK
+          ? new Promise<Response>((_ok, reject) => {
+              init?.signal?.addEventListener("abort", () => {
+                reject(init.signal?.reason);
+              });
+            })
+          : Promise.resolve(new Response("ok")) });
+        const done = reloadPage(() => true);
+        await vi.advanceTimersByTimeAsync(HEALTH_PROBE_TIMEOUT_MS);
+        expect(await done).toBe(true);
+        expect(s.location.reload).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

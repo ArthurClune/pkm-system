@@ -52,6 +52,17 @@ it("rows that fail to load leave one line with Retry", async () => {
   expect(await screen.findByRole("region", { name: "Due" })).toBeInTheDocument();
 });
 
+it("offers a reload once a retry has failed, for the rows only", async () => {
+  chunk.missing = true;
+  await mount();
+  const reload = () => screen.queryByRole("button", { name: "Reload the page" });
+  await screen.findByText(/Could not load what is due/);
+  expect(reload()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText(/Todos not loaded/)).toBeInTheDocument();
+  expect(reload()).toBeInTheDocument();
+});
+
 it.each([
   ["rows that load", false, "1 overdue"],
   ["a failure to load them", true, /Could not load what is due/],

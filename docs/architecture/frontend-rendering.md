@@ -170,6 +170,16 @@ render. For a component, `lazyLoader` (`components/lazyComponent.ts`) is
 that cache and `useLazy` renders from it. Its `peek()` gives a mount after
 the load the component on its first render, not a placeholder for a frame.
 
+**A chunk that fails to load never reloads the page by itself.** A reload
+loses what only this tab holds, such as an unsent assistant message, and no
+guard knows of all of it. Safari still needs one: it keeps a failed import, and
+fails every later one of that address without a request, until the document
+goes. So once a Retry has failed too, `LoadFailure` offers "Reload the page"
+beside it. That press calls `reloadPage` (`cleanReload.ts`), which stays put
+when the server does not answer. It first fetches the page's `modulepreload`
+links, because Safari keeps a failed one past the reload. The waiting can take
+seconds, so it does not reload once the reader has left the part that failed.
+
 A block-level feature that only some pages use stays out of the entry
 chunk, whose size `budgets.json` caps (`initialEntryBytes`). An eager shell
 renders at once and the loaded component replaces it. `QueryBlock` shows

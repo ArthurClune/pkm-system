@@ -613,11 +613,12 @@ class TextEditOutcome:
 @dataclass(frozen=True)
 class StaleLinks:
     """An edit's links to titles deleted after its batch's `seen_seq`:
-    `sent`, its text as sent; `titles`, those the text links; `older`, those
-    of the deleted titles a page made before the delete holds now, so not
-    the page deleted."""
+    `sent`, its text as sent; `titles`, those the text links; `deleted`,
+    every title deleted since; `older`, those of them a page made before the
+    delete holds now, so not the page deleted."""
     sent: str
     titles: frozenset[CanonicalTitle]
+    deleted: AbstractSet[CanonicalTitle]
     older: AbstractSet[CanonicalTitle]
 
 
@@ -651,7 +652,7 @@ def followed_titles(
 
 def stale_unlink_titles(
     stale: StaleLinks, followed: Mapping[CanonicalTitle, str | None],
-    current_text: str, live: AbstractSet[str],
+    current_text: str | None, live: AbstractSet[str],
     canonical: Callable[[str], str],
 ) -> frozenset[CanonicalTitle]:
     """The deleted titles of `stale` whose links the stale unlink makes
@@ -664,10 +665,19 @@ def stale_unlink_titles(
     - one that ends at its own title, which the block links and an `older`
       page holds: a page renamed away and back, while another had the name
       and was deleted. A page made since the delete is one a user typed
-      back, and an edit from before the delete does not mean that one."""
+      back, and an edit from before the delete does not mean that one.
+
+    `current_text` is the block's text, None when the replay does not reach
+    it. A user typed in the block then, and no step says what happened after:
+    a title in `deleted` can be another page's by now, so the link to it goes
+    plain."""
     back = {title for title, now in followed.items() if now == title}
-    held = set(stale_titles_linked(current_text, back & stale.older,
-                                   canonical))
+    held: set[str] = set()
+    if current_text is None:
+        live = live - stale.deleted
+    else:
+        held.update(stale_titles_linked(current_text, back & stale.older,
+                                        canonical))
     return frozenset(
         title for title in stale.titles
         if title not in held and (

@@ -84,6 +84,7 @@ replayed step to name the title says whether the edit's base linked it
 |---|---|---|
 | none | the stale unlink | the edit added the link, to the page deleted |
 | a step unlinks it | the replay: they go plain | |
+| ends at a title deleted since `seen_seq`, itself or another, and the steps stop short of the block's current text | the stale unlink | no row says what happened to the page after a user typed over the block, and another can have its title by now |
 | ends at another title, which a page holds | the replay: they follow it | the page was renamed, and another deleted under its old name; or the link was typed back and that page renamed |
 | ends at another title, which no page holds (`store.live_titles`) | the stale unlink | the page went after a user typed over the block, so no row says so, and the links would re-create it |
 | ends at the title, the block links it now, and its page is older than the title's last delete (`store.older_pages`) | the replay, which leaves them | the page was renamed away and back, and another had the title when it was deleted |

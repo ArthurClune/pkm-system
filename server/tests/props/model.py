@@ -795,12 +795,15 @@ class Model:
             return
         steps = self.rewrites.get(block.uid, ())
         current = text_hash(block.text)
-        walked = replay_chain(steps, sent, base, current)[2]
+        _, reached, walked = replay_chain(steps, sent, base, current)
         plain, base_sent = text, base
         linked = {t for t in stale if unlink_stale(sent, {t}) != sent}
+        # Short of the current text, the walk does not say which page has a
+        # title deleted since.
         stale = owned_by_the_unlink(
-            linked, walked,
-            self.older_pages() & link_counts(block.text).keys(), self.pages)
+            linked, walked, self.older_pages() & link_counts(block.text).keys(),
+            self.pages) if reached == current else owned_by_the_unlink(
+                linked, walked, (), self.pages - stale)
         text = unreplayed = unlink_stale(sent, stale)
         self._paths.extend(self._owners(linked - stale, walked))
         if replay_peak(steps, unreplayed, base, current) > TEXT_CAP:

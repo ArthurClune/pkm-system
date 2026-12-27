@@ -2028,6 +2028,55 @@ def test_a_link_to_a_page_back_under_its_name_outlives_anothers_delete(
     assert _conflicts(client) == []
 
 
+@pytest.mark.parametrize("one_batch", [False, True])
+@pytest.mark.parametrize("renamed_first", [False, True])
+def test_a_dead_link_does_not_open_the_page_that_took_its_name(
+        client, renamed_first, one_batch):
+    # A user typed in the block before the delete, so the block's rewrites
+    # stop short of it: its link to AI is to the page that was AI2.
+    text = "see [[AI]]"
+    _type(client, text)
+    seen = _latest_seq(client)
+    if renamed_first:
+        _rename(client, "AI", "Cognition")
+        _rename(client, "Cognition", "AI")
+    _type(client, "see [[AI]] and [[AI2]]")
+    assert client.delete("/api/page/AI").status_code == 200
+    _rename(client, "AI2", "AI")
+    assert _ml_texts(client)[0] == "see AI and [[AI]]"
+
+    _chained_push(client, text, text + " x", text + " x y", seen_seq=seen,
+                  one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "see AI x y"
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["see AI and [[AI]]"]
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_link_to_a_renamed_page_deleted_since_opens_no_other(
+        client, one_batch):
+    # The rename's row takes the link to Cognition. That page was deleted
+    # after a user typed in the block, and AI3 has its name now.
+    text = "see [[AI]]"
+    _type(client, text + " [[AI2]] [[AI3]]")
+    _type(client, text)
+    seen = _latest_seq(client)
+    _rename(client, "AI", "Cognition")
+    _rename(client, "AI2", "AI")
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, "see [[Cognition]] typed")
+    assert client.delete("/api/page/Cognition").status_code == 200
+    _rename(client, "AI3", "Cognition")
+
+    _chained_push(client, text, text + " x", text + " x y", seen_seq=seen,
+                  one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "see AI x y"
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["see Cognition typed"]
+
+
 def test_a_link_to_a_renamed_page_deleted_since_does_not_make_it_again(
         client):
     # A user typed over the block before the page was renamed back and

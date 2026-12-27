@@ -41,6 +41,7 @@ from props.harness import (DAILY_TITLE, FROZEN_NOW, FreshApp,
 from props.model import MBlock, Model, Outcome, link_counts, retitle
 from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
                                LONG_WITHIN_CAP, NEST_IN_CODE, PAST_LIMIT_TEXTS)
+from props.page_links import COPIED, PageLinks, carried, link_pairs
 from props.strategies import PAGES, batch_for, seed_tree, texts, uid_pool
 from pkm.test_data.ids import order_idx_of, raw_title_of, seq_of
 
@@ -679,9 +680,6 @@ def no_spurious_copy(before: dict[BlockUid, str], after: dict[BlockUid, str],
         assert after == before
 
 
-COPIED = "copied words"
-
-
 @dataclass(frozen=True)
 class Edit:
     """A device's edit of `base`: the token at `dropped` taken out, if any,
@@ -689,21 +687,6 @@ class Edit:
     base: str
     sent: str
     dropped: int | None
-
-
-def carried(text: str, rewritten: str) -> list[str]:
-    """What each token of `text` reads as in `rewritten`. Renames, unlinks
-    and copies keep the tokens in order, and only a copy of the block a
-    `((ref))` names is longer than one."""
-    rest = rewritten.split(" ")
-    out: list[str] = []
-    for token in text.split(" "):
-        size = (len(COPIED.split(" ")) if token.startswith("((")
-                and not rest[0].startswith("((") else 1)
-        out.append(" ".join(rest[:size]))
-        rest = rest[size:]
-    assert not rest, (text, rewritten)
-    return out
 
 
 def own_edits_never_conflict(before: dict[BlockUid, str],
@@ -739,8 +722,9 @@ TURNS = ("rename", "delete", "restore", "take name", "type", "rename",
 
 def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
     """One block on Alpha, which links other pages and a block of Beta's,
-    while those pages are renamed, merged and deleted, users type back any
-    text the block has held, and devices send queues of one to three edits.
+    while those pages are renamed, merged and deleted, users type a word in
+    it or type back any text it has held, and devices send queues of one to
+    three edits.
     A queue's first edit is hashed on any text the block has held or a device
     has sent, each later one on the edit before it, so its replay can start
     from the current text, meet it part-way or never meet it. A queue's
@@ -748,7 +732,9 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
     so it can be stale for a page typed back since its delete.
 
     Titles are drawn from three names, so renames often undo one another.
-    Every turn ends with `OpsMachine`'s invariants."""
+    Every turn ends with `OpsMachine`'s invariants, and every edit from a
+    device that read the block is judged by the pages its links open
+    (`PageLinks.judge`)."""
     block, copied = UIDS[:2]
     names = [raw_title_of(t) for t in TITLES if t != PAGES[0]]
     word = st.sampled_from(("apple", "river"))
@@ -762,6 +748,14 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
         return MBlock(uid=uid, page=page, parent=None,
                       order_idx=order_idx_of(0), text=text, heading=None,
                       collapsed=False, view_type=None)
+
+    def rename(old: RawTitle, new: RawTitle, merge: bool = False) -> None:
+        if machine._rename_page(old, new, merge) == 200:
+            links.saw(moved=(old, new))
+
+    def delete(name: RawTitle) -> None:
+        if machine._delete_page(name) == 200:
+            links.saw(died=name)
 
     def settle() -> None:
         for check in (machine.model_agrees, machine.deletes_agree,
@@ -778,12 +772,16 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
                       text_block(block, PAGES[0], first)])
         assert machine.app is not None
         app = machine.app
+        links = PageLinks(app, block)
+        links.saw(sent=first)
         # texts the block has held, those a device has sent, and the
         # journal's head before each turn
         held, sent, heads = [first], [first], [_head(app)]
-        # what a device that went offline at a turn's end holds; from
-        # `typed_over` on, nobody has typed in the block since
-        offline: list[tuple[str, SyncSeq | None]] = [(first, heads[0])]
+        # what a device that went offline at a turn's end holds, and the
+        # moment of `links` it is from; from `typed_over` on, nobody has
+        # typed in the block since
+        offline: list[tuple[str, SyncSeq | None, int]] = [
+            (first, heads[0], 0)]
         typed_over = 0
 
         def stored_text() -> str:
@@ -800,7 +798,17 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
             if own is not None:
                 own_edits_never_conflict(before, after, own, was, stored_text())
             no_spurious_copy(before, after, outcome)
+            links.saw(sent=ops[-1]["text"])
             sent.extend(op["text"] for op in ops)
+
+        def judge(edits: list[Edit], since: int | None, until: int) -> None:
+            # a base drawn with any `seen_seq` is no device's, so nobody
+            # can say what its links meant
+            if since is not None:
+                text = edits[-1].sent
+                for name, now in link_pairs(text, stored_text()):
+                    links.judge(name, now, [e.base for e in edits], since,
+                                until)
 
         turns = data.draw(st.lists(
             st.sampled_from(kinds), min_size=3, max_size=7), label="turns")
@@ -811,7 +819,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
             # mostly a page the block links
             pages = [*(t for t in live if t in link_counts(now)), *live]
             if turn == "rename" and live and gone:
-                machine._rename_page(
+                rename(
                     raw_title_of(data.draw(st.sampled_from(pages),
                                            label="old")),
                     raw_title_of(data.draw(st.sampled_from(gone), label="new")))
@@ -821,18 +829,18 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
                 source = raw_title_of(data.draw(st.sampled_from(
                     [t for t in pages if t != target]), label="merged"))
                 if data.draw(st.booleans(), label="typed back first"):
-                    machine._delete_page(target)
+                    delete(target)
                     push([{"op": "update_text", "uid": block, "text": now}],
                          None)
-                machine._rename_page(source, target, merge=True)
+                rename(source, target, merge=True)
             elif turn == "take name" and len(live) > 1:
                 # another page takes the name of one deleted
                 taken = data.draw(st.sampled_from(pages), label="taken")
                 other = data.draw(st.sampled_from(
                     [t for t in pages if t != taken]), label="renamed")
-                machine._delete_page(raw_title_of(taken))
+                delete(raw_title_of(taken))
                 if taken not in machine.model.pages:
-                    machine._rename_page(raw_title_of(other),
+                    rename(raw_title_of(other),
                                          raw_title_of(taken))
             elif turn == "lend name" and len(live) > 1 and gone:
                 # a page is renamed, then another takes its name and is
@@ -841,33 +849,37 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
                                               label="lent"))
                 borrower = raw_title_of(data.draw(st.sampled_from(
                     [t for t in pages if t != lent]), label="borrower"))
-                machine._rename_page(lent, raw_title_of(data.draw(
+                rename(lent, raw_title_of(data.draw(
                     st.sampled_from(gone), label="new")))
-                machine._rename_page(borrower, lent)
-                machine._delete_page(lent)
-            elif turn == "restore" and live and gone:
-                # a delete undone by typing the text back, then a rename
+                rename(borrower, lent)
+                delete(lent)
+            elif turn == "restore" and live:
+                # a delete undone by typing the text back, then maybe a
+                # rename
                 page = raw_title_of(data.draw(st.sampled_from(pages),
                                               label="restored"))
-                machine._delete_page(page)
+                delete(page)
                 push([{"op": "update_text", "uid": block, "text": now}], None)
-                if page in machine.model.pages:
-                    machine._rename_page(page, raw_title_of(data.draw(
+                if (gone and page in machine.model.pages
+                        and data.draw(st.booleans(), label="then renamed")):
+                    rename(page, raw_title_of(data.draw(
                         st.sampled_from(gone), label="new")))
             elif turn == "delete" and live:
-                machine._delete_page(raw_title_of(
+                delete(raw_title_of(
                     data.draw(st.sampled_from(pages), label="delete")))
             elif turn == "type":
-                text = data.draw(st.sampled_from(
-                    [t for t in held if t != now] or held), label="typed back")
+                text = data.draw(st.just(f"{now} river") | st.sampled_from(
+                    [t for t in held if t != now] or held), label="typed")
                 push([{"op": "update_text", "uid": block, "text": text}], None)
             elif turn == "edit":
                 device = data.draw(st.none() | st.integers(
                     0, len(offline) - 1), label="offline since")
-                base, seen = offline[device] if device is not None else (
-                    data.draw(st.tuples(
-                        st.sampled_from(sorted({*held, *sent})),
-                        st.sampled_from([None, *heads])), label="base, seen"))
+                base, seen, since = (
+                    offline[device] if device is not None else (
+                        *data.draw(st.tuples(
+                            st.sampled_from(sorted({*held, *sent})),
+                            st.sampled_from([None, *heads])),
+                            label="base, seen"), None))
                 current = device is not None and device >= typed_over
                 ops: list[dict] = []
                 edits: list[Edit] = []
@@ -885,14 +897,17 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
                                 "base_text_hash": text_hash(base)})
                     edits.append(Edit(base, text, dropped))
                     base = text
+                until = len(links.moments)
                 together = data.draw(st.sampled_from((False, False, True)),
                                      label="one batch")
                 if together:
                     push(ops, seen)
+                    judge(edits, since, until)
                 else:
                     for i, op in enumerate(ops):
                         push([op], seen,
                              own=edits[i] if current or i > 0 else None)
+                        judge(edits[:i + 1], since, until)
                         settle()
             settle()
             if turn in ("type", "restore", "merge", "edit"):
@@ -901,14 +916,13 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
             if now not in held:
                 held.append(now)
             heads.append(_head(app))
-            offline.append((now, heads[-1]))
+            offline.append((now, heads[-1], len(links.moments) - 1))
     finally:
         machine.teardown()
 
 
-# Floors: half the lowest share over 70 unseeded merge runs, 2026-12-27.
+# Floors: half the lowest share over 32 unseeded merge runs, 2026-12-27.
 # No floor, under ten events in some run:
-#   "update_text replay: clean"
 #   "update_text replay: conflict"
 #   "update_text replay: identical"
 #   "update_text: a merge hides a link typed back"
@@ -917,25 +931,28 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
 #   "update_text: identical after stale unlink"
 #   "update_text: records a rewrite a newer one hides"
 @merge_floors({
-    "batch: records a rewrite": 0.139,
-    "batch: stale": 0.324,
-    "delete page: 200": 0.709,
-    "kept texts": 0.066,
-    "merge page: 200": 0.054,
-    "rename page: 200": 0.906,
-    "status: 200": 1.273,
-    "update_text hash: absent": 0.389,
-    "update_text hash: match": 0.353,
-    "update_text hash: replay": 0.421,
-    "update_text hash: stale": 0.028,
-    "update_text replay: clean, edit rewritten": 0.118,
-    "update_text replay: conflict, edit rewritten": 0.024,
-    "update_text replay: ends part-way, at the current text": 0.069,
-    "update_text replay: identical, edit rewritten": 0.221,
-    "update_text: a delete owns a deleted title": 0.13,
-    "update_text: a rename owns a deleted title": 0.047,
-    "update_text: a stale unlink drops a link typed back": 0.008,
-    "update_text: current text a rewrite starts from": 0.03,
+    "batch: records a rewrite": 0.179,
+    "batch: stale": 0.328,
+    "delete page: 200": 0.792,
+    "kept texts": 0.118,
+    "merge page: 200": 0.056,
+    "page links: opens another page, after a rename no row records": 0.009,
+    "page links: opens the page meant": 0.316,
+    "rename page: 200": 0.781,
+    "status: 200": 1.394,
+    "update_text hash: absent": 0.473,
+    "update_text hash: match": 0.377,
+    "update_text hash: replay": 0.471,
+    "update_text hash: stale": 0.034,
+    "update_text replay: clean": 0.008,
+    "update_text replay: clean, edit rewritten": 0.105,
+    "update_text replay: conflict, edit rewritten": 0.045,
+    "update_text replay: ends part-way, at the current text": 0.062,
+    "update_text replay: identical, edit rewritten": 0.261,
+    "update_text: a delete owns a deleted title": 0.144,
+    "update_text: a rename owns a deleted title": 0.02,
+    "update_text: a stale unlink drops a link typed back": 0.025,
+    "update_text: current text a rewrite starts from": 0.046,
 }, "example")
 def test_typed_back() -> None:
     settings(max_examples=examples("typed_back"))(

@@ -632,12 +632,14 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
         unlinked: frozenset[CanonicalTitle] = frozenset()
         sent: str | None = None
         if stale_links is not None:
-            followed = followed_titles(
-                stale_links.titles,
-                [at.step for at in history.walk(base, text_hash(row["text"]))
-                 if at.step is not None], canonical)
+            current = text_hash(row["text"])
+            steps = [at.step for at in history.walk(base, current)
+                     if at.step is not None]
+            reached = steps[-1].after_hash if steps else base
+            followed = followed_titles(stale_links.titles, steps, canonical)
             unlinked = stale_unlink_titles(
-                stale_links, followed, row["text"],
+                stale_links, followed,
+                row["text"] if reached == current else None,
                 live_titles(db, {now for title, now in followed.items()
                                  if now is not None and now != title}),
                 canonical)
@@ -845,7 +847,8 @@ def apply_batch(db: Db, judged: JudgedBatch,
             if older is None:
                 older = older_pages(db, batch.seen_seq)
             stale_links = StaleLinks(sent.text, frozenset(
-                stale_titles_linked(sent.text, stale, canonical)), older)
+                stale_titles_linked(sent.text, stale, canonical)), stale,
+                older)
         ctx = _context_for(db, op, now_ms, is_stale, replay=replay,
                            canonical=canonical, stale_links=stale_links)
         effects = plan_op(index, op, ctx)

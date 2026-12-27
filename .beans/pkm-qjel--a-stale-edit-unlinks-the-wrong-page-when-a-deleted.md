@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T03:10:41Z
-updated_at: 2026-12-27T15:17:41Z
+updated_at: 2026-12-27T18:20:25Z
 ---
 
 A block's link to a live page becomes plain text when an offline device's edit arrives. The page was renamed while the device was away, and another page then took its old name and was deleted.
@@ -45,3 +45,6 @@ The block then reads `see A and A x`; expected `see [[C]] and A x`. The link to 
 - A link typed back whose page is then renamed follows the rename.
 - Rule: docs/architecture/write-path.md § Conflicts, with the cases in docs/architecture/contracts/write-path.md § Conflicts and contracts/backend.md § Database.
 - `own_edits_never_conflict` now fails when a link the sender kept goes plain, with a copy or without.
+
+- The replay owns a link to a title deleted since only where its steps reach the block's current text. Short of it, a user typed over the block and another page can have the title by now, so the link goes plain and the overwritten text is kept.
+- `PageLinks.judge` (server/tests/props/page_links.py) checks which page each link opens, told by the page's row and not its title. It lets a link open another page only where a rename left no record for it: pkm-7h9s and pkm-tjfz.

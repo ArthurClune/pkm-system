@@ -298,6 +298,22 @@ def test_typed_back_sees_the_wrong_page_unlinked(
         "own_edits_never_conflict")
 
 
+def test_typed_back_sees_a_link_open_another_page(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A replay that stops short of the block's text is taken to say which
+    page has a title deleted since, as one that reaches it does."""
+    _only_the_check_without_a_model(monkeypatch)
+    real = replay_core.stale_unlink_titles
+    monkeypatch.setattr(
+        ops_apply, "stale_unlink_titles",
+        lambda stale, followed, current, live, canonical: real(
+            stale, followed, stale.sent if current is None else current,
+            live, canonical))
+    expect_caught(settings(TEETH, max_examples=1500)(
+        given(st.data(), st.just(("take name", "type", "edit")))(typed_back)),
+        "links_open_their_pages")
+
+
 def test_typed_back_sees_a_copy_for_a_link_its_sender_added(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A stale edit whose unlink made a title plain conflicts, though the

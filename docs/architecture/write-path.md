@@ -176,13 +176,19 @@ text: a user types it back, a second rename undoes the first, or a delete is
 undone. Those rows are from before it came back, and replaying them would
 change links it holds now.
 
-The hash does not say when an edit was made, so two cases stay open:
+The hash does not say when an edit was made, nor do rows cover a rename the
+block had no link for, so these cases stay open:
 
 - An edit made before the renames looks current once the block is back at the
   text it was made on. A link in it to a title renamed away since re-creates
   that page, empty.
 - Two devices edit a text that was typed back. The first edit lands clean. The
   second meets a changed block, so it replays the old rename and conflicts.
+- A user types over the block, and a page it linked is then renamed. No row
+  leads there from an edit made before, so a link in that edit keeps the old
+  title. That makes the page again, empty, or opens another that has the title
+  now. A link the edit adds to a page renamed since does the same, and so does
+  one a rename's row took to a page deleted after the typing.
 
 **A deleted title in a [stale batch](#stale-batches)'s edit names the page
 that had it when the edit's base was written**, which need not be the page
@@ -191,7 +197,10 @@ name. The block's rewrites say which
 ([contract](contracts/write-path.md#conflicts)), so the replay takes such a
 link where the block's own went, and the stale unlink makes plain only the
 rest. The rows cannot tell a page renamed away and back from a link typed
-back, so there the page's age decides.
+back, so there the page's age decides. They also stop where a user typed over
+the block. A title deleted since the device last synced can be another page's
+after that, so a link the rows leave at one goes plain: a plain link is kept in
+the block's text, and one to the wrong page is not noticed.
 
 That unlink can still cost the block a link that someone typed back after the
 page's delete. The overwritten text is then kept as a conflict's is, since the

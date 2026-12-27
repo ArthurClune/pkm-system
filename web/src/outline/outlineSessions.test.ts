@@ -1037,6 +1037,106 @@ it("counts a page as left while its outline is away, though its view still "
   view.release();
 });
 
+it("leaves a page on screen to be edited when an offline repair finds none of "
+   + "its blocks, and reads it later", async () => {
+  const title = rawTitleOf("Repaired offline");
+  const { outline, deliver } = editedOutline(title, "repaired-offline");
+  await Promise.resolve();
+  const lease = outline.claimEditor(Symbol("outline"));
+  let offline = true;
+  outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
+    if (!offline) {
+      return [block("tuid-u1", "edited"), block("tuid-u2", "from elsewhere")];
+    }
+    onBehind("offline");
+    return [];
+  });
+  const withdrawn = vi.fn();
+  lease.subscribe(withdrawn);
+  await repairActiveOutlineSessions();
+  expect(outline.getSnapshot()).toMatchObject({
+    tree: "current", blocks: [{ text: "edited" }] });
+  expect(outline.mayTakeTemplate()).toBe(false);
+
+  offline = false;
+  await deliver();
+  await vi.waitFor(() => {
+    expect(outline.getSnapshot().blocks).toMatchObject([
+      { text: "edited" }, { text: "from elsewhere" }]);
+  });
+  expect(lease.granted).toBe(true);
+  expect(withdrawn).not.toHaveBeenCalled();
+  outline.release();
+});
+
+it("tries a repaired page again that the replica had without its blocks",
+   async () => {
+     vi.useFakeTimers();
+     const title = rawTitleOf("Repaired out of reach");
+     const theirs = block("tuid-u2", "from elsewhere");
+     const outline =
+       acquireOutlineSession(title, [block("tuid-u1", "old"), theirs]);
+     const stored = deferred<WriteOutcome>();
+     const answer = deferred<undefined>();
+     let reached = false;
+     outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
+       if (reached) return [theirs, block("tuid-u3", "later")];
+       await answer.promise;
+       onBehind("offline");
+       return [];
+     });
+     outline.applyLocal({
+       id: ticketIdOf("out-of-reach"), scope: ["page", title],
+       settled: stored.promise, delivered: new Promise(() => undefined),
+     }, [{ op: "delete", uid: uidOf("tuid-u1") }]);
+     const repaired = repairActiveOutlineSessions();
+     await vi.advanceTimersByTimeAsync(0);
+     stored.resolve({ status: "persisted", pending: 1 });
+     answer.resolve(undefined);
+     await repaired;
+     expect(outline.getSnapshot()).toMatchObject({
+       tree: "current", blocks: [{ text: "from elsewhere" }] });
+
+     reached = true;
+     await vi.advanceTimersByTimeAsync(1_000);
+     expect(outline.getSnapshot()).toMatchObject({
+       tree: "current", blocks: [{ text: "from elsewhere" }, { text: "later" }] });
+     outline.release();
+     vi.useRealTimers();
+   });
+
+it("tries a page again that a repair found no blocks of before it was shown",
+   async () => {
+     vi.useFakeTimers();
+     const title = rawTitleOf("Unread out of reach");
+     const outline = acquireOutlineSession(title, null);
+     let reached = false;
+     outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
+       if (reached) return [block("tuid-u1", "from elsewhere")];
+       onBehind("offline");
+       return [];
+     });
+     const made: BlockOp = { op: "create", uid: uidOf("tuid-u1"),
+       page_title: title, parent_uid: null, order_idx: orderIdxOf(0),
+       text: "from elsewhere" };
+     outline.applyRemote({
+       client_id: clientIdOf("elsewhere"), ts: 1, ops: [made] });
+     outline.applyLocal({
+       id: ticketIdOf("unread-out-of-reach"), scope: ["page", title],
+       settled: Promise.resolve({ status: "persisted", pending: 1 }),
+       delivered: new Promise(() => undefined),
+     }, [{ op: "delete", uid: uidOf("tuid-gone") }]);
+     await repairActiveOutlineSessions();
+     expect(outline.getSnapshot().tree).toBe("unread");
+
+     reached = true;
+     await vi.advanceTimersByTimeAsync(1_000);
+     expect(outline.getSnapshot()).toMatchObject({
+       tree: "current", blocks: [{ text: "from elsewhere" }] });
+     outline.release();
+     vi.useRealTimers();
+   });
+
 it("keeps a tree up to date while another outline of it is open", () => {
   const title = rawTitleOf("Two outlines");
   const page = acquireOutlineSession(title, [block("tuid-u1", "old")]);
@@ -1051,12 +1151,12 @@ it("keeps a tree up to date while another outline of it is open", () => {
 it("runs a read put off until the writes settle, even if they have", async () => {
   const handle = acquireOutlineSession(rawTitleOf("Settled already"), null);
   const read = vi.fn();
-  handle.whenAnswerable(read, null);
+  handle.whenAnswerable(read, false);
   await Promise.resolve();
   expect(read).toHaveBeenCalledTimes(1);
   const cancelled = vi.fn();
-  handle.whenAnswerable(cancelled, null)();
-  handle.whenAnswerable(cancelled, null);
+  handle.whenAnswerable(cancelled, false)();
+  handle.whenAnswerable(cancelled, false);
   handle.release();
   await Promise.resolve();
   expect(cancelled).not.toHaveBeenCalled();
@@ -1310,6 +1410,30 @@ describe("a write an earlier page load left", () => {
     handle.release();
   });
 
+  it("is on the page whose line it moved, though that was deleted here since",
+    async () => {
+      const title = rawTitleOf("Left moved");
+      const parent = { ...block("tuid-u1", "old"),
+                       children: [block("tuid-gone", "gone")] };
+      const kept = { ...block("tuid-u2", "kept"), order_idx: orderIdxOf(1) };
+      const handle = acquireOutlineSession(title, [parent, kept]);
+      const shifted = [{ ...kept, order_idx: orderIdxOf(2) }];
+      handle.setAuthoritativeLoader("editable", async (source) =>
+        source === "replica" ? shifted : [parent, kept]);
+      const delivered = deferred<DeliveryOutcome>();
+      ends.push(delivered.resolve);
+      handle.applyLocal({
+        id: ticketIdOf("deleted-here"), scope: ["page", title],
+        settled: Promise.resolve({ status: "persisted", pending: 2 }),
+        delivered: delivered.promise,
+      }, [{ op: "delete", uid: parent.uid }]);
+      leave({ op: "move", uid: uidOf("tuid-gone"), parent_uid: null,
+              order_idx: orderIdxOf(0) });
+      await vi.waitFor(() =>
+        expect(handle.getSnapshot().blocks).toEqual(shifted));
+      handle.release();
+    });
+
   it("brings the later ones to the blocks it made", () => {
     const title = rawTitleOf("Left chain");
     leave({ op: "create", uid: uidOf("tuid-made"), page_title: title,
@@ -1363,6 +1487,42 @@ describe("a write an earlier page load left", () => {
       const later = acquireOutlineSession(rawTitleOf("Left later"), OLD);
       expect(later.readSource()).toBe("server");
       later.release();
+    });
+
+  it("is not on a page that was asked for before the replica was lost",
+    async () => {
+      const title = rawTitleOf("Left out");
+      const outline = acquireOutlineSession(title, null);
+      const answer = deferred<undefined>();
+      let lost = false;
+      outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
+        if (lost) return OLD;
+        await answer.promise;
+        onBehind("offline");
+        return NEW;
+      });
+      leave(remove);
+      forgetLeftoverWrites();
+      lost = true;
+      answer.resolve(undefined);
+      await vi.waitFor(() =>
+        expect(outline.getSnapshot().blocks).toEqual(OLD));
+      outline.release();
+    });
+
+  it("is not on a journal day that was asked for before the replica was lost",
+    async () => {
+      const title = rawTitleOf("Left day");
+      leave(remove);
+      const reads = captureActiveOutlineReads();
+      forgetLeftoverWrites();
+      let day: ReturnType<typeof acquireOutlineSession> | undefined;
+      const open = () => day = acquireOutlineSession(title, null);
+      reads.receive(title, NEW, open, async () => OLD, "offline");
+      await vi.waitFor(() =>
+        expect(day?.getSnapshot().blocks).toEqual(OLD));
+      reads.release();
+      day?.release();
     });
 
   it("that moved a block here is read again after a repair", async () => {

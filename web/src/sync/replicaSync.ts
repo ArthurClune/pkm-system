@@ -39,14 +39,15 @@ export type ReplicaState =
 export interface ReplicaSync {
   /** Idempotent: first call initializes (+ bootstrap/recovery as needed);
    * later calls catch up the feed. Call on every reconnect. Resolves false
-   * when no pull pass served this call: its own pass failed, it was owed
-   * behind one that failed (and so never ran), or there is no usable
-   * replica. A failed first initialization rejects instead. */
+   * when no pull pass served this call: its own pass failed or left its
+   * window to a poison repair, it was owed behind one that failed (and so
+   * never ran), or there is no usable replica. A failed first initialization
+   * rejects instead. */
   start(): Promise<boolean>;
   /** WS nudge: pull if the journal moved past our cursor, or unconditionally
    * for a committed metadata/generation frame whose real seq may be equal. */
   onSeq(seq: SyncSeq, force?: boolean): void;
-  /** Resolves when the next pull to finish without failing does. */
+  /** Resolves when the next pull to serve its callers finishes. */
   pulled(): Promise<void>;
   /** Resolves when no pull is in flight or owed (tests, reconnect
    * ordering). */
@@ -800,7 +801,8 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   const leftToPoison = (error: unknown): boolean =>
     holdsPoison() && !isSessionFatal(error);
 
-  const pullLoop = async (): Promise<void> => {
+  /** False when the window it read was left to a poison repair. */
+  const pullLoop = async (): Promise<boolean> => {
     // Counts consecutive "pending-changed" refetches since the last applied
     // window. A feed that never stops racing the local queue never applies a
     // window, so a run of them must be treated as a failed pull attempt
@@ -896,6 +898,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         done = feed.next_since >= feed.latest_seq;
       }
     }
+    return done;
   };
 
   // One run is one pass. A pass in flight may be past its fetch, so a call
@@ -905,22 +908,26 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   // never starts.
   const awaitingPull = new Set<() => void>();
   const pullRun = coalesce(async () => {
-    if (stopped || !usable) return;
+    if (stopped || !usable) return false;
+    let served: boolean;
     try {
-      await pullLoop();
+      served = await pullLoop();
     } catch (error: unknown) {
       noteFailure(error);
       throw error;
     }
     noteSuccess();
-    for (const resolve of awaitingPull) resolve();
-    awaitingPull.clear();
+    if (served) {
+      for (const resolve of awaitingPull) resolve();
+      awaitingPull.clear();
+    }
+    return served;
   }, { merge: () => undefined });
 
   /** True when a pass that could have served this call succeeded. */
   const pull = (): Promise<boolean> => {
     if (!started || !usable) return Promise.resolve(false);
-    return pullRun(undefined).then(() => true, () => false);
+    return pullRun(undefined).catch(() => false);
   };
 
   const doStart = async (): Promise<boolean> => {

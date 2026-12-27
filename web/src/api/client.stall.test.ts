@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, OfflineError, StalledReadError, apiFetch,
-         setOfflineGateway } from "./client";
+import { ApiError, OfflineError, StalledReadError, apiFetch } from "./client";
+import { setOfflineGateway } from "./offlineGateway";
 
 /** A fetch that honours its signal like the real one, answering with a body
  * the test feeds chunk by chunk; the headers arrive after `headersAfterMs`. */

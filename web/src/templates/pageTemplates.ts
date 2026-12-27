@@ -9,6 +9,8 @@ import type { CanonicalTitle, RawTitle } from "../api/brands";
 /** Namespace -> the block texts its template seeds, in order. */
 export type PageTemplates = ReadonlyMap<string, readonly string[]>;
 
+export const NO_TEMPLATES: PageTemplates = new Map();
+
 const LINE_RE = /^- (.*)$/;
 
 /** The block texts of one template file, or null when any non-blank line

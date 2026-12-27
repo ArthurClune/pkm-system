@@ -804,6 +804,37 @@ describe("poison recovery ownership", () => {
     expect(replica.calls).toContain("prepareRecovery"); // rebase actually ran
     expect(replica.calls).toContain("commitRecovery");
   });
+
+  test("a pull that leaves its window to a poison repair has not caught up",
+  async () => {
+    let applies = false;
+    const replica = fakeReplica({
+      applyChanges: vi.fn(async (window: Changes) => applies
+        ? { status: "applied" as const, cursor: window.next_since }
+        : { status: "needs-bootstrap" as const }),
+    });
+    const claim = fakeClaim();
+    const { onState } = collector();
+    applies = true;
+    const sync = createReplicaSync({
+      replica, onState, queue: claim.queue, holdsPoison: claim.holdsPoison,
+      fetchJson: async (path: string) =>
+        path === "/api/sync/snapshot" ? SNAP : feed(),
+    });
+    await sync.start();
+    applies = false;
+    claim.claim();
+    const caughtUp = vi.fn();
+    void sync.pulled().then(caughtUp);
+
+    expect(await sync.start()).toBe(false);
+    expect(caughtUp).not.toHaveBeenCalled();
+
+    applies = true;
+    claim.release();
+    await sync.idle();
+    await vi.waitFor(() => expect(caughtUp).toHaveBeenCalledTimes(1));
+  });
 });
 
 describe("a recovery flush through the real queue", () => {

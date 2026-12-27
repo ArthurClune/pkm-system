@@ -79,7 +79,9 @@ Writes that an earlier page load left in the queue count too. The queue does
 not record which pages a batch is on, and a delete names only its block, so a
 session finds its own (`noteLeftovers`): by the page an op names, by the blocks
 of the tree or of an answer, and by the blocks of the leftovers already found.
-Sessions are told of them only once the replica can answer
+The blocks deleted here or dragged to another page since the page was opened
+count too, since a leftover may have moved one first. Sessions are told of the
+leftovers only once the replica can answer
 (`trackLeftoverWrite`). Told earlier, a page would have no source and show as
 loading until they were delivered. Until then the page shows without them, and
 an edit made to such a block starts from its old text. If the replica is lost
@@ -90,10 +92,45 @@ The replica pulls before it answers, but the page waits only
 `REFRESH_WAIT_MS` for that, because a pull can hang for as long as its
 requests may. After that, or when the pull fails, the replica answers as it is
 and the answer is marked as behind. Its blocks are shown and can be edited.
-An empty page is not: the replica may not have heard of the blocks yet, and a
-template would be written above them. `OutlineState.mayLack` marks such a tree,
+An empty page is not: the replica may not have heard of the blocks yet, and the
+page would look empty. `OutlineState.mayLack` marks such a tree,
 and the page is read again when a pull succeeds or the last write settles.
 That later answer never replaces an edit made since it was asked for.
+
+A server read can also fail while the socket still counts as connected, and
+the replica answers it then too (`apiFetch`). That answer counts as an offline
+one.
+
+**A page already on screen keeps its tree when a replica that is behind or
+offline answers.** The tree has every batch its outline heard, and the replica
+may not, so its page could take away a line that someone is typing in. What the
+tree lacks comes with the next read in full. The exception is a write that an
+earlier page load left, which only the replica has. Its page is taken for one
+of those, unless it lacks a block that none of them took off the page
+(`outlasts`).
+
+A repair takes the replica's page all the same, because the tree shows the
+write that was refused. The page has every write that was stored when the read
+was sent, so those are not applied to it again. It is refused if one was stored
+since, because it does not say whether it has that one. If that page has no blocks, and this tab knows of one
+while a write waits, the tree stays and can be edited. The refused write then
+stays on it until a read brings the page.
+
+A page on screen that may lack something is read again until a read brings it
+in full, with growing waits and a limit (`RETRY_DELAYS_MS`). Without that, a
+read that failed would leave another device's edit off the page until the next
+write or reconnect.
+
+Once the socket is known to be down there is nothing to wait for, so the reads
+that were put off are sent again (`retryPutOffReads`) and the replica has the
+last word, an empty page included. A read that was waiting for a pull asks the
+replica again then. The pull may have finished after the replica's page was
+read, and nothing would read it later. The exception is a page this tab knows to
+have had a block that the replica may lack (`lacksKnown`), while a write to it
+waits. It stays loading, because the page would look empty while its blocks are
+there. The settling of that write reads it again. The rule is
+on the safe side: a page this tab emptied while another device wrote to it can
+stay loading until the reconnect.
 
 Every view passes other devices' batches to its sessions from when it opens
 them, before any outline is mounted. A read that was out when a batch came may
@@ -111,17 +148,26 @@ is not applied: the page is read again. Once an outline is mounted every batch
 is applied, and one that its read already had shows older text until the next
 read.
 
+The replica leaves a batch the server refused off every page it answers with
+(`takeOffRefused`). It does not wait for the poison repair, because a repair
+that fails is tried again only on a reconnect, Retry or a reload. Nor does it
+withhold only the pages the batch names: a later batch can have moved a refused
+block to a page that the refused one does not name. While connected, a replica
+gives no answer until the batch is marked as refused, since only then can it
+tell.
+
 A write that is in memory only, or a replica that cannot answer, leaves no
-source for the page. While connected, a replica gives no answer as long as a
-batch the server refused may be on its rows, which is until the poison repair
-succeeds; one that fails is tried again only on a reconnect, Retry or a
-reload. Offline it answers all the same, refused batch included, because
-there is nothing else to read. A page with no source shows as loading until
-the writes settle, which offline means until reconnect. A journal day left
-`behind` shows its old blocks read-only meanwhile.
+source for the page. A page with no source shows as loading until the writes
+settle, which offline means until reconnect. A journal day left `behind` shows
+its old blocks read-only meanwhile. A repair holds the replica while it runs
+and can outlast a read, so its end sends the unanswered reads again
+(`retryPutOffReads`).
 
 Nothing may edit a tree that is not the page's, so the editor lease is granted
-only while it is `current`. `peekOutlineSession` answers null for an `unread`
+only while it is `current`. An outline on screen keeps the lease until it goes:
+taking the text box away and giving it back would lose the caret, or take the
+focus from another field. So no answer may move `current` to `behind` under an
+outline. `peekOutlineSession` answers null for an `unread`
 page, as for one that is not open, but still answers a `behind` one. That tree
 holds this tab's unsettled writes, and an undo hashed against a server copy
 that lacks them would come back as a conflict.
@@ -134,7 +180,8 @@ surfaces, `PageView` and `EditableSidebarPanel`. Both wrap their content in
 `BlockRefContext.Provider`. `PageView` answers a `resyncGeneration` bump with
 `reload("resync")`; the sidebar does not. A view that shows nothing yet must
 hear of every read of its page, not only its own, or it can say "Loading…"
-for good.
+for good. For the same reason a view whose read failed stays registered with
+its session, which tells it when to read again (`whenToldAgain`).
 
 The hook keys its session by the page's canonical title, which the main
 thread cannot compute. A first read that reports a different
@@ -324,7 +371,10 @@ A query cell's edit is not in it ([Tables](#tables)).
 Replays run one at a time in keypress order, and some must first read a page
 or a block. **Such a read must hold this tab's own writes that are still on
 their way** (`readOwnWrites`), so it asks the replica while there are any. A
-hash of older text would come back as a conflict with the user's own change.
+hash of older text would come back as a conflict with the user's own change. A
+block that a late replica lacks may only not have reached it, so the server is
+asked once the writes are delivered. Offline such a block counts as gone, since
+nothing knows better.
 
 An entry changes stacks at the keypress, not when its replay ends,
 so the next press takes the next entry. The
@@ -545,10 +595,19 @@ history, back/forward, a bookmark or a reload. So the marker is used once.
 creating the template only if the page is empty and has one. It then calls
 `onSeedTemplateHandled`. A mount waiting for another mount's editor lease
 (`isOutlineEditorActive`) drops the marker unused: seeding when the
-lease passes to it would rewrite a template the reader undid in the other. `PageView` replaces the history entry without
-its state, and `App` clears the entry's `seed`, so a reload or a re-shown
+lease passes to it would rewrite a template the reader undid in the other.
+`PageView` replaces the history entry without its state, and `App` clears the entry's `seed`, so a reload or a re-shown
 sidebar panel does not seed again. Only a title with a template gets a
 marker, so other navigations carry no state.
+
+An empty page that may lack blocks is refused its template, because the blocks
+would end up under it. `outlineState.ts::mayTakeTemplate` is the one rule for
+every trigger
+([contract](contracts/frontend-editor.md#per-title-outline-sessions)). So
+offline only a page made on this device takes one. The replica gives such a
+page a negative id until the server's row for it arrives, which survives a
+reload. A template that is on a page stays there, even if another device turns
+out to have written on the page too.
 
 ### The bullet and the block menu
 

@@ -577,6 +577,7 @@ export async function startClient(
         track: () => undefined,
         trackLeftover: () => undefined,
         forgetLeftovers: () => undefined,
+        retryPutOffReads: () => undefined,
         attachReplay: () => undefined,
         repairSessions: async (onStable) => {
           await doors.fetchJson(`/api/block/${BAD_UID}`);

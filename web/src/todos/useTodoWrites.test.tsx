@@ -4,7 +4,7 @@ import { useState } from "react";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CanonicalTitle, IsoDate } from "../api/brands";
-import { setOfflineGateway } from "../api/client";
+import { setOfflineGateway } from "../api/offlineGateway";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode, TodosPayload } from "../api/payloads";
 import { EditableBlockTree } from "../components/EditableBlockTree";
@@ -980,5 +980,22 @@ describe("Cmd-Z", () => {
       expect(notice()).toBeUndefined();
       expect(sync.sent.at(-1)).toEqual(
         [update("{{TODO}} milk", "{{DONE}} milk")]);
+    });
+
+  it("offline, says at once that a todo is gone, though a write waits",
+    async () => {
+      const { sync, server } = await mount(PAGES);
+      await tick(0);
+      await wait(1000);
+      const answer = defer<DeliveryOutcome>();
+      deliverAs(sync, server, answer.promise, answer.promise);
+      act(() => writes.change(entries.filter((e) => e.uid === B), TOGGLE));
+      await press();
+      setOfflineGateway({ offline: () => true, handle: async () => ({
+        handled: true, body: { block_ref_texts: {} },
+      }) });
+      await press();
+      expect(notice()).toMatch(/^Nothing to undo/);
+      answer.resolve({ status: "delivered" });
     });
 });

@@ -1,8 +1,9 @@
 // pattern: Imperative Shell
 // The undo property's teeth: wrong ways to read the page that a replay is
-// made over, each of which the property must catch by the invariant it
-// breaks.
+// made over, and to make it on a text that has changed. The property must
+// catch each by the invariant it breaks.
 import { vi } from "vitest";
+import * as carrying from "../../outline/carryEdit";
 import * as sessions from "../../outline/outlineSessions";
 import type { WriteTicket } from "../../sync/opQueue";
 import { expectMutantsCaught, type MutantCase } from "../gate";
@@ -12,6 +13,7 @@ import { exampleArb, runUndo, type Example } from "./undoRun";
 captureFaultWarnings("undo teeth");
 
 const { writesWaitingOn } = { ...sessions };
+const { carryEdit } = { ...carrying };
 type Waiting = sessions.WaitingWrite;
 
 /** The replays go by what `see` makes of the writes that are waiting. */
@@ -32,7 +34,21 @@ const withTicket = (change: (t: WriteTicket) => Partial<WriteTicket>) =>
 const notPut = (w: Waiting): Waiting =>
   ({ ...w, putOn: (_, blocks) => blocks });
 
+/** The edit is made as `carry` does, once something else changed. */
+const carryMutant = (carry: (to: string, live: string) => string):
+MutantCase => ({
+  catches: ["text"],
+  arm: () => {
+    vi.spyOn(carrying, "carryEdit").mockImplementation((from, to, live) =>
+      (live === from ? carryEdit(from, to, live)
+        : { text: carry(to, live), at: (o) => o }));
+  },
+  disarm: () => { vi.restoreAllMocks(); },
+});
+
 const MUTANTS: Record<string, MutantCase> = {
+  "a replay puts the whole recorded text back": carryMutant((to) => to),
+  "a replay lets a text be that changed since": carryMutant((_, live) => live),
   "the server's page is taken without the writes it lacks":
     mutant((all) => all.map(notPut), "base"),
   "the server is asked as though nothing were waiting":

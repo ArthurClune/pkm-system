@@ -202,7 +202,7 @@ describe("planReplay", () => {
     expect(planReplay(chain(MAX_OUTLINE_DEPTH), deep, anchors, P).refusal)
       .toBe(DEPTH_NOTICE);
     const plan = planReplay(null, deep, anchors, P);
-    expect(plan).toEqual({ refusal: null, resolved: deep, next: null, wireOps: deep });
+    expect(plan).toEqual({ refusal: null, resolved: deep, focus: null, next: null, wireOps: deep });
   });
 
   it("a refused replay has no wire ops", () => {

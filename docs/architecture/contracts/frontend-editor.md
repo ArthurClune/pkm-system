@@ -356,6 +356,19 @@ writes are this tab's, to the page and not yet delivered or refused:
 | The same, and one is delivered before the server answers | the same with that write, since the answer may be from before it |
 | A write is made while the page is read | read again |
 
+What an outline edit's replay does to a block's text. Words are as `carryEdit`
+splits them:
+
+| Case | Outcome |
+|---|---|
+| The block reads as the edit left it | the text from before the edit, exactly |
+| Other words were changed since | the edit's words go back, and the others stay as they are |
+| A word is already as the replay would make it | it stays |
+| The page cannot be read | the recorded text, hashed on the text that the edit left. If the block has another by then, the server keeps a copy of it |
+| The block is gone | the recorded text, with no hash |
+| The caret | goes to the words it was at, wherever they are now |
+| A redo | as an undo, with before and after exchanged |
+
 What a list's change does to its todo:
 
 | Case | Outcome |

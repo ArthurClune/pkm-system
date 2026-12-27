@@ -34,7 +34,7 @@ import type { BlockNode } from "../api/payloads";
 import { releaseAssets } from "../sync/assetRelease";
 import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { pagePath } from "../paths";
-import { planReplay } from "./command";
+import { planReplay, type PlannedReplay } from "./command";
 import type { FocusTarget } from "./edits";
 import { dropEntry, emptyHistory, recordEntry, restoreEntry, takeRedo,
          takeUndo, takeUndoOf, type BatchAnchors, type HistoryEntry,
@@ -413,8 +413,10 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
   // session for the rest of the tab's life.
   // The write, or the notice of the refusal that stopped it.
   let outcome: WriteTicket | string;
+  let plan: PlannedReplay;
   try {
-    const plan = planReplay(handle.getSnapshot().blocks, batch, anchors, title);
+    plan = planReplay(handle.getSnapshot().blocks, batch, anchors, title,
+                      focus);
     if (plan.refusal === null) {
       const write = sync.enqueue(plan.wireOps, ["page", title]);
       handle.applyLocal(write, plan.wireOps);
@@ -426,9 +428,9 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
     handle.release();
   }
   if (typeof outcome === "string") {
-    return refuse(title, focus, onRefused, outcome);
+    return refuse(title, plan.focus, onRefused, outcome);
   }
-  settle(title, focus);
+  settle(title, plan.focus);
   return outcome;
 }
 
@@ -438,9 +440,9 @@ async function dispatchUnmounted(
   stale: () => boolean,
 ): Promise<Dispatched> {
   // No session holds the page's tree, so the page as the normal read returns
-  // it is the tree to re-key and stamp against. If that read fails the
-  // recorded batch ships as it is (planReplay with no tree). A session that
-  // mounted during the read (an earlier step's settle() navigated here) is
+  // it is the tree to plan against. If that read fails the recorded batch
+  // ships, its texts hashed on what they replaced (resolveAnchors). A session
+  // that mounted during the read (an earlier step's settle() navigated here) is
   // newer than the read and must apply the replay, so it wins over both. A
   // reset during the read drops the dispatch whole.
   let live: BlockNode[] | null;
@@ -458,13 +460,15 @@ async function dispatchUnmounted(
                                onRefused);
   }
   if (live === null) {
-    console.warn("undo/redo could not read the page; sending unstamped",
+    console.warn("undo/redo could not read the page; sending it as recorded",
                  readError);
   }
-  const plan = planReplay(live, batch, anchors, title);
-  if (plan.refusal !== null) return refuse(title, focus, onRefused, plan.refusal);
+  const plan = planReplay(live, batch, anchors, title, focus);
+  if (plan.refusal !== null) {
+    return refuse(title, plan.focus, onRefused, plan.refusal);
+  }
   const write = sync.enqueue(plan.wireOps, ["page", title]);
-  settle(title, focus);
+  settle(title, plan.focus);
   return write;
 }
 

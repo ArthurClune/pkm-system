@@ -116,39 +116,44 @@ export function planCommand(
 
 export interface PlannedReplay {
   refusal: string | null;
-  /** Re-keyed against `live`; the batch itself when `live` is null. */
+  /** As it applies to `live` (resolveAnchors). */
   resolved: BlockOp[];
+  /** The focus it was given, at the words it was at. */
+  focus: FocusTarget | null;
   /** The tree `resolved` leaves; null when `live` is null. */
   next: BlockNode[] | null;
-  /** Stamped against `live`, unstamped when `live` is null; [] when
-   * refused. */
+  /** Stamped against `live`; when that is null, only its text edits are, with
+   * what they were made on. [] when refused. */
   wireOps: BlockOp[];
 }
 
 /** An undo or redo replay of a recorded batch onto `live`, the page's tree
  * as it is now, or null when it could not be read. */
 export function planReplay(live: BlockNode[] | null, batch: readonly BlockOp[],
-                           anchors: BatchAnchors,
-                           pageTitle: CanonicalTitle): PlannedReplay {
+                           anchors: BatchAnchors, pageTitle: CanonicalTitle,
+                           focus: FocusTarget | null = null): PlannedReplay {
+  // Placements and texts are resolved before stamping, so the hashes cover the
+  // ops that actually ship (history.ts states the anchor rules).
+  const { ops: resolved, carets } =
+    resolveAnchors(live, pageTitle, batch, anchors);
+  const moved = focus && carets.get(focus.uid);
+  const focusNow = moved
+    ? { ...focus, cursor: moved(focus.cursor) } : focus;
   if (live === null) {
     // Without a tree the recorded keys are right only while nothing shifted
     // the page's keys since recording, and an online-only session never
     // fills the missing hashes in. The depth is left to the server; the
     // texts are judged, since that needs no tree.
-    const refusal = editRefusal(null, batch, []);
-    return { refusal, resolved: [...batch], next: null,
-             wireOps: refusal === null ? [...batch] : [] };
+    const refusal = editRefusal(null, resolved, []);
+    return { refusal, resolved, focus: focusNow, next: null,
+             wireOps: refusal === null ? resolved : [] };
   }
   // The hash must be taken against the tree as it is now, not as it was when
   // the entry was recorded, or a replay after any later edit would carry a
   // stale hash and land a spurious daily-note [[conflict]] header.
-  // Placements are re-keyed against the same tree, before stamping, so the
-  // hashes cover the ops that actually ship (history.ts states the anchor
-  // rule).
-  const resolved = resolveAnchors(live, pageTitle, batch, anchors);
   const next = applyOps(live, resolved, pageTitle);
   const refusal = editRefusal(next, resolved, []);
-  return { refusal, resolved, next,
+  return { refusal, resolved, focus: focusNow, next,
            wireOps: refusal === null
              ? stampBaseTextHashes(live, pageTitle, resolved) : [] };
 }

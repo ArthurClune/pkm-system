@@ -325,7 +325,7 @@ cannot emit the batch, so its hidden target stays hidden.
 | Authoritative text lands on the tree even for the focused block, while the textarea keeps its draft | the flush overwrites the remote text with no conflict copy ([below](#drafts-and-commit-points)) |
 | `/upload` blurs the block (`onBlurBlock`) before clicking the tree-owned file input | the blur would depend on the native dialog, and the asset would not render at once |
 | `preventDefault` and `dropEffect` stay synchronous and unconditional in every `dragover` handler (`allowedDepths` never returns empty) | the browser ignores them later, refusing the drop |
-| A history replay re-keys creates and moves against the live tree (`resolveAnchors`), or a fresh read when no session exists. `undoManager` runs replays in keypress order and stamps hashes at dispatch; entries hold ops unstamped (`withoutStamps`) | a recorded `order_idx` names a different slot after any intervening edit, and an entry-time hash lands a spurious conflict. The headers of `history.ts` and `undoManager.ts` walk the cases |
+| A history replay re-keys creates and moves, and makes text edits again, against the live tree (`resolveAnchors`), or a fresh read when no session exists. `undoManager` runs replays in keypress order and stamps hashes at dispatch; entries hold ops unstamped (`withoutStamps`) | a recorded `order_idx` names a different slot after any intervening edit, and an entry-time hash lands a spurious conflict. The headers of `history.ts` and `undoManager.ts` walk the cases |
 | Undo of an upload clears redo (`takeUndo`); after delivery `undoManager` releases its `freshAssets` (`sync/assetRelease.ts`, `if_unreferenced=true`) | a delete before delivery gets a 409; a redo would name a deleted file |
 | `setHeading`, `setViewType` and `setCollapsed` emit nothing for the current value | a no-op gesture sends ops; a repeated heading or view type re-dates the block and adds an empty undo step |
 | A restored focus lands on a visible block with a clamped caret (`validateOutlineFocus`). One rule, `hidesChildren`, decides what hides, for it, `visibleUids` and the renderer ([contract](contracts/frontend-editor.md#rules-an-edit-must-not-break)) | focus on a block the user cannot see, or thrown out of a table cell the user can; arrows skip visible cell rows |
@@ -365,8 +365,14 @@ their depth.
 One history per tab holds the outline edits and the changes made from a list
 of todos, so Cmd-Z undoes what was done last, wherever that was. An outline
 edit is a batch and its inverse (`HistoryEntry`). A list's change replays
-itself (`ListEntry`), because it transforms the text the block has by then.
-A query cell's edit is not in it ([Tables](#tables)).
+itself (`ListEntry`). A query cell's edit is not in it ([Tables](#tables)).
+
+**Undoing an edit takes back what that edit changed, not what came after it.**
+A list, a query cell or another device may have written to the block since, and
+its recorded text would undo that too. So a text edit is made again on the text
+the block has by then (`carryEdit`), as a list's change is. It goes by whole
+words, with a link as one word: by letters, two changes to one word would make
+a word that nobody wrote.
 
 Replays run one at a time in keypress order, and some must first read a page
 or a block. **Such a read must hold this tab's own writes that are still on

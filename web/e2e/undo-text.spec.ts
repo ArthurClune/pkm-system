@@ -1,7 +1,7 @@
 // Cmd-Z on a text that something else changed after the edit it undoes: a
 // write of this tab's that is still on its way, a list, or another device.
 import type { Page } from "@playwright/test";
-import type { SearchPayload } from "../src/api/payloads";
+import type { PagePayload, SearchPayload } from "../src/api/payloads";
 import type { RawTitle } from "../src/api/brands";
 import { sha256Hex } from "../src/replica/sha256";
 import { rawTitleOf, uidOf } from "../src/test-mint";
@@ -100,6 +100,61 @@ test("in a second tab, on a slow link, takes in the tab's own waiting write",
     expect(sent[1]).toMatchObject(
       { base_text_hash: sha256Hex("Status:: Read soon") });
     await expect(page.locator(".block-row")).toHaveCount(2);
-    await waitForServerText(page, record, "Status:: Unread");
+    // The word typed is taken back, and the cell's change stays.
+    await waitForServerText(page, record, "Status:: Read");
     expect(await conflictCopies(page, record)).toEqual([]);
+  });
+
+test("does not tick a todo again whose tick was taken back since",
+  async ({ page, ownPage }) => {
+    const milk = `milk ut${Date.now()}`;
+    await page.getByText("Click to start writing…").click();
+    await page.locator("textarea.block-input").fill(`{{TODO}} ${milk}`);
+    await page.keyboard.press("Escape");
+    await waitForServerText(page, ownPage.title, `{{TODO}} ${milk}`);
+
+    // The list, with the note beside it.
+    await page.locator("#left-nav").getByRole("link", { name: /^Todos/ })
+      .click();
+    const row = page.getByRole("row").filter({ hasText: milk });
+    await row.getByRole("link", { name: ownPage.title })
+      .click({ modifiers: ["Shift"] });
+    const note = page.locator(".sidebar-panel");
+    await expect(note.locator(".block-text")).toContainText(milk);
+
+    await row.getByRole("checkbox").click();
+    await waitForServerText(page, ownPage.title, `{{DONE}} ${milk}`);
+    await note.locator(".block-text").click();
+    await page.locator("textarea.block-input").fill(`{{DONE}} oat ${milk}`);
+    await page.keyboard.press("Escape");
+    await page.locator(".todos-notice").getByRole("button", { name: "Undo" })
+      .click();
+    await waitForServerText(page, ownPage.title, `{{TODO}} oat ${milk}`);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await waitForServerText(page, ownPage.title, `{{TODO}} ${milk}`);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await waitForServerText(page, ownPage.title, `{{TODO}} oat ${milk}`);
+  });
+
+test("and its redo leave what another device wrote in the same block",
+  async ({ page, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    const texts = page.locator(".block-text");
+    await page.getByText("Click to start writing…").click();
+    await page.locator("textarea.block-input").fill(`buy milk ${mine}`);
+    await page.keyboard.press("Escape");
+    await rewrite(page, mine, `buy oat milk ${mine}`);
+    await waitForServerText(page, ownPage.title, `buy oat milk ${mine}`);
+    const [block] = (await serverJson<PagePayload>(await page.request.get(
+      `/api/page/${encodeURIComponent(ownPage.title)}`))).blocks;
+    await elsewhere(page, `${mine}-1`, [{ op: "update_text", uid: block.uid,
+      text: `buy oat milk ${mine} today` }]);
+    await expect(texts).toHaveText(`buy oat milk ${mine} today`);
+
+    await page.keyboard.press("ControlOrMeta+z");
+    await waitForServerText(page, ownPage.title, `buy milk ${mine} today`);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await waitForServerText(page, ownPage.title, `buy oat milk ${mine} today`);
+    expect(await conflictCopies(page, ownPage.title)).toEqual([]);
   });

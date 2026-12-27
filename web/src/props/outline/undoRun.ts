@@ -95,11 +95,14 @@ interface Ask {
   readonly release: () => void;
 }
 
-/** An edit as the model has it: what it made of one block. */
+/** An edit as the model has it: what it made of one word of a block. */
 interface Edit {
   readonly block: number;
-  readonly from: readonly string[];
-  readonly to: readonly string[];
+  readonly word: number;
+  readonly from: string;
+  readonly to: string;
+  /** The block's words when it was made. */
+  readonly beside: readonly string[];
 }
 
 const withWrites = (page: Page, writes: readonly Write[]): Page =>
@@ -158,13 +161,28 @@ export async function runUndo(
       return send(0, server[0], true, []);
     }
     const { edit, kind } = next;
-    const want = kind === "undo" ? edit.from : edit.to;
-    if (op.uid !== uid(edit.block) || op.text !== written(want)) {
-      problems.push(`order: sent "${op.text}" to ${op.uid}, not "${
-        written(want)}" to ${uid(edit.block)}`);
+    if (op.uid !== uid(edit.block)) {
+      problems.push(`order: sent to ${op.uid}, not ${uid(edit.block)}`);
     }
     // The replica answers at once, so with what this tab knows now.
     const over = (read ?? mine())[edit.block];
+    const [was, goal] = kind === "undo" ? [edit.to, edit.from]
+      : [edit.from, edit.to];
+    const now = over[edit.word];
+    if (now !== was && now !== goal) {
+      // The contract has no row for it, so only its hash is judged.
+      reached.add("the word changed again since");
+    } else {
+      const want = written(
+        over.map((word, i) => (i === edit.word ? goal : word)));
+      if (op.text !== want) {
+        problems.push(`text: ${kind} sent "${op.text}", not "${want}"`);
+      }
+      if (now === goal) reached.add("the word is as it was already");
+      if (over.some((word, i) => i !== edit.word && word !== edit.beside[i])) {
+        reached.add(`${kind} beside another change`);
+      }
+    }
     if (op.base_text_hash !== sha256Hex(written(over))) {
       problems.push(`base: "${op.text}" was not made over "${written(over)}"`);
     }
@@ -234,7 +252,8 @@ export async function runUndo(
         send(s.block, to, s.stored, plan.wireOps);
         if (s.t === "write") break;
         recordHistory(plan.entry!);
-        stacks.undo.push({ block: s.block, from: page[s.block], to });
+        stacks.undo.push({ block: s.block, word: s.word, beside: to,
+                           from: page[s.block][s.word], to: to[s.word] });
         stacks.redo = [];
         break;
       }

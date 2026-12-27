@@ -25,9 +25,15 @@
 //   where that device put them, relative to their own neighbours. When
 //   another device moved the anchor elsewhere among the same siblings, the
 //   replayed block follows the anchor there.
+//
+// A text is not trusted either. An update_text records the text that it was
+// made on, and replay makes the same edit on the text the block has by then
+// (carryEdit.ts), so what something else changed since stays.
 import type { BlockUid, OrderIdx, Sha256Hex, CanonicalTitle } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
 import type { BlockOp, CreateOp, MoveOp } from "../api/ops";
+import { sha256Hex } from "../replica/sha256";
+import { carryEdit, type CarriedEdit } from "./carryEdit";
 import type { FocusTarget } from "./edits";
 import { orderIdxAfter, orderIdxAfterLast } from "./orderIdx";
 import { applyOpInPlace, cloneTree, locate, findNode,
@@ -37,9 +43,14 @@ import { applyOpInPlace, cloneTree, locate, findNode,
  * directly in front of the sibling `before`, or after every sibling (null). */
 export interface PlacementAnchor { before: BlockUid | null }
 
-/** One slot per op of a batch. A null or missing slot is not a placement on
- * this page, and replays as recorded. */
-export type BatchAnchors = readonly (PlacementAnchor | null)[];
+/** The text that an update_text replaced. */
+export interface TextAnchor { was: string }
+
+export type OpAnchor = PlacementAnchor | TextAnchor;
+
+/** One slot per op of a batch. An op whose slot is null or missing replays as
+ * recorded. */
+export type BatchAnchors = readonly (OpAnchor | null)[];
 
 export interface HistoryEntry {
   pageTitle: CanonicalTitle;
@@ -76,10 +87,13 @@ const isPlacement = (op: BlockOp): op is CreateOp | MoveOp =>
 /** Anchors `ops` while applying them to `tree`, which this mutates. A
  * placement lands in front of the first sibling at or past its key. */
 function anchorBatch(tree: BlockNode[], pageTitle: CanonicalTitle,
-                     ops: readonly BlockOp[]): (PlacementAnchor | null)[] {
+                     ops: readonly BlockOp[]): (OpAnchor | null)[] {
   return ops.map((op) => {
-    let anchor: PlacementAnchor | null = null;
-    if (isPlacement(op)) {
+    let anchor: OpAnchor | null = null;
+    if (op.op === "update_text") {
+      const node = findNode(tree, op.uid);
+      if (node) anchor = { was: node.text };
+    } else if (isPlacement(op)) {
       const siblings = placementSiblings(tree, pageTitle, op);
       if (siblings) {
         anchor = { before: siblings.find((s) => s.order_idx >= op.order_idx)?.uid ?? null };
@@ -90,40 +104,82 @@ function anchorBatch(tree: BlockNode[], pageTitle: CanonicalTitle,
   });
 }
 
+/** anchorBatch for a batch and its inverse that place nothing, as typing
+ * does: only texts change, so no tree need be cloned. */
+function anchorTexts(pre: BlockNode[], batches: readonly (readonly BlockOp[])[],
+): (OpAnchor | null)[][] {
+  const texts = new Map<BlockUid, string>();
+  return batches.map((ops) => ops.map((op) => {
+    if (op.op !== "update_text") return null;
+    const was = texts.get(op.uid) ?? findNode(pre, op.uid)?.text;
+    texts.set(op.uid, op.text);
+    return was === undefined ? null : { was };
+  }));
+}
+
 /** The anchors a history entry records: `ops` read off `pre`, `inverse` off
- * the tree `ops` leave. A batch with no placement (typing, a heading) clones
- * nothing. */
+ * the tree `ops` leave. */
 export function historyAnchors(pre: BlockNode[], pageTitle: CanonicalTitle,
                                ops: readonly BlockOp[],
                                inverse: readonly BlockOp[]): HistoryEntry["anchors"] {
   if (!ops.some(isPlacement) && !inverse.some(isPlacement)) {
-    return { ops: ops.map(() => null), inverse: inverse.map(() => null) };
+    const [forward, back] = anchorTexts(pre, [ops, inverse]);
+    return { ops: forward, inverse: back };
   }
   const tree = cloneTree(pre);
   const forward = anchorBatch(tree, pageTitle, ops);
   return { ops: forward, inverse: anchorBatch(tree, pageTitle, inverse) };
 }
 
-/** `batch` re-keyed to replay onto `live`: each anchored placement lands in
- * front of its anchor (or last), keeping its recorded key when that already
- * does, and keeping it too when the anchor is no longer among the target
- * parent's children. Ops are re-keyed in sequence, each against the tree the
- * ones before it leave. */
-export function resolveAnchors(live: BlockNode[], pageTitle: CanonicalTitle,
+/** A batch as it replays onto a page. */
+export interface ResolvedBatch {
+  ops: BlockOp[];
+  /** For each block whose text it puts back, how its caret moves. */
+  carets: ReadonlyMap<BlockUid, CarriedEdit["at"]>;
+}
+
+/** `batch` made to replay onto `live`, or onto a page that could not be read
+ * when that is null. Each anchored placement lands in front of its anchor (or
+ * last), keeping its recorded key when that already does, and keeping it too
+ * when the anchor is no longer among the target parent's children. Each text
+ * edit is made on the text the block has. Ops are resolved in sequence, each
+ * against the tree the ones before it leave. */
+export function resolveAnchors(live: BlockNode[] | null,
+                               pageTitle: CanonicalTitle,
                                batch: readonly BlockOp[],
-                               anchors: BatchAnchors): BlockOp[] {
-  if (!anchors.some((a) => a)) return [...batch];
-  const tree = cloneTree(live);
-  return batch.map((op, i) => {
-    const resolved = anchoredOp(tree, pageTitle, op, anchors[i] ?? null);
-    applyOpInPlace(tree, resolved, pageTitle);
+                               anchors: BatchAnchors): ResolvedBatch {
+  const carets = new Map<BlockUid, CarriedEdit["at"]>();
+  if (!anchors.some((a) => a)) return { ops: [...batch], carets };
+  const tree = live && cloneTree(live);
+  const ops = batch.map((op, i) => {
+    const anchor = anchors[i] ?? null;
+    let resolved = op;
+    if (op.op === "update_text") {
+      const node = tree && findNode(tree, op.uid);
+      if (anchor && "was" in anchor) {
+        const carried = node && carryEdit(anchor.was, op.text, node.text);
+        if (carried) {
+          resolved = { ...op, text: carried.text };
+          carets.set(op.uid, carried.at);
+        } else if (!tree) {
+          // The server may have another text, and keeps a copy of one that
+          // this hash is not of.
+          resolved = { ...op, base_text_hash: sha256Hex(anchor.was),
+                       page_title: pageTitle };
+        }
+      }
+    } else if (tree && anchor && "before" in anchor) {
+      resolved = anchoredOp(tree, pageTitle, op, anchor);
+    }
+    if (tree) applyOpInPlace(tree, resolved, pageTitle);
     return resolved;
   });
+  return { ops, carets };
 }
 
 function anchoredOp(tree: BlockNode[], pageTitle: CanonicalTitle, op: BlockOp,
-                    anchor: PlacementAnchor | null): BlockOp {
-  if (anchor === null || !isPlacement(op)) return op;
+                    anchor: PlacementAnchor): BlockOp {
+  if (!isPlacement(op)) return op;
   const siblings = placementSiblings(tree, pageTitle, op);
   if (siblings === null) return op;
   const at = anchor.before === null

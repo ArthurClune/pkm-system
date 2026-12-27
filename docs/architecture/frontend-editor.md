@@ -418,7 +418,7 @@ is never sent. It stays on screen to be fixed while its block can show it:
 | Undo or redo | refused in the textarea, leaving the draft open. From another outline's textarea, `performUndo` does nothing and that outline shows `HISTORY_BLOCKED_NOTICE`, since the draft's own notice may be out of view. With no textarea focused (`UndoRedoKeys`), only the draft's own notice shows |
 | Focus leaving the block (click, arrow, blur, block selection) | refused, so the textarea stays mounted and shows the draft |
 | `Ctrl-O` / `Ctrl-Shift-O` (`onFlushDraft` returns false) | no page is created and nothing opens |
-| A reload or closing the tab | `droppedDrafts.ts`'s `beforeunload` listener asks first, where the browser shows that prompt |
+| A reload or closing the tab | the unload guard (`sync/unloadGuard.ts`) asks first, where the browser shows that prompt |
 
 When its block can no longer show it (`droppedDrafts.ts` lists when),
 `releaseUnshownDraft` and the unmount flush hand the draft to
@@ -439,7 +439,10 @@ sees (the `Ctrl-Shift-D` chord, back/forward). That flush is a layout cleanup
 declared before the session effect's. So another surface of the page (a
 sidebar panel) takes the editor lease already showing the last edit.
 `ensureRefPageThenOpen` (`Ctrl-O` over a `[[ref]]`) flushes before
-`POST /api/pages`. The `visibilitychange` flush covers tab hide and reload.
+`POST /api/pages`. The `visibilitychange` flush covers tab hide. A reload
+flushes at `beforeunload`, while there is still time to send the draft to the
+replica. If something is in its way, the browser asks instead
+([contract](contracts/frontend-editor.md#drafts-and-commit-points)).
 
 ### Keyboard policy
 

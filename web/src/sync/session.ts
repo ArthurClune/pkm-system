@@ -73,6 +73,9 @@ export interface SyncActions {
   subscribeOtherWrites(fn: () => void): () => void;
   /** Resolves when all accepted writes have finished persistence. */
   settled(): Promise<void>;
+  /** Whether a write made now goes to the replica at once: the session
+   * keeps up, and no batch is ahead. */
+  storesAtOnce(): boolean;
 }
 
 /** What a session without a replica reports, as its mode's error and as
@@ -163,6 +166,8 @@ export interface SyncSession {
   status(): SyncStatus;
   replicaState(): ReplicaState;
   problem(): SyncProblem | undefined;
+  /** The replica is ready, and the queue keeps up (OpQueue.keepsUp). */
+  keepsUp(): boolean;
   /** Stops the replica sync, disposes the queue, then the runtime. The
    * replica stays its creator's to dispose. */
   dispose(): void;
@@ -402,6 +407,9 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     return chain;
   };
 
+  const keepsUp = (): boolean =>
+    replicaState.mode === "ready" && queue.keepsUp();
+
   const actions: SyncActions = {
     retryProblem: () => {
       // Which recovery this click means is a pure decision (retryPolicy.ts);
@@ -470,6 +478,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     subscribeLocal: local.add,
     subscribeOtherWrites: otherWrites.add,
     settled: () => queue.settled(),
+    storesAtOnce: () => keepsUp() && !queue.atRisk(),
   };
 
   return {
@@ -491,6 +500,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     status: () => status,
     replicaState: () => replicaState,
     problem: () => syncState.problem,
+    keepsUp,
     dispose: () => {
       if (disposed) return;
       disposed = true;

@@ -50,9 +50,18 @@ post a move ahead of the create it depends on.
 reply that times out does not stop the worker storing the row later, and an
 unmarked row would go ahead of the whole lane.
 
-A reload destroys the lane, so `useUnloadGuard` arms from the lane's own
-length. Its header gives the guard's limits, including the iOS standalone
-PWA, where it does not hold.
+**A reload loses every batch the page has not yet sent to the replica, not
+only the lane.** The queue sends a batch only once the last is stored, and a
+replica that is opening, or held by a recovery, stores nothing.
+`SyncSession.keepsUp` is the one judge of both. `useUnloadGuard` asks before such
+a reload, and stays silent for the moment every ordinary edit takes to be
+stored ([contract](contracts/sync-recovery.md#the-in-memory-fallback-lane)).
+
+That silence is a judgement, not a promise. Chromium's worker stores a batch
+it has been sent even as the page goes. WebKit can end the worker first, and
+a worker blocked for seconds can lose a draft in any browser.
+The header of `sync/unloadGuard.ts` gives the guard's limits, including the
+iOS standalone PWA, where it does not hold.
 
 ## When the replica cannot be opened
 
@@ -119,8 +128,9 @@ the banners by whether their action still works
 ([contract](contracts/sync-recovery.md#what-the-ui-shows)).
 
 `OfflineIndicator.tsx` holds the wording of the `replica-unusable` banner,
-which must stay true of unsent work. `unsentInMemory` counts only the lane,
-because a reload discards the lane and durable rows survive it.
+which must stay true of unsent work. `unsentInMemory` counts only the lane:
+durable rows survive a reload, and counting a batch that waits for the
+replica would flash the sentence at every edit.
 
 ## A pull that keeps failing
 

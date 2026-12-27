@@ -3071,11 +3071,9 @@ describe("unmount cleanup", () => {
 });
 
 describe("the unload guard", () => {
-  // The guard is armed from the in-memory lane, never from `pending`. The unit
-  // tests either side of this one prove the lane count is right and the
-  // listener obeys its argument; only these two prove SyncProvider hands the
-  // guard the lane count and not the total, which is the substitution a future
-  // edit is most likely to make.
+  // The guard is armed by the queue's atRisk(), never by `pending`. The unit
+  // tests either side of this one prove atRisk() is right and the listener
+  // obeys it; only these prove SyncProvider joins the two.
 
   function dispatchUnload(): Event {
     const event = new Event("beforeunload", { cancelable: true });
@@ -3101,6 +3099,31 @@ describe("the unload guard", () => {
 
     expect(sync.unsentInMemory).toBe(1);
     expect(dispatchUnload().defaultPrevented).toBe(true);
+  });
+
+  test("a batch the replica has not stored arms it, and storing it disarms it",
+  async () => {
+    let store = () => {};
+    const stored = new Promise<void>((resolve) => { store = resolve; });
+    const replica = {
+      ...fakeReplicaForProvider(),
+      enqueue: async (_ops: BlockOp[], batchId: BatchId) => {
+        await stored;
+        return { pending: 1, batchId };
+      },
+    };
+    let sync!: Sync;
+    function Grab() { sync = useSyncWhole(); return null; }
+    render(<SyncProvider replica={replica}><Grab /></SyncProvider>);
+    expect(dispatchUnload().defaultPrevented).toBe(false);
+    act(() => { sync.enqueue([{ op: "delete", uid: uidOf("tuid-u1") }]); });
+    expect(dispatchUnload().defaultPrevented).toBe(true);
+    expect(sync.storesAtOnce()).toBe(false);
+
+    store();
+    await act(async () => { await sync.settled(); });
+    expect(dispatchUnload().defaultPrevented).toBe(false);
+    expect(sync.unsentInMemory).toBe(0);
   });
 
   test("a durable pending row leaves the unload guard disarmed", async () => {

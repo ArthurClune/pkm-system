@@ -32,6 +32,31 @@ poison repair that the reconnect reruns. If that repair fails too, both wait for
 the banner's Retry or the next connect, as the contract says. `settleReplicas`
 excused only a start that was never attempted.
 
+## The second message: how to reproduce it, and what a user would see
+
+The app does this too, by its contract. No change to it is planned. This is the
+record in case an automatic retry is ever wanted there.
+
+1. The first download of the local copy fails, and its retry is still out.
+2. The server rejects an edit. The repair starts, and waits for that retry.
+3. The socket drops. The retry and the repair both fail, and no timer is armed
+   while offline.
+4. The socket returns and reruns the repair, which fails again: a lost answer, a
+   503 or a stalled download. The queue stays held, so the reconnect stops before
+   it starts the replica.
+
+`settleTeeth.prop.ts` runs these steps with injected faults: "a start behind a
+failed repair, after the repair's Retry".
+
+The user sees "Server rejected a change (HTTP 400)", "Local repair failed" and a
+Retry button. While connected they can go on editing. Those edits are stored on
+the device and not sent. If they go offline, the app is read-only, because it has
+no local copy yet. Retry or the next reconnect puts all of it right, and the
+stored edits are sent.
+
+An automatic retry would rerun the failed repair on a backoff while connected.
+Today only Retry or a connect does.
+
 ## Checklist
 
 - [x] The lease, its renewal, the paced answers and every "not within" limit

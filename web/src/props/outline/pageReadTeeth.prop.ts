@@ -83,7 +83,7 @@ const trusting = (real: States): Swapped => {
 };
 
 const MUTANTS: Record<string, Mutant> = {
-  "a server read is shown while a write waits": swap(["shown"], (real) => ({
+  "a server read is shown while a write waits": swap(["shown", "read"], (real) => ({
     ...trusting(real), readSource: () => "server",
   })),
   "a replica read sent before a write was stored is shown":
@@ -121,7 +121,7 @@ const MUTANTS: Record<string, Mutant> = {
       ? { state, effects: [] } : real.transitionOutline(state, event),
   })),
   "a page from a replica that is behind is taken to be up to date":
-    swap(["complete", "empty"], (real) => ({
+    swap(["complete", "empty", "kept"], (real) => ({
       transitionOutline: (state, event) => real.transitionOutline(
         state, event.type === "authoritative" && event.behind === "late" &&
           event.blocks.length > 0 ? { ...event, behind: false } : event),
@@ -201,6 +201,29 @@ const MUTANTS: Record<string, Mutant> = {
           state.tree === "current"
           ? real.transitionOutline({ ...state, tree: "behind" }, event)
           : real.transitionOutline(state, event),
+    })),
+  "a page on screen takes a late replica's while a write made here waits":
+    swap(["kept"], (real) => ({
+      transitionOutline: (state, event) =>
+        event.type === "authoritative" && event.behind === "late" &&
+          state.tree === "current" && state.leftWrites.size === 0
+          ? real.transitionOutline({ ...state, tree: "behind" }, event)
+          : real.transitionOutline(state, event),
+    })),
+  "a page on screen loses a line for a write that was left":
+    swap(["kept"], (real) => ({
+      transitionOutline: (state, event) =>
+        event.type === "authoritative" && event.behind !== false &&
+          state.tree === "current" && state.leftWrites.size > 0
+          ? real.transitionOutline({ ...state, tree: "behind" }, event)
+          : real.transitionOutline(state, event),
+    })),
+  "a line whose delete was left stays when it is the page's last":
+    swap(["read"], (real) => ({
+      transitionOutline: (state, event) =>
+        event.type === "authoritative" && event.behind === "offline" &&
+          state.tree === "current" && event.blocks.length === 0
+          ? { state, effects: [] } : real.transitionOutline(state, event),
     })),
   "a template goes on a page that may lack blocks": swap(["template"], () => ({
     mayTakeTemplate: (state) => state.tree === "current",

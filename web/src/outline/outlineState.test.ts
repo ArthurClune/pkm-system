@@ -759,28 +759,106 @@ describe("a tree that no outline keeps up to date", () => {
     });
   });
 
-  describe("a page on screen, when the replica answers for the server,", () => {
-    const answered = (from: OutlineState) => {
+  describe("a page on screen, when the replica answers behind the server,", () => {
+    const [here, theirs] = ["tuid-u1", "tuid-theirs"].map((raw, i) =>
+      block(raw, raw, { order_idx: orderIdxOf(i) }));
+    const shown = createOutlineState(page, [here]);
+    const lineComes: OutlineEvent = { type: "remote-ops", nowMs: 0, ops: [{
+      op: "create", uid: theirs.uid, page_title: page, parent_uid: null,
+      order_idx: orderIdxOf(1), text: theirs.text }] };
+    const left = (...ops: BlockOp[]): OutlineEvent =>
+      ({ type: "write-left", ticketId: FIRST, order: 0, ops });
+    const answered = (from: OutlineState, behind: Behind, blocks: BlockNode[],
+                      ...since: OutlineEvent[]) => {
       const begun = beginAuthoritativeRead(from, readSource(from) ?? "server");
-      return transitionOutline(begun.state, {
-        type: "authoritative", behind: "offline", token: begun.token,
-        blocks: ANSWER,
-      });
+      return transitionOutline(send(begun.state, ...since), {
+        type: "authoritative", behind, token: begun.token, blocks });
     };
-    const shown = createOutlineState(page, [block("tuid-u1", "on screen")]);
+    const uids = ({ state }: { state: OutlineState }) =>
+      state.blocks.map(({ uid }) => uid);
+    const mayLack: OutlineState = { ...shown, mayLack: true };
 
-    it("stays, and may lack something", () => {
-      const { state, effects } = answered(shown);
+    it("offline, stays, and may lack something", () => {
+      const { state, effects } = answered(shown, "offline", ANSWER);
       expect(state).toEqual({ ...state, blocks: shown.blocks, mayLack: true });
       expect(effects).toEqual([]);
     });
 
-    it("takes the write an earlier page load left on it", () => {
-      const told = send(shown, { type: "write-left", ticketId: FIRST, order: 0,
-                                 ops: [update("left")] });
-      expect(answered(told).state).toMatchObject(
-        { tree: "current", blocks: ANSWER, mayLack: true });
+    it.each(["late", "offline"] as const)(
+      "%s, keeps a line it has heard of, while a write here waits", (behind) => {
+        const waits = send(mayLack, lineComes, started(SECOND), stored(SECOND));
+        const result = answered(waits, behind, [here]);
+        expect(uids(result)).toEqual([here.uid, theirs.uid]);
+        expect(result.state.mayLack).toBe(true);
+        expect(result.effects).toEqual([]);
+      });
+
+    it("late, stays and is read again if no write waits any more", () => {
+      const waits = send(mayLack, lineComes, started(SECOND), stored(SECOND));
+      const result = answered(waits, "late", [here], settled(SECOND));
+      expect(uids(result)).toEqual([here.uid, theirs.uid]);
+      expect(result.effects).toEqual(LACKS);
     });
+
+    it("takes no template when the answer has a line that it lacks", () => {
+      const waits = send({ ...mayLack, blocks: [], madeHere: true },
+                         started(SECOND), stored(SECOND));
+      expect(mayTakeTemplate(waits)).toBe(true);
+      const { state } = answered(waits, "late", [theirs]);
+      expect(mayTakeTemplate(state)).toBe(false);
+      // The replica may only be old, so the line may be gone.
+      expect(state.lacksKnown).toBe(false);
+    });
+
+    describe.each(["late", "offline"] as const)(
+      "%s, with a write on it that an earlier page load left,", (behind) => {
+        it("takes that write", () => {
+          expect(answered(send(shown, left(update("left"))), behind, ANSWER)
+            .state).toMatchObject(
+            { tree: "current", blocks: ANSWER, mayLack: true });
+        });
+
+        it("keeps a line it has heard of", () => {
+          const told = send(shown, left(update("left")), lineComes);
+          const result = answered(told, behind, ANSWER);
+          expect(uids(result)).toEqual([here.uid, theirs.uid]);
+          expect(result.state.mayLack).toBe(true);
+        });
+
+        it.each<[string, BlockOp]>([
+          ["deleted", { op: "delete", uid: here.uid }],
+          ["moved to another page", { op: "move", uid: here.uid,
+            page_title: rawTitleOf("Other"), parent_uid: null,
+            order_idx: orderIdxOf(0) }],
+        ])("is empty when that write %s its only line", (_, op) => {
+          const parent = { ...here, children: [block("tuid-child", "child")] };
+          const told = send(createOutlineState(page, [parent]), left(op));
+          const { state } = answered(told, behind, []);
+          expect(state).toMatchObject(
+            { tree: "current", blocks: [], mayLack: true });
+          expect(mayTakeTemplate(state)).toBe(false);
+        });
+
+        it("keeps a line another device put under one that write moved out of "
+           + "a line it deleted", () => {
+          const moved = block("tuid-moved", "moved", { children: [theirs] });
+          const told = send(
+            createOutlineState(page, [{ ...here, children: [moved] }]),
+            left({ op: "move", uid: moved.uid, parent_uid: null,
+                   order_idx: orderIdxOf(1) },
+                 { op: "delete", uid: here.uid }));
+          const lacking = [{ ...moved, children: [] }];
+          expect(answered(told, behind, lacking).state.blocks)
+            .toBe(told.blocks);
+          expect(uids(answered(told, behind, [moved]))).toEqual([moved.uid]);
+        });
+
+        it("keeps a line that write only moved about the page", () => {
+          const told = send(shown, left({ op: "move", uid: here.uid,
+            page_title: page, parent_uid: null, order_idx: orderIdxOf(3) }));
+          expect(uids(answered(told, behind, []))).toEqual([here.uid]);
+        });
+      });
   });
 
   describe("an empty page may take its template", () => {

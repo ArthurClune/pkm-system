@@ -9,7 +9,8 @@ import type { BlockNode } from "../api/payloads";
 import { EditableSidebarPanel } from "../components/EditableSidebarPanel";
 import { acquireOutlineSession, isOutlineSessionActive,
          peekOutlineSession, repairActiveOutlineSessions, retryPutOffReads,
-         trackActiveOutlineWrite } from "../outline/outlineSessions";
+         trackActiveOutlineWrite, trackLeftoverWrite }
+  from "../outline/outlineSessions";
 import { applyOps } from "../outline/tree";
 import { performUndo, resetHistory } from "../outline/undoManager";
 import { handleLocalApi } from "../replica/localApi/router";
@@ -1455,4 +1456,132 @@ describe.each(SURFACES)("a template on %s", (surface) => {
     await openIt();
     expect(sentTexts(sync)).toHaveLength(6);
   });
+});
+
+describe("a page on screen that is read from a replica that is behind", () => {
+  const theirs = uidOf("tuid-theirs");
+  const lineComes = (sync: SyncFake) => act(() => {
+    sync.emit({ client_id: clientIdOf("other"), ts: 2, ops: [
+      { op: "create", uid: theirs, page_title: NOTES, parent_uid: null,
+        order_idx: orderIdxOf(3), text: "from elsewhere" }] });
+  });
+  const typeInTheirs = () => {
+    fireEvent.click(screen.getByText("from elsewhere"));
+    typeInto("from elsewhere, and mine");
+  };
+  /** A write an earlier page load left, which this one is told of now. */
+  const leftover = (...ops: BlockOp[]) => act(async () => {
+    const delivered = defer<DeliveryOutcome>();
+    undelivered.push(() => delivered.resolve({ status: "delivered" }));
+    stored.push(ops);
+    trackLeftoverWrite({
+      id: ticketIdOf(`left-${minted++}`), scope: [],
+      settled: Promise.resolve(PERSISTED), delivered: delivered.promise,
+    }, ops);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("keeps another device's line, and what is typed in it", async () => {
+    const server = serve({ [NOTES]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync);
+    const answer = defer();
+    server.hold = () => answer.promise;
+    await open("open the page");
+    // A batch lands between the read and the outline, and the next read fails.
+    await act(async () => {
+      answer.resolve();
+      for (let read = false; !read;) {
+        await Promise.resolve();
+        const session = peekOutlineSession(NOTES);
+        read = session !== null;
+        session?.release();
+      }
+      server.hold = null;
+      server.down = true;
+      sync.emit({ client_id: clientIdOf("other"), ts: 1, ops: [
+        { op: "update_text", uid: uidOf("tuid-intro"), text: "theirs" }] });
+    });
+    await wait();
+    lineComes(sync);
+    typeInTheirs();
+    await wait(600);
+    server.down = false;
+    server.behind = { pages: { [NOTES]: notes() },
+                      until: new Promise(() => undefined) };
+    const before = server.replicaReads;
+    await wait(15_000);
+    expect(server.replicaReads).toBeGreaterThan(before);
+    expect(screen.getByRole("textbox")).toHaveValue("from elsewhere, and mine");
+  });
+
+  it("keeps them too when a write an earlier page load left is found on it",
+     async () => {
+       const server = serve({ [NOTES]: notes() });
+       const { sync } = holdingSync();
+       await mountList(sync);
+       await open("open the page");
+       lineComes(sync);
+       typeInTheirs();
+       server.behind = { pages: { [NOTES]: notes() },
+                         until: new Promise(() => undefined) };
+       await leftover({ op: "update_text", uid: uidOf("tuid-intro"),
+                        text: "left" });
+       await wait(15_000);
+       expect(server.replicaReads).toBeGreaterThan(0);
+       expect(screen.getByRole("textbox"))
+         .toHaveValue("from elsewhere, and mine");
+     });
+
+  it.each(["late", "offline"])(
+    "%s, does not show a line whose delete an earlier page load left",
+    async (behind) => {
+      const server = serve({ [NOTES]: [at("tuid-intro", "deleted", 0)] });
+      const { sync } = holdingSync();
+      await mountList(sync);
+      await open("open the page");
+      expect(rows()).toEqual(["deleted"]);
+      server.offline = behind === "offline";
+      server.behind = { pages: { ...server.pages },
+                        until: new Promise(() => undefined) };
+      await leftover({ op: "delete", uid: uidOf("tuid-intro") });
+      expect(rows()).toEqual([]);
+      expect(screen.getByRole("button", { name: START })).toBeEnabled();
+      expect(sync.sent).toEqual([]);
+    });
+});
+
+it("a line being typed in when a repair finds the page's blocks nowhere is "
+   + "saved, and typed in again in the same view once they are back", async () => {
+  const server = serve({ [NOTES]: notes() });
+  const { sync } = holdingSync();
+  // The panel is there first, so the page waits for it to give up the editor.
+  await mountList(sync, <aside><EditableSidebarPanel title={NOTES} /></aside>);
+  await open("open the page");
+  const panel = within(screen.getByRole("complementary"));
+  const boxes = () => screen.queryAllByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.click(panel.getByText("last line"));
+  typeInto("last line, waiting");
+  await wait(1_000);
+  fireEvent.click(panel.getByText("intro"));
+  typeInto("intro, typed");
+
+  const pulled = defer();
+  Object.assign(server, { unreachable: true, behind: {
+    pages: { [NOTES]: [] }, until: pulled.promise } });
+  await act(() => repairActiveOutlineSessions());
+  expect(boxes()).toEqual([]);
+  await wait(1_000);
+  expect(sync.sent.flat()).toMatchObject([
+    { op: "update_text", text: "last line, waiting" },
+    { op: "update_text", text: "intro, typed" }]);
+  expect(rows(screen.getByRole("complementary")))
+    .toEqual(["intro, typed", "milk", "last line, waiting"]);
+
+  Object.assign(server, { unreachable: false, behind: null });
+  pulled.resolve();
+  await wait();
+  expect(boxes()).toEqual([panel.getByRole("textbox")]);
+  expect(boxes()[0]).toHaveValue("intro, typed");
+  expect(boxes()[0]).toHaveFocus();
 });

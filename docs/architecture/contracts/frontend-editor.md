@@ -89,12 +89,15 @@ What the session does with the newest read's answer:
 | that, but the answer is late; it has blocks, and no write waits any more | adopts it, may lack; reads again at once | the server can now answer |
 | that, but the answer is late and has no blocks, or is an error (a 404) | not shown; reads again once the replica has caught up, another write to the page is stored, every write settles, or the socket goes or comes back | the replica may not have heard of the page's blocks |
 | that, but the answer is offline and has no blocks; a write waits, and this tab knows of no block | adopts it, may lack | the replica is all there is to ask |
-| that, and this tab knows of a block | not shown; reads again as for a late one | the page may not be empty, and a template would go above its blocks |
+| that, and this tab knows of a block | not shown; reads again as for a late one | the page may not be empty, and would look it |
 | the answer shows a write an earlier page load left to be on the page, and was sent before that write was delivered | reads again | the answer may lack it |
 | not current; a server read was sent while a write waited (a journal day) | reads again | the answer may lack the write, or hold it |
 | `current`, lacks nothing, writes waiting | keeps its tree | |
 | `current`, lacks nothing, no write waiting, the revision unchanged | adopts it | |
-| `current`, whether it may lack or not; the answer is offline, no write waits, and the revision is unchanged | keeps its tree, which now may lack | the tree has every batch its outline heard, and the replica may not |
+| `current`, whether it may lack or not; the answer is late or offline and holds every waiting write, none was made or refused since, the revision is unchanged, and no write an earlier page load left waits | keeps its tree, which now may lack | the tree has every batch its outline heard, and the replica may not: its page could take away a line someone is typing in |
+| that, but a write an earlier page load left waits; every block of the tree that the answer lacks is one those writes, applied to the tree, take off it | adopts it, blocks or none, may lack | only the replica has the write |
+| that, but the answer lacks another block of the tree | keeps its tree, which now may lack | the block came after the replica's last pull |
+| any of the three, and the answer is late and no write waits any more | reads again at once as well | the server can now answer |
 | `current`, lacks nothing, no write waiting, the revision moved | reads again | a batch the answer may lack moved it |
 | `current`, may lack, and by none of the rows above; the answer holds every waiting write, none was made or refused since, and the revision is unchanged | adopts it, by the rows for not current | |
 | `current`, may lack; a write was made or refused since, or the revision moved | keeps its tree, and reads again | the answer would undo what was typed or heard |
@@ -161,6 +164,7 @@ Whether an empty page takes its template (`mayTakeTemplate`), on the
 | may lack, and none of the rows below holds | no | another device may have put blocks on it |
 | may lack; a view's own read was answered offline with a page this device made and has not heard of from the server (a negative page id, `missingPage.ts::madeHere`) | yes | no other device can have written on it |
 | that, and `lacksKnown` is set | no | another device made a page of that title too |
+| that, and the tree was kept since when the replica answered with a block it lacks | no | another device may have put the block there |
 | that, and the answer of a repair, of the journal or of a read the session started was adopted since | no | those bring blocks and no page id |
 
 One that is refused gives the click a single empty block, and `seedTemplate`

@@ -16,14 +16,15 @@
 // tab knows of a block on it. `editable` only such a page can be edited,
 // `read` it is on screen as soon as the replica holds every write, and offline
 // an empty one too unless this tab may know of a block, `complete` it has what
-// other devices did once their batches and the pull have arrived, `settled` it
-// is the server's once no write waits, `ends` it is not read for ever, and
-// `closed` nothing is left of it afterwards. `kept` the replica's page for a
-// server out of reach does not replace one on screen, and `template` a page
-// that may lack blocks is refused one, unless this device made it and knows of
-// no block, while a page read in full is not. `repair` the outline repair ends
-// though batches keep coming, and `aside` those for other pages bring no read
-// of this one.
+// other devices did, and nothing that is gone, once their batches and the pull
+// have arrived, `settled` it is the server's once no write waits, `ends` it is
+// not read for ever, and `closed` nothing is left of it afterwards. `kept` the
+// page of a replica that is behind or offline replaces one on screen only for a
+// write an earlier page load left, and takes no block away that such a write
+// does not. `template` a page that may lack blocks is refused one, unless this
+// device made it and knows of no block, while a page read in full is not.
+// `repair` the outline repair ends though batches keep coming, and `aside`
+// those for other pages bring no read of this one.
 //
 // A failure prints the seed, the path, the shrunk example and a replay line.
 import { test } from "vitest";
@@ -46,42 +47,43 @@ const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 30 unseeded gate runs, 2026-12-27.
   floors: {
-    "a batch between a read and its outline": 0.052,
-    "a batch heard before the page is shown": 0.244,
-    "a page made here shown offline": 0.063,
-    "a page made here that another device wrote on": 0.001,
-    "a page on screen told of a write left": 0.068,
-    "a page read again after a wait": 0.080,
-    "a page read before the repair of a refused write ends": 0.094,
-    "a page shown from a replica that is behind": 0.087,
-    "a page shown offline": 0.116,
+    "a batch between a read and its outline": 0.050,
+    "a batch heard before the page is shown": 0.246,
+    "a page made here shown offline": 0.077,
+    "a page made here that another device wrote on": 0.004,
+    "a page on screen told of a write left": 0.076,
+    "a page read again after a wait": 0.082,
+    "a page read before the repair of a refused write ends": 0.092,
+    "a page shown from a replica that is behind": 0.078,
+    "a page shown offline": 0.135,
     "a page that may lack blocks on screen": 0.150,
-    "a read shown with a write waiting": 0.302,
+    "a read shown with a write waiting": 0.308,
     "a read shown with a write waiting, changed elsewhere": 0.198,
-    "a refetch before the page is shown": 0.030,
+    "a refetch before the page is shown": 0.028,
     "a refused write that is not marked": 0.012,
-    "a repair": 0.138,
-    "a repair while a write left waits": 0.017,
-    "a repair's answer sent back": 0.045,
-    "a waiting line whose parent is gone": 0.048,
-    "a write in memory only": 0.122,
+    "a repair": 0.136,
+    "a repair while a write left waits": 0.018,
+    "a repair's answer sent back": 0.044,
+    "a waiting line whose parent is gone": 0.047,
+    "a write in memory only": 0.119,
     "a write left told of while the page is read": 0.003,
-    "an answer that comes after a later edit": 0.040,
-    "an emptied page shown offline": 0.044,
-    "another page changes while this one is read": 0.041,
-    "complete while a write waits": 0.205,
-    "first opened while a write waits": 0.201,
-    "offline at the end": 0.086,
-    "old blocks shown, read-only": 0.168,
-    "one more edit": 0.313,
-    "only writes left wait": 0.019,
-    "opened again while a write waits": 0.284,
-    "the page on screen read again": 0.253,
-    "the replica answers for a page on screen": 0.097,
-    "the replica cannot answer": 0.062,
-    "the replica lost with a write left on it": 0.016,
-    "the server out of reach at the end": 0.016,
-    "writes left on a page shown offline": 0.008,
+    "an answer that comes after a later edit": 0.043,
+    "an emptied page shown offline": 0.050,
+    "another page changes while this one is read": 0.040,
+    "complete while a write waits": 0.212,
+    "first opened while a write waits": 0.205,
+    "offline at the end": 0.091,
+    "old blocks shown, read-only": 0.167,
+    "one more edit": 0.310,
+    "only writes left wait": 0.024,
+    "opened again while a write waits": 0.283,
+    "the page on screen read again": 0.256,
+    "the replica answers for a page on screen": 0.145,
+    "the replica cannot answer": 0.059,
+    "the replica lost with a write left on it": 0.017,
+    "the replica's page shown for a write left": 0.007,
+    "the server out of reach at the end": 0.024,
+    "writes left on a page shown offline": 0.020,
   },
 };
 

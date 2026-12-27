@@ -78,7 +78,8 @@ export interface OutlineState {
    * replica may have. */
   lacksKnown: boolean;
   /** The replica gave the tree for the server, as that of a page this device
-   * made and the server has not told it of. */
+   * made and the server has not told it of. Not once the replica has a block
+   * that the tree lacks. */
   madeHere: boolean;
   /** The tree shows a write the server refused. A batch that changes nothing
    * here, on a block that write deleted, may still change the page. */
@@ -161,8 +162,8 @@ export function createOutlineState(
 }
 
 /** Whether an empty page may be given its template. One that may lack blocks
- * may not, or they would end up under it; but nobody else can have put any on
- * a page that this device made and has not sent. */
+ * may not, or they would end up under it. But nobody else can have put any on
+ * a page that this device made and has not heard of from the server. */
 export const mayTakeTemplate = (state: OutlineState): boolean =>
   state.tree === "current" &&
   (!state.mayLack || (state.madeHere && !state.lacksKnown));
@@ -324,6 +325,22 @@ const lacksBatch = (state: OutlineState, token: ReadToken,
   state.heard.slice(token.sent.heard.length)
     .some((ops) => concerns(ops, state.title, blocks));
 
+/** Whether the tree stays when a replica that is behind answers. It has every
+ * batch its outline heard, and the replica may not. But only the replica has a
+ * write that an earlier page load left, so its answer is taken for one of
+ * those, unless it lacks a block that none of them took off the page. */
+function outlasts(state: OutlineState, blocks: BlockNode[]): boolean {
+  if (state.tree !== "current") return false;
+  if (state.leftWrites.size === 0) return true;
+  const left = [...state.leftWrites.keys()].flatMap(
+    (id) => state.relevantWriteReplays.get(id) ?? []);
+  const stay = replayActions(state.blocks, left, state.title);
+  const loses = (known: BlockNode[]): boolean =>
+    known.some(({ uid, children }) => loses(children) ||
+      (findNode(blocks, uid) === null && findNode(stay, uid) !== null));
+  return loses(state.blocks);
+}
+
 /** Shows a read, and asks for the next one if that would bring what this one
  * lacks. While a write waits and the replica is behind, it would not. */
 function adoptRead(
@@ -331,18 +348,22 @@ function adoptRead(
   { token, blocks, behind, madeHere }:
     Extract<OutlineEvent, { type: "authoritative" }>,
 ): OutlineTransition {
-  // The tree has every batch its outline heard, and the replica may not. But
-  // only the replica has a write that an earlier page load left.
-  if (behind === "offline" && state.tree === "current" &&
-      state.relevantWrites.size === 0) {
-    return only({ ...state, mayLack: true });
+  const next = behind === "late" && state.relevantWrites.size === 0
+    ? readAgain("may-lack") : [];
+  if (behind !== false && outlasts(state, blocks)) {
+    return {
+      state: { ...state, mayLack: true,
+               madeHere: state.madeHere && !lacksAny(state.blocks, blocks) },
+      effects: next,
+    };
   }
-  if (saysNothing(state, blocks, behind)) return only(state);
+  if (state.tree !== "current" && saysNothing(state, blocks, behind)) {
+    return only(state);
+  }
   const missed = lacksBatch(state, token, blocks);
   return {
     state: adopt(state, blocks, behind, missed, madeHere),
-    effects: missed || (behind === "late" && state.relevantWrites.size === 0)
-      ? readAgain("may-lack") : [],
+    effects: missed ? readAgain("may-lack") : next,
   };
 }
 

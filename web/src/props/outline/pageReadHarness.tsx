@@ -242,7 +242,7 @@ class PageReads {
   /** How many batches this tab has heard. */
   private heard = 0;
   /** The blocks this tab's writes have taken off the page, or another device's
-   * while the page was on screen. */
+   * while the page was on screen, or that a page read in full no longer had. */
   private readonly takenOff = new Set<string>();
   private view: { day: boolean; close(): void } | null = null;
   private readonly outlineRef: { current: Outline | null } = { current: null };
@@ -511,8 +511,10 @@ class PageReads {
 
   private write(command: Command): void {
     const outline = this.canEdit();
-    const truth = applyAll(this.server, this.waiting.map(({ ops }) => ops));
-    const page = outline?.blocks ?? truth;
+    // A delete also takes what a write left put under the block, on screen or
+    // not.
+    let whole = applyAll(this.server, this.waiting.map(({ ops }) => ops));
+    const page = outline?.blocks ?? whole;
     const { batches } = editOf(page, command,
                                `tuid-${this.prefix}w${this.written}-`);
     let now = page;
@@ -520,6 +522,7 @@ class PageReads {
       const write = this.writeOf(ops);
       this.waiting.push(write);
       now = this.takeOff(now, ops);
+      whole = this.takeOff(whole, ops);
       this.touched.push(...touchedBy(ops, page));
       const ticket = this.ticketOf(write, `${this.written++}`,
                                    ["page", PAGE_TITLE]);
@@ -812,21 +815,32 @@ class PageReads {
     const read = applyAll(ask.server, this.expected(ask)
       .filter(({ refused }) => !refused).map(({ ops }) => ops));
     if (pageOf(read) !== pageOf(outline.blocks)) return;
+    // An older page than the last one shown lacks what that one had.
+    for (const batch of this.late) batch.shown = false;
     for (const batch of ask.has) {
       batch.shown = true;
       batch.known = batch.ops;
     }
+    if (ask.offline || ask.source === "replica") return;
+    // The server took this tab's writes among those batches, in an order the
+    // replica does not know: what it shows no more is gone.
+    const uids = new Set<string>(uidsOf(outline.blocks));
+    for (const uid of uidsOf(this.pageKnown())) {
+      if (!uids.has(uid)) this.takenOff.add(uid);
+    }
   }
 
   /** The page a read has just put on the screen. */
-  private judgeRead(ask: Ask | null, outline: Outline): void {
+  private judgeRead(ask: Ask | null, outline: Outline,
+                    wasLive: boolean): void {
     if (ask === null) {
       this.problem("shown", "the page took a tree that no read gave it");
       return;
     }
     if (ask.behind) {
       this.labels.add("a page shown from a replica that is behind");
-      if (outline.blocks.length === 0) {
+      // One on screen is judged by what was on it (judgeKept).
+      if (outline.blocks.length === 0 && !wasLive) {
         this.problem("empty", "a replica that is behind had no blocks for it");
       }
     }
@@ -862,6 +876,26 @@ class PageReads {
     this.same("edit", edit.end, applyAll(page, edit.batches));
   }
 
+  /** The replica may lack what other devices did to the page on screen, so
+   * its page takes that one's place only for a write an earlier page load
+   * left, and takes no block away that such a write does not. */
+  private judgeKept(ask: Ask, before: BlockNode[], after: BlockNode[]): void {
+    const left = this.expected(ask).filter((write) => write.left);
+    if (left.length === 0) {
+      this.problem("kept", "the replica's page took its place");
+      return;
+    }
+    this.labels.add("the replica's page shown for a write left");
+    const stay = uidsOf(applyAll(before, left.map(({ ops }) => ops)));
+    const was = new Set<string>(uidsOf(before));
+    const shown = new Set<string>(uidsOf(after));
+    for (const uid of stay) {
+      if (was.has(uid) && !shown.has(uid)) {
+        this.problem("kept", `the replica's page took ${uid} away`);
+      }
+    }
+  }
+
   private askedBeforeEdit(ask: Ask): boolean {
     return ask.written < this.written;
   }
@@ -890,6 +924,10 @@ class PageReads {
     const shown = new Set(untouchedOf(outline.blocks, new Set()));
     for (const block of untouchedOf(page, touched)) {
       if (!shown.has(block)) this.problem("complete", `${block} is missing`);
+    }
+    const real = new Set(untouchedOf(page, new Set()));
+    for (const block of untouchedOf(outline.blocks, touched)) {
+      if (!real.has(block)) this.problem("complete", `${block} is extra`);
     }
   }
 
@@ -933,15 +971,16 @@ class PageReads {
         this.problem("editable", `the page can be edited while ${now}`);
       }
       if (this.live && ask !== null) this.noteShown(ask, outline);
-      if (this.live && wasLive && ask?.offline) {
+      if (this.live && wasLive && (ask?.offline || ask?.behind)) {
         this.labels.add("the replica answers for a page on screen");
         // A repair needs one with no refused write on it, whatever it lacks.
-        // One left by an earlier page load is only on the replica's.
-        if (replaced && !ask.repair && this.expected(ask).length === 0) {
-          this.problem("kept", "the replica's page took its place");
+        if (replaced && !ask.repair) {
+          this.judgeKept(ask, before ?? [], outline.blocks);
         }
       }
-      if (this.live && (!wasLive || replaced)) this.judgeRead(ask, outline);
+      if (this.live && (!wasLive || replaced)) {
+        this.judgeRead(ask, outline, wasLive);
+      }
       if (wasLive && ask !== null && this.askedBeforeEdit(ask)) {
         this.labels.add("an answer that comes after a later edit");
       }
@@ -1005,16 +1044,14 @@ class PageReads {
           + `be edited (${this.tree()})`);
       }
       const shown = this.canEdit();
-      if (offline && answers && shown && this.written === 0 &&
+      // The page on screen keeps its place until it is read in full: without
+      // what the replica alone has of other devices, with a refused write.
+      if (offline && answers && shown &&
           this.server === this.example.start && !this.anyRefused) {
         if (this.waiting.length > 0) {
           this.labels.add("writes left on a page shown offline");
         }
-        // A page known to have blocks is not taken for empty while one waits.
-        const held = this.pageHeld();
-        if (held.length > 0 || this.waiting.length === 0) {
-          this.same("read", held, shown.blocks);
-        }
+        this.same("read", this.pageHeld(), shown.blocks);
       }
       const givenUp = !this.reached && this.waits >= TRIES;
       if (!this.reached) this.labels.add("the server out of reach at the end");

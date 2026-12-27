@@ -276,3 +276,68 @@ test("a page emptied and opened again as the network goes is empty once "
   await waitForServerText(page, title, "written offline");
   await expect(page.locator("main .block-text")).toHaveText(["written offline"]);
 });
+
+test("a line another device adds stays while it is typed in, though the page "
+     + "is read again and cannot be read in full", async ({ page, ownPage }) => {
+  test.setTimeout(60_000);
+  const { title } = ownPage;
+  const texts = page.locator("main .block-text");
+  const input = page.locator("textarea.block-input");
+  const pulled = page.waitForResponse("**/api/sync/changes*");
+  await page.getByText(START).click();
+  await input.fill("mine");
+  await input.press("Escape");
+  await waitForServerText(page, title, "mine");
+  await pulled;
+
+  // The network fails, but the socket still counts as connected.
+  const failed = { pulls: 0, reads: 0, writes: 0 };
+  let down = true;
+  await page.route("**/api/sync/changes*", (route) => {
+    if (!down) return route.continue();
+    failed.pulls += 1;
+    return route.abort();
+  });
+  await page.route((url) => url.pathname.startsWith("/api/page/"), (route) => {
+    if (!down) return route.continue();
+    failed.reads += 1;
+    return route.abort();
+  });
+  const stamp = Date.now().toString(36);
+  const ops = await page.request.post("/api/ops", { data: {
+    client_id: "e2e-first-read", batch_id: `e2e-first-read-line-${stamp}`,
+    ops: [{ op: "create", uid: `fr${stamp}`, page_title: title,
+            parent_uid: null, order_idx: 1, text: "theirs" }],
+  } });
+  expect(ops.ok()).toBeTruthy();
+  await expect(texts).toHaveText(["mine", "theirs"]);
+
+  // A write delivered here has the page read, which fails.
+  await texts.first().click();
+  await input.fill("mine too");
+  await input.press("Escape");
+  await expect.poll(() => failed.reads).toBeGreaterThan(0);
+  await expect(texts).toHaveText(["mine too", "theirs"]);
+  // The next one waits, so the page is read from this device's copy.
+  await page.route("**/api/ops", (route) => {
+    if (!down) return route.continue();
+    failed.writes += 1;
+    return route.abort();
+  });
+  await texts.nth(1).click();
+  await input.press("End");
+  await input.pressSequentially(" and mine");
+  await expect.poll(() => failed.writes).toBeGreaterThan(0);
+  // The page's own read is after one of the pulls, which need not be the first.
+  const before = failed.pulls;
+  await expect.poll(() => failed.pulls, { timeout: 20_000 })
+    .toBeGreaterThan(before + 1);
+  await page.waitForTimeout(1_000);
+  await page.keyboard.type(" and more");
+  await expect(input).toHaveValue("theirs and mine and more");
+
+  down = false;
+  await waitForServerText(page, title, "theirs and mine and more");
+  await input.press("Escape");
+  await expect(texts).toHaveText(["mine too", "theirs and mine and more"]);
+});

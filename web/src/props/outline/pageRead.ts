@@ -291,7 +291,19 @@ const mixedArb: fc.Arbitrary<Step[]> = fc.tuple(fc.oneof(
 ), { minLength: 1, maxLength: 16, size: "max" }))
   .map(([first, parts]) => [...first, ...parts.flat()]);
 
-export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
+/** What an earlier page load left takes every line off the page, which goes on
+ * screen from the server before this tab is told of it. */
+const leftEmptyArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb,
+  mine: fc.boolean(),
+  left: fc.constant<Command[]>([{ kind: "deleteSel", row: 0, span: 8 },
+                                { kind: "deleteSel", row: 0, span: 8 }]),
+  steps: fc.oneof(leftOfflineArb, fc.tuple(leftArb, mixedArb)
+    .map(([first, then]) => [...first, ...then])),
+  edit: commandArb,
+});
+
+const anyPageArb: fc.Arbitrary<PageReadExample> = fc.record({
   start: treeArb,
   mine: fc.boolean(),
   left: fc.oneof(fc.constant<Command[]>([]),
@@ -300,6 +312,28 @@ export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.record({
                   { weight: 1, arbitrary: leftOfflineArb }),
   edit: commandArb,
 });
+
+/** This device made the page, which another one has made too, and hears of a
+ * line there while it reads its own with the server out of reach. */
+const madeTwiceArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb,
+  mine: fc.constant(true),
+  left: fc.constant<Command[]>([]),
+  steps: fc.record({
+    row: fc.nat({ max: 8 }), caret: fc.nat(), day: fc.boolean(),
+    then: mixedArb,
+  }).map(({ row, caret, day, then }): Step[] => [
+    { kind: "reach", ok: false }, { kind: "open", day },
+    { kind: "elsewhere", command: { kind: "split", row, caret } },
+    { kind: "hear" }, { kind: "answer" }, ...then,
+  ]),
+  edit: commandArb,
+});
+
+export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.oneof(
+  { weight: 28, arbitrary: anyPageArb },
+  { weight: 1, arbitrary: leftEmptyArb },
+  { weight: 1, arbitrary: madeTwiceArb });
 
 export const applyAll = (tree: BlockNode[],
                          batches: readonly (readonly BlockOp[])[]) =>

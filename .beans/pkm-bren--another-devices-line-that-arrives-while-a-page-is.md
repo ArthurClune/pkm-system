@@ -35,7 +35,8 @@ Fix:
 
 - A page that may lack something is read again after each of `RETRY_DELAYS_MS` (`outlineSessions.ts`, `scheduleRetry`). It stops when the page is read in full, when its last outline goes, while the socket is known to be down and while a repair runs. An answer never replaces text typed since it was asked for.
 - `outlineState.ts::mayTakeTemplate` is the one rule for the click and for every route that seeds. A page that may lack blocks gets no template.
-- A server read that fails while the socket still counts as connected is answered by the replica. That answer is now marked as offline, for the journal too, and never replaces a page that is on screen.
+- A server read that fails while the socket still counts as connected is answered by the replica. That answer is now marked as offline, for the journal too.
+- A page on screen keeps its tree when a replica that is late or offline answers, so a line that came over the socket, and what is being typed in it, stay. Only a write that an earlier page load left has the answer taken, and then only if it lacks no line but those that write took away (`outlineState.ts::outlasts`). So a line whose delete is still queued goes offline too.
 - Found by the property suite on the way: a page a repair left without blocks to edit was not read again until its write settled, and a page asked for just before the replica was lost could show a write that went with it.
 
 Rule: docs/architecture/frontend-editor.md, "Reading a page while a write to it waits", and its contract, "Per-title outline sessions".

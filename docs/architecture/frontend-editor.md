@@ -90,15 +90,22 @@ The replica pulls before it answers, but the page waits only
 `REFRESH_WAIT_MS` for that, because a pull can hang for as long as its
 requests may. After that, or when the pull fails, the replica answers as it is
 and the answer is marked as behind. Its blocks are shown and can be edited.
-An empty page is not: the replica may not have heard of the blocks yet, and a
-template would be written above them. `OutlineState.mayLack` marks such a tree,
+An empty page is not: the replica may not have heard of the blocks yet, and the
+page would look empty. `OutlineState.mayLack` marks such a tree,
 and the page is read again when a pull succeeds or the last write settles.
 That later answer never replaces an edit made since it was asked for.
 
 A server read can also fail while the socket still counts as connected, and
 the replica answers it then too (`apiFetch`). That answer counts as an offline
-one. A page already on screen keeps its tree, which has every batch its outline
-heard.
+one.
+
+**A page already on screen keeps its tree when a replica that is behind or
+offline answers.** The tree has every batch its outline heard, and the replica
+may not, so its page could take away a line that someone is typing in. What the
+tree lacks comes with the next read in full. The exception is a write that an
+earlier page load left, which only the replica has. Its page is taken for one
+of those, unless it lacks a block that none of them took off the page
+(`outlasts`).
 
 A page on screen that may lack something is read again until a read brings it
 in full, with growing waits and a limit (`RETRY_DELAYS_MS`). Without that, a
@@ -109,8 +116,8 @@ Once the socket is known to be down there is nothing to wait for, so the reads
 that were put off are sent again (`retryPutOffReads`) and the replica has the
 last word, an empty page included. The exception is a page this tab knows to
 have had a block that the replica may lack (`lacksKnown`), while a write to it
-waits. It stays loading, because taking it for empty would put a template above
-blocks that are there. The settling of that write reads it again. The rule is
+waits. It stays loading, because the page would look empty while its blocks are
+there. The settling of that write reads it again. The rule is
 on the safe side: a page this tab emptied while another device wrote to it can
 stay loading until the reconnect.
 
@@ -350,7 +357,10 @@ A query cell's edit is not in it ([Tables](#tables)).
 Replays run one at a time in keypress order, and some must first read a page
 or a block. **Such a read must hold this tab's own writes that are still on
 their way** (`readOwnWrites`), so it asks the replica while there are any. A
-hash of older text would come back as a conflict with the user's own change.
+hash of older text would come back as a conflict with the user's own change. A
+block that a late replica lacks may only not have reached it, so the server is
+asked once the writes are delivered. Offline such a block counts as gone, since
+nothing knows better.
 
 An entry changes stacks at the keypress, not when its replay ends,
 so the next press takes the next entry. The

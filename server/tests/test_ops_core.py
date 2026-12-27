@@ -758,6 +758,24 @@ def test_classify_text_edit_of_the_current_text_replays_nothing():
             kind, edit, ())
 
 
+def test_classify_text_edit_replays_only_as_far_as_the_current_text():
+    # A > B > C > B: the walk from A meets the current text after one step,
+    # and the older rows that lead on from there are not taken.
+    a, b, c = "[[A]]", "[[B]]", "[[C]]"
+    rewrites = tuple(
+        BlockRewrite(text_hash(x), text_hash(y), x[2:-2], y[2:-2])
+        for x, y in ((c, b), (b, c), (a, b)))
+    outcome = classify_text_edit("[[A]] x", text_hash(a), b, rewrites,
+                                 normalize_title)
+    assert (outcome.kind, outcome.text) == ("clean", "[[B]] x")
+    assert [s.after_hash for s in outcome.replayed] == [text_hash(b)]
+    # an edit of any other text replays the chain to its end
+    whole = classify_text_edit("[[A]] [[C]]", text_hash(a), "other", rewrites,
+                               normalize_title)
+    assert (whole.kind, whole.text) == ("conflict", "[[B]] [[B]]")
+    assert len(whole.replayed) == 3
+
+
 # --- a replay that would carry an edit past a text limit ------------------
 #
 # The edit itself was judged at the batch's entry; what a recorded rename or

@@ -610,6 +610,55 @@ def test_an_edit_of_text_typed_back_to_a_rewrites_base_replays_nothing():
     assert out.paths == ("update_text: current text a rewrite starts from",)
 
 
+def _edit(text: str, base: str) -> dict:
+    return {"op": "update_text", "uid": B, "text": text,
+            "base_text_hash": text_hash(base)}
+
+
+def test_rename_page_retitles_every_form_and_records_it():
+    m = model(blk(A), blk(B, page="Beta",
+                          text="Alpha:: [[Alpha]] #Alpha Alpha"))
+    assert m.rename_page(raw_title_of("Alpha"), raw_title_of("Delta")) == 200
+    assert m.blocks[A].page == "Delta"
+    text = "Delta:: [[Delta]] #Delta Alpha"
+    assert m.blocks[B].text == text
+    assert m.pages == {"Delta", "Beta", "Gamma"}
+    assert m.rewrite_rows() == {
+        (B, text_hash("Alpha:: [[Alpha]] #Alpha Alpha"), text_hash(text),
+         "retitle", "Alpha", "Delta")}
+
+
+def test_rename_page_refuses_a_missing_page_and_a_taken_title():
+    m = model(blk(A), blk(B, page="Beta"))
+    assert m.rename_page(raw_title_of("Delta"), raw_title_of("Echo")) == 404
+    assert m.rename_page(raw_title_of("Alpha"), raw_title_of("Beta")) == 409
+
+
+def test_a_replay_ends_part_way_at_the_current_text():
+    m = model(blk(A), blk(B, page="Beta", text="[[Alpha]]"))
+    for old, new in (("Alpha", "Delta"), ("Delta", "Alpha")):
+        m.rename_page(raw_title_of(old), raw_title_of(new))
+    out = m.apply([_edit("[[Delta]] x", "[[Delta]]")])
+    assert m.blocks[B].text == "[[Alpha]] x"
+    assert out.kept_texts == () and "Delta" not in m.pages
+    assert out.paths == (
+        "update_text replay: ends part-way, at the current text",
+        "update_text replay: clean, edit rewritten")
+
+
+def test_a_stale_unlink_of_a_link_typed_back_keeps_the_overwritten_text():
+    m = deleted(blk(B, page="Beta", text="see [[Alpha]]"))
+    m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
+    out = m.apply([_edit("see [[Alpha]] x", "see [[Alpha]]")],
+                  seen_seq=seq_of(0))
+    assert m.blocks[B].text == "see Alpha x"
+    assert out.kept_texts == ("see [[Alpha]]",)
+    # an edit that took the link out loses nothing
+    m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
+    out = m.apply([_edit("see x", "see [[Alpha]]")], seen_seq=seq_of(0))
+    assert (m.blocks[B].text, out.kept_texts) == ("see x", ())
+
+
 def test_stale_conflicting_edit_keeps_the_current_text():
     m = deleted(blk(B, page="Beta", text="current"))
     out = m.apply([{"op": "update_text", "uid": B, "text": "[[Alpha]] mine",

@@ -7,7 +7,10 @@ with the model on every generator-pool block, on which pool pages exist
 (so no stale batch re-creates a deleted page), on the recorded rewrites
 and deletions, keep sibling keys unique and the tree well formed, hold
 every text the conflict rules say to keep, and carry exactly the refs its
-block texts derive."""
+block texts derive.
+
+`typed_back` holds one block to the same model through renames, page
+deletes, texts typed back and the queues of devices that missed them."""
 from __future__ import annotations
 
 import copy
@@ -17,7 +20,7 @@ from typing import Any
 import pytest
 import time_machine
 from httpx2 import Response
-from hypothesis import settings, strategies as st
+from hypothesis import given, settings, strategies as st
 from hypothesis.stateful import (RuleBasedStateMachine, initialize, invariant,
                                  precondition, rule,
                                  run_state_machine_as_test)
@@ -33,17 +36,20 @@ from props.harness import (DAILY_TITLE, FROZEN_NOW, FreshApp,
                            assert_unique_keys, assert_well_formed, examples,
                            fresh_app, merge_floors, read_db, seed_ops,
                            template_db_path)
-from props.model import MBlock, Model, Outcome
+from props.model import MBlock, Model, Outcome, retitle
 from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
                                LONG_WITHIN_CAP, NEST_IN_CODE, PAST_LIMIT_TEXTS)
 from props.strategies import PAGES, batch_for, seed_tree, texts, uid_pool
-from pkm.test_data.ids import raw_title_of, seq_of
+from pkm.test_data.ids import order_idx_of, raw_title_of, seq_of
 
 pytestmark = pytest.mark.proptest
 
 UIDS = uid_pool(8)
 CLIENT_ID = "proptest"
 CONFLICT_PREFIX = "[[conflict]]"
+# A title only `typed_back` uses, by renaming a page to it.
+RENAMED = "Delta"
+TITLES = (*PAGES, RENAMED)
 # The conftest seed rows were inserted by hand with a partial refs index
 # (uid_b1's `Tags::` attribute has no row), and no generated op touches
 # them, so the derived-refs invariant covers only rows the write path made.
@@ -361,9 +367,9 @@ class OpsMachine(RuleBasedStateMachine):
                         label="ops")
         self._send(ops, seen_seq)
 
-    def _send(self, ops: list[dict], seen_seq: SyncSeq | None) -> None:
-        """Post one batch and check the ack and the database against the
-        model's outcome."""
+    def _send(self, ops: list[dict], seen_seq: SyncSeq | None) -> Outcome:
+        """Post one batch and check the ack against the model's outcome,
+        which it returns. The invariants check the database."""
         assert self.app is not None
         for label in _hash_events(self.model, ops, seen_seq):
             event(label)
@@ -387,7 +393,7 @@ class OpsMachine(RuleBasedStateMachine):
         event(f"status: {r.status_code}")
         if r.status_code != 200:
             assert _snapshot(self.app) == before
-            return
+            return outcome
         ack = r.json()
         assert ack["applied"] == len(ops)
         skipped = tuple((s["index"], s["op"], s["uid"], s["reason"])
@@ -399,6 +405,7 @@ class OpsMachine(RuleBasedStateMachine):
             event("kept texts")
         self.sent.append((payload["batch_id"], payload, ack))
         self.kept.update(outcome.kept_texts)
+        return outcome
 
     @rule(data=st.data())
     def delete_page(self, data: st.DataObject) -> None:
@@ -440,6 +447,23 @@ class OpsMachine(RuleBasedStateMachine):
         assert _untracked_texts(self.app, title) == {
             u: outcome.rewrite(t)[0] for u, t in others.items()}
         self.kept = {outcome.rewrite(t)[0] for t in self.kept}
+        return r.status_code
+
+    def _rename_page(self, old: RawTitle, new: RawTitle) -> int:
+        """`POST /api/page/{old}/rename`, which `typed_back` calls: no rule
+        draws a rename."""
+        assert self.app is not None
+        others = _untracked_texts(self.app, "")
+        self.clock.shift(timedelta(seconds=1))
+        r = self.app.client.post(f"/api/page/{old}/rename",
+                                 json={"new_title": new})
+        status = self.model.rename_page(old, new)
+        assert r.status_code == status, r.text
+        event(f"rename page: {r.status_code}")
+        if r.status_code == 200:
+            assert _untracked_texts(self.app, "") == {
+                u: retitle(t, {old: new}) for u, t in others.items()}
+            self.kept = {retitle(t, {old: new}) for t in self.kept}
         return r.status_code
 
     @precondition(lambda self: self.sent)
@@ -503,7 +527,7 @@ class OpsMachine(RuleBasedStateMachine):
         with read_db(self.app.config.db_path) as con:
             pages = {r["title"] for r in con.select(
                 f"SELECT title FROM pages WHERE title IN"
-                f" ({','.join('?' * len(PAGES))})", PAGES)}
+                f" ({','.join('?' * len(TITLES))})", TITLES)}
             rows = {(r["uid"], r["base_hash"], r["after_hash"],
                      r["rewrite_kind"], r["rewrite_old_text"],
                      r["rewrite_new_text"])
@@ -514,7 +538,7 @@ class OpsMachine(RuleBasedStateMachine):
                 f" WHERE uid IN ({','.join('?' * len(UIDS))})", UIDS)}
             deletions = [(r["title"], r["seq"]) for r in con.select(
                 "SELECT title, seq FROM page_deletions ORDER BY rowid")]
-        assert pages == self.model.pages & set(PAGES)
+        assert pages == self.model.pages & set(TITLES)
         assert rows == self.model.rewrite_rows()
         assert deletions == self.model.deletions
 
@@ -595,7 +619,9 @@ class OpsMachine(RuleBasedStateMachine):
 #   "update_text replay: clean"
 #   "update_text replay: conflict"
 #   "update_text replay: identical"
+#   "update_text replay: ends part-way, at the current text"
 #   "update_text replay: identical, edit rewritten"
+#   "update_text: a stale unlink drops a link typed back"
 # No floor, under ten in some run, so half of it is noise:
 #   "skip: page_deleted"
 # No floor, a run under half the lowest share is too likely:
@@ -638,3 +664,134 @@ class OpsMachine(RuleBasedStateMachine):
 def test_ops() -> None:
     run_state_machine_as_test(OpsMachine, settings=settings(
         max_examples=examples("ops_state"), stateful_step_count=30))
+
+
+def no_spurious_copy(before: dict[BlockUid, str], after: dict[BlockUid, str],
+                     outcome: Outcome) -> None:
+    """A batch the model says keeps no text leaves no conflict entry."""
+    if not outcome.kept_texts:
+        assert after == before
+
+
+def typed_back(data: st.DataObject) -> None:
+    """One block on Alpha, which links other pages and a block of Beta's,
+    while those pages are renamed and deleted, users type back any text the
+    block has held, and devices send queues of one to three edits. A
+    queue's first edit is hashed on any text the block has held or a device
+    has sent, each later one on the edit before it, so its replay can start
+    from the current text, meet it part-way or never meet it. A queue's
+    `seen_seq` is absent or a journal head from before any turn, so it can
+    be stale for a page typed back since its delete.
+
+    Titles are drawn from three names, so renames often undo one another.
+    Every turn ends with `OpsMachine`'s invariants."""
+    block, copied = UIDS[:2]
+    names = [raw_title_of(t) for t in TITLES if t != PAGES[0]]
+    word = st.sampled_from(("apple", "river"))
+    link = st.tuples(st.sampled_from(names),
+                     st.sampled_from(("[[{}]]", "#{}"))).map(
+        lambda t: t[1].format(t[0]))
+    token = st.one_of(link, link, word, st.just(f"(({copied}))"))
+    machine = OpsMachine()
+
+    def text_block(uid: BlockUid, page: str, text: str) -> MBlock:
+        return MBlock(uid=uid, page=page, parent=None,
+                      order_idx=order_idx_of(0), text=text, heading=None,
+                      collapsed=False, view_type=None)
+
+    def settle() -> None:
+        for check in (machine.model_agrees, machine.deletes_agree,
+                      machine.no_text_lost, machine.refs_derived_from_text):
+            check()
+
+    try:
+        first = " ".join([data.draw(link, label="link"), *data.draw(
+            st.lists(token, max_size=2), label="text")])
+        machine.seed([text_block(copied, PAGES[1], "copied words"),
+                      text_block(block, PAGES[0], first)])
+        assert machine.app is not None
+        app = machine.app
+        # texts the block has held, those a device has sent, and the
+        # journal's head before each turn
+        held, sent, heads = [first], [first], [_head(app)]
+
+        def push(ops: list[dict], seen_seq: SyncSeq | None) -> None:
+            before = _untracked_texts(app, "")
+            outcome = machine._send(ops, seen_seq)
+            no_spurious_copy(before, _untracked_texts(app, ""), outcome)
+            sent.extend(op["text"] for op in ops)
+
+        turns = data.draw(st.lists(st.sampled_from(
+            ("rename", "delete", "type", "rename", "type", "edit")),
+            min_size=3, max_size=8), label="turns")
+        for turn in [*turns, "edit"]:
+            live = sorted(machine.model.pages & set(names))
+            gone = [t for t in names if t not in live]
+            if turn == "rename" and live and gone:
+                machine._rename_page(
+                    raw_title_of(data.draw(st.sampled_from(live), label="old")),
+                    raw_title_of(data.draw(st.sampled_from(gone), label="new")))
+            elif turn == "delete" and live:
+                machine._delete_page(raw_title_of(
+                    data.draw(st.sampled_from(live), label="delete")))
+            elif turn == "type":
+                now = machine.model.blocks[block].text
+                text = data.draw(st.sampled_from(
+                    [t for t in held if t != now] or held), label="typed back")
+                push([{"op": "update_text", "uid": block, "text": text}], None)
+            elif turn == "edit":
+                base = data.draw(st.sampled_from(sorted({*held, *sent})),
+                                 label="base")
+                ops: list[dict] = []
+                for _ in range(data.draw(st.integers(1, 3), label="queue")):
+                    kept = base.split(" ")
+                    if data.draw(st.integers(0, 3), label="drop one") == 3:
+                        kept.pop(data.draw(st.integers(0, len(kept) - 1)))
+                    text = " ".join([*kept, *data.draw(
+                        st.lists(token, max_size=2), label="add")])
+                    ops.append({"op": "update_text", "uid": block,
+                                "text": text,
+                                "base_text_hash": text_hash(base)})
+                    base = text
+                seen = data.draw(st.sampled_from([None, *heads]),
+                                 label="seen_seq")
+                together = data.draw(st.booleans(), label="one batch")
+                for batch in ([ops] if together else [[op] for op in ops]):
+                    push(batch, seen)
+                    settle()
+            settle()
+            now = machine.model.blocks[block].text
+            if now not in held:
+                held.append(now)
+            heads.append(_head(app))
+    finally:
+        machine.teardown()
+
+
+# Floors: half the lowest share over 30 unseeded merge runs, 2026-12-26.
+# No floor, under ten events in some run:
+#   "update_text replay: conflict"
+#   "update_text: a stale unlink drops a link typed back"
+#   "update_text: identical after stale unlink"
+@merge_floors({
+    "batch: records a rewrite": 0.146,
+    "batch: stale": 0.165,
+    "delete page: 200": 0.259,
+    "kept texts": 0.203,
+    "rename page: 200": 0.742,
+    "status: 200": 1.841,
+    "update_text hash: absent": 0.706,
+    "update_text hash: match": 0.696,
+    "update_text hash: replay": 0.3,
+    "update_text hash: stale": 0.143,
+    "update_text replay: clean": 0.021,
+    "update_text replay: clean, edit rewritten": 0.098,
+    "update_text replay: conflict, edit rewritten": 0.021,
+    "update_text replay: ends part-way, at the current text": 0.028,
+    "update_text replay: identical": 0.013,
+    "update_text replay: identical, edit rewritten": 0.09,
+    "update_text: current text a rewrite starts from": 0.056,
+}, "example")
+def test_typed_back() -> None:
+    settings(max_examples=examples("typed_back"))(
+        given(st.data())(typed_back))()

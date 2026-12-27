@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from datetime import datetime
 from typing import Union
 
@@ -45,7 +46,7 @@ from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
 from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK, ROW_CHARS,
                                     BlockRewrite, RewriteHistory, RewriteStep,
                                     StepKey, TextEditOutcome,
-                                    classify_text_edit, edits_current_text,
+                                    classify_text_edit, stale_titles_linked,
                                     unlink_stale_text)
 from pkm.server.store import (BlankTitleError, fetch_page,
                               get_or_create_page, insert_block_rewrites,
@@ -473,12 +474,13 @@ class BatchReplay:
     def history(self, uid: BlockUid) -> RewriteHistory:
         return self.histories.setdefault(uid, RewriteHistory.lazy())
 
-    def walk(self, db: Db, uid: BlockUid,
-             base_hash: Sha256Hex) -> RewriteHistory:
-        """The block's history, with every hash a walk from `base_hash`
-        reaches read, or marked too costly to read."""
+    def walk(self, db: Db, uid: BlockUid, base_hash: Sha256Hex,
+             current: Sha256Hex) -> RewriteHistory:
+        """The block's history, with every hash a walk from `base_hash` to
+        `current`, the hash of the block's text, takes a step from read, or
+        marked too costly to read."""
         history = self.history(uid)
-        while (unread := history.next_unread(base_hash)) is not None:
+        while (unread := history.next_unread(base_hash, current)) is not None:
             self._read(db, uid, history, unread)
         return history
 
@@ -510,18 +512,27 @@ class BatchReplay:
         """Of rows the batch would write for `uid`, those not stored
         already, kept in the block's history as written. The same stale
         edit posted again records the same rows, which would otherwise
-        multiply a hash's rows without bound. Each hash's stored rows are
-        read to compare, charged; one too costly to read is not compared,
-        and its rows are all written, since a row the client's next edit
-        needs must never be dropped."""
+        multiply a hash's rows without bound. A stored row counts only
+        while its step is the newest from its hash: a walk takes the newest,
+        so behind a later rewrite of the same text the row is written
+        again, or the client's next edit would follow that rewrite
+        instead. Each hash's stored rows are read to compare, charged; one
+        too costly to read is not compared, and its rows are all written,
+        since a row the client's next edit needs must never be dropped."""
         history = self.history(uid)
+        # a chain can pass one text twice: its last step from there is the
+        # one the next walk takes
+        last = {row.base_hash: row.after_hash for row in rows}
         fresh: list[BlockRewrite] = []
         for row in rows:
             base = row.base_hash
             if not history.is_read(base) and not history.is_unread(base):
                 self._read(db, uid, history, base)
-            if (history.is_read(base) and (row.after_hash, row.kind,
-                                           row.old_text, row.new_text)
+            newest = history.newest(base, frozenset())
+            hidden = (row.after_hash == last[base] and newest is not None
+                      and newest.after_hash != row.after_hash)
+            if (history.is_read(base) and not hidden
+                    and (row.after_hash, row.kind, row.old_text, row.new_text)
                     in history.stored(base)):
                 continue
             fresh.append(row)
@@ -531,13 +542,16 @@ class BatchReplay:
 
 def _context_for(db: Db, op: BlockOp, now_ms: int,
                  is_stale: TitleMatch | None = None, *,
-                 replay: BatchReplay, canonical: _Canonical) -> OpContext:
+                 replay: BatchReplay, canonical: _Canonical,
+                 unlinked: AbstractSet[CanonicalTitle] = frozenset(),
+                 ) -> OpContext:
     """Read what `op` needs, classify it once (classify_skip, then
     classify_text_edit for a hashed edit), and return the context type
     that classification calls for. `is_stale` matches the titles of pages
     deleted after the batch's `seen_seq`; None when there are none.
-    `replay` is what the batch's hashed edits share (`BatchReplay`), and
-    `canonical` the batch's title reader."""
+    `replay` is what the batch's hashed edits share (`BatchReplay`),
+    `canonical` the batch's title reader, and `unlinked` the deleted titles
+    `unlink_stale_text` made plain in an edit's text."""
     if isinstance(op, CreatePageOp):
         page = _resolve_page(db, op.page_title, now_ms, canonical=canonical)
         return PageContext(page["page_id"])
@@ -612,14 +626,13 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
             (op.uid,))
         assert row is not None  # classify_skip covered the block's absence
         base = op.base_text_hash
-        history = (RewriteHistory() if edits_current_text(base, row["text"])
-                   else replay.walk(db, op.uid, base))
+        history = replay.walk(db, op.uid, base, text_hash(row["text"]))
         # a replay matches titles the way the rename or delete did: under
         # plain-space titles `[[ Old ]]` is the page Old, and left linked
         # it re-creates the page
         outcome = classify_text_edit(
             op.text, op.base_text_hash, row["text"], history, canonical,
-            replay.allowance)
+            replay.allowance, unlinked)
         if outcome.kind == "over_limit":
             return ReplayOverLimitContext(
                 block, row["title"],
@@ -808,8 +821,11 @@ def apply_batch(db: Db, judged: JudgedBatch,
                 # the replica's local page goes through dropStrandedLocalPages
                 continue
             op = unlink_stale_text(op, is_stale)
+        unlinked = frozenset(
+            stale_titles_linked(sent.text, stale, canonical)
+            if isinstance(sent, UpdateTextOp) and op is not sent else ())
         ctx = _context_for(db, op, now_ms, is_stale, replay=replay,
-                           canonical=canonical)
+                           canonical=canonical, unlinked=unlinked)
         effects = plan_op(index, op, ctx)
         replayed: tuple[RewriteStep, ...] = ()
         known: Mapping[StepKey, str] = {}

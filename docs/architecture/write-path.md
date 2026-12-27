@@ -163,18 +163,30 @@ Every header starts with `HEADER_START`, which is how the todo list
 [knows the copies below it](backend.md#breadcrumbs-and-recursive-traversal).
 
 A hashed edit made before a rename or page delete replays the server's
-`block_rewrites` rows over its text. So a stale edit cannot re-create a
+`block_rewrites` rows over its text. That keeps a stale edit from re-creating a
 renamed-away page, a link to a deleted page, or a `((ref))` to a gone block.
 The client hashes its next edit from the text it sent, not the text the
 server wrote. So whenever the two differ the server records a rewrite chain
 from one to the other, and the next edit replays all of it.
 
-**An edit hashed on the block's current text replays nothing**
-(`replay_core.edits_current_text`), whatever rows start from that text. A
-user can type back what a rename changed, or a second rename can undo the
-first, and a replay would then change links the user means to keep. The hash
-cannot tell such an edit from one made before a rename of A to B and back. A
-stale edit of that kind that links B therefore re-creates B, empty.
+**A replay ends at the block's current text**
+(`replay_core.RewriteHistory.walk`), and an edit hashed on that text replays
+nothing. Rows can lead on from there, because a block can come back to an old
+text: a user types it back, a second rename undoes the first, or a delete is
+undone. Those rows are from before it came back, and replaying them would
+change links it holds now.
+
+The hash does not say when an edit was made, so two cases stay open:
+
+- An edit made before the renames looks current once the block is back at the
+  text it was made on. A link in it to a title renamed away since re-creates
+  that page, empty.
+- Two devices edit a text that was typed back. The first edit lands clean. The
+  second meets a changed block, so it replays the old rename and conflicts.
+
+A [stale batch](#stale-batches)'s unlink can make plain a link that someone
+typed back after the page's delete. The overwritten text is then kept as a
+conflict's is, since the sender did not take the link out.
 
 `delete` may carry `base_subtree_hash`. Order and nesting are not hashed,
 so a reorder does not diverge it. On a mismatch the delete still wins, after

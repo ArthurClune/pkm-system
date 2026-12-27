@@ -18,14 +18,16 @@ from hypothesis.stateful import run_state_machine_as_test
 
 from pkm import batch, planning, unlink
 from pkm.assistant.claude_engine import ClaudeConversation
-from pkm.contracts.ops import BlockOp, BlockUid, MoveOp, UpdateTextOp, text_hash
+from pkm.contracts.ops import (BlockOp, BlockUid, MoveOp, Sha256Hex,
+                               UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import RawTitle
-from pkm.server import ops_apply, ops_core, replay_core
+from pkm.server import ops_core, replay_core
+from pkm.server.replay_core import RewriteHistory
 from pkm.todo import Due, TodoState, Topic
 from props import test_planner_props
 from props.test_assistant_turn_props import TurnMachine
-from props.test_ops_state import OpsMachine
+from props.test_ops_state import OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
 from props.test_unlink_props import delete_rewrite_properties, scenario
 
@@ -65,16 +67,47 @@ def test_ops_refuses_text_past_a_limit(monkeypatch: pytest.MonkeyPatch
         "status_matches_model")
 
 
+def _walk_ends_at(monkeypatch: pytest.MonkeyPatch,
+                  end: Callable[[Sha256Hex, Sha256Hex | None],
+                                Sha256Hex | None]) -> None:
+    """Every replay walk ends at `end(base, current)`, not at `current`."""
+    real = RewriteHistory.walk
+    monkeypatch.setattr(
+        RewriteHistory, "walk",
+        lambda self, base, current: real(self, base, end(base, current)))
+
+
 def test_ops_replays_nothing_over_the_current_text(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """An edit of the text a block holds now replays the rewrites that
-    start from it, as an edit made before them does."""
-    for module in (replay_core, ops_apply):
-        monkeypatch.setattr(module, "edits_current_text",
-                            lambda base_hash, current_text: False)
+    """A walk goes on past the text the block holds, so an edit of that
+    text replays the rewrites that start from it."""
+    _walk_ends_at(monkeypatch, lambda base, current: None)
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=600, stateful_step_count=30))),
         "model_agrees", "deletes_agree")
+
+
+def test_typed_back_ends_a_walk_part_way(monkeypatch: pytest.MonkeyPatch
+                                         ) -> None:
+    """A walk ends at the current text only when it starts there, so an
+    edit from before it replays on, past it."""
+    _walk_ends_at(monkeypatch,
+                  lambda base, current: current if base == current else None)
+    expect_caught(settings(TEETH, max_examples=600)(
+        given(st.data())(typed_back)),
+        "no_spurious_copy", "model_agrees", "deletes_agree")
+
+
+def test_typed_back_keeps_a_link_a_stale_unlink_drops(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale unlink drops a link typed back since the page's delete, and
+    the text that held it is kept nowhere. As few as one example in a
+    hundred may reach it, hence the count."""
+    monkeypatch.setattr(replay_core, "drops_retyped_link",
+                        lambda text, unlinked, steps, canonical: False)
+    expect_caught(settings(TEETH, max_examples=1500)(
+        given(st.data())(typed_back)),
+        "no_text_lost")
 
 
 def test_planner_places_each_index(monkeypatch: pytest.MonkeyPatch) -> None:

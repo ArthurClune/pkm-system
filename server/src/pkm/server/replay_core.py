@@ -222,16 +222,25 @@ class RewriteHistory:
         """Whether the hash's rows were too costly to read."""
         return base_hash in self._unread
 
-    def walk(self, base_hash: Sha256Hex) -> Iterator[WalkStep]:
+    def walk(self, base_hash: Sha256Hex,
+             current: Sha256Hex | None) -> Iterator[WalkStep]:
         """The steps a replay from `base_hash` takes, in order: from each
         hash the newest step not taken yet, at most `MAX_REPLAYED_REWRITES`
         of them. Each step is taken once, so a record can never be replayed
-        twice however the hashes line up. The walk ends at a hash with no
-        step left, or at the bound, which reads no further; it ends with
-        `WalkStep(h, None)` exactly when it reaches a hash `h` whose rows
-        are not read, or were too costly to read."""
+        twice however the hashes line up. The walk ends at `current`, the
+        hash of the text the block holds, before it takes or reads a step:
+        rows can lead on from there, since a user can type a rewritten text
+        back and a second rename can undo the first, but they are not what
+        the block has been through since it last held that text. It ends
+        too at a hash with no step left, or at the bound, which reads no
+        further; it ends with `WalkStep(h, None)` exactly when it reaches a
+        hash `h` whose rows are not read, or were too costly to read.
+        `current` None is no block's text, and walks the chain to its
+        end."""
         taken: set[int] = set()
         for _ in range(MAX_REPLAYED_REWRITES):
+            if base_hash == current:
+                return
             if self.is_unread(base_hash) or not self.is_read(base_hash):
                 yield WalkStep(base_hash, None)
                 return
@@ -242,10 +251,11 @@ class RewriteHistory:
             yield WalkStep(base_hash, step)
             base_hash = step.after_hash
 
-    def next_unread(self, base_hash: Sha256Hex) -> Sha256Hex | None:
-        """The first hash a walk from `base_hash` reaches whose rows are
-        not read yet, or None when the walk needs no more."""
-        for at in self.walk(base_hash):
+    def next_unread(self, base_hash: Sha256Hex,
+                    current: Sha256Hex | None) -> Sha256Hex | None:
+        """The first hash the walk reaches whose rows are not read yet, or
+        None when the walk needs no more."""
+        for at in self.walk(base_hash, current):
             if at.step is None and not self.is_unread(at.base_hash):
                 return at.base_hash
         return None
@@ -448,6 +458,7 @@ def replay(
     canonical: Callable[[str], str],
     known: Mapping[StepKey, str] | None = None,
     allowance: int | None = None,
+    current: Sha256Hex | None = None,
 ) -> Replayed:
     """Re-apply the renames this block already went through to an edit made
     before them, returning the edit's text and base hash as they would read
@@ -463,7 +474,8 @@ def replay(
     cleanly if nothing else touched the block, and conflicts under the *new*
     title if something did.
 
-    The steps are the ones `RewriteHistory.walk` takes. `rewrites` is
+    The steps are the ones `RewriteHistory.walk` takes, up to `current`,
+    the hash of the block's text now. `rewrites` is
     newest-record-first, which decides the winner in the unlikely case
     that two rewrites share a base hash (a block edited back to a previous
     text, then renamed again).
@@ -493,7 +505,7 @@ def replay(
     spent = 0
     replayed: str | None = text
     stopped_at: Sha256Hex | None = None
-    for at in history.walk(base_hash):
+    for at in history.walk(base_hash, current):
         if at.step is None:
             return Replayed(None, stopped_at or at.base_hash,
                             tuple(consumed), memo, spent, True)
@@ -578,14 +590,21 @@ class TextEditOutcome:
     blind: bool = field(compare=False)
 
 
-def edits_current_text(base_hash: Sha256Hex, current_text: str) -> bool:
-    """Whether an edit was made on the text the block holds now. Such an
-    edit predates no rewrite, whatever rows start from its base hash: a
-    user can type back the text a rename changed, or a second rename can
-    undo the first. Replaying those rows would change links the block
-    still has, so nothing is replayed (`classify_text_edit`) and the shell
-    reads no rows."""
-    return text_hash(current_text) == base_hash
+def drops_retyped_link(
+    current_text: str, unlinked: AbstractSet[CanonicalTitle],
+    steps: Sequence[RewriteStep], canonical: Callable[[str], str],
+) -> bool:
+    """Whether the current text links a title the stale unlink made plain
+    in the edit, under the title the replayed renames gave it. Someone
+    typed that link back after the page's delete, and the user who sent the
+    edit did not take it out, so its loss may not be silent."""
+    if not unlinked:
+        return False
+    titles: set[str] = set(unlinked)
+    for step in steps:
+        titles = {canonical(step.retitles.get(t, t)) for t in titles}
+    return any(canonical(normalize_title(raw)) in titles
+               for raw in linked_titles(current_text))
 
 
 def classify_text_edit(
@@ -593,18 +612,17 @@ def classify_text_edit(
     rewrites: Sequence[BlockRewrite] | RewriteHistory,
     canonical: Callable[[str], str],
     allowance: int | None = None,
+    unlinked: AbstractSet[CanonicalTitle] = frozenset(),
 ) -> TextEditOutcome:
     """Where the edit lands (`TextEditOutcome`). `rewrites` is the block's
-    rows, or the steps the batch keeps for it (`RewriteHistory`), unused
-    when the edit is of the current text (`edits_current_text`);
+    rows, or the steps the batch keeps for it (`RewriteHistory`);
     `allowance` is what is left of the batch's replay budget, None for no
-    budget."""
-    if edits_current_text(base_hash, current_text):
-        return TextEditOutcome(
-            "identical" if text == current_text else "clean", text, (),
-            canonical, {}, 0, False)
+    budget. `unlinked` is the deleted titles the batch's stale unlink made
+    plain in `text`: an edit that would apply clean is a conflict when that
+    drops a link someone typed back (`drops_retyped_link`)."""
+    current = text_hash(current_text)
     walked = replay(text, base_hash, rewrites, canonical,
-                    allowance=allowance)
+                    allowance=allowance, current=current)
     steps, known, reads = walked.steps, walked.known, walked.reads
 
     def outcome(kind: TextEditKind, landed: str) -> TextEditOutcome:
@@ -617,7 +635,8 @@ def classify_text_edit(
         return outcome("identical", walked.text)
     if steps and text_limit_violation(walked.text) is not None:
         return outcome("over_limit", text)
-    if text_hash(current_text) == walked.base_hash:
+    if current == walked.base_hash and not drops_retyped_link(
+            current_text, unlinked, steps, canonical):
         return outcome("clean", walked.text)
     return outcome("conflict", walked.text)
 
@@ -700,9 +719,10 @@ def rewrite_chain(
         record(after_text, _step_records(step).records)
     if text != written or not rows:
         return ()
-    # what a later edit will actually do: replay the recorded rows
-    if replay(sent, text_hash(sent), rows, canonical, memo,
-               allowance).text != written:
+    # what the next edit will actually do: replay the recorded rows, as far
+    # as the text written
+    if replay(sent, text_hash(sent), rows, canonical, memo, allowance,
+              text_hash(written)).text != written:
         return ()
     return tuple(rows)
 

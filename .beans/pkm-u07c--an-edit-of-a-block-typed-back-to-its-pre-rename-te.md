@@ -38,11 +38,18 @@ The replay is for an edit made before the rename (docs/architecture/write-path.m
 
 **Cause.** `replay_core.classify_text_edit` walked the block's `block_rewrites` rows from the edit's base hash before comparing that hash with the current text's.
 
-**Decided.** A base hash equal to the current text's hash skips the walk (`replay_core.edits_current_text`), and `ops_apply` then reads no rows, so such an edit spends none of the batch's replay budget. Every way a row comes to exist was checked:
+**Decided.** A replay ends when it reaches the hash of the block's current text (`replay_core.RewriteHistory.walk`), and takes and reads no row from there. An edit made on the current text is the case of no steps. Any rewrite moves a block off the text it starts from, so a row that starts from the current text is from before the block last came back to it.
 
-- A rename, a chain of renames, a page delete or a recorded chain (`rewrite_chain`) leaves the block at a text other than the one its rows start from. The hashes are equal again only once somebody writes the old text back, and then the edit is of that text.
-- A rename of A to B and back is the one route that returns to the old text with nobody typing it. There the hash cannot tell a current edit from one made before both renames. The walk is skipped, so a stale edit that links B re-creates that page, empty. Walking would silently change a link typed on the current text.
+- A block comes back to an old text when somebody types it back, when a second rename undoes the first, or when a delete is undone. The hash cannot tell an edit made since from one made before the renames, so a stale edit that links a title renamed away re-creates that page, empty.
+- Two devices that edit the same typed-back text: the first lands clean, and the second replays the old rename and leaves a conflict copy.
+- A `((ref))` typed back after its page's delete stays as typed, and so does one a stale edit adds. Before, the replay put the deleted block's words there.
+- A stale batch's unlink that makes plain a link somebody typed back keeps the overwritten text under the conflict header (`replay_core.drops_retyped_link`).
 
-The rule is in `docs/architecture/write-path.md`, "Conflicts", and its cases are in `docs/architecture/contracts/write-path.md`, "Conflicts".
+**Also fixed, found by the new property and older than this change.**
 
-**Tests.** Unit and endpoint cases for the steps above, the CLI's `update`, `update -D` and batch `mark`, and one for the budget. The ops state machine never typed a rewritten text back, so it could not see this. Its offline conflict now does, under a label with a floor, and a mutant in `test_teeth.py` puts the old behaviour back. The floors of that suite were measured again.
+- That typed-back link was lost with no copy when its page had been renamed since.
+- A queue sent by a device that missed a delete left a false conflict copy when a later rename started from the same text. The chain row its next edit needed was already stored, so it was not written again and the later rename hid it (`ops_apply.BatchReplay.recorded`).
+
+The rules are in `docs/architecture/write-path.md`, "Conflicts", and their cases in `docs/architecture/contracts/write-path.md`, "Conflicts".
+
+**Tests.** Unit and endpoint cases for the steps above, the CLI's `update`, `update -D` and batch `mark`, and the replay budget. The ops state machine types a rewritten text back. `test_typed_back`, in the same file, adds renames, deletes and queued edits on one block, with a floor on walks that end part-way. Mutants in `test_teeth.py` cover the walk's end and the kept text. No property draws a merge of two pages.

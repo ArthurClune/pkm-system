@@ -7,10 +7,12 @@
 // flush that sends nothing while a remote edit landed), and then the
 // textarea keeps showing stale text. The property must name that `adopt`,
 // or `pending` when a keystroke on the stale text reaches the outline first.
+// A second mutant takes storage to keep up always, so an unload with the
+// replica behind flushes the draft into memory and asks nothing (`unload`).
 import type { OutlineHandlers } from "../../outline/handlers";
 import { expectMutantsCaught } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
-import { runDraftExample, type DraftSeam } from "./draftHarness";
+import { REAL_SEAM, runDraftExample, type DraftSeam } from "./draftHarness";
 import { draftExampleArb, type DraftExample } from "./draftModel";
 
 captureFaultWarnings("outline draft teeth");
@@ -53,10 +55,18 @@ function ownDirtyFlag(): DraftSeam {
 
 expectMutantsCaught({
   suite: "draft property",
-  mutants: { "a textarea that keeps its own dirty flag": { catches: ["adopt", "pending"] } },
+  mutants: {
+    "a textarea that keeps its own dirty flag": {
+      catches: ["adopt", "pending"], seam: ownDirtyFlag,
+    },
+    "an unload that takes storage to keep up": {
+      catches: ["unload"],
+      seam: (): DraftSeam => ({ ...REAL_SEAM, storesAtOnce: () => true }),
+    },
+  },
   arbs: [draftExampleArb],
-  problems: async (_, example: DraftExample) =>
-    (await runDraftExample(example, ownDirtyFlag())).problems,
+  problems: async (mutant, example: DraftExample) =>
+    (await runDraftExample(example, mutant.seam())).problems,
   numRuns: NUM_RUNS, limitMs: TIME_LIMIT_MS,
   caughtBy: (line, rule) => line.includes(`}: ${rule}: `),
 });

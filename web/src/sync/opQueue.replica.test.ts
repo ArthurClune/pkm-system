@@ -2615,6 +2615,94 @@ describe("pending and unsent-in-memory counts", () => {
     expect(pendingCounts.at(-1)).toBe(1);
     expect(unsentCounts.at(-1)).toBe(0); // a durable row is not in-memory-only
   });
+
+  // --- atRisk also covers a batch the replica has not stored yet: all of
+  // them, while it is still opening. ---
+
+  /** A memReplica whose enqueue waits until `open` is called. */
+  function openingReplica() {
+    let open = () => {};
+    const opened = new Promise<void>((resolve) => { open = resolve; });
+    const real = memReplica();
+    const replica: Replica = {
+      ...real,
+      enqueue: async (...args) => { await opened; return real.enqueue(...args); },
+    };
+    return { replica, open: () => open() };
+  }
+
+  test("a batch the replica has not stored is at risk from the call until it is",
+  async () => {
+    const { replica, open } = openingReplica();
+    const q = createOpQueue(replica);
+    q.setOnline(false);
+    const heard: boolean[] = [];
+    const unsentCounts: number[] = [];
+    q.onAtRisk(() => heard.push(q.atRisk()));
+    q.onUnsentInMemory((n) => unsentCounts.push(n));
+    expect(q.atRisk()).toBe(false);
+
+    q.enqueue([op("tuid-u1")]);
+    expect(heard).toEqual([true]); // before anything is awaited
+    q.enqueue([op("tuid-u2")]);
+    open();
+    await q.settled();
+
+    expect(q.atRisk()).toBe(false); // stored, though not delivered
+    expect(heard).toEqual([true, false]); // once each, not per batch
+    expect(unsentCounts).toEqual([0]); // the banner never named them
+  });
+
+  test("a queue keeps up until a batch waits longer than a write takes",
+  async () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000);
+    try {
+      const { replica, open } = openingReplica();
+      const q = createOpQueue(replica);
+      q.setOnline(false);
+      expect(q.keepsUp()).toBe(true);
+      q.enqueue([op("tuid-u1")]);
+      now.mockReturnValue(1_030);
+      expect(q.keepsUp()).toBe(true);
+      now.mockReturnValue(1_110);
+      expect(q.keepsUp()).toBe(false);
+      open();
+      await q.settled();
+      expect(q.keepsUp()).toBe(true);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  test("a queue does not keep up while a second batch waits to be sent",
+  async () => {
+    const { replica, open } = openingReplica();
+    const q = createOpQueue(replica);
+    q.setOnline(false);
+    q.enqueue([op("tuid-u1")]);
+    q.enqueue([op("tuid-u2")]);
+    expect(q.keepsUp()).toBe(false);
+    open();
+    await q.settled();
+    expect(q.keepsUp()).toBe(true);
+  });
+
+  test("a batch that could not be stored stays at risk until it is delivered",
+  async () => {
+    fetchSeq([() => jsonResponse({ ok: true })]);
+    const q = createOpQueue(laneOnlyReplica());
+    q.setOnline(false);
+    const heard: boolean[] = [];
+    q.onAtRisk(() => heard.push(q.atRisk()));
+    q.enqueue([op("tuid-u1")]);
+    await q.settled();
+    expect(q.atRisk()).toBe(true);
+    expect(q.keepsUp()).toBe(false);
+
+    q.setOnline(true);
+    await q.drain();
+    expect(heard).toEqual([true, false]);
+  });
 });
 
 describe("onDesync", () => {

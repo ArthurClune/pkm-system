@@ -6,7 +6,9 @@
 // text is its base or the tree already holds it, and otherwise sends
 // update_text hashing the base. While a draft is pending the textarea keeps
 // it; with none the textarea shows the tree. While a composition is in
-// progress the textarea adopts nothing, and catches up when it ends.
+// progress the textarea adopts nothing, and catches up when it ends. An
+// unload flushes a draft that would send something, or with storage behind
+// asks and leaves it; it asks nothing about a draft that would send nothing.
 //
 // And from contracts/frontend-editor.md § Keyboard policy: a keydown the IME
 // owns decides nothing: one sent mid-composition, or the first keydown after
@@ -38,6 +40,9 @@ export type DraftCommand =
   | { k: "splice"; at: number }
   | { k: "undo" }
   | { k: "blur" }
+  /** beforeunload, and the page stays; `behind`: a write made now would
+   * have to wait for the replica. */
+  | { k: "unload"; behind: boolean }
   | { k: "refocus" }
   | { k: "compose-start" }
   /** With a key: the keydown follows, at once as WebKit sends the one that
@@ -69,6 +74,7 @@ export const draftCommandArb: fc.Arbitrary<DraftCommand> = fc.oneof(
   { weight: 2, arbitrary: fc.nat(6).map((at) => ({ k: "splice", at }) as const) },
   { weight: 2, arbitrary: fc.constant({ k: "undo" } as const) },
   { weight: 1, arbitrary: fc.constant({ k: "blur" } as const) },
+  { weight: 1, arbitrary: fc.boolean().map((behind) => ({ k: "unload", behind }) as const) },
   { weight: 2, arbitrary: fc.constant({ k: "refocus" } as const) },
   { weight: 3, arbitrary: fc.constant({ k: "compose-start" } as const) },
   { weight: 4, arbitrary: fc.record({

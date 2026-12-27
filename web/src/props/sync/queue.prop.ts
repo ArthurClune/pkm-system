@@ -41,6 +41,7 @@ const REACH: Reach = {
   // mark, no repair running" once the mix's failing marks restored it.
   // "lane rejected after an outline repair's onStable" counts leased lane
   // rejections too since 2026-11-12, a few per ten thousand.
+  // The unload labels were measured over 30 runs on 2026-12-27.
   // No floor, under ten in some run of those 30: the leased lane copy's
   // answers ("respond ... (leased lane)").
   // Never reached: a mark during a repair, so no unmatched round or failed
@@ -125,6 +126,8 @@ const REACH: Reach = {
     "retryMarks skipped": 0.239,
     "retryTimer": 0.272,
     "startup released, others held": 0.032,
+    "unload: a held batch leaves the gate": 0.136,
+    "unload: an edit waits for the replica": 0.499,
     "unmatched round, no repair": 0.003,
   },
 };

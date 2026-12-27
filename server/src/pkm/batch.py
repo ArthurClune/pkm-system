@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date
 from itertools import count
 from typing import Annotated, Literal, Union
@@ -427,12 +427,33 @@ def mark_uids(commands: Sequence[BatchCommand]) -> list[BlockUid]:
 PageBlocks = Mapping[str, Sequence[BlockNode]]
 
 
+@dataclass(frozen=True)
+class _Text:
+    """One block's text, twice, because the two differ once the batch has
+    deleted the block. `held` is what the server has, which a `delete`
+    hashes: the server skips an update of a deleted block. `sent` is what
+    the batch wrote last, which a later `mark` changes: that mark is sent, as
+    a later `update` is, for the server to skip and keep its text."""
+    held: str
+    sent: str
+
+    @classmethod
+    def of(cls, text: str) -> _Text:
+        return cls(text, text)
+
+
 @dataclass
-class _TreeModel:
-    """The stored blocks the shell fetched for this batch's deletes, and the
-    blocks the batch created, as uid -> parent and text, advanced through
-    the batch's ops in order. A `delete` hashes the blocks under its own as
-    they will be when it applies, whatever was moved in or out by then.
+class _BlockModel:
+    """The blocks the shell fetched for this batch's deletes and marks, and
+    the blocks the batch created, advanced through the batch's ops in order,
+    so a `delete` hashes and a `mark` changes what will be there when it
+    applies. Read from the ops, not the commands: planning splits heading
+    hashes off and adds markers.
+
+    `parents` holds the deletes' subtrees and the created blocks, not a block
+    fetched only for a `mark`. A `delete` hashes the blocks under its own,
+    whatever was moved in or out by then. `pages` holds the page a `mark`
+    names, for each marked or created block.
 
     It leaves alone what the server skips: an op on a block that is not
     there or is gone, a move under the block itself or one below it, and a
@@ -447,24 +468,24 @@ class _TreeModel:
     stays unapplied: if the server does apply it, the hash is stale and the
     texts are kept."""
     parents: dict[BlockUid, BlockUid | None] = field(default_factory=dict)
-    texts: dict[BlockUid, str] = field(default_factory=dict)
+    texts: dict[BlockUid, _Text] = field(default_factory=dict)
+    pages: dict[BlockUid, RawTitle] = field(default_factory=dict)
     kids: dict[BlockUid, set[BlockUid]] = field(default_factory=dict)
     gone: set[BlockUid] = field(default_factory=set)
 
     @classmethod
     def of(cls, roots: Iterable[BlockNode],
-           marked: Mapping[BlockUid, BlockRefText]) -> _TreeModel:
-        """The subtrees of `roots`, which may overlap, with the text of each
-        block in `marked` as read there. That read is the older one, so an
-        edit between the two leaves the delete's hash stale and the server
-        keeps the edit; hashed from the page, the delete would take it
-        unseen."""
+           marked: Mapping[BlockUid, BlockRefText]) -> _BlockModel:
+        """The subtrees of `roots`, which may overlap, and the blocks in
+        `marked`. A block in both has the text read for `marked`. That read
+        is the older one, so an edit between the two leaves the delete's hash
+        stale and the server keeps the edit; hashed from the page, the delete
+        would take it unseen."""
         model = cls()
 
         def add(n: BlockNode, parent: BlockUid | None) -> None:
             model._place(n.uid, parent)
-            model.texts[n.uid] = (marked[n.uid].text if n.uid in marked
-                                  else n.text)
+            model.texts[n.uid] = _Text.of(n.text)
 
         for root in roots:
             # another root's subtree may have given it a parent already
@@ -472,6 +493,9 @@ class _TreeModel:
             for n in walk_blocks([root]):
                 for c in n.children:
                     add(c, n.uid)
+        for uid, ref in marked.items():
+            model.texts[uid] = _Text.of(ref.text)
+            model.pages[uid] = ref.page_title
         return model
 
     def _place(self, uid: BlockUid, parent: BlockUid | None) -> None:
@@ -497,16 +521,22 @@ class _TreeModel:
     def apply(self, op: BlockOp) -> None:
         if isinstance(op, CreateOp):
             self._place(op.uid, op.parent_uid)
-            self.texts[op.uid] = op.text
+            self.texts[op.uid] = _Text.of(op.text)
+            self.pages[op.uid] = op.page_title
             if op.parent_uid in self.gone:
                 self.gone.add(op.uid)
             return
-        if (not isinstance(op, UpdateTextOp | MoveOp | DeleteOp)
+        if isinstance(op, UpdateTextOp):
+            # never adds a block: the server skips a uid that names none
+            if op.uid in self.texts:
+                held = (self.texts[op.uid].held if op.uid in self.gone
+                        else op.text)
+                self.texts[op.uid] = _Text(held, sent=op.text)
+            return
+        if (not isinstance(op, MoveOp | DeleteOp)
                 or op.uid not in self.parents or op.uid in self.gone):
             return
-        if isinstance(op, UpdateTextOp):
-            self.texts[op.uid] = op.text
-        elif isinstance(op, DeleteOp):
+        if isinstance(op, DeleteOp):
             self.gone.update(self._subtree(op.uid))
             self._place(op.uid, None)
         elif (op.parent_uid not in self.gone
@@ -518,39 +548,8 @@ class _TreeModel:
         batch did not create it and the fetch found none."""
         if uid not in self.parents:
             return None
-        return subtree_hash((u, self.texts[u]) for u in self._subtree(uid))
-
-
-@dataclass(frozen=True)
-class _HeldText:
-    text: str
-    page: RawTitle
-
-
-@dataclass
-class _TextModel:
-    """The text of every block the shell fetched for a `mark` or the batch
-    created, advanced through the batch's ops in order, so a `mark` changes
-    and hashes the text the server will hold when it applies. Read from the
-    ops, not the commands: planning splits heading hashes off and adds
-    markers.
-
-    An update never adds a block: the server skips one whose uid names
-    none. A delete leaves the text here: a later `mark` of the block is
-    sent, as a later `update` is, for the server to skip and keep its
-    text."""
-    held: dict[BlockUid, _HeldText]
-
-    @classmethod
-    def of(cls, marked: Mapping[BlockUid, BlockRefText]) -> _TextModel:
-        return cls({uid: _HeldText(ref.text, ref.page_title)
-                    for uid, ref in marked.items()})
-
-    def apply(self, op: BlockOp) -> None:
-        if isinstance(op, CreateOp):
-            self.held[op.uid] = _HeldText(op.text, op.page_title)
-        elif isinstance(op, UpdateTextOp) and op.uid in self.held:
-            self.held[op.uid] = replace(self.held[op.uid], text=op.text)
+        return subtree_hash((u, self.texts[u].held)
+                            for u in self._subtree(uid))
 
 
 @dataclass
@@ -559,13 +558,12 @@ class _BatchCtx:
     one `Planner` they share (sibling model and heading memo), the pages
     the shell fetched, the `{{alias}}` -> uid map that `as` params fill in,
     and the uids created so far in this batch -- which are on none of those
-    fetched pages; and, as the batch has changed them so far, the tree a
-    `delete` hashes and the texts a `mark` can change."""
+    fetched pages; and, as the batch has changed them so far, the blocks a
+    `delete` hashes and a `mark` changes."""
     planner: Planner
     pages: PageBlocks
     today: date
-    texts: _TextModel
-    tree: _TreeModel
+    model: _BlockModel
     keys: Mapping[RawTitle, RawTitle] = field(default_factory=dict)
     aliases: dict[str, BlockUid] = field(default_factory=dict)
     created: set[BlockUid] = field(default_factory=set)
@@ -582,13 +580,11 @@ class _BatchCtx:
 
     def record(self, ops: Sequence[BlockOp]) -> None:
         """Remember the uids `ops` create, so a later command's `((uid))`
-        parent or move target resolves against them, and advance the
-        texts and the tree through `ops`, so a later mark or delete hashes
-        what the server will hold by then."""
+        parent or move target resolves against them, and advance the block
+        model through `ops`, for a later mark or delete."""
         self.created.update(o.uid for o in ops if isinstance(o, CreateOp))
         for op in ops:
-            self.texts.apply(op)
-            self.tree.apply(op)
+            self.model.apply(op)
 
     def resolve_parent(
         self, blocks: Sequence[BlockNode], page: RawTitle, spec: str | None
@@ -670,9 +666,9 @@ def _require_marked(commands: Sequence[BatchCommand],
 def _batch_mark(cmd: MarkCommand, ctx: _BatchCtx) -> list[UpdateTextOp]:
     p = cmd.params
     uid = _alias_uid(p.uid_spec, ctx.aliases)
-    held = ctx.texts.held[uid]
-    return plan_mark(uid, held.text, p.mark, given_due(p.due, ctx.today),
-                     ctx.today, page_title=held.page,
+    return plan_mark(uid, ctx.model.texts[uid].sent, p.mark,
+                     given_due(p.due, ctx.today), ctx.today,
+                     page_title=ctx.model.pages[uid],
                      topic=given_topic(p.topic))
 
 
@@ -703,7 +699,7 @@ def _batch_delete(cmd: DeleteCommand, ctx: _BatchCtx) -> list[DeleteOp]:
     uid = _alias_uid(cmd.params.uid_spec, ctx.aliases)
     ctx.planner.delete(uid)
     return [DeleteOp(op="delete", uid=uid,
-                     base_subtree_hash=ctx.tree.hash(uid))]
+                     base_subtree_hash=ctx.model.hash(uid))]
 
 
 @dataclass(frozen=True)
@@ -732,7 +728,7 @@ def mark_changes(commands: Sequence[BatchCommand],
     uids = (uid for n in count()
             if (uid := BlockUid(f"new-block-{n}")) not in named)
     ctx = _BatchCtx(planner=Planner(uids), pages={}, today=today,
-                    texts=_TextModel.of(marked), tree=_TreeModel())
+                    model=_BlockModel.of([], marked))
     for i, cmd in enumerate(commands):
         new: Sequence[BlockOp]
         if isinstance(cmd, CreateCommand | TodoCommand):
@@ -744,8 +740,8 @@ def mark_changes(commands: Sequence[BatchCommand],
         elif isinstance(cmd, UpdateCommand):
             new = _batch_update(cmd, ctx)
         elif isinstance(cmd, MarkCommand):
-            before = ctx.texts.held[
-                _alias_uid(cmd.params.uid_spec, ctx.aliases)].text
+            before = ctx.model.texts[
+                _alias_uid(cmd.params.uid_spec, ctx.aliases)].sent
             (op,) = new = _batch_mark(cmd, ctx)
             yield MarkChange(i, before, op.text)
         else:
@@ -805,8 +801,7 @@ def plan_batch(commands: Sequence[object], pages: PageBlocks,
     for title, blocks in pages.items():
         planner.seed_page(title, blocks)
     ctx = _BatchCtx(planner=planner, pages=pages, today=today,
-                    texts=_TextModel.of(stored),
-                    tree=_TreeModel.of(
+                    model=_BlockModel.of(
                         [node for node in (subtrees or {}).values()
                          if node is not None], stored),
                     keys=keys or {})

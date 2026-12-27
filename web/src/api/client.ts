@@ -290,7 +290,7 @@ function readTimeoutSignal(
  * client is JSON-only, so POST /api/assets (multipart/form-data) belongs
  * here. The schema's other non-JSON write, POST /api/assets/export.zip
  * (x-www-form-urlencoded), does not go through either one -- it is a real
- * hidden <form> submit in views/Files.tsx. */
+ * hidden <form> submit in views/FilesPage.tsx. */
 export async function apiFetch<T>(
   path: string, init?: RequestInit, opts?: ApiFetchOptions,
 ): Promise<T> {

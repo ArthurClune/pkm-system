@@ -9,6 +9,7 @@ PROPS = SERVER / "tests" / "props"
 # Files under tests/props that run on every commit, with the reason.
 UNMARKED = {
     "test_model.py": "guards the property model itself on every commit",
+    "test_page_links.py": "fixed histories the property draws too rarely",
 }
 
 

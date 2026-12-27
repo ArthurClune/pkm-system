@@ -25,6 +25,7 @@
 import type { SyncSeq } from "../../api/brands";
 import type { HarnessClient } from "./harnessClient";
 import type { ServerControl } from "./serverControl";
+import { after, suiteNow } from "./suiteClock";
 
 export class QuiesceError extends Error {
   override name = "QuiesceError";
@@ -44,16 +45,16 @@ const REPORT_WAIT_MS = 1_000;
 
 export const TIMED_OUT = Symbol("timed out");
 
-/** `p`, or TIMED_OUT once `ms` has passed. */
+/** `p`, or TIMED_OUT once `ms` has passed on the suite's clock. */
 export async function within<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancel = (): void => undefined;
   const late = new Promise<typeof TIMED_OUT>((resolve) => {
-    timer = setTimeout(() => resolve(TIMED_OUT), Math.max(0, ms));
+    cancel = after(Math.max(0, ms), () => resolve(TIMED_OUT));
   });
   try {
     return await Promise.race([p, late]);
   } finally {
-    clearTimeout(timer);
+    cancel();
   }
 }
 
@@ -110,7 +111,7 @@ async function round(clients: HarnessClient[], server: ServerControl): Promise<{
 
 export async function quiesce(clients: HarnessClient[], server: ServerControl,
                               limitMs = 30_000): Promise<void> {
-  const deadline = Date.now() + limitMs;
+  const deadline = suiteNow() + limitMs;
   const fail = async (why: string): Promise<never> => {
     throw new QuiesceError(
       `did not settle in ${limitMs}ms${why}: ${await report(clients, server)}`);
@@ -119,14 +120,14 @@ export async function quiesce(clients: HarnessClient[], server: ServerControl,
   // Called together so each client's synchronous part of going online runs
   // before quiesce first yields.
   const online = await within(Promise.all(clients.map((c) => c.online())),
-                              deadline - Date.now());
+                              deadline - suiteNow());
   if (online === TIMED_OUT) return fail(" (going online hung)");
   for (;;) {
-    const result = await within(round(clients, server), deadline - Date.now());
+    const result = await within(round(clients, server), deadline - suiteNow());
     if (result === TIMED_OUT) return fail(" (a drain, pull or read hung)");
     const { latest, states } = result;
     if (states.every((s) => atRest(s, latest))) return;
-    if (Date.now() >= deadline) {
+    if (suiteNow() >= deadline) {
       throw new QuiesceError(`did not settle in ${limitMs}ms: ` +
                              states.map((s) => show(s, latest)).join("; "));
     }

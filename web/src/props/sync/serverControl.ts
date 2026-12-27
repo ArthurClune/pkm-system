@@ -5,6 +5,7 @@ import type { BatchId, CanonicalTitle, BlockUid, RawTitle, SyncSeq } from "../..
 import type { BlockOp } from "../../api/ops";
 import type { Changes, Snapshot } from "../../replica/apply";
 import { BASE_URL, PASSWORD } from "./env";
+import { serverFetch } from "./suiteClock";
 import {
   parseAppliedLog, parseChanges, parseConflicts, parseDeletes, parseEcho, parseRenames,
   parseSnapshot,
@@ -102,7 +103,7 @@ export interface ServerControl {
 const BEYOND_ANY_SEQ = Number.MAX_SAFE_INTEGER;
 
 async function login(): Promise<string> {
-  const res = await fetch(`${BASE_URL}/api/login`, {
+  const res = await serverFetch(`${BASE_URL}/api/login`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ password: PASSWORD }),
@@ -124,7 +125,7 @@ function control(cookie: string, signal?: AbortSignal): ServerControl {
   const call = async (path: string, init?: RequestInit): Promise<Response> => {
     const headers = new Headers(init?.headers);
     headers.set("cookie", cookie);
-    return checked(await fetch(`${BASE_URL}${path}`, { ...init, headers, signal }), path);
+    return checked(await serverFetch(`${BASE_URL}${path}`, { ...init, headers, signal }), path);
   };
   const post = (path: string, body?: unknown): Promise<Response> => call(path, {
     method: "POST",
@@ -160,20 +161,20 @@ function control(cookie: string, signal?: AbortSignal): ServerControl {
         `/api/sync/changes?since=${BEYOND_ANY_SEQ}`)).json());
       return feed.latest_seq;
     },
-    postRaw: (body) => fetch(`${BASE_URL}/api/ops`, {
+    postRaw: (body) => serverFetch(`${BASE_URL}/api/ops`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie },
       body,
       signal,
     }),
-    postRename: (from, to) => fetch(
+    postRename: (from, to) => serverFetch(
       `${BASE_URL}/api/page/${encodeURIComponent(from)}/rename`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie },
         body: JSON.stringify({ new_title: to, allow_merge: false }),
         signal,
       }),
-    postDelete: (title: RawTitle) => fetch(
+    postDelete: (title: RawTitle) => serverFetch(
       `${BASE_URL}/api/page/${encodeURIComponent(title)}`, {
         method: "DELETE",
         headers: { cookie },

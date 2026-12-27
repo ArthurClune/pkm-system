@@ -158,8 +158,10 @@ const REACH: Reach = {
   // mark-failed", "gone, then running"), "Discard of a failed mark" with or
   // without a dead worker, "WorkerDies during a poison repair", "BadBatch,
   // mark ... at startup" and "settle: first start held back by an
-  // unanswered failed mark". A poison problem beside a live stall is
-  // rarer still, since one 503 stalls only until the backoff's first retry.
+  // unanswered failed mark". "settle: Retry of a failed repair" came 0 to 3
+  // times a run; settleTeeth.prop.ts reaches it by construction. A poison
+  // problem beside a live stall is rarer still, since one 503 stalls only
+  // until the backoff's first retry.
   // Over four runs on 2026-11-12, "stall ended behind a poison problem"
   // came 1 to 8 times a run, each "... over stalled" 0 to 3, and "stalled
   // again when ... ended" never.
@@ -168,8 +170,8 @@ const REACH: Reach = {
   // repair, so no Discard of a failed mark during one.
   // The eight paced-snapshot labels were floored roughly, from 6 unseeded
   // runs on 2026-11-11: a quarter of the lowest share for the four drawn
-  // Fault labels, and for the Recovery labels, which the harness lease's
-  // real timers decide, only at least one event per run.
+  // Fault labels, and for the Recovery labels, which came under ten times in
+  // some run, only at least one event per run.
   // "Reload with batches left undelivered" was floored from one run on
   // 2026-12-24, which reached it in 0.248 of the examples: a quarter of that.
   floors: {

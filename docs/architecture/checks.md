@@ -281,11 +281,14 @@ Rules a change to the gate must keep:
   if a fault is meant to provoke it.
 - A web example that depends on timing may not replay from its seed. It is
   still a finding: pin it as a fixed scenario, as `sync.prop.ts` does.
-- The sync harness runs the recovery lease on real timers, shortened to
-  `HARNESS_LEASE_MS` (`props/sync/harnessClient.ts`), with renewal and stall
-  scaled in the real constants' proportions. A `lease held` failure whose
-  counterexample has no paced fault is first a load question: rerun it alone
-  on a quiet machine.
+- The sync harness judges time by its own clock (`props/sync/suiteClock.ts`),
+  which stands still while the test server owes an answer or the process gets
+  no turn. The recovery lease, shortened to `HARNESS_LEASE_MS`, the replica's
+  backoff retry, the paced answers and every "not within" limit read it. So a
+  `lease held` or "not retried" failure is not a load question. Every request
+  to the test server goes through `serverFetch`, or the clock runs while it is
+  out. The property's own budget is real time, so a run on a very busy machine
+  can still end as a budget problem.
 - A web suite that judges a run's outcome itself reads it through
   `runDetails` (`props/runDetails.ts`), and judges `failed` before
   `interrupted`. fast-check sets both when the time limit cuts shrinking

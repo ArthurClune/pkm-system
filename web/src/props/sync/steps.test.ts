@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { TIMED_OUT } from "./quiesce";
-import { waitUntil } from "./steps";
 
-beforeEach(() => { vi.useFakeTimers(); });
+/** The suite's clock starts its interval as it loads: on the fake timers. */
+const load = async () => {
+  const [{ TIMED_OUT }, { waitUntil }] =
+    await Promise.all([import("./quiesce"), import("./steps")]);
+  return { TIMED_OUT, waitUntil };
+};
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.useFakeTimers();
+});
 afterEach(() => { vi.useRealTimers(); });
 
 test("waitUntil resolves once ready holds", async () => {
+  const { waitUntil } = await load();
   let ready = false;
   const waiting = waitUntil(() => ready, 1_000);
   await vi.advanceTimersByTimeAsync(20);
@@ -15,6 +24,8 @@ test("waitUntil resolves once ready holds", async () => {
 });
 
 test("waitUntil stops polling once it times out", async () => {
+  const { TIMED_OUT, waitUntil } = await load();
+  const before = vi.getTimerCount();
   let polls = 0;
   const waiting = waitUntil(() => { polls += 1; return false; }, 50);
   await vi.advanceTimersByTimeAsync(60);
@@ -22,5 +33,5 @@ test("waitUntil stops polling once it times out", async () => {
   const atTimeout = polls;
   await vi.advanceTimersByTimeAsync(1_000);
   expect(polls).toBe(atTimeout);
-  expect(vi.getTimerCount()).toBe(0);
+  expect(vi.getTimerCount()).toBe(before);
 });

@@ -28,8 +28,9 @@ from pkm.server.ops_apply import BatchReplay
 from pkm.server.replay_core import RewriteHistory
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
+from props.model import link_counts
 from props.test_assistant_turn_props import TurnMachine
-from props.test_ops_state import OpsMachine, typed_back
+from props.test_ops_state import TURNS, OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
 from props.test_unlink_props import delete_rewrite_properties, scenario
 
@@ -96,7 +97,7 @@ def test_typed_back_ends_a_walk_part_way(monkeypatch: pytest.MonkeyPatch
     _walk_ends_at(monkeypatch,
                   lambda base, current: current if base == current else None)
     expect_caught(settings(TEETH, max_examples=600)(
-        given(st.data())(typed_back)),
+        given(st.data(), st.just(TURNS))(typed_back)),
         "no_spurious_copy", "model_agrees", "deletes_agree")
 
 
@@ -108,7 +109,7 @@ def test_typed_back_keeps_a_link_a_stale_unlink_drops(
     monkeypatch.setattr(replay_core, "drops_retyped_link",
                         lambda *_: False)
     expect_caught(settings(TEETH, max_examples=1500)(
-        given(st.data())(typed_back)),
+        given(st.data(), st.just(TURNS))(typed_back)),
         "no_text_lost")
 
 
@@ -263,10 +264,26 @@ def _only_the_check_without_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(test_ops_state, "no_spurious_copy", lambda *_: None)
 
 
+def test_typed_back_sees_a_copy_of_a_link_its_sender_took_out(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale edit whose unlink made a title plain conflicts when the block
+    ends with fewer links to any title, those its sender took out too."""
+    _only_the_check_without_a_model(monkeypatch)
+    monkeypatch.setattr(
+        replay_core, "drops_retyped_link",
+        lambda current, replayed, unlinked, steps, canonical: bool(
+            unlinked and link_counts(current) - link_counts(replayed)))
+    expect_caught(settings(TEETH, max_examples=4000)(
+        given(st.data(), st.just(TURNS))(typed_back)),
+        "own_edits_never_conflict")
+
+
 def test_typed_back_sees_a_queue_conflict_with_itself(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A stale edit conflicts whenever the block links the title its unlink
-    made plain, though another page took that name and nothing is lost."""
+    made plain, though another page took that name and nothing is lost. The
+    turns are the ones that lead there, which `test_typed_back` reaches
+    under a floor of its own."""
     _only_the_check_without_a_model(monkeypatch)
 
     real = replay_core.drops_retyped_link
@@ -275,8 +292,8 @@ def test_typed_back_sees_a_queue_conflict_with_itself(
         lambda current, replayed, unlinked, steps, canonical: real(
             current, "", unlinked,
             [replace(step, unlinked=set()) for step in steps], canonical))
-    expect_caught(settings(TEETH, max_examples=4000)(
-        given(st.data())(typed_back)),
+    expect_caught(settings(TEETH, max_examples=1500)(
+        given(st.data(), st.just(("take name", "take name", "edit")))(typed_back)),
         "own_edits_never_conflict")
 
 
@@ -284,7 +301,8 @@ def test_typed_back_sees_a_queue_follow_another_rewrite(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A stored row is not written again though a later rewrite of the same
     text hides it, so a queue's next edit follows that rewrite. It lands
-    with the wrong title, or as a conflict with the queue's own text."""
+    with the wrong title, or as a conflict with the queue's own text. The
+    turns are the ones that lead there, as above."""
     _only_the_check_without_a_model(monkeypatch)
     real = BatchReplay.recorded
 
@@ -294,7 +312,7 @@ def test_typed_back_sees_a_queue_follow_another_rewrite(
             return real(self, *args, **kwargs)
 
     monkeypatch.setattr(BatchReplay, "recorded", recorded)
-    expect_caught(settings(TEETH, max_examples=4000)(
-        given(st.data())(typed_back)),
+    expect_caught(settings(TEETH, max_examples=1500)(
+        given(st.data(), st.just(("restore", "edit")))(typed_back)),
         "own_edits_never_conflict", "model_agrees", "deletes_agree",
         "no_text_lost")

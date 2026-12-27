@@ -604,7 +604,9 @@ def drops_retyped_link(
     A title a replayed delete unlinks too is left out: the device's text is
     from before that delete, so the current text's links to the title came
     later, from a page renamed to it. Links are counted, since the one lost
-    can read the same as one the edit keeps, after a merge."""
+    can read the same as one the edit keeps, after a merge. So a link the
+    edit adds to the same page hides a lost one: the counts are those of an
+    edit that lost nothing, and it applies clean."""
     if not unlinked:
         return False
     titles: set[str] = set(unlinked)

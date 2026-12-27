@@ -65,6 +65,7 @@ checking in this order:
 | `hash(current)` equals the hash the replay reached, or `base_text_hash` when no step was taken | Clean apply |
 | The same, but [the batch's stale unlink](#stale-batches) costs the block a link (`drops_retyped_link`): it made a title plain that no replayed delete unlinks, and the current text has more links to that title than the replayed text, under the name the replayed renames gave it | Incoming wins; the overwritten text lands under a conflict header |
 | The same, but a replayed delete unlinks that title too | Clean apply: the current text's links to the title came from a page renamed to it since |
+| The same, but the edit adds as many links to that title as the unlink costs | Clean apply; the lost link is kept nowhere |
 | `hash(current)` differs from the hash the replay reached, or from `base_text_hash` when no step was taken | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
 
 `replay_core.RewriteHistory.walk` picks the steps a replay takes:

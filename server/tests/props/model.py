@@ -548,6 +548,11 @@ class Model:
                                 text_hash(written))[0] != written):
             return
         for step in chain:
+            same_base = [s.after_hash for s in self.rewrites.get(uid, ())
+                         if s.base_hash == step.base_hash]
+            if step.after_hash in same_base[1:]:
+                self._paths.append(
+                    "update_text: records a rewrite a newer one hides")
             self._record(uid, step)
 
     # --- tree helpers -------------------------------------------------------

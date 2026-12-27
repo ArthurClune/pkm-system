@@ -20,6 +20,7 @@ from props.model import (MBlock, Model, Outcome, Rewrite, link_counts, positions
                          replay_chain, unlink_stale)
 from props.strategies import (PAGES, batch_for, cli_batch, op_for, seed_tree,
                               texts, uid_pool)
+from props.test_ops_state import Edit, own_edits_never_conflict
 from pkm.test_data.ids import (
     batch_id_of, canonical_title_of, client_id_of, malformed_uid, order_idx_of, raw_title_of, seq_of,
     uid_of,
@@ -672,6 +673,33 @@ def test_a_page_with_a_deleted_ones_name_is_no_link_typed_back():
 def test_link_counts_counts_each_link_and_the_leading_attribute():
     assert link_counts("Alpha:: [[Alpha]] #Alpha [[Alpha]] #Beta Beta") == {
         "Alpha": 4, "Beta": 1}
+
+
+NEW_COPY = {uid_of("copy_1"): "[[Alpha]]"}
+
+
+@pytest.mark.parametrize("edit,was,now", [
+    # a kept link goes plain, though the sender took one out too
+    (Edit("[[Beta]] [[Delta]]", "[[Beta]]", 1), "[[Gamma]] Beta", "Beta"),
+    # after a copied block, whose words shift what follows
+    (Edit("((ref_1a)) [[Beta]]", "((ref_1a)) [[Beta]] x", None),
+     "copied words [[Gamma]]", "copied words Beta x"),
+    # a link swapped for one that goes plain
+    (Edit("[[Gamma]]", "[[Beta]]", 0), "[[Beta]]", "Beta"),
+])
+def test_the_check_on_own_edits_allows_a_copy_of_a_lost_link(edit, was, now):
+    own_edits_never_conflict({}, NEW_COPY, edit, was, now)
+
+
+@pytest.mark.parametrize("edit,was,now", [
+    # the sender took the link out
+    (Edit("[[Beta]] [[Gamma]]", "[[Gamma]]", 0), "[[Beta]] Gamma", "Gamma"),
+    (Edit("[[Beta]]", "[[Beta]] x", None), "[[Gamma]]", "[[Gamma]] x"),
+])
+def test_the_check_on_own_edits_refuses_any_other_copy(edit, was, now):
+    own_edits_never_conflict({}, {}, edit, was, now)
+    with pytest.raises(AssertionError):
+        own_edits_never_conflict({}, NEW_COPY, edit, was, now)
 
 
 def test_stale_conflicting_edit_keeps_the_current_text():

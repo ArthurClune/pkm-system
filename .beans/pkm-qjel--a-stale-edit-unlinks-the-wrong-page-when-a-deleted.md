@@ -15,7 +15,14 @@ A block's link to a live page becomes plain text when an offline device's edit a
 2. Rename A to C, rename B to A, then delete A. The block reads `see [[C]] and A`.
 3. The device sends `see [[A]] and [[B]] x`, with its old `seen_seq`.
 
-The block then reads `see A and A x`; expected `see [[C]] and A x`. The link to C is gone. The overwritten text is kept once under a conflict header. Without `seen_seq` the result is right.
+The block then reads `see A and A x`; expected `see [[C]] and A x`. The link to C is gone. The overwritten text is kept once under a conflict header, unless the edit adds a link to C (below). Without `seen_seq` the result is right.
+
+## Lost with no copy
+
+`replay_core.drops_retyped_link` counts links, so a link the edit adds to the same page hides the one it loses. Both cases need the links' places, or the right owner for each title, to be told from an edit that loses nothing.
+
+1. The steps above, with the device sending `see [[A]] and [[B]] [[C]]`. The block reads `see A and A [[C]]`, and no copy is kept.
+2. A block reads `[[X]] [[Y]]`, and a device holds it. Delete X, type `[[X]] [[Y]]` back, then merge Y into X: the block reads `[[X]] [[X]]`. The device sends `[[X]] [[Y]] also [[Y]]` with its old `seen_seq`. The block reads `X [[X]] also [[X]]`, and no copy is kept. The first link was typed back and is gone.
 
 ## Cause
 
@@ -25,5 +32,5 @@ The block then reads `see A and A x`; expected `see [[C]] and A x`. The link to 
 
 - For each deleted title, which of the two owns the link: the replay, when the walk's first step that names the title renames or unlinks it, or the stale unlink otherwise. `replay_core.drops_retyped_link` answers half of this already.
 - The rows recorded for the device's next queued edit start from the sent text and change with it.
-- A link typed back after the delete, whose page is then renamed, would follow the rename. Today it goes plain and the text is kept as a conflict.
-- `own_edits_never_conflict` in `server/tests/props/test_ops_state.py` allows a copy when the edit cost the block a link. With this fixed it may be able to allow none.
+- A link typed back after the delete, whose page is then renamed, would follow the rename. Today it goes plain and the text is kept as a conflict, unless the edit adds a link to the same page.
+- `own_edits_never_conflict` in `server/tests/props/test_ops_state.py` allows a copy when a link the sender kept went plain, or when the sender swapped a link for one that went plain. With this fixed the first should not happen, and that allowance can go.

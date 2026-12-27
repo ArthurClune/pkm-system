@@ -273,6 +273,7 @@ test.describe("Shift selection in a multi-line block", () => {
   let title = "";
 
   test.afterEach(async ({ page }) => {
+    await page.goto("about:blank"); // a late write to a deleted page would land on today's journal
     if (title) await page.request.delete(`/api/page/${encodeURIComponent(title)}`);
   });
 

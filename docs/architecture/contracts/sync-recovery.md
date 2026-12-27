@@ -149,6 +149,7 @@ A failed repair keeps the barrier and a Retry banner:
 |---|---|---|
 | Poison repair | Retry (`retryPolicy.ts::planRetry`'s `repair-targets`), and each connect's `clientRuntime.retryFailedRepair()` | rejected-batch |
 | Lane batch's outline repair | Retry, and each connect's `outlineRepair.retryFailed()` | `outline-rejected` |
+| Poison repair rerun by a connect, a first start owed whose last attempt failed offline | the same: `reconnect.begin` stops at the blocked drain, before `start()`, and no backoff timer is armed. The start follows the repair that succeeds | rejected-batch, in mode `starting` |
 
 Only a connect retries, never a drain observed while connected. The targets
 of a failed run carry into the next, merged by `orderedPoisonEvents`

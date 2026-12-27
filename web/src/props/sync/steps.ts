@@ -8,18 +8,20 @@ import { BadBatch, Discard, Fault, Pull, RotateGeneration, SyncCommand,
 import type { HarnessClient } from "./harnessClient";
 import type { SyncModel } from "./model";
 import { TIMED_OUT } from "./quiesce";
+import { suiteNow } from "./suiteClock";
 
 /** How long a step waits for the state it is after. */
 const STEP_WAIT_MS = 5_000;
 
 /** Resolves once `ready()` holds, polling every `pollMs`; TIMED_OUT once
- * `ms` has passed. It stops polling then: a poll left running goes on for
- * the rest of the process, and a later fake clock counts its timers. */
+ * `ms` has passed on the suite's clock. It stops polling then: a poll left
+ * running goes on for the rest of the process, and a later fake clock counts
+ * its timers. */
 export async function waitUntil(ready: () => boolean, ms: number,
                                 pollMs = 5): Promise<void | typeof TIMED_OUT> {
-  const end = Date.now() + ms;
+  const end = suiteNow() + ms;
   while (!ready()) {
-    if (Date.now() >= end) return TIMED_OUT;
+    if (suiteNow() >= end) return TIMED_OUT;
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }
@@ -77,6 +79,19 @@ export class HoldSnapshots extends Step {
     return Promise.resolve(this.toString());
   }
   toString(): string { return `HoldSnapshots(${this.client})`; }
+}
+
+/** Waits until the client has a snapshot fetch held. */
+export class HeldSnapshot extends Step {
+  protected readonly kindName = "HeldSnapshot";
+  protected async act(_m: SyncModel, w: World<HarnessClient>): Promise<string> {
+    const c = clientIn(w, this.client);
+    const held = await waitUntil(
+      () => c.transport.waiting().some((r) => r.startsWith("held ")), STEP_WAIT_MS);
+    if (held === TIMED_OUT) throw new Error(`${this.client} fetched no snapshot`);
+    return this.toString();
+  }
+  toString(): string { return `HeldSnapshot(${this.client})`; }
 }
 
 /** Lets the held snapshot fetches go and waits for the client's pulls and

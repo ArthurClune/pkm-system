@@ -25,8 +25,10 @@ const MARK_REPORT_WAIT_MS = 20;
  * bootstrap is owed success only once they have. A failed mark waits for
  * its banner's Retry or Discard, which nothing else gives it: a live client
  * showing one gets the Retry here, a dead one the Discard before its
- * reload. Returns the lane batches a reload destroyed while they were still
- * unsent: they may never land. */
+ * reload. A failed poison repair waits for its Retry or the next connect, so
+ * a client whose first start waits behind one gets that Retry here, and owes
+ * the start after it. Returns the lane batches a reload destroyed while they
+ * were still unsent: they may never land. */
 export async function settleReplicas(
   world: World<HarnessClient>, model: SyncModel, banners: BannerWatch,
   count: (key: string) => void,
@@ -38,24 +40,36 @@ export async function settleReplicas(
     c.dieAtDiscovery(false);
   }
   for (const [name, c] of world.clients) {
-    // A start held back behind a failed poison repair waits for that
-    // repair's own Retry or the next connect, as
-    // contracts/sync-recovery.md § A batch the server rejects says.
-    if (!model.online[name] || model.dead[name] || c.hasStarted() ||
-        !c.startAttempted()) continue;
-    // So does one behind a failed mark this life has not answered: the
-    // mark's claim stops the reconnect's drain until its Retry below.
+    if (!model.online[name] || model.dead[name] || c.hasStarted()) continue;
+    const repairFailed = (): boolean => {
+      const p = c.problem();
+      return p?.kind === "rejected-batch" && p.repair === "failed";
+    };
+    // Held back, with no start attempted yet, by something other than a
+    // repair that has failed.
+    if (!c.startAttempted() && !repairFailed()) continue;
+    // The claim of a failed mark this life has not answered stops the
+    // reconnect's drain until its Retry below.
     if (c.failedMarkUnanswered()) {
       count("settle: first start held back by an unanswered failed mark");
       continue;
     }
     count("settle: first start owed a retry");
-    const started = await waitUntil(() => c.hasStarted(), FIRST_START_WAIT_MS);
+    // A repair still running may yet fail: its request met a fault before
+    // the faults stopped.
+    let started = await waitUntil(() => c.hasStarted() || repairFailed(),
+                                  FIRST_START_WAIT_MS);
+    if (!c.hasStarted() && repairFailed()) {
+      count("settle: Retry of a failed repair");
+      world.transcript.push(`settle: Retry(${name}) of a failed repair`);
+      await c.retry();
+      started = await waitUntil(() => c.hasStarted(), FIRST_START_WAIT_MS);
+    }
     if (started === TIMED_OUT) {
       throw new Error(`replica mode: ${name}'s first bootstrap failed with the socket` +
                       ` up and was not retried within ${FIRST_START_WAIT_MS}ms`);
     }
-    world.transcript.push(`settle: ${name}'s first start retried by the backoff`);
+    world.transcript.push(`settle: ${name}'s first start came`);
   }
   await new Promise((resolve) => setTimeout(resolve, MARK_REPORT_WAIT_MS));
   for (const [name, c] of world.clients) {

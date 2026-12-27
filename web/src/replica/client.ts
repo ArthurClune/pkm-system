@@ -2,6 +2,7 @@
 // Main-thread facade over the replica worker. All methods are thin typed
 // RPC wrappers; the worker owns the database.
 
+import { type Clock, wallClock } from "../clock";
 import type { BatchId, SyncSeq } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { SkippedOp } from "../api/payloads";
@@ -239,15 +240,18 @@ export type ReplicaRpc = {
 };
 
 export interface ReplicaOptions {
-  /** RECOVERY_LEASE_MS unless a harness that runs on real timers shortens
-   * it, scaling the client's renewal and stall bounds with it. */
+  /** RECOVERY_LEASE_MS unless a harness shortens it, scaling the client's
+   * renewal and stall bounds with it. */
   leaseMs?: number;
+  /** What the lease's deadlines are set by. */
+  clock?: Clock;
 }
 
 export function createReplica(port: PortLike, terminate?: () => void,
                               opts: ReplicaOptions = {}): Replica {
   const rpc = createRpcClient<ReplicaRpc>(port);
   const leaseMs = opts.leaseMs ?? RECOVERY_LEASE_MS;
+  const clock = opts.clock ?? wallClock;
   let disposing: Promise<void> | null = null;
   return {
     init: () => rpc.call("init"),
@@ -269,13 +273,13 @@ export function createReplica(port: PortLike, terminate?: () => void,
     localApi: (req) => rpc.call("localApi", req),
     prepareRecovery: () => rpc.call(
       "prepareRecovery",
-      { expiresAtMs: Date.now() + leaseMs },
+      { expiresAtMs: clock.now() + leaseMs },
       { timeoutMs: RECOVERY_RPC_TIMEOUT_MS }),
     commitRecovery: (token, input) => rpc.call(
       "commitRecovery", { token, input }, { timeoutMs: RECOVERY_RPC_TIMEOUT_MS },
     ).then(() => undefined),
     renewRecovery: (token) => rpc.call(
-      "renewRecovery", { token, expiresAtMs: Date.now() + leaseMs },
+      "renewRecovery", { token, expiresAtMs: clock.now() + leaseMs },
     ).then(() => undefined),
     abortRecovery: (token) => rpc.call("abortRecovery", token).then(() => undefined),
     diagnostics: () =>

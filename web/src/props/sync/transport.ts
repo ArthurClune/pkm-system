@@ -11,14 +11,15 @@
 // apiFetch's progress and stall bound are, for the answer as this transport
 // delivers it: `onProgress` once when a body arrives, or once per piece of a
 // paced one, and `stallMs` of silence in a paced answer rejects with
-// StalledReadError. The real exchange's own latency is not timed: the
-// harness scales the stall bound down with its lease, and the local server's
-// latency does not scale with it.
+// StalledReadError. The real exchange's own latency is not timed: a paced
+// answer, the lease and the stall bound all read suiteClock.ts, which stands
+// still until the server has answered.
 import { ApiError, type ApiFetchOptions, StalledReadError } from "../../api/client";
 import type { BatchId } from "../../api/brands";
 import type { OpBatch, OpsAck } from "../../api/payloads";
 import { BASE_URL } from "./env";
 import type { ServerControl } from "./serverControl";
+import { after, serverFetch } from "./suiteClock";
 import { parseChanges, parseOpsAck, readBatchHead, record } from "./wire";
 import { seqOf } from "../../test-helpers";
 
@@ -184,7 +185,7 @@ export function createTransport(server: ServerControl, broken?: Broken,
     const wait = { label: `${init.method ?? "GET"} ${path}` };
     waitingOn.add(wait);
     try {
-      res = await fetch(`${BASE_URL}${path}`, { ...init, headers, signal });
+      res = await serverFetch(`${BASE_URL}${path}`, { ...init, headers, signal });
       text = await res.text();
     } catch (error) {
       // An abort rejects with a DOMException; the app sees a dead network.
@@ -279,11 +280,11 @@ export function createTransport(server: ServerControl, broken?: Broken,
                        caller: AbortSignal | null | undefined): Promise<void> => {
     await new Promise<void>((resolve) => {
       const done = (): void => {
-        clearTimeout(timer);
+        cancel();
         caller?.removeEventListener("abort", done);
         resolve();
       };
-      const timer = setTimeout(done, ms);
+      const cancel = after(ms, done);
       caller?.addEventListener("abort", done);
     });
     if (caller?.aborted) throw new DOMException("The operation was aborted.", "AbortError");

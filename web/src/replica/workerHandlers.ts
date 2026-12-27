@@ -3,6 +3,7 @@
 // the whole surface is testable without a real Worker or OPFS.
 
 import type { BatchId, SyncSeq } from "../api/brands";
+import { type Clock, wallClock } from "../clock";
 import { INITIAL_SEQ, parseSyncSeq } from "../ids";
 import { newBatchId as freshBatchId } from "../uid";
 import type { Snapshot } from "./apply";
@@ -54,6 +55,8 @@ export interface WorkerDeps {
    * deadlines, and vice versa. */
   nowMs?: () => number;
   clockMs?: () => number;
+  /** The timer of the clock that clockMs reads. */
+  after?: Clock["after"];
   newBatchId?: () => BatchId;
   newRecoveryToken?: () => string;
   /** Returns the pending rows the snapshot named as applied and deleted
@@ -357,7 +360,8 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     for (const row of dropped ?? []) noteAck(row.id, row.seq);
   };
   const nowMs = deps.nowMs ?? (() => Date.now());
-  const clockMs = deps.clockMs ?? (() => Date.now());
+  const clockMs = deps.clockMs ?? wallClock.now;
+  const after = deps.after ?? wallClock.after;
   const newBatchId = deps.newBatchId ?? freshBatchId;
   const applySnapshotToDb = deps.applySnapshot ?? applySnapshot;
   const gate = createRecoveryGate(
@@ -370,7 +374,7 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     token: string;
     fingerprint: string;
     deadline: number | null;
-    expiryTimer: ReturnType<typeof setTimeout> | null;
+    stopTimer: (() => void) | null;
     committing: boolean;
   }
   let preparedRows: HeldLease | null = null;
@@ -379,8 +383,8 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
   const fingerprint = (rows: readonly DurablePendingRow[]): string =>
     JSON.stringify(rows);
   const stopExpiry = (held: HeldLease): void => {
-    if (held.expiryTimer !== null) clearTimeout(held.expiryTimer);
-    held.expiryTimer = null;
+    held.stopTimer?.();
+    held.stopTimer = null;
   };
   const clearPrepared = (token: string): void => {
     if (preparedRows?.token !== token) return;
@@ -394,12 +398,12 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
   };
   const armExpiry = (held: HeldLease): void => {
     if (held.deadline === null) return;
-    held.expiryTimer = setTimeout(() => {
-      held.expiryTimer = null;
+    held.stopTimer = after(Math.max(0, held.deadline - clockMs()), () => {
+      held.stopTimer = null;
       // A timer can fire before the deadline the clock reads.
       if (held.deadline !== null && clockMs() < held.deadline) armExpiry(held);
       else expire(held);
-    }, Math.max(0, held.deadline - clockMs()));
+    });
   };
   /** The lease `token` names while no commit has begun, or null. A lease
    * whose deadline has passed is expired here first, so no call can revive
@@ -680,7 +684,7 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
         token: prepared.token,
         fingerprint: prepared.value.fingerprint,
         deadline: hasDeadline ? expiresAtMs : null,
-        expiryTimer: null,
+        stopTimer: null,
         committing: false,
       };
       armExpiry(preparedRows);

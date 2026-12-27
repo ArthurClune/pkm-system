@@ -171,3 +171,19 @@ test("mermaid renders offline from the precached chunk", async ({ page, context,
   // from the SW precache, not a live fetch.
   await expect(page.locator(".mermaid-diagram svg")).toBeVisible({ timeout: 30_000 });
 });
+
+// The panel's chunk loads on first open, so it has to be in the precache for
+// a tab that never opened it to open it with no network.
+test("the assistant opens offline, never having been opened",
+  async ({ page, context }) => {
+    await login(page);
+    await page.waitForFunction(async () => {
+      await navigator.serviceWorker.ready;
+      return navigator.serviceWorker.controller !== null;
+    });
+
+    await context.setOffline(true);
+    await page.keyboard.press("Control+j");
+    await expect(page.getByRole("region", { name: "Assistant" })
+      .getByPlaceholder(/ask about your notes/i)).toBeVisible();
+  });

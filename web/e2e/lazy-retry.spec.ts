@@ -125,6 +125,20 @@ test.describe("beside an open assistant", () => {
   }
 });
 
+test("an assistant that did not load says so, and Retry loads it",
+  async ({ page, ownPage: _ }) => {
+    const blocked = await block(page, "AssistantPanel");
+    await page.reload();
+    await page.keyboard.press("Control+j");
+    const panel = page.getByRole("region", { name: "Assistant" });
+    await expect(panel.getByRole("alert"))
+      .toContainText("Could not load the assistant");
+
+    blocked.chunk = false;
+    await button(page, "Retry").click();
+    await expect(assistantMessage(page)).toBeVisible();
+  });
+
 test.describe("the due strip on a phone", () => {
   test.use({ ...PHONE, viewport: { width: 360, height: 780 } });
 

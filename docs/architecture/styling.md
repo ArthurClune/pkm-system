@@ -79,6 +79,10 @@ Buttons and fields are styled by named class, and there is no bare
   resting fill is `--color-bg-subtle`, lifting to `--color-bg-surface` on
   focus; call sites add geometry only. `.nav-sidebar-add input` sits on
   `.left-nav`'s own `--color-bg-subtle`, so it takes the surface fill at rest.
+- **The search's results** hang from the box. Under 600px they are placed
+  against `.top-bar` and span the window, since the buttons right of the box
+  would push them off its left edge. So nothing between `.top-bar` and
+  `.search-results` may be positioned there.
 - **Tables.** `DataTable` (`web/src/tables/`) renders `.data-table` inside
   `.data-table-scroll`, with `.roam-table`'s cell look, so a plain table
   does not change when its chunk loads. Body cells of both, and `.query-card`,

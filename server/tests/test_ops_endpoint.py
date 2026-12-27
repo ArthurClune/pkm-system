@@ -1823,6 +1823,70 @@ def test_the_same_edit_sent_again_adds_no_rows_to_a_chain_that_goes_round(
     assert _rewrite_rows(seeded_config) == rows
 
 
+BOTH = "see [[AI]] and [[AI2]]"
+
+
+def _ai_deleted_and_ai2_takes_its_name(client):
+    _type(client, BOTH)
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _rename(client, "AI2", "AI")
+    return seen
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_queue_leaves_no_copy_when_a_page_took_a_deleted_ones_name(
+        client, one_batch):
+    seen = _ai_deleted_and_ai2_takes_its_name(client)
+
+    _chained_push(client, BOTH, *(f"{BOTH} w{i}" for i in range(4)),
+                  seen_seq=seen, one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "see AI and [[AI]] w3"
+    assert _conflicts(client) == []
+
+
+def test_taking_out_the_link_of_a_page_that_took_the_name_applies_clean(
+        client):
+    # The block's only link to AI is the one that read AI2, and the sender
+    # took that out.
+    seen = _ai_deleted_and_ai2_takes_its_name(client)
+
+    _chained_push(client, BOTH, "see [[AI]] and", seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "see AI and"
+    assert _conflicts(client) == []
+
+
+def test_a_stale_unlink_of_one_of_two_links_to_a_page_keeps_the_text(client):
+    # The link typed back and the merged page's link read the same, and the
+    # edit keeps only the second.
+    _type(client, BOTH)
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, BOTH)
+    _rename(client, "AI2", "AI", allow_merge=True)
+
+    _chained_push(client, BOTH, BOTH + " x", seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "see AI and [[AI]] x"
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["see [[AI]] and [[AI]]"]
+
+
+def test_a_new_link_to_a_deleted_page_applies_clean_beside_a_live_one(client):
+    # The deleted page was not linked here, so no rewrite names its delete.
+    _type(client, "see [[AI2]]")
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _rename(client, "AI2", "AI")
+
+    _chained_push(client, "see [[AI2]]", "see [[AI2]] [[AI]]", seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "see [[AI]] AI"
+    assert _conflicts(client) == []
+
+
 @pytest.mark.parametrize("edit", ["Tags:: no link", "Tags:: AI"])
 def test_a_stale_edit_that_drops_a_link_typed_back_applies_clean(client, edit):
     # the user took the link out, so nothing is lost that they did not drop

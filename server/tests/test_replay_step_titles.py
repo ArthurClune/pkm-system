@@ -735,5 +735,5 @@ def test_walk_stops_at_the_bound_without_none():
     walked = _walked(history, hashes[0])
     assert walked == [(hashes[i], hashes[i + 1]) for i in range(n)]
     assert history.next_unread(hashes[0], None) is None
-    replayed = replay_core.replay("x", hashes[0], history, normalize_title)
+    replayed = replay_core.replay("x", hashes[0], history, normalize_title, current=None)
     assert not replayed.blind and len(replayed.steps) == n

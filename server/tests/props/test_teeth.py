@@ -10,6 +10,7 @@ shrink, which only costs time here."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -23,9 +24,10 @@ from pkm.contracts.ops import (BlockOp, BlockUid, MoveOp, Sha256Hex,
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import RawTitle
 from pkm.server import ops_core, replay_core
+from pkm.server.ops_apply import BatchReplay
 from pkm.server.replay_core import RewriteHistory
 from pkm.todo import Due, TodoState, Topic
-from props import test_planner_props
+from props import test_ops_state, test_planner_props
 from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
@@ -104,7 +106,7 @@ def test_typed_back_keeps_a_link_a_stale_unlink_drops(
     the text that held it is kept nowhere. As few as one example in a
     hundred may reach it, hence the count."""
     monkeypatch.setattr(replay_core, "drops_retyped_link",
-                        lambda text, unlinked, steps, canonical: False)
+                        lambda *_: False)
     expect_caught(settings(TEETH, max_examples=1500)(
         given(st.data())(typed_back)),
         "no_text_lost")
@@ -255,3 +257,44 @@ def test_assistant_sends_one_interrupt(monkeypatch: pytest.MonkeyPatch
     expect_caught(lambda: run_state_machine_as_test(TurnMachine, settings=(
         settings(TEETH, max_examples=200, stateful_step_count=30))),
         "one_interrupt_per_turn", "at_most_one_interrupt")
+
+
+def _only_the_check_without_a_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(test_ops_state, "no_spurious_copy", lambda *_: None)
+
+
+def test_typed_back_sees_a_queue_conflict_with_itself(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale edit conflicts whenever the block links the title its unlink
+    made plain, though another page took that name and nothing is lost."""
+    _only_the_check_without_a_model(monkeypatch)
+
+    real = replay_core.drops_retyped_link
+    monkeypatch.setattr(
+        replay_core, "drops_retyped_link",
+        lambda current, replayed, unlinked, steps, canonical: real(
+            current, "", unlinked,
+            [replace(step, unlinked=set()) for step in steps], canonical))
+    expect_caught(settings(TEETH, max_examples=4000)(
+        given(st.data())(typed_back)),
+        "own_edits_never_conflict")
+
+
+def test_typed_back_sees_a_queue_follow_another_rewrite(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stored row is not written again though a later rewrite of the same
+    text hides it, so a queue's next edit follows that rewrite. It lands
+    with the wrong title, or as a conflict with the queue's own text."""
+    _only_the_check_without_a_model(monkeypatch)
+    real = BatchReplay.recorded
+
+    def recorded(self: BatchReplay, *args, **kwargs):
+        with monkeypatch.context() as patch:
+            patch.setattr(RewriteHistory, "newest", lambda *_: None)
+            return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(BatchReplay, "recorded", recorded)
+    expect_caught(settings(TEETH, max_examples=4000)(
+        given(st.data())(typed_back)),
+        "own_edits_never_conflict", "model_agrees", "deletes_agree",
+        "no_text_lost")

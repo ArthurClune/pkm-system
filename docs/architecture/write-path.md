@@ -186,7 +186,10 @@ The hash does not say when an edit was made, so two cases stay open:
 
 A [stale batch](#stale-batches)'s unlink can make plain a link that someone
 typed back after the page's delete. The overwritten text is then kept as a
-conflict's is, since the sender did not take the link out.
+conflict's is, since the sender did not take the link out. A link that reads
+the same because another page has taken the deleted one's name is not such a
+link: the edit loses nothing, and a copy for it would repeat for every edit in
+a queue.
 
 `delete` may carry `base_subtree_hash`. Order and nesting are not hashed,
 so a reorder does not diverge it. On a mismatch the delete still wins, after

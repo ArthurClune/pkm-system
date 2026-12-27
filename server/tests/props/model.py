@@ -25,6 +25,7 @@ or a link inside code. The attribute grammar itself comes from `pkm.refs`,
 which the derived-refs invariant already trusts."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import (Callable, Collection, Iterable, Iterator, Mapping,
                              Sequence)
 import re
@@ -321,6 +322,14 @@ class PageDelete:
                 or any(u in self.copies for u in parsed.block_refs)):
             return "residual"
         return None
+
+
+def link_counts(text: str) -> Counter[str]:
+    """How many links, tags and leading attributes of `text` name each
+    title."""
+    name = attribute_name(text)
+    return Counter([*_LINK.findall(text), *_TAG.findall(text),
+                    *([] if name is None else [name])])
 
 
 def replay_peak(steps: Sequence[Rewrite], text: str, base: str,
@@ -699,7 +708,7 @@ class Model:
             self._write(block, text)
             self._record_written(block.uid, sent, text, stale, ())
             return
-        unreplayed = text
+        unreplayed, base_sent = text, base
         steps = self.rewrites.get(block.uid, ())
         current = text_hash(block.text)
         if replay_peak(steps, unreplayed, base, current) > TEXT_CAP:
@@ -728,14 +737,14 @@ class Model:
             kept.append(landed)
             return
         text, base, replayed = replay_chain(steps, text, base, current)
-        # Row "the stale unlink made plain a link the current text holds":
-        # the sender did not take the link out, so it is not overwritten
-        # quietly.
-        # The link may since read as the title a replayed rename gave it.
-        links = {t for t in stale if unlink_stale(sent, {t}) != sent}
-        for step in replayed:
-            links = {dict(step.retitled).get(t, t) for t in links}
-        retyped = unlink_stale(block.text, links) != block.text
+        # Row "The same, but the batch's stale unlink costs the block a
+        # link": the edit replayed as sent has the link, so the unlink took
+        # it and no replayed delete did, and the current text has more of
+        # them than the edit as it lands.
+        links = link_counts(text)
+        retyped = bool(
+            (link_counts(replay_chain(steps, sent, base_sent, current)[0])
+             - links).keys() & (link_counts(block.text) - links).keys())
         kind = ("identical" if text == block.text else
                 "clean" if current == base and not retyped else "conflict")
         if current == base and any(s.base_hash == base for s in steps):
@@ -747,6 +756,11 @@ class Model:
         if current == base and kind == "conflict":
             self._paths.append(
                 "update_text: a stale unlink drops a link typed back")
+        made_plain = link_counts(sent) - link_counts(unreplayed)
+        if (current == base and not retyped
+                and made_plain.keys() & link_counts(block.text).keys()):
+            self._paths.append(
+                "update_text: a page has a deleted one's name")
         if replayed:
             self._paths.append(f"update_text replay: {kind}"
                                + (", edit rewritten" if text != unreplayed

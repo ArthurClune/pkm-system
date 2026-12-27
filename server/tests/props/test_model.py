@@ -16,7 +16,7 @@ from props.harness import DAILY_TITLE
 from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
                                LONG_WITHIN_CAP, NEST_IN_CODE, PAST_LIMIT_TEXTS,
                                TEXT_CAP)
-from props.model import (MBlock, Model, Outcome, Rewrite, positions_after,
+from props.model import (MBlock, Model, Outcome, Rewrite, link_counts, positions_after,
                          replay_chain, unlink_stale)
 from props.strategies import (PAGES, batch_for, cli_batch, op_for, seed_tree,
                               texts, uid_pool)
@@ -657,6 +657,21 @@ def test_a_stale_unlink_of_a_link_typed_back_keeps_the_overwritten_text():
     m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
     out = m.apply([_edit("see x", "see [[Alpha]]")], seen_seq=seq_of(0))
     assert (m.blocks[B].text, out.kept_texts) == ("see x", ())
+
+
+def test_a_page_with_a_deleted_ones_name_is_no_link_typed_back():
+    before = "see [[Alpha]] [[Gamma]]"
+    m = deleted(blk(B, page="Beta", text=before))
+    assert m.rename_page(raw_title_of("Gamma"), raw_title_of("Alpha")) == 200
+    out = m.apply([_edit(before + " x", before)], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "see Alpha [[Alpha]] x"
+    assert out.kept_texts == ()
+    assert "update_text: a page has a deleted one's name" in out.paths
+
+
+def test_link_counts_counts_each_link_and_the_leading_attribute():
+    assert link_counts("Alpha:: [[Alpha]] #Alpha [[Alpha]] #Beta Beta") == {
+        "Alpha": 4, "Beta": 1}
 
 
 def test_stale_conflicting_edit_keeps_the_current_text():

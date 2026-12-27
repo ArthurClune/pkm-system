@@ -32,8 +32,8 @@ from props.model import MBlock
 FROZEN_NOW = datetime(2026, 7, 9, 12, 0, tzinfo=ZoneInfo("Europe/London"))
 DAILY_TITLE = title_for_date(FROZEN_NOW.date())
 
-# Per-test example counts under the `merge` profile, sized so
-# `proptest/check.sh server` runs in about 3 minutes.
+# Per-test example counts under the `merge` profile. They set how long
+# `proptest/check.sh server` takes, so raise one only for what it reaches.
 MERGE_EXAMPLES: dict[str, int] = {"smoke": 4, "ops_state": 380,
                                  "typed_back": 600, "planner": 1050,
                                  "marks": 1000,

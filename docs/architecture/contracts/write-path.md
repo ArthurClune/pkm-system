@@ -63,7 +63,8 @@ checking in this order:
 | Incoming text, replayed if any step was taken, equals current | No-op, even with a stale hash |
 | A step was taken and the replayed text is over a text limit | As a refused step: `text_limit` |
 | `hash(current)` equals the hash the replay reached, or `base_text_hash` when no step was taken | Clean apply |
-| The same, but [the batch's stale unlink](#stale-batches) made plain a link the current text holds too, under the title the replayed renames gave it (`drops_retyped_link`) | Incoming wins; the overwritten text lands under a conflict header |
+| The same, but [the batch's stale unlink](#stale-batches) costs the block a link (`drops_retyped_link`): it made a title plain that no replayed delete unlinks, and the current text has more links to that title than the replayed text, under the name the replayed renames gave it | Incoming wins; the overwritten text lands under a conflict header |
+| The same, but a replayed delete unlinks that title too | Clean apply: the current text's links to the title came from a page renamed to it since |
 | `hash(current)` differs from the hash the replay reached, or from `base_text_hash` when no step was taken | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
 
 `replay_core.RewriteHistory.walk` picks the steps a replay takes:
@@ -204,10 +205,17 @@ page, whichever page it is on:
 | `[[Old]]`, `#Old` | `[[New]]`, `#New` |
 | a leading `Old::` | `New::` |
 
-| `POST /api/page/{title}/rename` without `allow_merge` | Outcome |
+`POST /api/page/{title}/rename` without `allow_merge`, judged in this order.
+A refusal changes nothing:
+
+| Case | Outcome |
 |---|---|
+| the new title is blank, over `MAX_PAGE_TITLE_CHARS`, or of refused syntax (`title_syntax_reason`) | 422 |
 | no such page | 404 |
-| the new title is a page | 409; nothing changes |
+| the new title is the page's own | 400 |
+| the page is a daily note | 400 |
+| the new title is a page | 409 |
+| the rewrite would carry a block past a text limit (`RewriteTextLimitError`) | 422 |
 | otherwise | 200; the page and its blocks take the new title, and no page keeps the old one |
 
 `unlink_title_refs` repeats until the text is stable, at most the text's

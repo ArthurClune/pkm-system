@@ -6,6 +6,7 @@ them, under the work budget a batch may spend doing so. Pure: the shell
 (`ops_apply`) reads the rows and passes them in."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import (Callable, Collection, Iterator, Mapping,
                              Sequence)
 from collections.abc import Set as AbstractSet
@@ -456,9 +457,9 @@ def replay(
     text: str, base_hash: Sha256Hex,
     rewrites: Sequence[BlockRewrite] | RewriteHistory,
     canonical: Callable[[str], str],
+    current: Sha256Hex | None,
     known: Mapping[StepKey, str] | None = None,
     allowance: int | None = None,
-    current: Sha256Hex | None = None,
 ) -> Replayed:
     """Re-apply the renames this block already went through to an edit made
     before them, returning the edit's text and base hash as they would read
@@ -591,20 +592,31 @@ class TextEditOutcome:
 
 
 def drops_retyped_link(
-    current_text: str, unlinked: AbstractSet[CanonicalTitle],
+    current_text: str, replayed_text: str,
+    unlinked: AbstractSet[CanonicalTitle],
     steps: Sequence[RewriteStep], canonical: Callable[[str], str],
 ) -> bool:
-    """Whether the current text links a title the stale unlink made plain
-    in the edit, under the title the replayed renames gave it. Someone
-    typed that link back after the page's delete, and the user who sent the
-    edit did not take it out, so its loss may not be silent."""
+    """Whether the stale unlink costs the block a link someone typed back
+    after the page's delete: the user who sent the edit did not take it
+    out, so its loss may not be silent. `unlinked` is the titles it made
+    plain, followed here through the replayed renames.
+
+    A title a replayed delete unlinks too is left out: the device's text is
+    from before that delete, so the current text's links to the title came
+    later, from a page renamed to it. Links are counted, since the one lost
+    can read the same as one the edit keeps, after a merge."""
     if not unlinked:
         return False
     titles: set[str] = set(unlinked)
     for step in steps:
         titles = {canonical(step.retitles.get(t, t)) for t in titles}
-    return any(canonical(normalize_title(raw)) in titles
-               for raw in linked_titles(current_text))
+        titles -= _derived(step, canonical).unlinked
+
+    def links(text: str) -> Counter[str]:
+        return Counter(title for raw in linked_titles(text)
+                       if (title := canonical(normalize_title(raw))) in titles)
+
+    return bool(links(current_text) - links(replayed_text))
 
 
 def classify_text_edit(
@@ -621,8 +633,8 @@ def classify_text_edit(
     plain in `text`: an edit that would apply clean is a conflict when that
     drops a link someone typed back (`drops_retyped_link`)."""
     current = text_hash(current_text)
-    walked = replay(text, base_hash, rewrites, canonical,
-                    allowance=allowance, current=current)
+    walked = replay(text, base_hash, rewrites, canonical, current,
+                    allowance=allowance)
     steps, known, reads = walked.steps, walked.known, walked.reads
 
     def outcome(kind: TextEditKind, landed: str) -> TextEditOutcome:
@@ -636,7 +648,7 @@ def classify_text_edit(
     if steps and text_limit_violation(walked.text) is not None:
         return outcome("over_limit", text)
     if current == walked.base_hash and not drops_retyped_link(
-            current_text, unlinked, steps, canonical):
+            current_text, walked.text, unlinked, steps, canonical):
         return outcome("clean", walked.text)
     return outcome("conflict", walked.text)
 
@@ -721,8 +733,8 @@ def rewrite_chain(
         return ()
     # what the next edit will actually do: replay the recorded rows, as far
     # as the text written
-    if replay(sent, text_hash(sent), rows, canonical, memo, allowance,
-              text_hash(written)).text != written:
+    if replay(sent, text_hash(sent), rows, canonical, text_hash(written),
+              memo, allowance).text != written:
         return ()
     return tuple(rows)
 

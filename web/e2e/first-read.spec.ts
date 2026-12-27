@@ -7,6 +7,7 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import type { RawTitle } from "../src/api/brands";
 import { rawTitleOf } from "../src/test-mint";
+import { leaveApp } from "./leaveApp";
 import { expect, test } from "./ownPage";
 import { waitForServerText } from "./server-state";
 
@@ -19,6 +20,7 @@ const queryBlocks: string[] = [];
 // The query block goes first: the server refuses to delete a page that a
 // query macro names.
 test.afterEach(async ({ page }) => {
+  await leaveApp(page.context());
   for (const uid of queryBlocks.splice(0)) {
     const ops = await page.request.post("/api/ops", { data: {
       client_id: "e2e-first-read", batch_id: `e2e-first-read-rm-${uid}`,

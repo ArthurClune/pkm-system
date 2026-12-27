@@ -6,6 +6,7 @@ import { request, type APIRequestContext, type BrowserContext, type Page,
 import type { RawTitle } from "../src/api/brands";
 import type { BlockNode, PagePayload } from "../src/api/payloads";
 import { rawTitleOf } from "../src/test-mint";
+import { leaveApp } from "./leaveApp";
 import { expect, test } from "./ownPage";
 import { waitForServerText } from "./server-state";
 import { serverJson } from "./wireJson";
@@ -17,7 +18,8 @@ const pageUrl = (title: RawTitle) => `/api/page/${encodeURIComponent(title)}`;
 let elsewhere: APIRequestContext;
 const linkedPages: RawTitle[] = [];
 
-test.afterEach(async () => {
+test.afterEach(async ({ context }) => {
+  await leaveApp(context);
   for (const title of linkedPages.splice(0)) {
     await elsewhere.delete(pageUrl(title));
   }

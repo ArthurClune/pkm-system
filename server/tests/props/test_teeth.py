@@ -127,13 +127,16 @@ def test_planner_marks_the_text_the_batch_left(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A batch mark goes by the text as fetched or created, whatever the
     batch has written to the block since."""
-    real = batch._TextModel.apply
+    real = batch._BlockModel.apply
 
-    def creates_only(self: batch._TextModel, op: BlockOp) -> None:
-        if not isinstance(op, UpdateTextOp):
-            real(self, op)
+    def marks_miss_updates(self: batch._BlockModel, op: BlockOp) -> None:
+        before = dict(self.texts)
+        real(self, op)
+        if isinstance(op, UpdateTextOp) and op.uid in before:
+            self.texts[op.uid] = replace(self.texts[op.uid],
+                                         sent=before[op.uid].sent)
 
-    monkeypatch.setattr(batch._TextModel, "apply", creates_only)
+    monkeypatch.setattr(batch._BlockModel, "apply", marks_miss_updates)
     expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(batch_marks)),
         "marked_text_is_the_fold", "no_live_text_is_kept")
@@ -221,13 +224,13 @@ def test_planner_hashes_what_was_moved_into_a_delete(
     """A block moved under one the batch deletes is left out of the
     delete's hash. As few as one example in forty reaches it, hence the
     count."""
-    real = batch._TreeModel.apply
+    real = batch._BlockModel.apply
 
-    def no_moves_in(self: batch._TreeModel, op: BlockOp) -> None:
+    def no_moves_in(self: batch._BlockModel, op: BlockOp) -> None:
         if not isinstance(op, MoveOp) or op.parent_uid not in self.parents:
             real(self, op)
 
-    monkeypatch.setattr(batch._TreeModel, "apply", no_moves_in)
+    monkeypatch.setattr(batch._BlockModel, "apply", no_moves_in)
     expect_caught(settings(TEETH, max_examples=1000)(
         given(st.data())(batch_marks)),
         "every_delete_is_guarded")

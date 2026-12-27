@@ -3,11 +3,9 @@ import { expect, test } from "./fixtures";
 import { rawTitleOf } from "../src/test-mint";
 import type { RawTitle } from "../src/api/brands";
 
-// The top-bar search field grows to a fixed 320px on focus.
-// With the other top-bar controls present that pushes the input
-// past 320px/390px phone viewports -- jsdom can't lay out flexbox, so this
-// is the only place that catches real overflow (src/styles.test.ts pins the
-// CSS declarations that fix it).
+// The top-bar search field grows to a fixed 320px on focus, which must not
+// push it past a phone's window. This looks only at the box's own edges;
+// search-results-viewport.spec.ts has the rest of the bar and the results.
 
 const PASSWORD = "e2e-pw";
 

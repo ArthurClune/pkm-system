@@ -189,19 +189,20 @@ parent spec by its form:
 | `## Heading` on the fetched page | `resolve_parent`, on level and text, first in document order | `order_idx_at_position` |
 | `## Heading` not there yet | `Planner.heading`, memoized per (page, level, text) | 0 |
 
-These models follow the planned ops, so that a later command hashes what the
-server will hold when it applies:
+`_BlockModel` follows the planned ops, so that a later command hashes and
+changes what the server will hold when it applies. Its two readers part ways
+on a block the batch has deleted, so each block's `_Text` has both:
 
-| Model | Holds | Used by |
+| `_Text` field | Read by | An update of a deleted block |
 |---|---|---|
-| `_TextModel` | the text of each marked or created block | `mark`, which changes the text the earlier commands left |
-| `_TreeModel` | every block fetched for the deletes or created by the batch, in one tree | `delete`, which hashes all that is below its block by then |
+| `held` | `delete`, which hashes all that is below its block by then | leaves it, as the server skips the update |
+| `sent` | `mark`, which changes the text the earlier commands left | changes it, so a later `mark` sends that text on |
 
 A `move` can carry a block into a subtree that is then deleted. So
 `subtree_uids` names the blocks moved before a delete as well as the deleted
 ones, or the hash could not cover the moved text.
 
-`_TreeModel` leaves out an op it can tell the server will skip, such as a move
+`_BlockModel` leaves out an op it can tell the server will skip, such as a move
 into the block's own subtree. Counting one would make the hash wrong in a
 batch nobody raced, and write a conflict copy nobody needs. A create under a
 parent the batch deleted is held even so: if another device has rescued the

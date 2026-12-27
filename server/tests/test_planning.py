@@ -1081,6 +1081,93 @@ def test_batch_delete_of_a_block_already_deleted_keeps_its_last_hash():
                  base_subtree_hash=subtree_hash([("c0000001", "child")]))]
 
 
+def _upd(spec: str, text: str) -> dict:
+    return {"command": "update", "params": {"uid": spec, "text": text}}
+
+
+def _del(spec: str) -> dict:
+    return {"command": "delete", "params": {"uid": spec}}
+
+
+def _sent(uid: BlockUid, text: str) -> list[UpdateTextOp | SetHeadingOp]:
+    return [UpdateTextOp(op="update_text", uid=uid, text=text),
+            SetHeadingOp(op="set_heading", uid=uid, heading=None)]
+
+
+def _gone(uid: BlockUid, *blocks: tuple[str, str]) -> DeleteOp:
+    return DeleteOp(op="delete", uid=uid,
+                    base_subtree_hash=subtree_hash(list(blocks)))
+
+
+# A deleted block has two texts: the one a later delete hashes, which the
+# server still holds, and the one a later mark goes on from, which the batch
+# sent last.
+
+@pytest.mark.parametrize("spec, held", [
+    ("r0000001", [("r0000001", "root"), ("c0000001", "child")]),
+    ("c0000001", [("c0000001", "child")]),
+], ids=["the deleted block", "a block below it"])
+def test_an_edit_of_a_deleted_block_reaches_a_mark_and_no_hash(spec, held):
+    block, text = uid_of(spec), dict(held)[spec]
+    ops = plan_batch(
+        [_del("r0000001"), _upd(spec, "new"), _mark(spec, mark="TODO"),
+         _mark(spec, mark="DONE"), _del(spec)],
+        {}, uid_gen(), marked=_marked(**{spec: text}),
+        subtrees={"r0000001": SUBTREE})
+    todo = "{{TODO | due: 2026-12-23}} new"
+    assert ops[1:] == [
+        *_sent(block, "new"), _edit(block, "new", todo),
+        _edit(block, todo, "{{DONE | due: 2026-12-23}} new"),
+        _gone(block, *held)]
+
+
+def test_an_edit_of_a_block_created_under_a_deleted_one_reaches_only_a_mark():
+    ops = plan_batch(
+        [_del("r0000001"),
+         {"command": "create", "params": {
+             "page": "P", "text": "made", "parent": "((r0000001))",
+             "as": "n"}},
+         _upd("{{n}}", "new"), _mark("{{n}}", mark="DONE"), _del("{{n}}"),
+         _del("r0000001")],
+        {"P": [SUBTREE]}, uid_gen(), subtrees={"r0000001": SUBTREE})
+    made = as_create(ops[1]).uid
+    assert ops[2:] == [
+        *_sent(made, "new"), _edit(made, "new", "{{DONE}} new", page="P"),
+        _gone(made, (made, "made")),
+        _gone(uid_of("r0000001"), ("r0000001", "root"),
+              ("c0000001", "child"), (made, "made"))]
+
+
+def test_an_edit_of_a_block_moved_out_before_the_delete_is_hashed():
+    ops = plan_batch(
+        [{"command": "move", "params": {"uid": "c0000001", "page": "P"}},
+         _del("r0000001"), _upd("c0000001", "new"), _del("c0000001")],
+        {"P": [SUBTREE]}, uid_gen(), subtrees={"r0000001": SUBTREE})
+    assert ops[-1] == _gone(uid_of("c0000001"), ("c0000001", "new"))
+
+
+def test_a_marked_block_outside_every_tree_takes_edits_after_a_delete():
+    ops = plan_batch(
+        [_del("block001"), _upd("block001", "new"),
+         _mark("block001", mark="DONE"), _del("block001")],
+        {}, uid_gen(), marked=_marked(block001="x"))
+    block = uid_of("block001")
+    assert ops == [
+        DeleteOp(op="delete", uid=block), *_sent(block, "new"),
+        _edit(block, "new", "{{DONE}} new"),
+        DeleteOp(op="delete", uid=block)]
+
+
+def test_the_marked_read_wins_over_the_subtrees_for_the_hash_and_the_mark():
+    block = uid_of("c0000001")
+    ops = plan_batch(
+        [_del("c0000001"), _mark("c0000001", mark="DONE")],
+        {}, uid_gen(), marked=_marked(c0000001="older"),
+        subtrees={"c0000001": SUBTREE.children[0]})
+    assert ops == [_gone(block, ("c0000001", "older")),
+                   _edit(block, "older", "{{DONE}} older")]
+
+
 def test_subtree_uids_are_the_deleted_blocks_and_those_moved_before():
     def move(spec: str) -> dict:
         return {"command": "move", "params": {"uid": spec, "page": "P"}}

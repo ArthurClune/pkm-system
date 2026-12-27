@@ -50,6 +50,9 @@ chunks have modulepreload links, and Safari keeps a failed one past the reload,
 so the next import failed too, with no request. The press now fetches those
 links before it reloads.
 
+That can take up to 4 seconds. The button says "Reloading…" meanwhile, and
+nothing reloads if the reader has left the part that failed by then.
+
 Checked in the iPad simulator with the chunk blocked, then let through: Retry
 failed and did not reload; the button then showed the Help page, the Todos page
 and the due strip. With a plain reload the last two still failed.

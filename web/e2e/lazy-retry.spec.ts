@@ -20,17 +20,29 @@ function countLoads(page: Page): () => number {
   return () => loads;
 }
 
-/** Blocks the chunk `name`, and the server's /healthz until `online`. */
+/** Blocks the chunk `name`, and the server's /healthz until `online`. A
+ * request made while `held` is set waits for it first. */
 async function block(page: Page, name: string) {
-  const state = { chunk: true, online: false, asked: 0 };
-  await page.route(`**/${name}-*.js`, (route) => {
+  const state = {
+    chunk: true, online: false, asked: 0, health: 0,
+    held: undefined as Promise<void> | undefined,
+  };
+  await page.route(`**/${name}-*.js`, async (route) => {
     state.asked += 1;
-    return state.chunk ? route.abort() : route.continue();
+    await state.held;
+    await (state.chunk ? route.abort() : route.continue());
   });
-  await page.route("**/healthz", (route) =>
-    state.online ? route.continue() : route.abort());
+  await page.route("**/healthz", async (route) => {
+    state.health += 1;
+    if (state.held !== undefined && name === "HelpPage") await state.held;
+    await (state.online ? route.continue() : route.abort());
+  });
   return state;
 }
+
+const assistantMessage = (page: Page) =>
+  page.getByRole("region", { name: "Assistant" })
+    .getByPlaceholder(/ask about your notes/i);
 
 test.describe("beside an open assistant", () => {
   test.use({ viewport: { width: 1900, height: 900 } });
@@ -45,8 +57,7 @@ test.describe("beside an open assistant", () => {
       await expect(button(page, RELOAD)).toHaveCount(0);
       const loads = countLoads(page);
       await page.keyboard.press("Control+j");
-      const message = page.getByRole("region", { name: "Assistant" })
-        .getByPlaceholder(/ask about your notes/i);
+      const message = assistantMessage(page);
       await message.fill("a question not sent yet");
 
       for (const again of [1, 2]) {
@@ -75,6 +86,43 @@ test.describe("beside an open assistant", () => {
       expect(loads()).toBe(1);
       expect(new URL(page.url()).pathname).toBe("/help");
     });
+
+  // Help's chunk has no preload link, so there it is /healthz that is held.
+  for (const [what, chunk, path] of [
+    ["the server's answer", "HelpPage", "/help"],
+    ["the chunk", "DueStripBox", "/"],
+  ] as const) {
+    test(`a page left while the reload waits for ${what} is not reloaded`,
+      async ({ page, ownPage }) => {
+        await fill(page, ownPage.title, `lzl${Date.now().toString(36)}`,
+                   ["{{TODO | due: 2020-01-01}} oil the gate"]);
+        const blocked = await block(page, chunk);
+        blocked.online = true;
+        await page.goto(path);
+        await button(page, "Retry").first().click();
+        await expect(button(page, RELOAD).first()).toBeVisible();
+        const loads = countLoads(page);
+
+        let release!: () => void;
+        blocked.held = new Promise((resolve) => { release = resolve; });
+        const asked = () => chunk === "HelpPage" ? blocked.health
+          : blocked.asked;
+        const before = asked();
+        await button(page, RELOAD).first().click();
+        await expect.poll(asked).toBeGreaterThan(before);
+        await page.getByRole("link", { name: "Settings", exact: true })
+          .click();
+        await expect(page.getByRole("heading", { name: "Settings" }))
+          .toBeVisible();
+        await page.keyboard.press("Control+j");
+        const message = assistantMessage(page);
+        await message.fill("begun after the press");
+        release();
+        await page.waitForTimeout(500);
+        expect(loads()).toBe(0);
+        await expect(message).toHaveValue("begun after the press");
+      });
+  }
 });
 
 test.describe("the due strip on a phone", () => {
@@ -108,8 +156,17 @@ test.describe("the due strip on a phone", () => {
       expect(loads()).toBe(0);
 
       blocked.online = true;
-      page.once("framenavigated", () => { blocked.chunk = false; });
+      let release!: () => void;
+      blocked.held = new Promise((resolve) => { release = resolve; });
+      const asked = blocked.health;
       await button(page, RELOAD).first().click();
+      await button(page, "Reloading…").first().click();
+      expect((await line.boundingBox())!.height).toBe(height);
+      expect(blocked.health).toBe(asked + 1);
+      expect(loads()).toBe(0);
+
+      page.once("framenavigated", () => { blocked.chunk = false; });
+      release();
       await expect(page.getByRole("region", { name: "Due", exact: true }))
         .toBeVisible();
       expect(loads()).toBe(1);

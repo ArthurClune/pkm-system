@@ -24,19 +24,21 @@ async function answers(url: string, cache?: RequestCache): Promise<boolean> {
 const serverReachable = () => answers("/healthz", "no-store");
 
 /** A plain reload, only for a press that asks for one: it loses whatever is
- * in this tab alone, such as an unsent assistant message. Without a server
- * it does nothing and resolves false, or the reader could be left on a dead
- * page.
+ * in this tab alone, such as an unsent assistant message. So `wanted` is
+ * asked once the waiting is over, when the reader may have moved on. Without
+ * a server it does nothing and resolves false, or the reader could be left on
+ * a dead page.
  *
  * Safari keeps a failed `modulepreload` past a reload, and the next page's
  * import of that chunk then fails without a request. A fetch of the same
  * address clears it. */
-export async function reloadPage(): Promise<boolean> {
-  if (!(await serverReachable())) return false;
+export async function reloadPage(wanted: () => boolean): Promise<boolean> {
   const preloads = document.querySelectorAll<HTMLLinkElement>(
     'link[rel="modulepreload"]');
-  await Promise.all([...preloads].map((link) => answers(link.href)));
-  location.reload();
+  const cleared = Promise.all([...preloads].map((link) => answers(link.href)));
+  if (!(await serverReachable())) return false;
+  await cleared;
+  if (wanted()) location.reload();
   return true;
 }
 

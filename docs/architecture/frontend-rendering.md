@@ -177,7 +177,8 @@ fails every later one of that address without a request, until the document
 goes. So once a Retry has failed too, `LoadFailure` offers "Reload the page"
 beside it. That press calls `reloadPage` (`cleanReload.ts`), which stays put
 when the server does not answer. It first fetches the page's `modulepreload`
-links, because Safari keeps a failed one past the reload.
+links, because Safari keeps a failed one past the reload. The waiting can take
+seconds, so it does not reload once the reader has left the part that failed.
 
 A block-level feature that only some pages use stays out of the entry
 chunk, whose size `budgets.json` caps (`initialEntryBytes`). An eager shell

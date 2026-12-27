@@ -108,7 +108,7 @@ describe("reloadPage", () => {
   it("reloads in place, keeping the service worker and the caches",
      async () => {
     const s = stub();
-    expect(await reloadPage()).toBe(true);
+    expect(await reloadPage(() => true)).toBe(true);
     expect(s.location.reload).toHaveBeenCalledOnce();
     expect(s.location.assign).not.toHaveBeenCalled();
     expect(s.unregisterMock).not.toHaveBeenCalled();
@@ -120,7 +120,7 @@ describe("reloadPage", () => {
     ["answers an error", async () => new Response("", { status: 502 })],
   ])("does nothing when the server %s", async (_, health) => {
     const s = stub({ health });
-    expect(await reloadPage()).toBe(false);
+    expect(await reloadPage(() => true)).toBe(false);
     expect(s.location.reload).not.toHaveBeenCalled();
   });
 
@@ -139,15 +139,51 @@ describe("reloadPage", () => {
       const chunk = new Promise<Response>((ok) => { answer = ok; });
       const s = stub({ health: (url) =>
         url === CHUNK ? chunk : Promise.resolve(new Response("ok")) });
-      const done = reloadPage();
+      const done = reloadPage(() => true);
       await vi.waitFor(() => {
         expect(s.fetchMock.mock.calls.map((c) => c[0]))
-          .toEqual(["/healthz", CHUNK]);
+          .toEqual([CHUNK, "/healthz"]);
       });
       expect(s.location.reload).not.toHaveBeenCalled();
       answer(new Response(""));
       expect(await done).toBe(true);
       expect(s.location.reload).toHaveBeenCalledOnce();
+    });
+
+    it("asks whether it is still wanted after the last wait", async () => {
+      let answer!: (r: Response) => void;
+      const chunk = new Promise<Response>((ok) => { answer = ok; });
+      const s = stub({ health: (url) =>
+        url === CHUNK ? chunk : Promise.resolve(new Response("ok")) });
+      let wanted = true;
+      const done = reloadPage(() => wanted);
+      await vi.waitFor(() => { expect(s.fetchMock).toHaveBeenCalledTimes(2); });
+      wanted = false;
+      answer(new Response(""));
+      await done;
+      expect(s.location.reload).not.toHaveBeenCalled();
+    });
+
+    it("waits once, though the server and the chunk are both slow",
+       async () => {
+      vi.useFakeTimers();
+      try {
+        const s = stub({ health: (url, init) =>
+          new Promise<Response>((ok, reject) => {
+            if (url !== CHUNK) {
+              setTimeout(() => ok(new Response("ok")),
+                         HEALTH_PROBE_TIMEOUT_MS - 1);
+            }
+            init?.signal?.addEventListener("abort", () => {
+              reject(init.signal?.reason);
+            });
+          }) });
+        void reloadPage(() => true);
+        await vi.advanceTimersByTimeAsync(HEALTH_PROBE_TIMEOUT_MS);
+        expect(s.location.reload).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("reloads though the chunk never answers", async () => {
@@ -160,7 +196,7 @@ describe("reloadPage", () => {
               });
             })
           : Promise.resolve(new Response("ok")) });
-        const done = reloadPage();
+        const done = reloadPage(() => true);
         await vi.advanceTimersByTimeAsync(HEALTH_PROBE_TIMEOUT_MS);
         expect(await done).toBe(true);
         expect(s.location.reload).toHaveBeenCalledOnce();

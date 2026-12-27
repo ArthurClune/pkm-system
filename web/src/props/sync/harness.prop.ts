@@ -5,10 +5,12 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { BatchId } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import { BAD_UID, FIXTURE_PAGE } from "./arbitraries";
+import { BASE_URL } from "./env";
 import { HARNESS_LEASE_MS, HARNESS_PACING, HARNESS_RECOVERY_TIMING, startClient,
          type HarnessClient } from "./harnessClient";
 import { quiesce } from "./quiesce";
 import { connectServer, type ServerControl } from "./serverControl";
+import { after, sleep, suiteNow } from "./suiteClock";
 import { createTransport, withWindowLimit } from "./transport";
 import { StalledReadError } from "../../api/client";
 import { captureFaultWarnings } from "../warningsCapture";
@@ -28,6 +30,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(clients.map((c) => c.dispose()));
   clients = [];
 });
@@ -54,7 +57,7 @@ const appliedIds = async (): Promise<BatchId[]> =>
 /** Drain and pull every client until nothing is pending anywhere and every
  * cursor has reached the server's latest seq. */
 async function settle(cs: HarnessClient[], limitMs = 20_000): Promise<void> {
-  const deadline = Date.now() + limitMs;
+  const deadline = suiteNow() + limitMs;
   for (;;) {
     for (const c of cs) {
       await c.queue.drain();
@@ -63,7 +66,7 @@ async function settle(cs: HarnessClient[], limitMs = 20_000): Promise<void> {
     const latest = await server.latestSeq();
     if (cs.every((c) => pendingRows(c) === 0 && c.unsentInMemory() === 0 &&
                         c.cursor() === latest)) return;
-    if (Date.now() > deadline) throw new Error("clients did not settle");
+    if (suiteNow() > deadline) throw new Error("clients did not settle");
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
@@ -318,12 +321,12 @@ test("a plain answer reports its body's arrival once", async () => {
 test("slowSnapshot reports every piece and outlasts the lease", async () => {
   const { t, fetch, progress } = pacedSnapshot();
   t.arm("slowSnapshot");
-  const started = Date.now();
+  const started = suiteNow();
   const answer = fetch(undefined, HARNESS_RECOVERY_TIMING.stallMs);
-  await new Promise((resolve) => setTimeout(resolve, HARNESS_PACING.pieceMs * 3));
+  await sleep(HARNESS_PACING.pieceMs * 3);
   expect(t.pacing()).toBe(true);
   await expect(answer).resolves.toBeTruthy();
-  expect(Date.now() - started).toBeGreaterThan(HARNESS_LEASE_MS * 1.5);
+  expect(suiteNow() - started).toBeGreaterThan(HARNESS_LEASE_MS * 1.5);
   expect(progress()).toBe(HARNESS_PACING.pieces);
   expect(t.fired("slowSnapshot")).toBe(1);
   expect(t.pacing()).toBe(false);
@@ -332,10 +335,10 @@ test("slowSnapshot reports every piece and outlasts the lease", async () => {
 test("stalledSnapshot reports one piece, then rejects after the stall bound", async () => {
   const { t, fetch, progress } = pacedSnapshot();
   t.arm("stalledSnapshot");
-  const started = Date.now();
+  const started = suiteNow();
   await expect(fetch(undefined, HARNESS_RECOVERY_TIMING.stallMs))
     .rejects.toBeInstanceOf(StalledReadError);
-  expect(Date.now() - started)
+  expect(suiteNow() - started)
     .toBeGreaterThanOrEqual(HARNESS_PACING.pieceMs + HARNESS_RECOVERY_TIMING.stallMs);
   expect(progress()).toBe(1);
   expect(t.stalls()).toBe(1);
@@ -346,22 +349,22 @@ test("a paced answer stops when its caller aborts, or its life ends", async () =
   t.arm("slowSnapshot");
   const caller = new AbortController();
   const aborted = fetch({ signal: caller.signal }, HARNESS_RECOVERY_TIMING.stallMs);
-  setTimeout(() => caller.abort(), HARNESS_PACING.pieceMs * 2.5);
+  after(HARNESS_PACING.pieceMs * 2.5, () => caller.abort());
   await expect(aborted).rejects.toMatchObject({ name: "AbortError" });
   expect(progress()).toBeLessThan(HARNESS_PACING.pieces);
   const life = t.newLife();
   t.arm("stalledSnapshot");
   const ending = life.fetchJson("/api/sync/snapshot", undefined, { timeoutMs: null });
-  setTimeout(() => t.newLife(), HARNESS_PACING.pieceMs * 2.5);
+  after(HARNESS_PACING.pieceMs * 2.5, () => { t.newLife(); });
   await expect(ending).rejects.toThrow(TypeError);
 });
 
 test("starveProgress paces the first answer asking for progress, reporting none", async () => {
   const { t, fetch, progress } = pacedSnapshot("starveProgress");
   await expect(t.fetchJson("/api/sync/snapshot")).resolves.toBeTruthy();
-  const started = Date.now();
+  const started = suiteNow();
   await expect(fetch(undefined, HARNESS_RECOVERY_TIMING.stallMs)).resolves.toBeTruthy();
-  expect(Date.now() - started).toBeGreaterThan(HARNESS_LEASE_MS * 1.5);
+  expect(suiteNow() - started).toBeGreaterThan(HARNESS_LEASE_MS * 1.5);
   expect(progress()).toBe(0);
   await expect(fetch()).resolves.toBeTruthy();
   expect(progress()).toBe(1);
@@ -386,11 +389,49 @@ test("a rebase whose snapshot stalls gives its lease back, and the next commits"
   await a.pull();
   expect(a.recoveries.map((r) => r.abandonedOnStall)).toEqual([true]);
   // The gate is back: a write goes through before any lease could expire.
-  const started = Date.now();
+  const started = suiteNow();
   const id = await a.edit(setText("pt_seed_1", "after the stall"));
-  expect(Date.now() - started).toBeLessThan(HARNESS_LEASE_MS);
+  expect(suiteNow() - started).toBeLessThan(HARNESS_LEASE_MS);
   await settle([a]);
   expect(a.recoveries.some((r) => r.committedAt !== null)).toBe(true);
   expect(await appliedIds()).toContain(id);
   expect(a.leaseRefusals).toEqual([]);
+});
+
+/** Every answer to a request whose path starts with `path` comes `ms` late,
+ * as from a slow server. */
+function slowServer(path: string, ms: number): void {
+  const real = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (input.startsWith(`${BASE_URL}${path}`)) {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    }
+    return real(input, init);
+  });
+}
+
+test("a server slower than the lease costs a recovery nothing", async () => {
+  const a = await start("A");
+  await server.rotateGeneration();
+  slowServer("/api/sync/snapshot", HARNESS_LEASE_MS * 1.5);
+  await a.pull();
+  expect(a.leaseRefusals).toEqual([]);
+  expect(a.recoveries.map((r) => r.committedAt !== null)).toEqual([true]);
+});
+
+test("a machine that stops for longer than the lease costs a recovery nothing", async () => {
+  const a = await start("A");
+  await server.rotateGeneration();
+  const real = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const res = await real(input, init);
+    if (input.startsWith(`${BASE_URL}/api/sync/snapshot`)) {
+      const until = Date.now() + HARNESS_LEASE_MS * 1.5;
+      while (Date.now() < until);
+    }
+    return res;
+  });
+  await a.pull();
+  expect(a.leaseRefusals).toEqual([]);
+  expect(a.recoveries.map((r) => r.committedAt !== null)).toEqual([true]);
 });

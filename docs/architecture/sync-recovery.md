@@ -128,7 +128,9 @@ A failed pull, and a failed `start()` (init, schema recovery or the first
 bootstrap), reach `noteFailure`. It retries from `RETRY_BASE_MS` doubling to
 `RETRY_MAX_MS`, with no timer while offline; the retry runs whichever of the
 two is still owed. A first bootstrap that fails with the socket up must not
-wait for the next reconnect, which on a desktop can be hours away.
+wait for the next reconnect, which on a desktop can be hours away. One that
+failed offline is left to the reconnect, and so waits with it behind a poison
+repair that fails again.
 `isStallShaped` (`sync/syncFailures.ts`) decides whether it counts towards
 `STALL_AFTER_FAILURES`:
 

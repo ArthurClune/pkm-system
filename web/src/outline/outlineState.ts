@@ -168,10 +168,6 @@ export const mayTakeTemplate = (state: OutlineState): boolean =>
   state.tree === "current" &&
   (!state.mayLack || (state.madeHere && !state.lacksKnown));
 
-/** What the tree is once nothing keeps it up to date. */
-const leftTree = ({ tree }: OutlineState): TreeStanding =>
-  tree === "current" ? "behind" : tree;
-
 /** The tree keeps itself until the writes settle: no read is newer. */
 const keepsItself = (state: OutlineState): boolean =>
   state.tree === "current" && !state.mayLack;
@@ -591,9 +587,11 @@ export function transitionOutline(
             rebased = replayActions(rebased, replay, state.title);
           }
         }
-        // It ends the repair, but gives no page to edit.
+        // It ends the repair. A page on screen stays, with the refused write
+        // on it, until it is read in full.
         if (saysNothing(state, rebased, event.behind)) {
-          return only({ ...state, tree: leftTree(state) });
+          return only({ ...state, mayLack: state.mayLack ||
+            state.tree === "current" });
         }
         return only(
           adopt(state, rebased, event.behind, mayLack || unknown));
@@ -639,7 +637,7 @@ export function transitionOutline(
     case "outline-left":
       return {
         state: state.tree === "current"
-          ? { ...state, tree: leftTree(state) } : state,
+          ? { ...state, tree: "behind" } : state,
         effects: [],
       };
     default: {

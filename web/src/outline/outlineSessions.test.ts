@@ -1037,28 +1037,35 @@ it("counts a page as left while its outline is away, though its view still "
   view.release();
 });
 
-it("lets nobody edit a page on screen once an offline repair lost its blocks, "
-   + "until it is read", async () => {
+it("leaves a page on screen to be edited when an offline repair finds none of "
+   + "its blocks, and reads it later", async () => {
   const title = rawTitleOf("Repaired offline");
   const { outline, deliver } = editedOutline(title, "repaired-offline");
   await Promise.resolve();
   const lease = outline.claimEditor(Symbol("outline"));
   let offline = true;
   outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
-    if (!offline) return [block("tuid-u1", "edited")];
+    if (!offline) {
+      return [block("tuid-u1", "edited"), block("tuid-u2", "from elsewhere")];
+    }
     onBehind("offline");
     return [];
   });
+  const withdrawn = vi.fn();
+  lease.subscribe(withdrawn);
   await repairActiveOutlineSessions();
   expect(outline.getSnapshot()).toMatchObject({
-    tree: "behind", blocks: [{ text: "edited" }] });
-  expect(lease.granted).toBe(false);
+    tree: "current", blocks: [{ text: "edited" }] });
+  expect(outline.mayTakeTemplate()).toBe(false);
 
   offline = false;
   await deliver();
-  await vi.waitFor(() => { expect(lease.granted).toBe(true); });
-  expect(outline.getSnapshot()).toMatchObject({
-    tree: "current", blocks: [{ text: "edited" }] });
+  await vi.waitFor(() => {
+    expect(outline.getSnapshot().blocks).toMatchObject([
+      { text: "edited" }, { text: "from elsewhere" }]);
+  });
+  expect(lease.granted).toBe(true);
+  expect(withdrawn).not.toHaveBeenCalled();
   outline.release();
 });
 
@@ -1073,7 +1080,7 @@ it("tries a repaired page again that the replica had without its blocks",
      const answer = deferred<undefined>();
      let reached = false;
      outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
-       if (reached) return [theirs];
+       if (reached) return [theirs, block("tuid-u3", "later")];
        await answer.promise;
        onBehind("offline");
        return [block("tuid-u1", "old")];
@@ -1087,7 +1094,40 @@ it("tries a repaired page again that the replica had without its blocks",
      stored.resolve({ status: "persisted", pending: 1 });
      answer.resolve(undefined);
      await repaired;
-     expect(outline.getSnapshot().tree).toBe("behind");
+     expect(outline.getSnapshot()).toMatchObject({
+       tree: "current", blocks: [{ text: "from elsewhere" }] });
+
+     reached = true;
+     await vi.advanceTimersByTimeAsync(1_000);
+     expect(outline.getSnapshot()).toMatchObject({
+       tree: "current", blocks: [{ text: "from elsewhere" }, { text: "later" }] });
+     outline.release();
+     vi.useRealTimers();
+   });
+
+it("tries a page again that a repair found no blocks of before it was shown",
+   async () => {
+     vi.useFakeTimers();
+     const title = rawTitleOf("Unread out of reach");
+     const outline = acquireOutlineSession(title, null);
+     let reached = false;
+     outline.setAuthoritativeLoader("editable", async (_source, onBehind) => {
+       if (reached) return [block("tuid-u1", "from elsewhere")];
+       onBehind("offline");
+       return [];
+     });
+     const made: BlockOp = { op: "create", uid: uidOf("tuid-u1"),
+       page_title: title, parent_uid: null, order_idx: orderIdxOf(0),
+       text: "from elsewhere" };
+     outline.applyRemote({
+       client_id: clientIdOf("elsewhere"), ts: 1, ops: [made] });
+     outline.applyLocal({
+       id: ticketIdOf("unread-out-of-reach"), scope: ["page", title],
+       settled: Promise.resolve({ status: "persisted", pending: 1 }),
+       delivered: new Promise(() => undefined),
+     }, [{ op: "delete", uid: uidOf("tuid-gone") }]);
+     await repairActiveOutlineSessions();
+     expect(outline.getSnapshot().tree).toBe("unread");
 
      reached = true;
      await vi.advanceTimersByTimeAsync(1_000);

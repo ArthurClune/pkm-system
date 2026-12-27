@@ -330,10 +330,36 @@ const madeTwiceArb: fc.Arbitrary<PageReadExample> = fc.record({
   edit: commandArb,
 });
 
+/** Another device adds a line that no pull has brought, and the one the
+ * replica has is deleted here. Then it refuses a write, with no server to
+ * repair the page from. */
+const strandedArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb.map(([line]) => [{ ...line, children: [] }]),
+  mine: fc.boolean(),
+  left: fc.constant<Command[]>([]),
+  steps: fc.record({
+    caret: fc.nat(), day: fc.boolean(), text: fc.string(),
+    row: fc.nat({ max: 1 }),
+    gone: fc.constantFrom<Step>({ kind: "link", pull: "offline" },
+                                { kind: "reach", ok: false }),
+    then: mixedArb,
+  }).map(({ caret, day, text, row, gone, then }): Step[] => [
+    { kind: "open", day }, { kind: "answer" }, { kind: "link", pull: "hangs" },
+    { kind: "elsewhere", command: { kind: "split", row: 0, caret } },
+    { kind: "hear" },
+    { kind: "write", command: { kind: "deleteSel", row, span: 0 } },
+    { kind: "store", memory: false }, gone,
+    { kind: "write", command: { kind: "type", row: 0, text } },
+    { kind: "deny" }, { kind: "answer" }, ...then,
+  ]),
+  edit: commandArb,
+});
+
 export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.oneof(
   { weight: 28, arbitrary: anyPageArb },
   { weight: 1, arbitrary: leftEmptyArb },
-  { weight: 1, arbitrary: madeTwiceArb });
+  { weight: 1, arbitrary: madeTwiceArb },
+  { weight: 1, arbitrary: strandedArb });
 
 export const applyAll = (tree: BlockNode[],
                          batches: readonly (readonly BlockOp[])[]) =>

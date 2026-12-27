@@ -107,6 +107,11 @@ earlier page load left, which only the replica has. Its page is taken for one
 of those, unless it lacks a block that none of them took off the page
 (`outlasts`).
 
+A repair takes the replica's page all the same, because the tree shows the
+write that was refused. If that page has no blocks, and this tab knows of one
+while a write waits, the tree stays and can be edited. The refused write then
+stays on it until a read brings the page.
+
 A page on screen that may lack something is read again until a read brings it
 in full, with growing waits and a limit (`RETRY_DELAYS_MS`). Without that, a
 read that failed would leave another device's edit off the page until the next
@@ -153,8 +158,10 @@ and can outlast a read, so its end sends the unanswered reads again
 (`retryPutOffReads`).
 
 Nothing may edit a tree that is not the page's, so the editor lease is granted
-only while it is `current`, and an outline on screen loses it when the tree
-stops being so. `peekOutlineSession` answers null for an `unread`
+only while it is `current`. An outline on screen keeps the lease until it goes:
+taking the text box away and giving it back would lose the caret, or take the
+focus from another field. So no answer may move `current` to `behind` under an
+outline. `peekOutlineSession` answers null for an `unread`
 page, as for one that is not open, but still answers a `behind` one. That tree
 holds this tab's unsettled writes, and an undo hashed against a server copy
 that lacks them would come back as a conflict.

@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: low
 created_at: 2026-12-24T05:48:08Z
-updated_at: 2026-12-27T05:38:36Z
+updated_at: 2026-12-27T08:11:11Z
 ---
 
 ## Symptom
@@ -37,6 +37,9 @@ Fix:
 - `outlineState.ts::mayTakeTemplate` is the one rule for the click and for every route that seeds. A page that may lack blocks gets no template.
 - A server read that fails while the socket still counts as connected is answered by the replica. That answer is now marked as offline, for the journal too.
 - A page on screen keeps its tree when a replica that is late or offline answers, so a line that came over the socket, and what is being typed in it, stay. Only a write that an earlier page load left has the answer taken, and then only if it lacks no line but those that write took away (`outlineState.ts::outlasts`). So a line whose delete is still queued goes offline too.
+- A repair that finds none of the page's blocks leaves a page on screen as it
+  is, to be edited, and has it read again. The text box is not taken away while
+  someone types in it, so the caret and the focus stay where they are.
 - Found by the property suite on the way: a page a repair left without blocks to edit was not read again until its write settled, and a page asked for just before the replica was lost could show a write that went with it.
 
 Rule: docs/architecture/frontend-editor.md, "Reading a page while a write to it waits", and its contract, "Per-title outline sessions".

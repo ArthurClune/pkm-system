@@ -119,6 +119,8 @@ interface Ask {
   link: Link;
   /** The other devices' batches it has. */
   has: Batch[];
+  /** Those the replica lacked. */
+  lacks: Batch[];
   /** The replica had not caught up in time. */
   behind: boolean;
   /** The replica gave it because no server could be asked. */
@@ -379,19 +381,22 @@ class PageReads {
              body: pagePayload(PAGE_TITLE, blocks, own), ...caughtUp };
   }
 
-  /** What the replica would show if it had every batch this tab knows of. */
-  private pageKnown(): BlockNode[] {
-    return applyAll(this.pulled, [
-      ...this.lacks.map(({ known }) => known),
+  /** What the replica would show if it had every batch this tab knows of. For
+   * an `ask`, the replica as it was asked: this tab is not told of a pull that
+   * came since. */
+  private pageKnown(ask?: Ask): BlockNode[] {
+    const lacks = new Set([...ask?.lacks ?? [], ...this.lacks]);
+    return applyAll(ask?.server ?? this.pulled, [
+      ...[...lacks].map(({ known }) => known),
       ...this.waiting.map(({ ops }) => ops),
     ]);
   }
 
   /** One that came off can come back when this tab's writes meet another
    * device's. */
-  private knowsOfMore(shown: BlockNode[]): boolean {
+  private knowsOfMore(shown: BlockNode[], ask?: Ask): boolean {
     const uids = new Set<string>(uidsOf(shown));
-    return this.pageKnown().some(
+    return this.pageKnown(ask).some(
       ({ uid }) => !this.takenOff.has(uid) && !uids.has(uid));
   }
 
@@ -441,6 +446,7 @@ class PageReads {
       has: source === "replica" || offline
         ? this.late.filter((batch) => !this.lacks.includes(batch))
         : [...this.late],
+      lacks: this.lacks,
       answer: () => answered.resolve(),
     });
     return answered.promise;
@@ -480,7 +486,8 @@ class PageReads {
     if (ask) {
       const inFull = !ask.offline && !ask.behind;
       const own = ask.offline && ask.mine;
-      const more = this.knowsOfMore(this.outlineRef.current?.blocks ?? []);
+      const more = this.knowsOfMore(this.outlineRef.current?.blocks ?? [],
+                                    own ? ask : undefined);
       if (own) this.labels.add("a page made here shown offline");
       if (own && adopted && more) {
         this.labels.add("a page made here that another device wrote on");
@@ -810,6 +817,11 @@ class PageReads {
             writes.slice(lacked)];
   }
 
+  private givenTo(ask: Ask): BlockNode[] {
+    const [given, writes] = this.parts(ask);
+    return applyAll(given, writes.map(({ ops }) => ops));
+  }
+
   /** A read may change nothing that is on screen and still be the page. */
   private noteShown(ask: Ask, outline: Outline): void {
     const read = applyAll(ask.server, this.expected(ask)
@@ -969,6 +981,13 @@ class PageReads {
     if (outline) {
       if (outline.ownsEditor && now !== "current") {
         this.problem("editable", `the page can be edited while ${now}`);
+      }
+      if (wasLive && !this.live) {
+        this.problem("editable", `the page on screen became ${now}`);
+      }
+      if (wasLive && ask?.repair && !this.repair && ask.offline &&
+          (before ?? []).length > 0 && this.givenTo(ask).length === 0) {
+        this.labels.add("a repair finds nothing of a page on screen");
       }
       if (this.live && ask !== null) this.noteShown(ask, outline);
       if (this.live && wasLive && (ask?.offline || ask?.behind)) {

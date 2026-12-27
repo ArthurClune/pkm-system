@@ -348,7 +348,6 @@ function applyTransition(
       session.handles === 0
     ? leftBehind(session, result.state) : result.state;
   const arrived = prior.tree !== "current" && session.state.tree === "current";
-  if (session.state.tree !== "current") suspendEditor(session);
   if (arrived) session.readError = null;
   if (prior.blocks !== session.state.blocks ||
       prior.tree !== session.state.tree ||
@@ -461,7 +460,7 @@ function receiveAuthoritativeRepair(
   });
   if (result.state === session.state) return false;
   applyTransition(session, result, true);
-  // It ended the repair, but gave no page to edit.
+  // It ended the repair, but the page is still to be read.
   if (result.state.tree !== "current") {
     putOffOwnRead(session, "answerable", behindUntil);
   }
@@ -733,13 +732,6 @@ function grantEditor(session: Session): void {
   const lease = session.editor;
   if (!lease || lease.granted || session.state.tree !== "current") return;
   lease.granted = true;
-  notifyLease(lease);
-}
-
-function suspendEditor(session: Session): void {
-  const lease = session.editor;
-  if (!lease?.granted) return;
-  lease.granted = false;
   notifyLease(lease);
 }
 

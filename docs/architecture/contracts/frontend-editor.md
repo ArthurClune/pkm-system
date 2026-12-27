@@ -117,7 +117,8 @@ What a repair epoch does with the answer to a page's read:
 | a write an earlier page load left moves a block here from another page | adopts it, may lack | the write does not carry the block's content |
 | a batch changes a page the epoch has repaired | keeps it as repaired | |
 | the answer is offline | adopts it, may lack, and replays only from the first waiting write that was not stored when it was sent. One that an earlier page load left counts as stored | the replica applied the stored ones before that, and one applied again can bring back a block a later one deleted |
-| the answer is offline and has no blocks once the writes above are replayed, a write waits, and this tab knows of a block | takes the page as repaired and not current; reads again as for a late one | the epoch must end, and the page may not be empty |
+| the answer is offline and has no blocks once the writes above are replayed, a write waits, this tab knows of a block, and the tree is not `current` | takes the page as repaired; the tree stays as it was; reads again as for a late one | the epoch must end, and the page may not be empty |
+| that, and the tree is `current` | takes the page as repaired; keeps its tree, the refused write with it, which now may lack; it can still be edited | someone may be typing in it |
 | the epoch ends, and a page may lack something | reads that page | |
 
 What a view does on `reload`:
@@ -140,8 +141,8 @@ What else asks for a read:
 | that, and the tree is `current` and lacks nothing | reads nothing | the page was read in full meanwhile |
 
 When a page is read again with nothing else asking for it (`scheduleRetry`).
-That is one whose tree is `current` and may lack something, or one a repair
-left without a page to edit because no server could be reached:
+That is one whose tree is `current` and may lack something, or one that is not
+`current` after a repair because no server could be reached:
 
 | Case | The session | Reason |
 |---|---|---|
@@ -166,6 +167,7 @@ Whether an empty page takes its template (`mayTakeTemplate`), on the
 | that, and `lacksKnown` is set | no | another device made a page of that title too |
 | that, and the tree was kept since when the replica answered with a block it lacks | no | another device may have put the block there |
 | that, and the answer of a repair, of the journal or of a read the session started was adopted since | no | those bring blocks and no page id |
+| a page this device made, as above, and none of the three rows above holds; while its read was out a pull brought another device's page of that title | yes | nothing tells the tab of the pull |
 
 One that is refused gives the click a single empty block, and `seedTemplate`
 writes nothing. The marker is dropped either way, so a template refused is not
@@ -189,7 +191,7 @@ What moves `tree`:
 | a view's read is adopted | `current` |
 | a read the session started is adopted | `current` if it was already, or an outline is mounted; else `behind` |
 | the last outline, or the last view, goes | `current` becomes `behind`; `unread` stays |
-| a repair's answer is offline and not shown | `current` becomes `behind`; `unread` stays |
+| a repair's answer is offline and not shown | unchanged |
 | the last waiting write settles | unchanged; one read is asked for |
 
 What the page shows:

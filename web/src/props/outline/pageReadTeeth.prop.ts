@@ -70,6 +70,16 @@ const swap = (catches: readonly string[],
   disarm: () => { mock.swapped = {}; },
 });
 
+/** The answer's page takes the place of the one on screen, if it has any. */
+const takenOver = (
+  real: States, state: OutlineStates.OutlineState,
+  event: Parameters<States["transitionOutline"]>[1],
+): ReturnType<States["transitionOutline"]> => {
+  const taken = real.transitionOutline({ ...state, tree: "behind" }, event);
+  return taken.state.tree === "behind"
+    ? real.transitionOutline(state, event) : taken;
+};
+
 /** Every read is taken to hold the writes that waited when it was sent. */
 const trusting = (real: States): Swapped => {
   const trust = <R extends { token: OutlineStates.ReadToken }>(read: R): R =>
@@ -199,7 +209,7 @@ const MUTANTS: Record<string, Mutant> = {
       transitionOutline: (state, event) =>
         event.type === "authoritative" && event.behind === "offline" &&
           state.tree === "current"
-          ? real.transitionOutline({ ...state, tree: "behind" }, event)
+          ? takenOver(real, state, event)
           : real.transitionOutline(state, event),
     })),
   "a page on screen takes a late replica's while a write made here waits":
@@ -207,7 +217,7 @@ const MUTANTS: Record<string, Mutant> = {
       transitionOutline: (state, event) =>
         event.type === "authoritative" && event.behind === "late" &&
           state.tree === "current" && state.leftWrites.size === 0
-          ? real.transitionOutline({ ...state, tree: "behind" }, event)
+          ? takenOver(real, state, event)
           : real.transitionOutline(state, event),
     })),
   "a page on screen loses a line for a write that was left":
@@ -215,7 +225,7 @@ const MUTANTS: Record<string, Mutant> = {
       transitionOutline: (state, event) =>
         event.type === "authoritative" && event.behind !== false &&
           state.tree === "current" && state.leftWrites.size > 0
-          ? real.transitionOutline({ ...state, tree: "behind" }, event)
+          ? takenOver(real, state, event)
           : real.transitionOutline(state, event),
     })),
   "a line whose delete was left stays when it is the page's last":
@@ -255,6 +265,15 @@ const MUTANTS: Record<string, Mutant> = {
         ? { ...state, heard: state.heard.map(() => namesPage(state.title)) }
         : state, event),
   })),
+  "a repair that finds nothing of the page stops its edits":
+    swap(["editable"], (real) => ({
+      transitionOutline: (state, event) => {
+        const { state: next, effects } = real.transitionOutline(state, event);
+        return { state: event.type === "authoritative-repair" &&
+          next !== state && next.blocks === state.blocks
+          ? { ...next, tree: "behind" } : next, effects };
+      },
+    })),
   "a repair waits until no batch comes": swap(["repair"], (real) => ({
     transitionOutline: (state, event) => real.transitionOutline(
       state, event.type === "authoritative-repair"

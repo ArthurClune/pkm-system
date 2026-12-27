@@ -1551,37 +1551,69 @@ describe("a page on screen that is read from a replica that is behind", () => {
     });
 });
 
-it("a line being typed in when a repair finds the page's blocks nowhere is "
-   + "saved, and typed in again in the same view once they are back", async () => {
-  const server = serve({ [NOTES]: notes() });
-  const { sync } = holdingSync();
-  // The panel is there first, so the page waits for it to give up the editor.
-  await mountList(sync, <aside><EditableSidebarPanel title={NOTES} /></aside>);
-  await open("open the page");
-  const panel = within(screen.getByRole("complementary"));
-  const boxes = () => screen.queryAllByRole<HTMLTextAreaElement>("textbox");
-  fireEvent.click(panel.getByText("last line"));
-  typeInto("last line, waiting");
-  await wait(1_000);
-  fireEvent.click(panel.getByText("intro"));
-  typeInto("intro, typed");
+describe("a repair that finds a page's blocks nowhere", () => {
+  /** Types in a line of the panel while another write waits, and has a repair
+   * ask a replica without the page's blocks, with no server in reach. The
+   * panel is there before the page, so it has the editor. */
+  async function typeThroughRepair(typed: string) {
+    const server = serve({ [NOTES]: notes() });
+    const { sync } = holdingSync();
+    await mountList(sync, <>
+      <input aria-label="search" />
+      <aside><EditableSidebarPanel title={NOTES} /></aside>
+    </>);
+    await open("open the page");
+    const panel = within(screen.getByRole("complementary"));
+    const typeIn = (line: string, value: string) => {
+      fireEvent.click(panel.getByText(line));
+      const box = panel.getByRole<HTMLTextAreaElement>("textbox");
+      fireEvent.change(box, { target: { value } });
+      return box;
+    };
+    typeIn("last line", "last line, waiting");
+    await wait(1_000);
+    const box = typeIn("intro", typed);
+    const pulled = defer();
+    Object.assign(server, { unreachable: true, behind: {
+      pages: { [NOTES]: [] }, until: pulled.promise } });
+    await act(() => repairActiveOutlineSessions());
+    const back = () => {
+      Object.assign(server, { unreachable: false, behind: null });
+      pulled.resolve();
+      return wait();
+    };
+    return { sync, box, back, server };
+  }
 
-  const pulled = defer();
-  Object.assign(server, { unreachable: true, behind: {
-    pages: { [NOTES]: [] }, until: pulled.promise } });
-  await act(() => repairActiveOutlineSessions());
-  expect(boxes()).toEqual([]);
-  await wait(1_000);
-  expect(sync.sent.flat()).toMatchObject([
-    { op: "update_text", text: "last line, waiting" },
-    { op: "update_text", text: "intro, typed" }]);
-  expect(rows(screen.getByRole("complementary")))
-    .toEqual(["intro, typed", "milk", "last line, waiting"]);
+  it("leaves the box and the caret where someone is typing", async () => {
+    const { sync, box, back } =
+      await typeThroughRepair("intro and more");
+    box.setSelectionRange(9, 9);
+    await wait(1_000);
+    expect(sync.sent.flat()).toMatchObject([
+      { op: "update_text", text: "last line, waiting" },
+      { op: "update_text", text: "intro and more" }]);
+    await back();
+    expect([...document.querySelectorAll("textarea")]).toEqual([box]);
+    expect(box).toHaveFocus();
+    expect([box.value, box.selectionStart]).toEqual(["intro and more", 9]);
+  });
 
-  Object.assign(server, { unreachable: false, behind: null });
-  pulled.resolve();
-  await wait();
-  expect(boxes()).toEqual([panel.getByRole("textbox")]);
-  expect(boxes()[0]).toHaveValue("intro, typed");
-  expect(boxes()[0]).toHaveFocus();
+  it("does not take the focus from another field once they are back",
+     async () => {
+       const { back } = await typeThroughRepair("intro and more");
+       await wait(1_000);
+       screen.getByLabelText("search").focus();
+       await back();
+       expect(screen.getByLabelText("search")).toHaveFocus();
+     });
+
+  it("has the page read again, though its lines can be edited", async () => {
+    const { server, back } = await typeThroughRepair("intro");
+    server.pages[NOTES] = [...notes(), at("tuid-other", "from elsewhere", 3)];
+    expect(rows()).not.toContain("from elsewhere");
+    await back();
+    await wait(1_000);
+    expect(rows()).toContain("from elsewhere");
+  });
 });

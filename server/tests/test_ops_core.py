@@ -746,6 +746,36 @@ def test_classify_text_edit_conflict_with_rewrite_replay():
         "conflict", "note about [[New]] plus comment")
 
 
+def test_classify_text_edit_of_the_current_text_replays_nothing():
+    # The block reads as it did before the rename again, so the rename's
+    # row starts from its current text.
+    t0, t1 = "note about [[Old]]", "note about [[New]]"
+    rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "Old", "New"),)
+    for edit, kind in ((t0 + " plus comment", "clean"), (t0, "identical")):
+        outcome = classify_text_edit(edit, text_hash(t0), t0, rewrites,
+                                     normalize_title)
+        assert (outcome.kind, outcome.text, outcome.replayed) == (
+            kind, edit, ())
+
+
+def test_classify_text_edit_replays_only_as_far_as_the_current_text():
+    # A > B > C > B: the walk from A meets the current text after one step,
+    # and the older rows that lead on from there are not taken.
+    a, b, c = "[[A]]", "[[B]]", "[[C]]"
+    rewrites = tuple(
+        BlockRewrite(text_hash(x), text_hash(y), x[2:-2], y[2:-2])
+        for x, y in ((c, b), (b, c), (a, b)))
+    outcome = classify_text_edit("[[A]] x", text_hash(a), b, rewrites,
+                                 normalize_title)
+    assert (outcome.kind, outcome.text) == ("clean", "[[B]] x")
+    assert [s.after_hash for s in outcome.replayed] == [text_hash(b)]
+    # an edit of any other text replays the chain to its end
+    whole = classify_text_edit("[[A]] [[C]]", text_hash(a), "other", rewrites,
+                               normalize_title)
+    assert (whole.kind, whole.text) == ("conflict", "[[B]] [[B]]")
+    assert len(whole.replayed) == 3
+
+
 # --- a replay that would carry an edit past a text limit ------------------
 #
 # The edit itself was judged at the batch's entry; what a recorded rename or
@@ -1321,7 +1351,7 @@ def test_replay_applies_an_unlink_step():
     t0, t1 = "Tags:: #AI", "Tags:: AI"
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "AI", "", "unlink"),)
     replayed = replay(
-        "Tags:: #AI plus", text_hash(t0), rewrites, normalize_title)
+        "Tags:: #AI plus", text_hash(t0), rewrites, normalize_title, current=None)
     assert replayed.text == "Tags:: AI plus"
     assert replayed.base_hash == text_hash(t1)
 
@@ -1332,10 +1362,10 @@ def test_replay_unlink_matches_through_the_given_canonicaliser():
     stale = "x [[ AI ]] y offline"
     # plain normalize_title matching leaves the padded link
     assert replay(
-        stale, text_hash(t0), rewrites, normalize_title).text == stale
+        stale, text_hash(t0), rewrites, normalize_title, current=None).text == stale
     replayed = replay(
         stale, text_hash(t0), rewrites,
-        canonical=lambda title: title.strip(" "))
+        canonical=lambda title: title.strip(" "), current=None)
     text, base = replayed.text, replayed.base_hash
     assert text == "x  AI  y offline"
     assert base == text_hash(t1)
@@ -1346,7 +1376,7 @@ def test_replay_unlink_normalizes_the_stored_title():
     rewrites = (
         BlockRewrite(text_hash(t0), text_hash(t1), "A\tI", "", "unlink"),)
     text = replay(
-        "see [[A I]] more", text_hash(t0), rewrites, normalize_title).text
+        "see [[A I]] more", text_hash(t0), rewrites, normalize_title, current=None).text
     assert text == "see A I more"
 
 
@@ -1356,7 +1386,7 @@ def test_replay_skips_a_row_of_unknown_kind():
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "Old", "New",
                              "bogus"),)  # pyrefly: ignore[bad-argument-type]
     text = replay(
-        "see [[Old]] more", text_hash(t0), rewrites, normalize_title).text
+        "see [[Old]] more", text_hash(t0), rewrites, normalize_title, current=None).text
     assert text == "see [[Old]] more"
 
 
@@ -1365,7 +1395,7 @@ def test_replay_applies_an_inline_step():
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "uid_p1", "copied",
                              "inline"),)
     replayed = replay(
-        "see ((uid_p1)) more", text_hash(t0), rewrites, normalize_title)
+        "see ((uid_p1)) more", text_hash(t0), rewrites, normalize_title, current=None)
     assert replayed.text == "see copied more"
     assert replayed.base_hash == text_hash(t1)
 
@@ -1377,7 +1407,7 @@ def test_replay_chains_unlink_then_retitle():
         BlockRewrite(text_hash(t0), text_hash(t1), "AI", "", "unlink"),
     )
     replayed = replay(
-        "#AI [[Paper]] x", text_hash(t0), rewrites, normalize_title)
+        "#AI [[Paper]] x", text_hash(t0), rewrites, normalize_title, current=None)
     assert replayed.text == "AI [[Papers]] x"
     assert replayed.base_hash == text_hash(t2)
 
@@ -1634,5 +1664,5 @@ def test_replay_of_a_real_delete_unlink_row_fences_a_leading_attribute():
     rewrites = (BlockRewrite(text_hash(t0), text_hash("new"), "X", "",
                              "unlink"),)
     text = replay(
-        "X:: v see [[X]]", text_hash(t0), rewrites, normalize_title).text
+        "X:: v see [[X]]", text_hash(t0), rewrites, normalize_title, current=None).text
     assert text == "`X`:: v see X"

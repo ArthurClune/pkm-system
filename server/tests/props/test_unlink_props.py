@@ -201,7 +201,7 @@ def replay_reproduces(original: str, new: str, uid: BlockUid,
     rows = _rows(original, new, uid, plan)
     assert rows, (original, new)
     replayed = replay(
-        original, text_hash(original), rows[::-1], normalize_title)
+        original, text_hash(original), rows[::-1], normalize_title, current=None)
     assert (replayed.text, replayed.base_hash) == (new, text_hash(new)), (
         original, new)
 

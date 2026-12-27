@@ -675,12 +675,12 @@ def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     # knows no titles.
     history = replay_core.RewriteHistory.lazy()
     first, second = text_hash("a"), text_hash("b")
-    assert history.next_unread(first) == first
+    assert history.next_unread(first, None) == first
     history.add_read(first, [replay_core.BlockRewrite(first, second, "z", "",
                                                    "unlink")])
-    assert history.next_unread(first) == second
+    assert history.next_unread(first, None) == second
     history.add_unread(second)
-    assert history.next_unread(first) is None
+    assert history.next_unread(first, None) is None
     assert _walked(history, first) == [(first, second), (second, None)]
     outcome = replay_core.classify_text_edit("[[z]] [[y]]", first, "current",
                                              history, normalize_title)
@@ -694,7 +694,7 @@ def _walked(history: replay_core.RewriteHistory, base: Sha256Hex
     """Each hash a walk from `base` reaches, with the after hash of the step
     it takes there, None where it stops at rows it has not read."""
     return [(at.base_hash, None if at.step is None else at.step.after_hash)
-            for at in history.walk(base)]
+            for at in history.walk(base, None)]
 
 
 def _row(base: Sha256Hex, after: Sha256Hex,
@@ -734,6 +734,6 @@ def test_walk_stops_at_the_bound_without_none():
         history.add_read(hashes[i], [_row(hashes[i], hashes[i + 1], "a")])
     walked = _walked(history, hashes[0])
     assert walked == [(hashes[i], hashes[i + 1]) for i in range(n)]
-    assert history.next_unread(hashes[0]) is None
-    replayed = replay_core.replay("x", hashes[0], history, normalize_title)
+    assert history.next_unread(hashes[0], None) is None
+    replayed = replay_core.replay("x", hashes[0], history, normalize_title, current=None)
     assert not replayed.blind and len(replayed.steps) == n

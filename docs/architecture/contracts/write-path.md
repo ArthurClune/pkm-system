@@ -58,12 +58,15 @@ checking in this order:
 
 | Situation | Outcome |
 |---|---|
-| `base_text_hash` matches a pre-rewrite snapshot of this block | The `block_rewrites` rows replay over the incoming text (`replay_core.replay`), which then meets the rows below |
+| `base_text_hash` matches a pre-rewrite snapshot of this block, and not its current text | The `block_rewrites` rows replay over the incoming text (`replay_core.replay`), as far as the walk below goes, and it then meets the rows below |
 | A replay step is refused (`_replay_step`), or the walk reaches rows too costly to read | The block keeps its text; the edit as sent lands under a conflict header, and the ack lists the op as skipped (`text_limit`) |
 | Incoming text, replayed if any step was taken, equals current | No-op, even with a stale hash |
 | A step was taken and the replayed text is over a text limit | As a refused step: `text_limit` |
-| `hash(current) == base_text_hash` | Clean apply |
-| Hashes differ | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
+| `hash(current)` equals the hash the replay reached, or `base_text_hash` when no step was taken | Clean apply |
+| The same, but [the batch's stale unlink](#stale-batches) costs the block a link (`drops_retyped_link`): it made a title plain that no replayed delete unlinks, and the current text has more links to that title than the replayed text, under the name the replayed renames gave it | Incoming wins; the overwritten text lands under a conflict header |
+| The same, but a replayed delete unlinks that title too | Clean apply: the current text's links to the title came from a page renamed to it since |
+| The same, but the edit adds as many links to that title as the unlink costs | Clean apply; the lost link is kept nowhere |
+| `hash(current)` differs from the hash the replay reached, or from `base_text_hash` when no step was taken | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
 
 `replay_core.RewriteHistory.walk` picks the steps a replay takes:
 
@@ -71,6 +74,7 @@ checking in this order:
 |---|---|---|
 | rows of the block sharing a `(base_hash, after_hash)` pair, from one rewrite or several | one step, holding every title and copy of those rows (`replay_core._rewrite_steps`) | a row keeps no other mark of the rewrite that wrote it |
 | the walk at a hash, the edit's `base_text_hash` first | takes the newest step from that hash not taken yet, then goes on from its `after_hash` | |
+| the walk at the hash of the block's current text, whether it starts there or comes to it | ends there: no row from that hash is taken, nor read for the walk. The steps before it stay | such a row is from before the block came back to that text ([write-path.md § Conflicts](../write-path.md#conflicts)) |
 | a step already taken | never taken again | a row is never replayed twice, however the hashes cycle |
 | `MAX_REPLAYED_REWRITES` steps taken | the walk stops, and the replayed edit meets `classify_text_edit`'s checks above as based on the hash it reached | past the bound the edit falls back to the ordinary conflict path |
 | a hash with no step left | the walk ends there | |
@@ -97,7 +101,10 @@ as a `block_rewrites` chain (`RecordRewrite`), built by
 | a stale unlink's pass | an `unlink` row per stale title whose unlink alone changes the sent text (`replay_core.stale_titles_linked`) | |
 | a replayed step's pass | the step whole: every title and copy it holds, not only what the sent text moved | a ref or link the next edit adds back must still get its copy or lose its link |
 | the chain does not replay from `text_hash(sent)` to the written text | none | the rows a later edit replays must make the text the server wrote |
-| a row already stored | not written again (`ops_apply.BatchReplay.recorded`), unless that hash's stored rows were too costly to read: then every row is written | a row the client's next edit needs must never be dropped |
+| a row already stored, its step the newest from its hash | not written again (`ops_apply.BatchReplay.recorded`) | the same edit sent again would multiply the rows |
+| a row already stored, behind a newer step from the same hash that leads elsewhere | written again, so its step is the newest | the walk takes the newest step, and the client's next edit must follow this one |
+| the same, but the chain passes that hash again later | not written again: only the chain's last row from a hash has to be the newest | the same edit sent again would multiply the rows |
+| a row whose hash's stored rows were too costly to read | written | a row the client's next edit needs must never be dropped |
 
 | `delete` | Outcome |
 |---|---|
@@ -191,6 +198,27 @@ pruned.
 | unlinking would change the leading attribute name (`[[Title]]:: v`) | refused, `attribute` |
 | rewritten text still references the page | refused, `residual` |
 
+A rename (`store.rename_page_rows`) does this to a block that references the
+page, whichever page it is on:
+
+| Reference, new title one word | Becomes |
+|---|---|
+| `[[Old]]`, `#Old` | `[[New]]`, `#New` |
+| a leading `Old::` | `New::` |
+
+`POST /api/page/{title}/rename` without `allow_merge`, judged in this order.
+A refusal changes nothing:
+
+| Case | Outcome |
+|---|---|
+| the new title is blank, over `MAX_PAGE_TITLE_CHARS`, or of refused syntax (`title_syntax_reason`) | 422 |
+| no such page | 404 |
+| the new title is the page's own | 400 |
+| the page is a daily note | 400 |
+| the new title is a page | 409 |
+| the rewrite would carry a block past a text limit (`RewriteTextLimitError`) | 422 |
+| otherwise | 200; the page and its blocks take the new title, and no page keeps the old one |
+
 `unlink_title_refs` repeats until the text is stable, at most the text's
 `[[` depth plus `PASSES_PAST_DEPTH` passes. A link the passes leave makes the
 source `residual` (`unlink.unlink_settled`). Rewritten blocks get `unlink`
@@ -238,7 +266,7 @@ The order the judges run in:
 | a stored row over a limit, which a move, `set_*` op or delete touches | goes through: only sent text is judged |
 | a server rewrite (`rewrite_text_limit_violation(before, after)`) or unlink (`unlink_refused`) of an over-limit row | allowed at its length or shorter, never longer |
 | a move that leaves a legacy subtree past the depth cap | refused |
-| an `over_limit` edit | lands as sent, with every title its replay deleted or renamed away made plain (`replay_core.over_limit_landing_text`). The walk goes on past the step that stopped, so the titles of every later step in the chain are made plain too |
+| an `over_limit` edit | lands as sent, with every title its replay deleted or renamed away made plain (`replay_core.over_limit_landing_text`). The walk goes on past the step that stopped, as far as the block's current text, so the titles of every later step it reaches are made plain too |
 | an `over_limit` edit whose walk was blind | lands as sent, with every link made plain (`over_limit_landing_text`, `blind=True`) |
 | a server-made landing at the depth cap | keeps all its text; only the nesting below the cap is lost (`ops_core.descendant_copy_effects`) |
 

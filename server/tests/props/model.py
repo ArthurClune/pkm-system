@@ -25,6 +25,7 @@ or a link inside code. The attribute grammar itself comes from `pkm.refs`,
 which the derived-refs invariant already trusts."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import (Callable, Collection, Iterable, Iterator, Mapping,
                              Sequence)
 import re
@@ -159,6 +160,24 @@ def unlink_titles(text: str, titles: Collection[str]) -> str:
     return _TAG.sub(plain, _LINK.sub(plain, text))
 
 
+def retitle(text: str, titles: Mapping[str, str]) -> str:
+    """contracts/write-path.md § Page mutations and the sidebar, the rename
+    table: every `[[Old]]`, `#Old` and leading `Old::` names the new title
+    in the same form. The strategies draw one-word titles, which every form
+    can spell."""
+    def link(m: re.Match[str]) -> str:
+        return f"[[{titles.get(m.group(1), m.group(1))}]]"
+
+    def tag(m: re.Match[str]) -> str:
+        return f"#{titles.get(m.group(1), m.group(1))}"
+
+    span = attribute_title_span(strip_code(text), text)
+    if span is not None and span.raw_title in titles:
+        end = span.start + len(span.raw_title)
+        text = text[:span.start] + titles[span.raw_title] + text[end:]
+    return _TAG.sub(tag, _LINK.sub(link, text))
+
+
 def attribute_name(text: str) -> str | None:
     """The leading attribute's name as written, or None."""
     span = attribute_title_span(strip_code(text), text)
@@ -224,7 +243,8 @@ class Rewrite:
     """One recorded rewrite of a block's text: the `block_rewrites` rows
     sharing a before/after hash pair (contracts/backend.md § Database).
     `unlinked` are deleted titles, `inlines` the
-    `(uid, copied text)` pairs a page delete put in place of `((uid))`.
+    `(uid, copied text)` pairs a page delete put in place of `((uid))`, and
+    `retitled` the `(old, new)` titles of a rename.
     A hashed edit whose base hash is `base_hash` has this replayed onto
     its text first. `before` is the
     text `base_hash` hashes: what a device that missed the rewrite still
@@ -234,8 +254,15 @@ class Rewrite:
     unlinked: frozenset[str] = frozenset()
     inlines: tuple[tuple[BlockUid, str], ...] = ()
     before: str = field(default="", compare=False)
+    retitled: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def gone(self) -> frozenset[str]:
+        """The titles this rewrite deleted or renamed away."""
+        return self.unlinked | {old for old, _ in self.retitled}
 
     def replay(self, text: str) -> str:
+        text = retitle(text, dict(self.retitled))
         text = unlink_titles(inline_refs(text, dict(self.inlines)),
                              self.unlinked)
         return fence_attribute(text, self.unlinked)
@@ -245,7 +272,9 @@ class Rewrite:
         return ({(uid, self.base_hash, self.after_hash, "unlink", t, "")
                  for t in self.unlinked}
                 | {(uid, self.base_hash, self.after_hash, "inline", u, c)
-                   for u, c in self.inlines})
+                   for u, c in self.inlines}
+                | {(uid, self.base_hash, self.after_hash, "retitle", o, n)
+                   for o, n in self.retitled})
 
 
 @dataclass(frozen=True)
@@ -295,28 +324,41 @@ class PageDelete:
         return None
 
 
-def replay_peak(steps: Sequence[Rewrite], text: str, base: str) -> int:
+def link_counts(text: str) -> Counter[str]:
+    """How many links, tags and leading attributes of `text` name each
+    title."""
+    name = attribute_name(text)
+    return Counter([*_LINK.findall(text), *_TAG.findall(text),
+                    *([] if name is None else [name])])
+
+
+def replay_peak(steps: Sequence[Rewrite], text: str, base: str,
+                current: str | None = None) -> int:
     """The longest text `replay_chain` makes on its way: each step's
     inlined copies, before its unlink shortens them, and each step's
     result. 0 when no step replays: the sent text is judged on arrival."""
     peak = 0
-    for step in replay_chain(steps, text, base)[2]:
+    for step in replay_chain(steps, text, base, current)[2]:
         peak = max(peak, len(inline_refs(text, dict(step.inlines))))
         text = step.replay(text)
         peak = max(peak, len(text))
     return peak
 
 
-def replay_chain(steps: Sequence[Rewrite], text: str,
-                 base: str) -> tuple[str, str, list[Rewrite]]:
+def replay_chain(steps: Sequence[Rewrite], text: str, base: str,
+                 current: str | None = None,
+                 ) -> tuple[str, str, list[Rewrite]]:
     """Replay `steps` (newest first) onto an edit's `text`, following the
     chain from its `base` hash: at most `MAX_REPLAY_STEPS` steps, the
-    newest from each hash, each used once (contracts/write-path.md
-    § Conflicts, the `RewriteHistory.walk` table). Returns the text, the
-    hash the edit now counts as based on, and the steps used, in order."""
+    newest from each hash, each used once, and none from `current`, the
+    hash of the text the block holds (contracts/write-path.md § Conflicts,
+    the `RewriteHistory.walk` table). Returns the text, the hash the edit
+    now counts as based on, and the steps used, in order."""
     left = list(steps)
     used: list[Rewrite] = []
     for _ in range(MAX_REPLAY_STEPS):
+        if base == current:
+            break
         match = next((s for s in left if s.base_hash == base), None)
         if match is None:
             break
@@ -423,6 +465,27 @@ class Model:
         self.deletions.append((title, seq))
         return plan
 
+    def rename_page(self, old: RawTitle, new: RawTitle) -> int:
+        """`POST /api/page/{old}/rename` without `allow_merge`
+        (contracts/write-path.md § Page mutations and the sidebar, the
+        rename table), as its status. A rename that applies rewrites every
+        pool block that names the page and records it."""
+        if old not in self.pages:
+            return 404
+        if new in self.pages:
+            return 409
+        for uid, block in list(self.blocks.items()):
+            text = retitle(block.text, {old: new})
+            self.blocks[uid] = replace(
+                block, text=text, page=new if block.page == old else block.page)
+            if text != block.text:
+                self._record(uid, Rewrite(
+                    text_hash(block.text), text_hash(text),
+                    before=block.text, retitled=((old, new),)))
+        self.pages.remove(old)
+        self.pages.add(new)
+        return 200
+
     # --- rewrites -----------------------------------------------------------
 
     def _touch(self, text: str) -> None:
@@ -443,17 +506,13 @@ class Model:
         if old is not None:
             steps.remove(old)
             step = replace(step, unlinked=step.unlinked | old.unlinked,
+                           retitled=tuple(sorted(
+                               {**dict(step.retitled),
+                                **dict(old.retitled)}.items())),
                            inlines=tuple(sorted(
                                {**dict(step.inlines),
                                 **dict(old.inlines)}.items())))
         steps.insert(0, step)
-
-    def _replay(self, uid: BlockUid, text: str,
-                base: str) -> tuple[str, str, list[Rewrite]]:
-        """contracts/write-path.md § Conflicts: a hashed edit made before
-        recorded rewrites of its block has them replayed onto its text
-        first."""
-        return replay_chain(self.rewrites.get(uid, ()), text, base)
 
     def _record_written(self, uid: BlockUid, sent: str, written: str,
                         stale: Collection[str],
@@ -485,9 +544,15 @@ class Model:
                                      before=text))
             text = after
         if (not chain or text != written
-                or replay_chain(chain, sent, text_hash(sent))[0] != written):
+                or replay_chain(chain, sent, text_hash(sent),
+                                text_hash(written))[0] != written):
             return
         for step in chain:
+            same_base = [s.after_hash for s in self.rewrites.get(uid, ())
+                         if s.base_hash == step.base_hash]
+            if step.after_hash in same_base[1:]:
+                self._paths.append(
+                    "update_text: records a rewrite a newer one hides")
             self._record(uid, step)
 
     # --- tree helpers -------------------------------------------------------
@@ -648,9 +713,10 @@ class Model:
             self._write(block, text)
             self._record_written(block.uid, sent, text, stale, ())
             return
-        unreplayed = text
+        unreplayed, base_sent = text, base
         steps = self.rewrites.get(block.uid, ())
-        if replay_peak(steps, unreplayed, base) > TEXT_CAP:
+        current = text_hash(block.text)
+        if replay_peak(steps, unreplayed, base, current) > TEXT_CAP:
             # contracts/write-path.md § Conflicts: a replay may not store
             # text past a limit. The edit lands, the block keeps its text. Every
             # drawn text closes the runs it opens, so its copies cannot
@@ -660,15 +726,14 @@ class Model:
             # on the depth times the length). That section's row
             # "an `over_limit` edit": the landing has every title the chain
             # deleted or renamed away made plain, the steps past the one
-            # over the cap included. The machine draws no
-            # rename, so a `Rewrite` carries no retitles and `gone` is the
-            # deleted titles alone; a rename rule must add the old titles.
+            # over the cap included. No property draws a rename with a
+            # text long enough to get here.
             # The retitle half is pinned in test_text_limits_ops.py by
             # test_an_over_limit_replay_after_a_rename_does_not_recreate_the_old_title  # noqa: E501
             # and test_an_over_limit_replay_unlinks_a_padded_renamed_away_title.
             gone = frozenset().union(
-                *(step.unlinked
-                  for step in replay_chain(steps, unreplayed, base)[2]))
+                *(step.gone for step in replay_chain(
+                    steps, unreplayed, base, current)[2]))
             landed = unlink_stale(unreplayed, gone)
             self._paths.append(
                 "update_text replay: over the length cap"
@@ -676,9 +741,31 @@ class Model:
             skip("text_limit")
             kept.append(landed)
             return
-        text, base, replayed = self._replay(block.uid, text, base)
+        text, base, replayed = replay_chain(steps, text, base, current)
+        # Row "The same, but the batch's stale unlink costs the block a
+        # link": the edit replayed as sent has the link, so the unlink took
+        # it and no replayed delete did, and the current text has more of
+        # them than the edit as it lands.
+        links = link_counts(text)
+        retyped = bool(
+            (link_counts(replay_chain(steps, sent, base_sent, current)[0])
+             - links).keys() & (link_counts(block.text) - links).keys())
         kind = ("identical" if text == block.text else
-                "clean" if text_hash(block.text) == base else "conflict")
+                "clean" if current == base and not retyped else "conflict")
+        if current == base and any(s.base_hash == base for s in steps):
+            # the walk ended here though a rewrite starts from this text
+            self._paths.append(
+                "update_text replay: ends part-way, at the current text"
+                if replayed else
+                "update_text: current text a rewrite starts from")
+        if current == base and kind == "conflict":
+            self._paths.append(
+                "update_text: a stale unlink drops a link typed back")
+        made_plain = link_counts(sent) - link_counts(unreplayed)
+        if (current == base and not retyped
+                and made_plain.keys() & link_counts(block.text).keys()):
+            self._paths.append(
+                "update_text: a page has a deleted one's name")
         if replayed:
             self._paths.append(f"update_text replay: {kind}"
                                + (", edit rewritten" if text != unreplayed
@@ -694,12 +781,13 @@ class Model:
             # identical replay never is.
             self._record_written(block.uid, sent, text, stale, replayed)
             return
-        if text_hash(block.text) != base:
-            # contracts/write-path.md § Conflicts, rows "Hashes differ" and
-            # "Block exists, hash mismatch": incoming wins, the overwritten text
-            # is kept.
+        if kind == "conflict":
+            # contracts/write-path.md § Conflicts, rows "`hash(current)`
+            # differs from the hash the replay reached" and "Block exists,
+            # hash mismatch": incoming wins, the overwritten text is kept.
             kept.append(block.text)
-        # Row "hash(current) == base_text_hash": clean apply.
+        # Row "`hash(current)` equals the hash the replay reached": clean
+        # apply.
         self._write(block, text)
         self._record_written(block.uid, sent, text, stale, replayed)
 

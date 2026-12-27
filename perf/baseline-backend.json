@@ -1,5 +1,5 @@
 {
-  "commit": "d7f142f8+dirty",
+  "commit": "ddbeb26c",
   "env": {
     "python": "3.12.10",
     "sqlite": "3.47.1"
@@ -355,7 +355,7 @@
       },
       "statements": {
         "class": "exact",
-        "value": 24
+        "value": 23
       },
       "trigger_statements": {
         "class": "exact",
@@ -415,7 +415,7 @@
       },
       "statements": {
         "class": "exact",
-        "value": 10
+        "value": 9
       },
       "trigger_statements": {
         "class": "exact",
@@ -475,7 +475,7 @@
       },
       "statements": {
         "class": "exact",
-        "value": 27
+        "value": 26
       },
       "trigger_statements": {
         "class": "exact",

@@ -1616,6 +1616,350 @@ def test_chained_edits_replaying_a_rename_and_a_stale_unlink_over_a_conflict(
     assert client.get("/api/page/Paper").status_code == 404
 
 
+# --- an edit of the current text, whatever rows start from it -------------
+#
+# A user can type a block back to the text a rename or delete changed. The
+# rewrite's row still starts from that text, but an edit hashed on it is an
+# edit of what the block holds now, not one made before the rewrite.
+
+
+def _type(client, text: str):
+    r = _post(client, {"op": "update_text", "uid": "uid_b1", "text": text})
+    assert r.status_code == 200, r.text
+
+
+@pytest.mark.parametrize("edit", ["{{DONE}} " + STALE_BASE, STALE_EDIT,
+                                  STALE_BASE])
+def test_an_edit_of_text_typed_back_after_a_rename_applies_as_sent(
+        client, edit):
+    _rename(client, "AI", "Artificial Intelligence")
+    _type(client, STALE_BASE)
+
+    _stale_push(client, STALE_BASE, text=edit)
+
+    assert _ml_texts(client)[0] == edit
+    assert _conflicts(client) == []
+
+
+def test_an_edit_of_text_typed_back_after_a_delete_applies_as_sent(client):
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, STALE_BASE)
+
+    _stale_push(client, STALE_BASE)
+
+    assert _ml_texts(client)[0] == STALE_EDIT
+    assert _conflicts(client) == []
+
+
+def test_an_edit_of_text_the_server_rewrote_and_a_user_typed_back(client):
+    _rename(client, "AI", "Artificial Intelligence")
+    _stale_push(client, STALE_BASE)
+    _type(client, STALE_EDIT)
+
+    _stale_push(client, STALE_EDIT, text=STALE_EDIT + " and more")
+
+    assert _ml_texts(client)[0] == STALE_EDIT + " and more"
+    assert _conflicts(client) == []
+
+
+def test_an_edit_after_a_rename_and_its_undo_keeps_the_title_it_names(client):
+    # The rows lead from the current text round to itself, so replaying
+    # them would turn the title the user typed into the page's own. An edit
+    # made before both renames looks the same, so it re-creates the page.
+    _rename(client, "AI", "Machines")
+    _rename(client, "Machines", "AI")
+    assert client.get("/api/page/Machines").status_code == 404
+
+    _stale_push(client, STALE_BASE, text="Tags:: #AI not #Machines")
+
+    assert _ml_texts(client)[0] == "Tags:: #AI not #Machines"
+    assert _conflicts(client) == []
+    assert client.get("/api/page/Machines").json()["blocks"] == []
+
+
+def test_a_stale_edit_of_retyped_text_recreates_a_page_it_links(client):
+    # The device missed both renames. Its base is the current text again,
+    # so nothing says the title it links has been renamed away.
+    _rename(client, "AI", "Machines")
+    _rename(client, "Machines", "Cognition")
+    _type(client, STALE_BASE)
+
+    _stale_push(client, STALE_BASE, text="Tags:: #AI not #Machines")
+
+    assert _ml_texts(client)[0] == "Tags:: #AI not #Machines"
+    assert _conflicts(client) == []
+    assert client.get("/api/page/Machines").json()["blocks"] == []
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_edits_made_between_a_rename_and_its_undo_take_only_the_undo(
+        client, one_batch):
+    # Mid's row leads to the current text, and an older row leads on from
+    # there: replaying that one too would undo the undo.
+    _rename(client, "AI", "Mid")
+    _rename(client, "Mid", "AI")
+
+    _chained_push(client, "Tags:: #Mid", "Tags:: #Mid phone",
+                  "Tags:: #Mid phone again", one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "Tags:: #AI phone again"
+    assert _conflicts(client) == []
+    assert client.get("/api/page/Mid").status_code == 404
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_stale_edit_replays_only_as_far_as_a_middle_text_typed_back(
+        client, one_batch):
+    _rename(client, "AI", "Mid")
+    _rename(client, "Mid", "Cognition")
+    _type(client, "Tags:: #Mid")
+
+    _chained_push(client, STALE_BASE, STALE_EDIT, STALE_EDIT + " and more",
+                  one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "Tags:: #Mid plus offline words and more"
+    assert _conflicts(client) == []
+    assert client.get("/api/page/AI").status_code == 404
+
+
+def test_a_stale_edit_replays_only_the_deletes_before_the_current_text(client):
+    both = "[[AI]] [[Paper]]"
+    _type(client, both)
+    assert client.delete("/api/page/AI").status_code == 200
+    assert client.delete("/api/page/Paper").status_code == 200
+    _type(client, "AI [[Paper]]")
+
+    _stale_push(client, both, text=both + " x")
+
+    assert _ml_texts(client)[0] == "AI [[Paper]] x"
+    assert _conflicts(client) == []
+    assert client.get("/api/page/AI").status_code == 404
+
+
+# A page delete unlinks the block, a user types the link back, and a device
+# that missed the delete sends an edit of the text it holds. The unlink of
+# that edit would drop the link the user typed.
+
+
+def _push_missing_a_delete(client, base: str, text: str, retyped: str):
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, retyped)
+    _chained_push(client, base, text, seen_seq=seen)
+
+
+@pytest.mark.parametrize("edit", [STALE_EDIT, STALE_BASE])
+def test_a_stale_unlink_of_a_link_typed_back_keeps_the_overwritten_text(
+        client, edit):
+    _push_missing_a_delete(client, STALE_BASE, edit, STALE_BASE)
+
+    assert _ml_texts(client)[0] == edit.replace("#AI", "AI")
+    [(_, lost)] = _conflicts(client)
+    assert lost == [STALE_BASE]
+
+
+def test_a_stale_unlink_after_a_replay_keeps_the_overwritten_text(client):
+    old, new = "[[Paper]] [[AI]]", "[[Draft]] [[AI]]"
+    _type(client, old)
+    _rename(client, "Paper", "Draft")
+
+    _push_missing_a_delete(client, old, old + " x", new)
+
+    assert _ml_texts(client)[0] == "[[Draft]] AI x"
+    [(_, lost)] = _conflicts(client)
+    assert lost == [new]
+
+
+def test_a_stale_unlink_of_a_link_typed_back_and_renamed_keeps_the_text(
+        client):
+    # the link the user typed back now reads as the page's new title
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, STALE_BASE)
+    _rename(client, "AI", "Cognition")
+
+    _chained_push(client, STALE_BASE, STALE_EDIT, seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "Tags:: AI plus offline words"
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["Tags:: #Cognition"]
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_queue_follows_its_own_unlink_past_a_newer_rename(client, one_batch):
+    # The first edit's unlink is the rewrite the page's delete recorded, so
+    # its row is stored already, but a rename has recorded a newer row from
+    # the same text. The second edit must follow the first one's.
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, STALE_BASE)
+    _rename(client, "AI", "Cognition")
+    _type(client, "online")
+
+    _chained_push(client, STALE_BASE, STALE_BASE, STALE_EDIT, seen_seq=seen,
+                  one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "Tags:: AI plus offline words"
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["online"]
+
+
+def test_the_same_edit_sent_again_adds_no_rows_to_a_chain_that_goes_round(
+        client, seeded_config):
+    # The replay passes the edit's own text twice: AI > Mid > AI > Cognition.
+    # Only the later row from it has to be the newest.
+    _rename(client, "AI", "Cognition")
+    _type(client, STALE_BASE)
+    _rename(client, "AI", "Mid")
+    _rename(client, "Mid", "AI")
+    _type(client, "online")
+    _stale_push(client, STALE_BASE)
+    rows = _rewrite_rows(seeded_config)
+    assert _ml_texts(client)[0] == "Tags:: #Cognition plus offline words"
+
+    for _ in range(3):
+        _stale_push(client, STALE_BASE)
+
+    assert _rewrite_rows(seeded_config) == rows
+
+
+BOTH = "see [[AI]] and [[AI2]]"
+
+
+def _ai_deleted_and_ai2_takes_its_name(client):
+    _type(client, BOTH)
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _rename(client, "AI2", "AI")
+    return seen
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_queue_leaves_no_copy_when_a_page_took_a_deleted_ones_name(
+        client, one_batch):
+    seen = _ai_deleted_and_ai2_takes_its_name(client)
+
+    _chained_push(client, BOTH, *(f"{BOTH} w{i}" for i in range(4)),
+                  seen_seq=seen, one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "see AI and [[AI]] w3"
+    assert _conflicts(client) == []
+
+
+def test_taking_out_the_link_of_a_page_that_took_the_name_applies_clean(
+        client):
+    # The block's only link to AI is the one that read AI2, and the sender
+    # took that out.
+    seen = _ai_deleted_and_ai2_takes_its_name(client)
+
+    _chained_push(client, BOTH, "see [[AI]] and", seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "see AI and"
+    assert _conflicts(client) == []
+
+
+def test_a_stale_unlink_of_one_of_two_links_to_a_page_keeps_the_text(client):
+    # The link typed back and the merged page's link read the same, and the
+    # edit keeps only the second.
+    _type(client, BOTH)
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, BOTH)
+    _rename(client, "AI2", "AI", allow_merge=True)
+
+    _chained_push(client, BOTH, BOTH + " x", seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "see AI and [[AI]] x"
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["see [[AI]] and [[AI]]"]
+
+
+def _match_titles_without_their_padding(seeded_config):
+    con = connect(seeded_config.db_path)
+    con.execute("UPDATE sync_meta SET value = '1'"
+                " WHERE key = 'plain_space_title_canonicalization'")
+    con.commit()
+    con.close()
+
+
+def test_a_stale_unlink_of_a_padded_link_typed_back_keeps_the_text(
+        client, seeded_config):
+    _match_titles_without_their_padding(seeded_config)
+    padded = "see [[ AI ]]"
+    _type(client, padded)
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _type(client, padded)
+
+    _chained_push(client, padded, padded + " x", padded + " x y",
+                  seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "see  AI  x y"
+    [(_, lost)] = _conflicts(client)
+    assert lost == [padded]
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_a_queue_of_padded_links_leaves_no_copy_when_a_page_took_the_name(
+        client, seeded_config, one_batch):
+    _match_titles_without_their_padding(seeded_config)
+    padded = "see [[ AI ]] and [[ AI2 ]]"
+    _type(client, padded)
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _rename(client, "AI2", "AI")
+
+    _chained_push(client, padded, *(f"{padded} w{i}" for i in range(4)),
+                  seen_seq=seen, one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == "see  AI  and [[AI]] w3"
+    assert _conflicts(client) == []
+
+
+def test_a_new_link_to_a_deleted_page_applies_clean_beside_a_live_one(client):
+    # The deleted page was not linked here, so no rewrite names its delete.
+    _type(client, "see [[AI2]]")
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/AI").status_code == 200
+    _rename(client, "AI2", "AI")
+
+    _chained_push(client, "see [[AI2]]", "see [[AI2]] [[AI]]", seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "see [[AI]] AI"
+    assert _conflicts(client) == []
+
+
+@pytest.mark.parametrize("edit", ["Tags:: no link", "Tags:: AI"])
+def test_a_stale_edit_that_drops_a_link_typed_back_applies_clean(client, edit):
+    # the user took the link out, so nothing is lost that they did not drop
+    _push_missing_a_delete(client, STALE_BASE, edit, STALE_BASE)
+
+    assert _ml_texts(client)[0] == edit
+    assert _conflicts(client) == []
+
+
+def test_a_stale_unlink_of_a_link_the_block_lacks_applies_clean(client):
+    seen = _latest_seq(client)
+    assert client.delete("/api/page/Paper").status_code == 200
+
+    _chained_push(client, STALE_BASE, STALE_BASE + " [[Paper]]", seen_seq=seen)
+
+    assert _ml_texts(client)[0] == "Tags:: #AI Paper"
+    assert _conflicts(client) == []
+
+
+@pytest.mark.parametrize("one_batch", [False, True])
+def test_chained_edits_of_text_typed_back_apply_as_sent(client, one_batch):
+    _rename(client, "AI", "Artificial Intelligence")
+    _type(client, STALE_BASE)
+
+    _chained_push(client, STALE_BASE, STALE_EDIT, STALE_BASE,
+                  STALE_EDIT + " and more", one_batch=one_batch)
+
+    assert _ml_texts(client)[0] == STALE_EDIT + " and more"
+    assert _conflicts(client) == []
+
+
 def _post_one_op(client, batch_id: BatchId, op):
     return client.post("/api/ops", json={
         "client_id": "t", "batch_id": batch_id, "ops": [op]})

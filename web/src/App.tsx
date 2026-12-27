@@ -4,7 +4,7 @@ import { type ComponentType, createElement, useEffect, useLayoutEffect, useMemo,
 import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router";
 import type { BlockUid, RawTitle } from "./api/brands";
 import type { SeedTemplateState } from "./templates/pageTemplates";
-import { AssistantPanel } from "./assistant/AssistantPanel";
+import { AssistantDock } from "./assistant/AssistantDock";
 import { BackupNotice } from "./components/BackupNotice";
 import { ExternalLinkInterceptor } from "./components/ExternalLinkInterceptor";
 import { MenuIcon } from "./components/icons";
@@ -224,7 +224,7 @@ export function App() {
               <UndoRedoKeys />
               <FindBar />
               <ExternalLinkInterceptor />
-              <AssistantPanel open={assistantOpen} onClose={() => setAssistantOpen(false)} />
+              <AssistantDock open={assistantOpen} onClose={() => setAssistantOpen(false)} />
               <button className="hamburger" aria-label="menu"
                       ref={hamburgerRef}
                       aria-expanded={navOpen} aria-controls="left-nav"

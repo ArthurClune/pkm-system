@@ -501,6 +501,11 @@ until the budget runs out.
 list comes from `GET /api/assistant/models` on first open, with a hardcoded
 fallback (`FALLBACK_MODELS` in `chatMachine.ts`).
 
+`AssistantDock` loads the panel on the first open
+([lazy renderers](frontend-rendering.md#lazy-renderers-and-their-caches)). It
+keeps the panel mounted afterwards, because `useAssistant` inside it holds the
+chat and the running turn.
+
 - `client.ts::streamMessage` feeds the response body through `sse.ts` into
   the chat driver (`chatDriver.ts`), bypassing `apiFetch`.
 - `sse.ts` drops a frame whose `event:` name is not in the generated

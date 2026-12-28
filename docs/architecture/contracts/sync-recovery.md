@@ -77,6 +77,7 @@ A draft is asked about under the same rows, and also when any batch waits
 | Problems at once, replica present | Shown | Reason |
 |---|---|---|
 | a poison problem without its repair, and an outline problem | the poison problem; the outline problem waits in `outlineBehind` | |
+| an outline problem without its repair is shown, and a batch's repair succeeds | the outline problem, never the `repaired` notice | the notice asks for nothing, and the outline problem's Retry must stay in reach |
 | a poison problem in any phase, `repaired` included, and a stalled replica, in either order | the poison problem. A poison event replaces `replica-stalled` (`poisonProblem`; `poisonEnded` for `repaired`), and a stall report leaves any other problem shown (`replicaStalled`) | the stall report is a background one, made again at each failed retry while online (`noteFailure` in `replicaSync.ts`) |
 | an outline problem and a stalled replica | the outline problem (`outline` replaces `replica-stalled`) | the same background stall report |
 | a poison problem ends to nothing (a failed mark discarded, a discovery cleared) while the replica is still stalled | `replica-stalled`, idle, with the error in `SyncState.stalled` (`poisonEnded`) | the poison problem only outranked the stall, which is still true |

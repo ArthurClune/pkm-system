@@ -132,27 +132,33 @@ const idleStall = (error: string): StalledProblem =>
 const stalledFallback = (state: SyncState): StalledProblem | undefined =>
   state.stalled === undefined ? undefined : idleStall(state.stalled);
 
+/** The outline problem a poison-side event must not lose: the one shown, if
+ * unrepaired, else the one held behind. */
+const outlineKept = (state: SyncState): OutlineProblem | undefined => {
+  const current = state.problem;
+  return current?.kind === "outline-rejected" && current.repair !== "repaired"
+    ? current : state.outlineBehind;
+};
+
 /** Show a poison-side problem, keeping an unrepaired outline one it replaces
  * behind it. */
 const poisonProblem = (
   state: SyncState, next: SyncProblem,
 ): SyncTransition => {
-  const current = state.problem;
-  const behind = current?.kind === "outline-rejected" && current.repair !== "repaired"
-    ? current : state.outlineBehind;
+  const behind = outlineKept(state);
   return {
     state: { problem: next, ...(behind ? { outlineBehind: behind } : {}) },
     effects: [],
   };
 };
 
-/** The poison-side problem ended: an outline problem held behind it, if any,
- * takes its place, else `next`. */
+/** The poison-side problem ended: an outline problem held behind it, or shown
+ * already and unrepaired, is what shows, else `next`. */
 const poisonEnded = (
   state: SyncState, next: SyncProblem | undefined,
   effects: readonly SyncEffect[] = [],
 ): SyncTransition => {
-  const behind = state.outlineBehind;
+  const behind = outlineKept(state);
   const shown = behind !== undefined && (next === undefined || behind.repair !== "repaired")
     ? behind : next;
   return {

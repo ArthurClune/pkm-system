@@ -644,6 +644,28 @@ describe("transitionSync outline repair", () => {
     expect(discarded.state.problem).toEqual(outline);
   });
 
+  it("keeps an unrepaired outline problem when an earlier batch's repair " +
+     "succeeds", () => {
+    // The repair of batch 1 still runs when the discard of batch 2's failed
+    // mark clears the banner, so the outline problem is shown, not behind.
+    const second = poison({ id: pendingRowIdOf(2), batch_id: batchIdOf("b2") });
+    const shown = ([
+      { type: "repair-started", event: poison() },
+      { type: "poison-mark-failed", event: second, error: "rpc down" },
+      { type: "poison-intents-discarded" },
+      { type: "outline-repair-started", error: "reject" },
+      { type: "outline-repair-failed", error: "reject",
+        repairError: "still bad" },
+    ] satisfies SyncEvent[]).reduce<SyncState>(
+      (s, e) => transitionSync(s, e).state, createSyncState());
+    const t = transitionSync(shown, { type: "repair-succeeded", event: poison() });
+    expect(t.state.problem).toEqual({
+      kind: "outline-rejected", repair: "failed", error: "reject",
+      repairError: "still bad",
+    });
+    expect(t.effects).toEqual([{ type: "bump-resync" }]);
+  });
+
   it("dismisses a repaired outline problem", () => {
     const t = transitionSync(withProblem({
       kind: "outline-rejected", repair: "repaired", error: "reject",

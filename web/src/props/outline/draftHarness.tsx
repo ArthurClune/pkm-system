@@ -370,9 +370,11 @@ function check(step: Step, sent: BlockOp[][], outline: Outline,
     }
     return { model, problems };
   }
-  if (step.imeOwned && (count !== 1 || ops.length > 0)) {
-    problems.push(`ime: a keydown the IME owns left ${count} block(s) and `
-      + `sent ${JSON.stringify(ops)}`);
+  const tookDraft = model.pending !== null
+    && outline.handlers.pendingDraft(UID) === null;
+  if (step.imeOwned && (count !== 1 || ops.length > 0 || tookDraft)) {
+    problems.push(`ime: a keydown the IME owns left ${count} block(s)${
+      tookDraft ? ", took the draft" : ""} and sent ${JSON.stringify(ops)}`);
     return { model, problems };
   }
   if (count !== 1) {

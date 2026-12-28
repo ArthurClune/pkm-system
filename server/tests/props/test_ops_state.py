@@ -242,8 +242,32 @@ class OpsMachine(RuleBasedStateMachine):
         """A batch with no `seen_seq` or the journal head's: stale for
         nothing."""
         assert self.app is not None
+        if data.draw(st.integers(0, 7), label="scene") == 7:
+            self._delete_over_anothers(data)
+            return
         current = data.draw(st.booleans(), label="seen_seq is the head")
         self._submit(data, _head(self.app) if current else None)
+
+    def _delete_over_anothers(self, data: st.DataObject) -> None:
+        """A client makes a block, another puts one below it, and the first
+        deletes its own as an undo or redo does. Built here, since the pool
+        seldom holds such a pair when a delete is drawn."""
+        free = [u for u in UIDS if u not in self.model.blocks]
+        if len(free) < 2:
+            return
+        root, below = data.draw(st.permutations(free), label="uids")[:2]
+        maker, other = data.draw(st.permutations((CLIENT, OTHER)),
+                                 label="clients")
+        page = data.draw(st.sampled_from(PAGES), label="page")
+        for uid, parent, client in ((root, None, maker), (below, root, other)):
+            self._send([{"op": "create", "uid": uid, "page_title": page,
+                         "parent_uid": parent, "order_idx": 0,
+                         "text": data.draw(texts(UIDS), label="text")}],
+                       None, client)
+        unless = data.draw(st.sampled_from(("made_here", "placed_here")),
+                           label="unless")
+        self._send([{"op": "delete", "uid": root, "copy_unless": unless}],
+                   None, maker)
 
     @rule(data=st.data())
     def stale_submit(self, data: st.DataObject) -> None:
@@ -646,11 +670,10 @@ class OpsMachine(RuleBasedStateMachine):
 
 
 # Floors: half the lowest share over 30 unseeded merge runs, 2026-12-26, and
-# 2026-12-28 for the deletes.
+# 30 more, 2026-12-28; the "delete unless" ones are from the later alone.
 # "skip: text_limit" counts a later run too, which reached it in 18 of 424.
 # No floor, under five events in some run:
 #   "delete page blocker: limit"
-#   "delete unless: another's words below"
 #   "offline over the cap: first delete refused"
 #   "offline over the cap: second delete refused"
 #   "offline over the cap: two steps"
@@ -673,37 +696,38 @@ class OpsMachine(RuleBasedStateMachine):
 #   "update_text replay: clean, edit rewritten"
 @merge_floors({
     "batch: records a rewrite": 0.138,
-    "batch: stale": 0.555,
+    "batch: stale": 0.486,
     "delete hash: absent": 0.712,
     "delete hash: block gone": 1.011,
-    "delete hash: match": 0.156,
+    "delete hash: match": 0.136,
     "delete hash: stale": 0.126,
-    "delete page blocker: used_as_attribute": 0.081,
+    "delete page blocker: used_as_attribute": 0.049,
     "delete page: 200": 0.748,
-    "delete page: 404": 1.351,
-    "delete page: 409": 0.232,
-    "delete unless: another's words": 0.064,
-    "delete unless: own words alone": 0.051,
+    "delete page: 404": 1.264,
+    "delete page: 409": 0.211,
+    "delete unless: another's words": 0.106,
+    "delete unless: another's words below": 0.12,
+    "delete unless: own words alone": 0.06,
     "kept texts": 1.302,
-    "offline over the cap: one step": 0.017,
+    "offline over the cap: one step": 0.012,
     "replay": 0.778,
-    "reuse": 1.197,
+    "reuse": 0.899,
     "seed: dense or empty": 0.026,
-    "seed: gapped": 0.397,
+    "seed: gapped": 0.367,
     "skip: block_not_found": 11.075,
     "skip: cycle": 0.135,
     "skip: parent_not_found": 0.369,
     "skip: text_limit": 0.021,
-    "status: 200": 3.577,
+    "status: 200": 3.546,
     "status: 400": 0.432,
-    "text: past a limit": 0.035,
-    "update_text hash: absent": 1.73,
+    "text: past a limit": 0.028,
+    "update_text hash: absent": 1.657,
     "update_text hash: block gone": 2.266,
     "update_text hash: match": 0.529,
     "update_text hash: replay": 0.202,
-    "update_text hash: stale": 0.374,
+    "update_text hash: stale": 0.319,
     "update_text replay: conflict, edit rewritten": 0.047,
-    "update_text replay: over the length cap, gone titles unlinked": 0.045,
+    "update_text replay: over the length cap, gone titles unlinked": 0.044,
     "update_text: current text a rewrite starts from": 0.047,
     "update_text: identical after stale unlink": 0.058,
 }, "example")

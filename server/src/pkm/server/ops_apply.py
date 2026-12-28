@@ -10,7 +10,7 @@ from typing import Union
 
 from pkm.contracts.daily import title_for_date
 from pkm.contracts.ops import (MAX_OUTLINE_DEPTH, BlockOp, BlockUid,
-                               CreateOp, CreatePageOp,
+                               ClientId, CreateOp, CreatePageOp,
                                DeleteOp, ExpectedBlock, MoveOp,
                                PageId, SetCollapsedOp, SetHeadingOp,
                                SetViewTypeOp, Sha256Hex, SyncSeq, UpdateTextOp,
@@ -20,6 +20,7 @@ from pkm.database import Db
 from pkm.contracts.titles import UNTITLED_PAGE_TITLE, RawTitle
 from pkm.refs import CanonicalTitle, canonical_daily_title, is_blank_title
 from pkm.rows import Row
+from pkm.server.block_authors import Authors, Held, are_all_from
 from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
                                  STUCK_MOVE_KINDS,
                                  BlockContext, BlockInfo,
@@ -30,8 +31,9 @@ from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
                                  HashedEditContext, InsertBlock,
                                  JournalBlock, LandedSkipContext, MoveContext,
                                  JudgedBatch, OpContext, PageContext,
+                                 PlainEditContext,
                                  RecordConflictHeader, RecordRewrite,
-                                 ReindexRefs,
+                                 ReindexRefs, SetAuthors,
                                  SetCollapsed, SetHeading, SetPageId,
                                  SetParent, SetViewType, ShiftSiblings, Skip,
                                  SkipContext, SkippedContext,
@@ -40,7 +42,7 @@ from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
                                  ReplayOverLimitContext,
                                  TextConflictContext,
                                  TextEditContext, TouchPage, UpdateText,
-                                 classify_skip,
+                                 author_effects, classify_skip,
                                  delete_diverged, plan_op,
                                  skip_report, rewrite_effects)
 from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK, ROW_CHARS,
@@ -52,7 +54,8 @@ from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK, ROW_CHARS,
 from pkm.server.store import (BlankTitleError, fetch_page,
                               get_or_create_page, insert_block_rewrites,
                               live_titles, older_pages,
-                              reindex_refs_for_text, stale_titles)
+                              reindex_refs_for_text, set_block_authors,
+                              stale_titles)
 from pkm.server.sync_meta import title_reader
 from pkm.unlink import TitleMatch, names_one_of
 
@@ -102,6 +105,44 @@ def _block_info(db: Db, uid: BlockUid) -> BlockInfo | None:
     if row is None:
         return None
     return BlockInfo(row["uid"], row["page_id"], row["parent_uid"])
+
+
+def _uid_record(db: Db, uid: BlockUid) -> tuple[bool, Authors | None]:
+    """Whether a block has the uid now, and the uid's authors, None for one
+    that never was a block. Of the rows read, the block's has `n` 1."""
+    rows = db.select(
+        "SELECT made_by, placed_by, 0 AS n FROM block_authors"
+        " WHERE uid = :uid"
+        " UNION ALL SELECT NULL, NULL, 1 FROM blocks WHERE uid = :uid",
+        {"uid": uid})
+    authors = next((_authors_of(r) for r in rows if r["n"] == 0), None)
+    return any(r["n"] for r in rows), authors
+
+
+def _authors_of(row: Row) -> Authors:
+    return Authors(row["made_by"], row["placed_by"])
+
+
+@dataclasses.dataclass(frozen=True)
+class _EditedBlock:
+    """What an update_text reads of its block."""
+    info: BlockInfo
+    held: Held
+    page_title: CanonicalTitle
+
+
+def _edited_block(db: Db, uid: BlockUid) -> _EditedBlock | None:
+    row = db.select_one(
+        "SELECT b.uid, b.page_id, b.parent_uid, b.text, p.title,"
+        " a.made_by, a.placed_by FROM blocks b"
+        " JOIN pages p ON p.id = b.page_id"
+        " LEFT JOIN block_authors a ON a.uid = b.uid WHERE b.uid = ?",
+        (uid,))
+    if row is None:
+        return None
+    return _EditedBlock(
+        BlockInfo(row["uid"], row["page_id"], row["parent_uid"]),
+        Held(row["text"], _authors_of(row)), row["title"])
 
 
 def _unvisited(path_col: str, uid_col: str) -> str:
@@ -250,6 +291,25 @@ def _subtree_deepest_first(db: Db,
     return _subtree_with_height(db, uid)[0]
 
 
+# A block and its descendants, `depth` levels down. A query reading it adds
+# its own SELECT.
+_SUBTREE = f"""WITH RECURSIVE sub(uid, parent_uid, order_idx, text, path,
+                                  depth) AS (
+              SELECT uid, parent_uid, order_idx, text, ',' || uid || ',', 0
+                FROM blocks WHERE uid = ?
+              UNION ALL
+              SELECT b.uid, b.parent_uid, b.order_idx, b.text,
+                     s.path || b.uid || ',', s.depth + 1
+                FROM sub s JOIN blocks b ON b.parent_uid = s.uid
+               WHERE {_unvisited('s.path', 'b.uid')}
+            )"""
+
+
+def _subtree_rows_of(rows: Sequence[Row]) -> tuple[SubtreeRow, ...]:
+    return tuple(SubtreeRow(r["uid"], r["parent_uid"], r["order_idx"],
+                            r["text"]) for r in rows)
+
+
 def subtree_rows(db: Db,
                  uid: BlockUid) -> tuple[SubtreeRow, ...]:
     """uid and every descendant with its parent, position and text, deepest
@@ -259,20 +319,21 @@ def subtree_rows(db: Db,
     walk only ever follows parent -> child links out of rows it already
     holds, and the guard refuses a uid already on the path. Every row
     DeleteBlocks removes is therefore one the copies can reach."""
+    return _subtree_rows_of(db.select(
+        f"{_SUBTREE} SELECT uid, parent_uid, order_idx, text FROM sub"
+        " ORDER BY depth DESC", (uid,)))
+
+
+def _subtree_with_authors(
+        db: Db, uid: BlockUid,
+) -> tuple[tuple[SubtreeRow, ...], tuple[Authors, ...]]:
+    """`subtree_rows`, and whose words each block holds."""
     rows = db.select(
-        f"""WITH RECURSIVE sub(uid, parent_uid, order_idx, text, path, depth)
-            AS (
-              SELECT uid, parent_uid, order_idx, text, ',' || uid || ',', 0
-                FROM blocks WHERE uid = ?
-              UNION ALL
-              SELECT b.uid, b.parent_uid, b.order_idx, b.text,
-                     s.path || b.uid || ',', s.depth + 1
-                FROM sub s JOIN blocks b ON b.parent_uid = s.uid
-               WHERE {_unvisited('s.path', 'b.uid')}
-            ) SELECT uid, parent_uid, order_idx, text FROM sub
-               ORDER BY depth DESC""", (uid,))
-    return tuple(SubtreeRow(r["uid"], r["parent_uid"], r["order_idx"],
-                            r["text"]) for r in rows)
+        f"{_SUBTREE} SELECT s.uid, s.parent_uid, s.order_idx, s.text,"
+        " a.made_by, a.placed_by FROM sub s"
+        " LEFT JOIN block_authors a ON a.uid = s.uid"
+        " ORDER BY s.depth DESC", (uid,))
+    return _subtree_rows_of(rows), tuple(_authors_of(r) for r in rows)
 
 
 def _conflict_header(db: Db, target_uid: BlockUid, day: str,
@@ -534,51 +595,58 @@ def _owned(db: Db, sent: SentText, walk: Walk, current_text: str,
 
 
 def _hashed_edit_context(
-        db: Db, op: UpdateTextOp, base_hash: Sha256Hex, block: BlockInfo,
+        db: Db, op: UpdateTextOp, base_hash: Sha256Hex, edited: _EditedBlock,
         now_ms: int, sent: SentText, replay: BatchReplay,
         canonical: _Canonical) -> HashedEditContext:
     """Context for an edit of a live block made on the text `base_hash` is
     the hash of (`classify_text_edit`)."""
-    row = db.select_one(
-        "SELECT b.text, p.title FROM blocks b"
-        " JOIN pages p ON p.id = b.page_id WHERE b.uid = ?",
-        (op.uid,))
-    assert row is not None  # classify_skip covered the block's absence
-    walk = replay.walk(db, op.uid, base_hash, text_hash(row["text"]))
-    owned = _owned(db, sent, walk, row["text"], replay, canonical)
+    block, held = edited.info, edited.held
+    walk = replay.walk(db, op.uid, base_hash, text_hash(held.text))
+    owned = _owned(db, sent, walk, held.text, replay, canonical)
     # a replay matches titles the way the rename or delete did: under
     # plain-space titles `[[ Old ]]` is the page Old, and left linked it
     # re-creates the page
-    outcome = classify_text_edit(sent, owned, walk, row["text"], canonical,
+    outcome = classify_text_edit(sent, owned, walk, held.text, canonical,
                                  replay.allowance)
     if outcome.kind in ("identical", "clean"):
-        return TextEditContext(block, outcome)
+        return TextEditContext(block, held, outcome)
     # only an edit that lands an entry pays for today's daily page and its
     # extra queries
     landing = _conflict_landing(db, op.uid, now_ms, canonical=canonical)
     if outcome.kind == "over_limit":
-        return ReplayOverLimitContext(block, row["title"], landing, outcome)
-    return TextConflictContext(block, row["text"], row["title"], landing,
+        return ReplayOverLimitContext(block, edited.page_title, landing,
+                                      outcome)
+    return TextConflictContext(block, held, edited.page_title, landing,
                                outcome)
 
 
 def _context_for(db: Db, op: BlockOp, now_ms: int,
                  is_stale: TitleMatch | None = None, *,
-                 replay: BatchReplay, canonical: _Canonical,
-                 sent: SentText | None = None,
+                 client_id: ClientId, replay: BatchReplay,
+                 canonical: _Canonical, sent: SentText | None = None,
                  ) -> OpContext:
     """Read what `op` needs, classify it once (classify_skip, then
     classify_text_edit for a hashed edit), and return the context type
     that classification calls for. `is_stale` matches the titles of pages
     deleted after the batch's `seen_seq`; None when there are none.
-    `replay` is what the batch's hashed edits share (`BatchReplay`),
-    `canonical` the batch's title reader. `op` is as `unlink_stale_text`
-    left it, and `sent` its text before and after that; None when it is
-    unchanged."""
+    `client_id` is the batch's, `replay` what its hashed edits share
+    (`BatchReplay`), `canonical` the batch's title reader. `op` is as
+    `unlink_stale_text` left it, and `sent` its text before and after that;
+    None when it is unchanged."""
     if isinstance(op, CreatePageOp):
         page = _resolve_page(db, op.page_title, now_ms, canonical=canonical)
         return PageContext(page["page_id"])
-    block = _block_info(db, op.uid)
+    # each kind's first read of its uid brings the authors it needs too
+    edited: _EditedBlock | None = None
+    block: BlockInfo | None = None
+    taken, authors = False, None
+    if isinstance(op, CreateOp):
+        taken, authors = _uid_record(db, op.uid)
+    elif isinstance(op, UpdateTextOp):
+        edited = _edited_block(db, op.uid)
+        block = None if edited is None else edited.info
+    else:
+        block = _block_info(db, op.uid)
     parent_uid = (op.parent_uid if isinstance(op, (CreateOp, MoveOp))
                   else None)
     if isinstance(op, CreateOp) and parent_uid:
@@ -597,8 +665,8 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
                   and isinstance(op, (CreateOp, MoveOp))
                   and op.parent_uid is None and op.page_title is not None
                   and is_stale(op.page_title))
-    skip = classify_skip(op, block is not None, parent is not None, chain,
-                         page_stale)
+    skip = classify_skip(op, taken or block is not None, parent is not None,
+                         chain, page_stale)
     if skip is not None:
         return _skip_context(db, op, skip, block, parent is not None,
                              now_ms, canonical=canonical)
@@ -610,8 +678,8 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
         page_id = (parent.page_id if parent is not None
                    else _resolve_page(db, op.page_title, now_ms,
                                       canonical=canonical)["page_id"])
-        return CreateContext(uid_taken=block is not None, page_id=page_id,
-                             depth=parent_depth + 1)
+        return CreateContext(uid_taken=taken, page_id=page_id,
+                             depth=parent_depth + 1, authors=authors)
     assert block is not None  # classify_skip covered its absence
     if isinstance(op, MoveOp):
         # same rule as create: page_title places only a top-level move
@@ -625,12 +693,17 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
         return MoveContext(block, parent, page_id, subtree,
                            deepest=len(chain) + 1 + height)
     if isinstance(op, DeleteOp):
-        if op.base_subtree_hash is None:
+        if op.copy_unless is not None:
+            rows, held_by = _subtree_with_authors(db, op.uid)
+            keeps_copy = not are_all_from(op.copy_unless, held_by, client_id)
+        elif op.base_subtree_hash is not None:
+            rows = subtree_rows(db, op.uid)
+            keeps_copy = delete_diverged(op.base_subtree_hash, rows)
+        else:
             return DeleteContext(block, _subtree_deepest_first(db, op.uid))
-        rows = subtree_rows(db, op.uid)
-        if not delete_diverged(op.base_subtree_hash, rows):
+        if not keeps_copy:
             return DeleteContext(block, tuple(r.uid for r in rows))
-        # only a divergence pays for today's daily page: the landing mints
+        # only a copy pays for today's daily page: the landing mints
         # the header then the root's entry, and each other row's copy uid
         # follows in `rows` order. The copies never land under a header
         # inside the subtree being deleted (a block on today's daily page
@@ -642,9 +715,12 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
         return DeleteConflictContext(
             block, rows, _require_page_title(db, block.page_id), landing,
             copy_uids)
-    if isinstance(op, UpdateTextOp) and op.base_text_hash is not None:
+    if isinstance(op, UpdateTextOp):
+        assert edited is not None  # classify_skip covered its absence
+        if op.base_text_hash is None:
+            return PlainEditContext(block, edited.held)
         return _hashed_edit_context(
-            db, op, op.base_text_hash, block, now_ms,
+            db, op, op.base_text_hash, edited, now_ms,
             sent if sent is not None else SentText(op.text, op.text),
             replay, canonical)
     return BlockContext(block)
@@ -707,6 +783,8 @@ def _execute(db: Db, eff: Effect, now_ms: int, *,
             (eff.target_uid, eff.day, eff.header_uid))
     elif isinstance(eff, RecordRewrite):
         insert_block_rewrites(db, eff.uid, eff.rewrites, now_ms)
+    elif isinstance(eff, SetAuthors):
+        set_block_authors(db, eff.uid, eff.authors)
     elif isinstance(eff, JournalBlock):
         # the same row the blocks triggers write (schema.py SERVER_DDL)
         db.execute(
@@ -817,9 +895,11 @@ def apply_batch(db: Db, judged: JudgedBatch,
                 continue
             op = unlink_stale_text(op, is_stale)
         sent = sent_text(original, op, stale, canonical)
-        ctx = _context_for(db, op, now_ms, is_stale, replay=replay,
+        ctx = _context_for(db, op, now_ms, is_stale,
+                           client_id=batch.client_id, replay=replay,
                            canonical=canonical, sent=sent)
         effects = plan_op(index, op, ctx)
+        recorded = author_effects(op, ctx, effects, batch.client_id)
         # proptest/sync_server.py replaces rewrite_effects through this
         # module global, so call it by its bare name.
         if isinstance(ctx, HASHED_EDIT_CONTEXTS):
@@ -832,11 +912,11 @@ def apply_batch(db: Db, judged: JudgedBatch,
                     outcome.unlinked, canonical, outcome.replayed,
                     outcome.known)
         elif sent is not None and isinstance(ctx, (CreateContext,
-                                                   BlockContext)):
+                                                   PlainEditContext)):
             assert isinstance(original, (CreateOp, UpdateTextOp))
             effects += rewrite_effects(original.uid, sent.sent, sent.plain,
                                        sent.linked, canonical, (), {})
-        for eff in effects:
+        for eff in (*effects, *recorded):
             if isinstance(eff, RecordRewrite):
                 eff = RecordRewrite(eff.uid,
                                     replay.recorded(db, eff.uid, eff.rewrites))

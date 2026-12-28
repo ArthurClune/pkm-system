@@ -402,17 +402,12 @@ every older one.
 Undoing a new line, or redoing a deletion, removes a whole block, and another
 device may have written in it or put blocks under it. **Such a delete never takes
 another device's words without a copy.** The user asked for the block to go, so
-it goes, and the server puts the copy on the daily note
-([Conflicts](write-path.md#conflicts)). A hash of what the block holds now would
-hide the other device's words. A hash of what the edit left would copy whatever
-the user typed there afterwards. So the tab records the texts that came only
-from its own writes (`ownText.ts`) and hashes the block as holding those. In
-doubt it takes a text for another's, since a copy too many loses nothing.
-
-A write that puts an earlier text back can bring another device's words with it.
-It must say so (`asReplay`), or those words would count as this tab's own from
-then on. A notice's Undo is therefore given with the batch that it sends
-(`NoticeUndo`), not as a bare function.
+it goes, and the server puts the copy on the daily note. The tab does not judge
+that. The page it can read may be out of date, and what it sent may not have
+arrived. It only says which kind of delete it is (`copy_unless`), and the server
+knows who wrote what ([Block authors](write-path.md#block-authors)). Such a
+delete carries no `base_subtree_hash`: neither `stampBaseTextHashes` nor the
+replica's worker adds one.
 
 Another device can also move a block to another page and write in it there. The
 page read shows only that the block is not on it, so its text is sent hashed on

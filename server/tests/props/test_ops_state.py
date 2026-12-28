@@ -30,7 +30,8 @@ from hypothesis.vendor.pretty import RepresentationPrinter
 
 from conftest import SEED_BLOCKS
 from hostile import count, event
-from pkm.contracts.ops import BlockUid, SyncSeq, subtree_hash, text_hash
+from pkm.contracts.ops import (BlockUid, ClientId, SyncSeq, subtree_hash,
+                               text_hash)
 from pkm.contracts.titles import RawTitle
 from pkm.refs import canonicalize_title, extract, is_blank_title
 from pkm.server.sync_meta import plain_space_title_canonicalization_active
@@ -38,17 +39,19 @@ from props.harness import (DAILY_TITLE, FROZEN_NOW, FreshApp,
                            assert_unique_keys, assert_well_formed, examples,
                            fresh_app, merge_floors, read_db, seed_ops,
                            template_db_path)
-from props.model import MBlock, Model, Outcome, link_counts, retitle
+from props.model import (CLIENT, MBlock, Model, Outcome, link_counts,
+                         retitle)
 from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
                                LONG_WITHIN_CAP, NEST_IN_CODE, PAST_LIMIT_TEXTS)
 from props.page_links import COPIED, PageLinks, carried, link_pairs
 from props.strategies import PAGES, batch_for, seed_tree, texts, uid_pool
-from pkm.test_data.ids import order_idx_of, raw_title_of, seq_of, uid_of
+from pkm.test_data.ids import (client_id_of, order_idx_of, raw_title_of,
+                               seq_of, uid_of)
 
 pytestmark = pytest.mark.proptest
 
 UIDS = uid_pool(8)
-CLIENT_ID = "proptest"
+OTHER = client_id_of("another")
 CONFLICT_PREFIX = "[[conflict]]"
 # A title only `typed_back` uses, by renaming a page to it.
 RENAMED = "Delta"
@@ -64,12 +67,13 @@ def _hash_events(model: Model, ops: list[dict],
     """How each hashed op's base hash compares with the block as the
     earlier ops in its batch leave it: matching, stale, absent, aimed at a
     block that is gone, or the base of a recorded rewrite of a text the
-    block no longer holds (a replay)."""
+    block no longer holds (a replay). A delete with `copy_unless` is not
+    judged by its hash."""
     sim = copy.deepcopy(model)
     labels: list[str] = []
     for op in ops:
         kind, uid = op["op"], op.get("uid")
-        if kind in ("update_text", "delete"):
+        if kind in ("update_text", "delete") and "copy_unless" not in op:
             field = "base_text_hash" if kind == "update_text" else "base_subtree_hash"
             base = op.get(field)
             if base is None:
@@ -158,6 +162,7 @@ def _snapshot(app: FreshApp) -> tuple[Any, ...]:
                 " created_at AS rewrite_created_at, kind AS rewrite_kind"
                 " FROM block_rewrites ORDER BY rowid",
                 "SELECT * FROM page_deletions ORDER BY rowid",
+                "SELECT * FROM block_authors ORDER BY uid",
                 "SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM changes"))
 
 
@@ -216,7 +221,7 @@ class OpsMachine(RuleBasedStateMachine):
         # is never empty: `replay` and `reuse` then have a batch to address
         # from the first step, rather than Hypothesis discarding examples
         # whose first draws pick a rule whose precondition fails.
-        payload = {"client_id": CLIENT_ID, "batch_id": self._batch_id(),
+        payload = {"client_id": CLIENT, "batch_id": self._batch_id(),
                    "ops": seed_ops(PAGES[0], rows)}
         r = self._post(payload)
         assert r.status_code == 200, r.text
@@ -237,8 +242,32 @@ class OpsMachine(RuleBasedStateMachine):
         """A batch with no `seen_seq` or the journal head's: stale for
         nothing."""
         assert self.app is not None
+        if data.draw(st.integers(0, 7), label="scene") == 7:
+            self._delete_over_anothers(data)
+            return
         current = data.draw(st.booleans(), label="seen_seq is the head")
         self._submit(data, _head(self.app) if current else None)
+
+    def _delete_over_anothers(self, data: st.DataObject) -> None:
+        """A client makes a block, another puts one below it, and the first
+        deletes its own as an undo or redo does. Built here, since the pool
+        seldom holds such a pair when a delete is drawn."""
+        free = [u for u in UIDS if u not in self.model.blocks]
+        if len(free) < 2:
+            return
+        root, below = data.draw(st.permutations(free), label="uids")[:2]
+        maker, other = data.draw(st.permutations((CLIENT, OTHER)),
+                                 label="clients")
+        page = data.draw(st.sampled_from(PAGES), label="page")
+        for uid, parent, client in ((root, None, maker), (below, root, other)):
+            self._send([{"op": "create", "uid": uid, "page_title": page,
+                         "parent_uid": parent, "order_idx": 0,
+                         "text": data.draw(texts(UIDS), label="text")}],
+                       None, client)
+        unless = data.draw(st.sampled_from(("made_here", "placed_here")),
+                           label="unless")
+        self._send([{"op": "delete", "uid": root, "copy_unless": unless}],
+                   None, maker)
 
     @rule(data=st.data())
     def stale_submit(self, data: st.DataObject) -> None:
@@ -381,9 +410,11 @@ class OpsMachine(RuleBasedStateMachine):
     def _submit(self, data: st.DataObject, seen_seq: SyncSeq | None) -> None:
         ops = data.draw(batch_for(self.model, UIDS, seen_seq).map(ClippedOps),
                         label="ops")
-        self._send(ops, seen_seq)
+        self._send(ops, seen_seq, data.draw(
+            st.sampled_from((CLIENT, OTHER)), label="client"))
 
-    def _send(self, ops: list[dict], seen_seq: SyncSeq | None) -> Outcome:
+    def _send(self, ops: list[dict], seen_seq: SyncSeq | None,
+              client_id: ClientId = CLIENT) -> Outcome:
         """Post one batch and check the ack against the model's outcome,
         which it returns. The invariants check the database."""
         assert self.app is not None
@@ -391,14 +422,14 @@ class OpsMachine(RuleBasedStateMachine):
             event(label)
         for label in sorted(_limit_events(ops)):
             event(label)
-        payload: dict[str, Any] = {"client_id": CLIENT_ID,
+        payload: dict[str, Any] = {"client_id": client_id,
                                    "batch_id": self._batch_id(), "ops": ops}
         if seen_seq is not None:
             payload["seen_seq"] = seen_seq
         if self.model.stale_titles(seen_seq):
             event("batch: stale")
         rewrites = self.model.rewrite_rows()
-        outcome = self.model.apply(ops, seen_seq)
+        outcome = self.model.apply(ops, seen_seq, client_id)
         if self.model.rewrite_rows() != rewrites:
             event("batch: records a rewrite")
         for path in outcome.paths:
@@ -507,7 +538,7 @@ class OpsMachine(RuleBasedStateMachine):
         before = _snapshot(self.app)
         # No generated batch names this page, so the payload differs from
         # whatever the batch_id first carried.
-        r = self._post({"client_id": CLIENT_ID, "batch_id": batch_id,
+        r = self._post({"client_id": CLIENT, "batch_id": batch_id,
                         "ops": [{"op": "create_page",
                                  "page_title": "Reused batch id"}]})
         assert r.status_code == 409, r.text
@@ -562,6 +593,17 @@ class OpsMachine(RuleBasedStateMachine):
         assert pages == self.model.pages & set(TITLES)
         assert rows == self.model.rewrite_rows()
         assert deletions == self.model.deletions
+
+    @invariant()
+    def authors_agree(self) -> None:
+        """Whose words each pool block holds, gone ones included."""
+        assert self.app is not None
+        with read_db(self.app.config.db_path) as con:
+            authors = {r["uid"]: (r["made_by"], r["placed_by"])
+                       for r in con.select(
+                "SELECT uid, made_by, placed_by FROM block_authors"
+                f" WHERE uid IN ({','.join('?' * len(UIDS))})", UIDS)}
+        assert authors == self.model.authors
 
     @invariant()
     def unique_sibling_keys(self) -> None:
@@ -627,7 +669,8 @@ class OpsMachine(RuleBasedStateMachine):
             assert block_refs.get(uid, set()) == set(parsed.block_refs), uid
 
 
-# Floors: half the lowest share over 30 unseeded merge runs, 2026-12-26.
+# Floors: half the lowest share over 30 unseeded merge runs, 2026-12-26, and
+# 30 more, 2026-12-28; the "delete unless" ones are from the later alone.
 # "skip: text_limit" counts a later run too, which reached it in 18 of 424.
 # No floor, under five events in some run:
 #   "delete page blocker: limit"
@@ -653,35 +696,38 @@ class OpsMachine(RuleBasedStateMachine):
 #   "update_text replay: clean, edit rewritten"
 @merge_floors({
     "batch: records a rewrite": 0.138,
-    "batch: stale": 0.555,
-    "delete hash: absent": 1.116,
-    "delete hash: block gone": 1.647,
-    "delete hash: match": 0.16,
-    "delete hash: stale": 0.189,
-    "delete page blocker: used_as_attribute": 0.081,
+    "batch: stale": 0.486,
+    "delete hash: absent": 0.712,
+    "delete hash: block gone": 1.011,
+    "delete hash: match": 0.136,
+    "delete hash: stale": 0.126,
+    "delete page blocker: used_as_attribute": 0.049,
     "delete page: 200": 0.748,
-    "delete page: 404": 1.351,
-    "delete page: 409": 0.232,
+    "delete page: 404": 1.264,
+    "delete page: 409": 0.211,
+    "delete unless: another's words": 0.106,
+    "delete unless: another's words below": 0.12,
+    "delete unless: own words alone": 0.06,
     "kept texts": 1.302,
-    "offline over the cap: one step": 0.017,
+    "offline over the cap: one step": 0.012,
     "replay": 0.778,
-    "reuse": 1.197,
+    "reuse": 0.899,
     "seed: dense or empty": 0.026,
-    "seed: gapped": 0.397,
+    "seed: gapped": 0.367,
     "skip: block_not_found": 11.075,
     "skip: cycle": 0.135,
     "skip: parent_not_found": 0.369,
     "skip: text_limit": 0.021,
-    "status: 200": 3.577,
+    "status: 200": 3.546,
     "status: 400": 0.432,
-    "text: past a limit": 0.035,
-    "update_text hash: absent": 1.73,
+    "text: past a limit": 0.028,
+    "update_text hash: absent": 1.657,
     "update_text hash: block gone": 2.266,
     "update_text hash: match": 0.529,
     "update_text hash: replay": 0.202,
-    "update_text hash: stale": 0.374,
+    "update_text hash: stale": 0.319,
     "update_text replay: conflict, edit rewritten": 0.047,
-    "update_text replay: over the length cap, gone titles unlinked": 0.045,
+    "update_text replay: over the length cap, gone titles unlinked": 0.044,
     "update_text: current text a rewrite starts from": 0.047,
     "update_text: identical after stale unlink": 0.058,
 }, "example")
@@ -776,7 +822,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str]) -> None:
 
     def settle() -> None:
         for check in (machine.model_agrees, machine.deletes_agree,
-                      machine.no_text_lost, machine.refs_derived_from_text):
+                      machine.authors_agree, machine.no_text_lost, machine.refs_derived_from_text):
             check()
 
     try:

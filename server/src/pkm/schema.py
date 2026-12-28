@@ -15,7 +15,7 @@ client replicas use the generated schema hash to rebootstrap on change.
 BASE_DDL contains the client-facing schema (replicated to all clients).
 SERVER_DDL contains what must not be installed on clients: server-only
 tables and triggers (change journal, batch idempotency, rename/merge rewrite
-records) and the todo index."""
+records, block authors) and the todo index."""
 from pkm.todo import marker_sql
 
 BASE_DDL = """
@@ -271,6 +271,23 @@ CREATE TABLE IF NOT EXISTS page_deletions(
 );
 CREATE INDEX IF NOT EXISTS idx_page_deletions_seq
   ON page_deletions(seq);
+
+-- Whose words each block holds: the client that made it, and the one that
+-- last put it back, each NULL once another has written in it. An undo's or
+-- redo's delete asks it whether to keep a copy
+-- (server/block_authors.py has the rules). Push-time resolution only, like
+-- block_rewrites: no journal trigger, never replicated. No FK on uid and no
+-- pruning: the row outlives its block, and without the row an undo that puts
+-- the block back would look like making it.
+CREATE TABLE IF NOT EXISTS block_authors(
+  uid       TEXT PRIMARY KEY,
+  made_by   TEXT,
+  placed_by TEXT
+) WITHOUT ROWID;
+-- Only a block from before this table has no row when it goes.
+CREATE TRIGGER IF NOT EXISTS blocks_authors_ad AFTER DELETE ON blocks BEGIN
+  INSERT OR IGNORE INTO block_authors(uid) VALUES (old.uid);
+END;
 
 -- Generation token: a rebuilt database (importer swap) repopulates
 -- the journal, so a stale client cursor usually sits BELOW latest_seq and the

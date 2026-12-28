@@ -19,7 +19,6 @@ import type { BlockNode, PagePayload } from "../api/payloads";
 import { apiGet, replicaGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
 import { nothingTo } from "../outline/notices";
-import { asReplay, type NoticeUndo } from "../outline/ownWrites";
 import { peekOutlineSession,
          type WaitingWrite } from "../outline/outlineSessions";
 import { readOwnWrites } from "../outline/readOwnWrites";
@@ -44,9 +43,7 @@ type Kind = "undo" | "redo";
 const NAMES = { undo: "Undo", redo: "Redo" } as const;
 
 /** Shows a notice, and gives what takes it down. */
-type Show = (message: string, undo?: NoticeUndo) => () => void;
-/** `sendEdits` tells of each batch of a replay. */
-const undoBy = (run: () => void): NoticeUndo => ({ replays: null, run });
+type Show = (message: string, undo?: () => void) => () => void;
 
 /** The lists on the screen, newest last. */
 const lists: Show[] = [];
@@ -62,7 +59,7 @@ interface Told {
   /** Once it knows that it will send, and before it does. */
   done: () => void;
   /** For an Undo that sent nothing. */
-  again: NoticeUndo;
+  again: () => void;
 }
 
 /** Shows a notice on the newest list; with none on the screen, on the next
@@ -219,7 +216,7 @@ export function useTodoWrites() {
         });
       },
     };
-    const undo = undoBy(() => undoChange(entry));
+    const undo = () => undoChange(entry);
     const tellLate: Told["tell"] = (...notice) => {
       takeDown = say(...notice);
     };
@@ -236,12 +233,10 @@ export function useTodoWrites() {
         ? inSession ?? inFeed : inFeed ?? inSession;
     }, [textOf]);
 
-  /** `onFailed` gets every edit refused so far, each time a batch is.
-   * `undone` has the edit that each of a replay's undoes. */
+  /** `onFailed` gets every edit refused so far, each time a batch is. */
   const sendEdits = useCallback((
     edits: readonly TodoEdit[],
     onFailed: (failed: readonly TodoEdit[], error: unknown) => void,
-    undone?: ReadonlyMap<TodoEdit, TodoEdit>,
   ): void => {
     const failed: TodoEdit[] = [];
     for (const batch of chunks(edits, MAX_OPS_PER_BATCH)) {
@@ -250,10 +245,7 @@ export function useTodoWrites() {
         onFailed([...failed], error);
       };
       try {
-        const run = () => send(sync, editOps(batch), titlesOf(batch), fail);
-        if (undone) {
-          asReplay(editOps(batch.map((e) => reversed(undone.get(e)!))), run);
-        } else run();
+        send(sync, editOps(batch), titlesOf(batch), fail);
       } catch (e: unknown) {
         fail(e);
       }
@@ -269,7 +261,7 @@ export function useTodoWrites() {
   ): Promise<ListReplay> {
     const { tell, tellLate, done, again } = told;
     // A notice has no Redo to offer.
-    const retry = (undo: NoticeUndo) => kind === "undo" ? undo : undefined;
+    const retry = (undo: () => void) => kind === "undo" ? undo : undefined;
     const read = new Map<BlockUid, string | null>();
     // Again after each read: a draft may have been typed during it.
     for (;;) {
@@ -302,10 +294,10 @@ export function useTodoWrites() {
     const onFailed = (failed: readonly TodoEdit[], error: unknown) => {
       if (error instanceof WriteDiscardedError) return;
       const some = failed.flatMap((e) => undone.get(e) ?? []);
-      const more = undoBy(() => {
+      const more = () => {
         void run(some, kind,
                  { tell, tellLate, done: () => undefined, again: more });
-      });
+      };
       tellLate(replayFailureMessage(NAMES[kind], failed, error), retry(more));
     };
     const refusal = refusalOf(inverses);
@@ -318,7 +310,7 @@ export function useTodoWrites() {
         + " The rest have changed since.");
     } else done();
     onSent(inverses);
-    sendEdits(inverses, onFailed, undone);
+    sendEdits(inverses, onFailed);
     return "sent";
   }, [liveText, sendEdits]);
 
@@ -361,7 +353,7 @@ export function useTodoWrites() {
         return;
       }
       tellLate(failureMessage(failed, error), made.length > 0
-        ? undoBy(() => undoChange(entry)) : undefined);
+        ? () => undoChange(entry) : undefined);
     });
   }, [liveText, textOf, sendEdits, undoEdits, record, show, today]);
 

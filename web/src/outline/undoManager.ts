@@ -47,7 +47,6 @@ import { loadOutlineBlocks } from "./loadOutlineBlocks";
 import { nothingTo } from "./notices";
 import { substituteMissingDaily } from "./missingPage";
 import { peekOutlineSession } from "./outlineSessions";
-import { asReplay, forgetOwnWrites, ownBlocks } from "./ownWrites";
 import { readOwnWrites } from "./readOwnWrites";
 
 export interface HistoryDispatch {
@@ -336,7 +335,6 @@ export function performRedo(sync: HistoryDispatch,
 
 /** Test seam: history is module state. */
 export function resetHistory(): void {
-  forgetOwnWrites();
   state = emptyHistory();
   loadPage = defaultPageLoader;
   releaser = defaultReleaser;
@@ -472,7 +470,7 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
   let outcome: WriteTicket | Refusal;
   let plan: PlannedReplay;
   try {
-    plan = planReplay(handle.getSnapshot().blocks, entry, kind, ownBlocks());
+    plan = planReplay(handle.getSnapshot().blocks, entry, kind);
     if (plan.refusal === null) {
       const write = send(sync, entry, plan);
       handle.applyLocal(write, plan.wireOps);
@@ -493,8 +491,7 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
 /** Sends the plan, and has the entry hold what it did. */
 function send(sync: HistoryDispatch, entry: HistoryEntry,
               plan: PlannedReplay): WriteTicket {
-  const write = asReplay(plan.recorded,
-    () => sync.enqueue(plan.wireOps, ["page", entry.pageTitle]));
+  const write = sync.enqueue(plan.wireOps, ["page", entry.pageTitle]);
   Object.assign(entry, plan.entry);
   return write;
 }
@@ -528,7 +525,7 @@ async function dispatchUnmounted(
     console.warn("undo/redo could not read the page; sending it as recorded",
                  readError);
   }
-  const plan = planReplay(live, entry, kind, ownBlocks());
+  const plan = planReplay(live, entry, kind);
   if (plan.refusal !== null) {
     return refuse(title, plan.focus, onStopped(plan.refusal));
   }

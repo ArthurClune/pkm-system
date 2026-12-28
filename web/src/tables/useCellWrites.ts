@@ -93,9 +93,7 @@ export function useCellWrites(patch: Patch) {
     if (!send(r, ops, written, undone, () => untell())) return false;
     untell = show(
       writeMessage(r.cells[key]?.key_raw ?? column.label, value, r.page_title),
-      { replays: inverse, run: () => {
-        send(r, inverse, undone, written, () => undefined);
-      } });
+      () => { send(r, inverse, undone, written, () => undefined); });
     return true;
   }, [send, show]);
 

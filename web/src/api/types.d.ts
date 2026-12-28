@@ -1575,6 +1575,8 @@ export interface components {
             uid: Brands.BlockUid;
             /** Base Subtree Hash */
             base_subtree_hash?: Brands.Sha256Hex | null;
+            /** Copy Unless */
+            copy_unless?: ("made_here" | "placed_here") | null;
         };
         /**
          * DeletePreview

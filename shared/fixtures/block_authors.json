@@ -1,0 +1,632 @@
+{
+ "cases": [
+  {
+   "name": "a new block is its maker's",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": false
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    },
+    {
+     "by": "tab-b",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-b",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    }
+   ]
+  },
+  {
+   "name": "a block its maker puts back",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "delete",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": false
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    }
+   ]
+  },
+  {
+   "name": "a block another client puts back",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "delete",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "create",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": null,
+     "placed_by": "tab-b"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-b",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-b",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    }
+   ]
+  },
+  {
+   "name": "a block its maker puts back after another client did",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "delete",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "delete",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": null,
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    }
+   ]
+  },
+  {
+   "name": "a write by its maker",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "write",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": false
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    }
+   ]
+  },
+  {
+   "name": "a write by another client",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "write",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": null,
+     "placed_by": null
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-b",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-b",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    }
+   ]
+  },
+  {
+   "name": "a change that another client changes back",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "write",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "write_back",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": null,
+     "placed_by": null
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    }
+   ]
+  },
+  {
+   "name": "a write of the text that is there",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "write_same",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": false
+    }
+   ]
+  },
+  {
+   "name": "another client's words, deleted and put back",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "write",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "delete",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": null,
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    }
+   ]
+  },
+  {
+   "name": "a write after a block is put back",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "delete",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "write",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": null,
+     "placed_by": null
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    }
+   ]
+  },
+  {
+   "name": "a delete by another client keeps the record",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "delete",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": []
+  },
+  {
+   "name": "a deleted block's text copied in by a page's delete",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "copied_in",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": null,
+     "placed_by": null
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    }
+   ]
+  },
+  {
+   "name": "a move by another client",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "move",
+     "block": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": false
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    }
+   ]
+  },
+  {
+   "name": "a block of the same client's under it",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "low",
+     "under": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    },
+    "low": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": false
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    }
+   ]
+  },
+  {
+   "name": "another client's block under it",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "create",
+     "block": "low",
+     "under": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    },
+    "low": {
+     "made_by": "tab-b",
+     "placed_by": "tab-b"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-b",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-b",
+     "copy_unless": "placed_here",
+     "keeps_copy": true
+    }
+   ]
+  },
+  {
+   "name": "another client's block, put back under it",
+   "events": [
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-b",
+     "does": "create",
+     "block": "low",
+     "under": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "delete",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "top"
+    },
+    {
+     "by": "tab-a",
+     "does": "create",
+     "block": "low",
+     "under": "top"
+    }
+   ],
+   "authors": {
+    "top": {
+     "made_by": "tab-a",
+     "placed_by": "tab-a"
+    },
+    "low": {
+     "made_by": null,
+     "placed_by": "tab-a"
+    }
+   },
+   "deletes": [
+    {
+     "by": "tab-a",
+     "copy_unless": "made_here",
+     "keeps_copy": true
+    },
+    {
+     "by": "tab-a",
+     "copy_unless": "placed_here",
+     "keeps_copy": false
+    }
+   ]
+  }
+ ]
+}

@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: low
 created_at: 2026-12-28T00:39:08Z
-updated_at: 2026-12-28T00:39:08Z
+updated_at: 2026-12-28T16:37:00Z
 parent: pkm-1aqj
 ---
 
@@ -13,14 +13,15 @@ Observed: a new line is made here and another device writes in it. Undo, redo
 and undo again leave two copies of the line on the daily note, both with the
 other device's words.
 
-Cause: the redo puts the line back with those words, as a replay (`asReplay` in
-web/src/outline/ownWrites.ts), so they still count as another device's. The
-second undo hashes the line as holding this tab's own text, and the server
-keeps a copy once more. It happens with every block of the step there, so it
-is not the cause of a redo that leaves the other device's words out.
+Cause: the server's record of a block outlives it, so the line that the redo puts
+back is still one that another client has written in: `made_by` stays null
+(`when_created` in server/src/pkm/server/block_authors.py). The second undo asks
+for a copy unless this client made all that goes, and the server keeps one once
+more. It happens with every block of the step there, so it is not the cause of a
+redo that leaves the other device's words out.
 
 No words are lost. The rule is that a copy too many loses nothing
-(docs/architecture/frontend-editor.md, The undo history).
+(docs/architecture/write-path.md, Block authors).
 
-- [ ] Decide whether the second copy is worth avoiding: the tab would have to
-      know that the server has kept the first one
+- [ ] Decide whether the second copy is worth avoiding: the record would have to
+      say that the server has kept the first one

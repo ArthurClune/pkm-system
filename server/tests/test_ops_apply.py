@@ -460,7 +460,7 @@ def test_diverged_delete_mints_header_then_root_then_descendants(
                         lambda n: next(minted))
     op = DeleteOp(op="delete", uid=uid_of("uid_b2"),
                   base_subtree_hash=sha_of("0" * 64))
-    ctx = ops_apply._context_for(db, op, NOW, replay=_replay(),
+    ctx = ops_apply._context_for(db, op, NOW, client_id=client_id_of("c1"), replay=_replay(),
                                  canonical=title_reader(db))
     assert isinstance(ctx, ops_core.DeleteConflictContext)
     assert isinstance(ctx.landing.header, ops_core.FreshHeader)
@@ -1033,6 +1033,8 @@ def _move(uid: BlockUid, parent: BlockUid | None) -> MoveOp:
      "DeleteContext", None),
     (DeleteOp(op="delete", uid=uid_of("uid_b2"), base_subtree_hash=sha_of("0" * 64)),
      "DeleteConflictContext", None),
+    (DeleteOp(op="delete", uid=uid_of("uid_b2"), copy_unless="made_here"),
+     "DeleteConflictContext", None),
     (DeleteOp(op="delete", uid=_GHOST), "SkipContext", "noop"),
     (SetCollapsedOp(op="set_collapsed", uid=uid_of("uid_b2"), collapsed=True),
      "BlockContext", None),
@@ -1044,7 +1046,7 @@ def _move(uid: BlockUid, parent: BlockUid | None) -> MoveOp:
      "LandedSkipContext", "orphan_structural"),
     (SetViewTypeOp(op="set_view_type", uid=_GHOST, view_type="numbered"),
      "LandedSkipContext", "orphan_structural"),
-    (_edit(uid_of("uid_b6"), "plain"), "BlockContext", None),
+    (_edit(uid_of("uid_b6"), "plain"), "PlainEditContext", None),
     (_edit(uid_of("uid_b6"), "clean", base=_B6_TEXT), "TextEditContext", "clean"),
     (_edit(uid_of("uid_b6"), _B6_TEXT, base="stale"), "TextEditContext", "identical"),
     (_edit(uid_of("uid_b6"), "mine", base="stale"), "TextConflictContext",
@@ -1058,7 +1060,7 @@ def test_context_for_picks_the_context_its_classification_calls_for(
     # it for every way an op can plan. `detail` is the skip kind, the text
     # edit outcome, or whether a create's uid is taken.
     parsed = _batch(op).ops[0]
-    ctx = ops_apply._context_for(db, parsed, NOW, replay=_replay(),
+    ctx = ops_apply._context_for(db, parsed, NOW, client_id=client_id_of("c1"), replay=_replay(),
                                  canonical=title_reader(db))
     assert type(ctx).__name__ == context
     if isinstance(ctx, ops_core.SKIPPED_CONTEXTS):

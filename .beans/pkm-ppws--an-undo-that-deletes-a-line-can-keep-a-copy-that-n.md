@@ -5,27 +5,41 @@ status: todo
 type: bug
 priority: low
 created_at: 2026-12-28T00:12:29Z
-updated_at: 2026-12-28T00:12:29Z
+updated_at: 2026-12-28T16:37:00Z
 ---
 
-An undo or redo that deletes a block has the server keep a copy when the block holds anything that is not this tab's own (`ownText.ts`). In the cases below it keeps a copy, on today's daily note, though nobody else wrote anything. Nothing is lost. Each needs a line made since the page was last loaded, and then undone away.
+An undo or redo that deletes a block has the server keep a copy when another
+client has written in any block that goes, by the server's own record
+(docs/architecture/write-path.md, Block authors). In the case below it keeps a
+copy, on today's daily note, though nobody else wrote anything. Nothing is lost.
+It needs a line made since the page was last loaded, and then undone away.
 
-| Case | Copy | Found by |
+| Case | Copy |
+|---|---|
+| `((ref))` in the line, and the page of that block deleted. The server copies the block's text into the line | "see far words now" |
+
+The text copied in can be another device's, and its own block is gone, so the
+line counts as shared from then on. A line whose words were all this client's
+gets a copy too.
+
+## Closed by the server's record
+
+Checked one by one on 2026-12-28, once the tab's own record (`ownText.ts`) was
+gone:
+
+| Case | Now | Checked by |
 |---|---|---|
-| A file in the line is deleted from the Files page | "list here" | review, unit run |
-| `((ref))` in the line, and the page of that block deleted | "see far words now" | review, unit run |
-| `[label]([[Page]])` in the line, and Page deleted in this tab. The server keeps only the label (`_unlink_bracket` in `pkm/unlink.py`), and `retitled` keeps the form of the link | "see x now" | review, unit run |
-| `##[[Page]]`, the same | the line | review, one of 25 mismatches read |
-| Another device moves a child of the line to another page, and this tab then deletes the line and undoes the making of the child | the child | the undo property |
-| A line's delete is undone, an earlier text is put back in it by a cell notice's Undo or by undoing an edit, and the delete is redone, where another device had written or cut words in the line | the line | the undo property |
-| This tab's own write to a block on another page is refused | the line | the undo property |
-
-The label form needs what `_alias_label` and `_unlink_bracket` do, tags in the label included. It is not a one-line change to `retitled`.
-
-A hash per block in the delete, with the server following its own `block_rewrites` from that hash, would settle the first four and remove `retitled`. That is for the sync design review (pkm-xqld).
+| A file in the line is deleted from the Files page | no copy | `test_an_asset_delete_leaves_the_record` |
+| `[label]([[Page]])` in the line, and Page deleted | no copy | run at the server |
+| `##[[Page]]`, the same | no copy | run at the server |
+| Another device moves a child of the line to another page, and this tab then deletes the line and undoes the making of the child | no copy | the undo property, its exemption gone |
+| A line's delete is undone, an earlier text is put back in it, and the delete is redone, where another device had written in the line | no copy | the same |
+| This tab's own write to a block on another page is refused | no copy | the same |
 
 ## Checklist
 
-- [ ] Decide between the hash per block and following each case here
-- [ ] The cases chosen have a test each
-- [ ] The row "An own text that the server rewrote for another reason" in contracts/frontend-editor.md says what is left
+- [x] Decide between the hash per block and following each case here: neither,
+      the server records who wrote what
+- [x] The cases chosen have a test each
+- [ ] Decide whether the case that is left is worth closing: the server would have
+      to take the record of the block whose text it copies in

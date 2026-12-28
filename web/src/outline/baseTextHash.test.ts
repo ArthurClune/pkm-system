@@ -119,6 +119,12 @@ describe("stampBaseTextHashes on delete", () => {
     expect(stampBaseTextHashes(tree(), canonicalTitleOf("AI"), ops)[0]).toBe(ops[0]);
   });
 
+  test("leaves a replay's delete, which the server judges, alone", () => {
+    const ops: BlockOp[] = [
+      { op: "delete", uid: uidOf("tuid-r"), copy_unless: "placed_here" }];
+    expect(stampBaseTextHashes(tree(), canonicalTitleOf("AI"), ops)).toEqual(ops);
+  });
+
   test("leaves a delete of an unknown node unstamped", () => {
     const ops: BlockOp[] = [{ op: "delete", uid: uidOf("elsewhere") }];
     expect(stampBaseTextHashes(tree(), canonicalTitleOf("AI"), ops)[0])

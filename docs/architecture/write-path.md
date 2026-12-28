@@ -211,6 +211,34 @@ sender did not take the link out.
 so a reorder does not diverge it. On a mismatch the delete still wins, after
 copying the subtree's text into a conflict entry.
 
+## Block authors
+
+An undo of a new block, or a redo of a delete, takes out whole blocks that
+another device may have written in. The tab cannot tell: its write and theirs
+can cross, and the block can be on a page the tab does not show. The server
+gets every write with its `client_id`, so it records whose words each block
+holds, and a replay's `delete` asks for a copy unless they are all the
+sender's (`copy_unless`,
+[contract](contracts/write-path.md#block-authors)).
+
+**Where the record is in doubt it says nobody, which keeps a copy.** A copy
+that nobody needs is deleted in a moment, and lost words are not found again.
+So a line that another device changed and changed back counts as shared, as
+does one with a deleted block's text copied in.
+
+`made_by` and `placed_by` differ because an undone delete puts back whatever
+was there, another device's words included. The redo may take those again: a
+block can only be put back once it is gone, and whoever deleted it had seen its
+words or had a copy kept. The undo of the block's create may not, since the
+words are still another device's.
+
+A `client_id` lasts as long as a page load, and so does the undo history that
+sends these deletes. A new tab is another client, whoever holds it.
+
+The delete's row comes from a trigger (`blocks_authors_ad`), so that no route
+can miss it. Without one, putting back a block older than the table would look
+like making a new one. For the same reason the rows are never pruned.
+
 ## Missing targets
 
 An op whose block, or create or move parent, is gone is skipped and reported

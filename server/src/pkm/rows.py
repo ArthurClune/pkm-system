@@ -16,9 +16,10 @@ from typing import (Literal, NamedTuple, NewType, TypedDict, Union, get_args,
                     get_origin, get_type_hints)
 
 from pkm.brand_registry import SHAPES
-from pkm.contracts.ops import (BatchId, BlockUid, HeadingLevel, OrderIdx,
-                               PageId, RewriteKind, Sha256Hex, SidebarEntryId,
-                               SidebarOrderIdx, SyncSeq, ViewType)
+from pkm.contracts.ops import (BatchId, BlockUid, ClientId, HeadingLevel,
+                               OrderIdx, PageId, RewriteKind, Sha256Hex,
+                               SidebarEntryId, SidebarOrderIdx, SyncSeq,
+                               ViewType)
 from pkm.contracts.responses import EntityKind
 from pkm.refs import CanonicalTitle, RefKind
 
@@ -86,6 +87,9 @@ class Row(TypedDict, total=False):
     header_uid: BlockUid
     # page_deletions
     deleted_at: int
+    # block_authors
+    made_by: ClientId | None
+    placed_by: ClientId | None
     # sync_meta
     sync_meta_key: str
     sync_meta_value: str

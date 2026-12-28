@@ -422,7 +422,7 @@ HASHED_FIELDS: dict[str, frozenset[str]] = {
 # Fields added after ops of that kind were stored: hashed only when set.
 DROPPED_WHEN_UNSET: dict[str, frozenset[str]] = {
     "update_text": frozenset({"page_title"}),
-    "delete": frozenset({"base_subtree_hash"}),
+    "delete": frozenset({"base_subtree_hash", "copy_unless"}),
 }
 # Fields the worker fills into the durable copy of a batch only; the web
 # test replica/opHashesParity.test.ts pins its fill set to the same list.
@@ -444,9 +444,11 @@ def test_every_op_kind_has_pinned_hashes():
     """A batch committed before a deploy and retried after it, its ack
     lost, must hash as it did or it 409s and the client poisons a batch
     the server holds. Each kind is pinned bare and, where it has optional
-    fields, with every one of them set."""
+    fields, with every one of them set. A kind's full case from before a
+    field was added stays, as `<kind>-before-<field>`."""
     members = _op_members()
-    names = [case["name"] for case in OP_HASH_CASES]
+    earlier = [case for case in OP_HASH_CASES if "-before-" in case["name"]]
+    names = [case["name"] for case in OP_HASH_CASES if case not in earlier]
     minimal = {name.removesuffix("-minimal") for name in names
                if name.endswith("-minimal")}
     assert minimal == set(members), (
@@ -459,7 +461,10 @@ def test_every_op_kind_has_pinned_hashes():
     for case in OP_HASH_CASES:
         op = _BLOCK_OP.validate_python(case["op"])
         fields = members[op.op].model_fields
-        if case["name"].endswith("-minimal"):
+        if case in earlier:
+            added = case["name"].partition("-before-")[2]
+            assert getattr(op, added) is None, case["name"]
+        elif case["name"].endswith("-minimal"):
             assert set(case["op"]) == {n for n, f in fields.items()
                                        if f.is_required()}, case["name"]
         else:

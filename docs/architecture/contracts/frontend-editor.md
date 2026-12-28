@@ -415,37 +415,15 @@ splits them:
 | The caret | goes to the words it was at, wherever they are now |
 | A redo | as an undo, with before and after exchanged |
 
-A replay that deletes a block, the undo of its making or the redo of its
-deletion, goes ahead whatever the block holds by then. What its
-`base_subtree_hash` is of decides whether the server
-[keeps a copy](write-path.md#conflicts), for each block that goes:
+A replay that deletes a block goes ahead whatever the block holds by then, and
+whether the page is read, cannot be read or lacks the block. It sends no
+`base_subtree_hash`. [Block authors](write-path.md#block-authors) has which
+blocks the server keeps a copy of:
 
-| Case | Hashed as | A copy |
-|---|---|---|
-| It holds a text of this tab's own | holding that text | no |
-| It holds another text | holding the last own one (`ownSubtreeHash`) | yes, of all that goes |
-| This tab neither made it nor put it back | not there | yes, of all that goes |
-| Another device moved it away or removed it, and the page shows that | not there | no |
-| The page cannot be read, or lacks the block to delete | holding the last own text, with every block this tab knows to be under it (`knownSubtree`) | if the server has anything else. So also when this tab's last write there was refused, or when another device took the block, or one under it, from under one that this tab deleted: a copy that nobody needs |
-
-Which texts of a block are this tab's own (`noteOwnOps`):
-
-| Text | For an undo | For a redo |
-|---|---|---|
-| An edit here created the block with it | own | own, until a replay puts the block back |
-| A replay last put the block back with it | as it was before | own, whoever wrote it |
-| Written here over an own text, from an outline, a list or a query cell | own | own |
-| Written here over a text that is not own | not own | not own |
-| Written by a replay over an own text | own if the text it had recorded is | the same |
-| Put back by the Undo of a cell's notice (`runNoticeUndo`) | as by a replay | the same |
-| Written while the block was gone, and a replay then puts the block back with an own text | own; the text put back is the last own one | the same |
-| Put back by the Undo of a cell's notice or by a text's replay, after a delete of the block was undone, when another device had written or cut words in it | not own | not own, so a copy is kept that nobody needs |
-| Another device's, in a block that it then deleted itself, and a replay puts it back | as it was before | own: that device took it out, so nobody is owed a copy |
-| Another device's, which this tab cut, and the server refused to have it put back; a replay then puts the block back with it | as it was before | own: this tab took it out, so nobody is owed a copy |
-| An own text as a rename, a merge or a page's deletion made here leaves it (`retitled`) | own | own |
-| An own text that the server rewrote for another reason, as when a file is deleted from the Files page | not own, so a copy is kept that nobody needs | the same |
-| Written by another device or another tab | own only if it is the same as an own one | the same |
-| A second waiting replay puts back a block that is there | no change | adds its text; the others stay own |
+| Case | `copy_unless` |
+|---|---|
+| The undo of a block's making | `made_here` |
+| The redo of a block's deletion | `placed_here` |
 
 Where an outline edit's replay puts a block that the edit moved:
 

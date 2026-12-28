@@ -150,6 +150,7 @@ tables kept in step by triggers. `blocks_fts` is keyed by implicit rowid, so
 | `applied_batches` | Each batch's request hash and stored ack | `post_ops` |
 | `block_rewrites` | What a rename, merge, title migration or page delete did to one block's text, replayed over a stale edit ([Conflicts](write-path.md#conflicts)); `schema.py` says what each `kind` stores, and [contracts/backend.md](contracts/backend.md#database) the rows each write leaves. Pruned after `BLOCK_REWRITE_RETENTION_MS` | `store.insert_block_rewrites` only, which the store's rewrites and a planned `RecordRewrite` effect both call |
 | `page_deletions` | Each user-deleted page's title and the journal head after it ([Stale batches](write-path.md#stale-batches)). Pruned on the same window | `store.delete_page_unlinking` only |
+| `block_authors` | Which client made each block and which last put it back, while no other has written in it ([Block authors](write-path.md#block-authors)). Never pruned | `store.set_block_authors`, and a trigger on a `blocks` delete |
 | `conflict_headers` | Today's conflict header per block; a new header deletes other days' rows | `ops_apply._execute` |
 | `sync_meta` | `db_generation` (a rebuilt or restored database gets a new one and clients rebootstrap) and the `plain_space_title_canonicalization` flag | startup, title migration apply, `pkm.backup.restore` |
 

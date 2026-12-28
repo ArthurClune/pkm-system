@@ -189,7 +189,7 @@ describe("planReplay", () => {
     const live = [block("tuid-a", "old", { order_idx: orderIdxOf(0) }),
                   block("tuid-x", "other", { order_idx: orderIdxOf(1) }),
                   block("tuid-b", "two now", { order_idx: orderIdxOf(5) })];
-    const plan = planReplay(live, redoing(recorded, anchors), "redo", new Map());
+    const plan = planReplay(live, redoing(recorded, anchors), "redo");
     expect(plan.refusal).toBeNull();
     expect(plan.resolved[0]).toMatchObject({ op: "create", order_idx: 5 });
     expect(plan.next?.map((n) => n.uid)).toEqual([A, uidOf("tuid-x"), uidOf("tuid-new"), B]);
@@ -205,7 +205,7 @@ describe("planReplay", () => {
     ];
     const anchors = historyAnchors(abc(), P, recorded, []).ops;
     const live = applyOps(abc(), [{ op: "update_text", uid: B, text: "theirs" }], P);
-    const plan = planReplay(live, redoing(recorded, anchors), "redo", new Map());
+    const plan = planReplay(live, redoing(recorded, anchors), "redo");
     expect(plan).toMatchObject({ refusal: CHANGED_SINCE, resolved: [],
                                  focus: null, next: live, wireOps: [] });
   });
@@ -216,9 +216,9 @@ describe("planReplay", () => {
                                text: "" },
                              { op: "update_text", uid: B, text: "edited" }];
     const anchors = deep.map(() => null);
-    expect(planReplay(chain(MAX_OUTLINE_DEPTH), redoing(deep, anchors), "redo", new Map()).refusal)
+    expect(planReplay(chain(MAX_OUTLINE_DEPTH), redoing(deep, anchors), "redo").refusal)
       .toBe(DEPTH_NOTICE);
-    const plan = planReplay(null, redoing(deep, anchors), "redo", new Map());
+    const plan = planReplay(null, redoing(deep, anchors), "redo");
     expect(plan).toMatchObject({ refusal: null, resolved: deep, focus: null,
                                  next: null, wireOps: deep });
   });
@@ -226,10 +226,10 @@ describe("planReplay", () => {
   it("a refused replay has no wire ops", () => {
     const tooLong: BlockOp[] = [{ op: "update_text", uid: B,
                                   text: "x".repeat(MAX_BLOCK_TEXT_CHARS + 1) }];
-    const live = planReplay(abc(), redoing(tooLong, [null]), "redo", new Map());
+    const live = planReplay(abc(), redoing(tooLong, [null]), "redo");
     expect(live.refusal).not.toBeNull();
     expect(live.wireOps).toEqual([]);
-    const unread = planReplay(null, redoing(tooLong, [null]), "redo", new Map());
+    const unread = planReplay(null, redoing(tooLong, [null]), "redo");
     expect(unread.refusal).toBe(live.refusal);
     expect(unread.wireOps).toEqual([]);
   });

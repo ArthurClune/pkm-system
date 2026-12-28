@@ -582,7 +582,7 @@ it("shows another device's edit as the server stored it, without a read", () => 
   const read = vi.fn(() => new Promise<BlockNode[]>(() => undefined));
   outline.setAuthoritativeLoader("editable", read);
 
-  outline.applyRemote({ client_id: clientIdOf("remote"), ts: 1,
+  hearOutlineBatch({ client_id: clientIdOf("remote"), ts: 1,
     ops: [update("see [[Cognition]] x")] });
 
   const shown = outline.getSnapshot().blocks;

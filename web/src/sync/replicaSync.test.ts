@@ -8,7 +8,7 @@ import { wallClock } from "../clock";
 import type { DroppedBatch, PendingBatch, Replica, ReplicaInit, SnapshotApplyResult } from "../replica/client";
 import { RECOVERY_LEASE_MS } from "../replica/client";
 import { createRecoveryLease } from "../replica/recoveryLease";
-import { LEASE_EXPIRED } from "../replica/workerHandlers";
+import { LEASE_EXPIRED } from "../replica/recoveryLease";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError } from "../replica/errors";
 import {
   uidOf, clientIdOf, batchIdOf, seqOf, pendingRowIdOf, sentBatchId, sentBody, bodyBatchId,

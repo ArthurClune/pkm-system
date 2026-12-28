@@ -12,7 +12,8 @@ import type { Changes, Snapshot } from "../replica/apply";
 import { createReplica, RECOVERY_LEASE_MS, type Replica } from "../replica/client";
 import { serveRpc, toPortLike } from "../replica/rpc";
 import { openRawTestDb, type TestDb } from "../replica/testDb";
-import { buildHandlers, LEASE_EXPIRED } from "../replica/workerHandlers";
+import { LEASE_EXPIRED } from "../replica/recoveryLease";
+import { buildHandlers } from "../replica/workerHandlers";
 import {
   batchIdOf, canonicalTitleOf, orderIdxOf, pageIdOf, seqOf, uidOf,
 } from "../test-helpers";

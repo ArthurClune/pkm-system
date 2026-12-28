@@ -6,7 +6,7 @@ import { MAX_BLOCK_TEXT_CHARS } from "../grammar/textLimits";
 import type { PendingBatch, Replica } from "../replica/client";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError }
   from "../replica/errors";
-import { LEASE_EXPIRED } from "../replica/workerHandlers";
+import { LEASE_EXPIRED } from "../replica/recoveryLease";
 import { batchIdOf, clientIdOf, defer, pendingRowIdOf, rawTitleOf, seqOf,
          uidOf } from "../test-helpers";
 import type { ClientRuntime, ClientRuntimeDeps } from "./clientRuntime";

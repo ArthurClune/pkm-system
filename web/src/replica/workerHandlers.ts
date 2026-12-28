@@ -28,7 +28,6 @@ import { allBatches, deleteBatch, type DurablePendingRow, enqueueBatch,
 import { createRecoveryLease } from "./recoveryLease";
 import type { RpcHandlers } from "./rpc";
 
-export { LEASE_EXPIRED } from "./recoveryLease";
 
 type DiscardFile = () => Promise<void> | void;
 

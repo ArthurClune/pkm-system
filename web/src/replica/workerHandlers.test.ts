@@ -14,7 +14,8 @@ import { failingOnce, fakeCarryFiles, openRawTestDb, openTestDb,
          withDamagedFreelist, withUnreadableQueue } from "./testDb";
 import { setMeta } from "./meta";
 import { subtreeHash } from "./subtreeHash";
-import { buildHandlers, LEASE_EXPIRED, type WorkerDeps } from "./workerHandlers";
+import { LEASE_EXPIRED } from "./recoveryLease";
+import { buildHandlers, type WorkerDeps } from "./workerHandlers";
 import {
   batchIdOf, canonicalTitleOf, orderIdxOf, pageIdOf, pendingRowIdOf, rawTitleOf, seqOf, uidOf,
 } from "../test-helpers";

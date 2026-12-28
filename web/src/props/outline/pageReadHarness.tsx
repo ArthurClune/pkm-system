@@ -189,7 +189,7 @@ function PageViewStub({ outlineRef, refetchRef, seam }: {
     useOutlinePageLoad(PAGE_TITLE, substituteMissingDaily);
   // React may render this again without its child.
   if (payload === null) outlineRef.current = null;
-  refetchRef.current = () => { reload("resync"); };
+  refetchRef.current = reload;
   return payload &&
     <OutlineView initial={payload.blocks} outlineRef={outlineRef}
                  seam={seam} />;

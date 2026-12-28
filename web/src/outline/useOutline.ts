@@ -139,6 +139,10 @@ export function useOutline(
     for (const listener of [...draftEndListenersRef.current]) listener();
   }, [unloadOwner]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopTimer = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }, []);
   // The notice a refused draft showed, cleared once a flush gets past it.
   const draftNoticeRef = useRef<string | null>(null);
   // What an undo or redo last said here.
@@ -209,14 +213,11 @@ export function useOutline(
 
   /** End the pending draft and hand it over for flushing. */
   const takePendingDraft = useCallback((): PendingDraft | null => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    stopTimer();
     const pending = pendingRef.current;
     if (pending) endDraft();
     return pending;
-  }, [endDraft]);
+  }, [endDraft, stopTimer]);
 
   /** The notice when the pending draft holds a ref whose title the server
    * refuses, else null. Typing judges every ref but the one whose title the
@@ -236,16 +237,13 @@ export function useOutline(
     const pending = pendingRef.current;
     if (!pending) return;
     endDraft();
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    stopTimer();
     draftNoticeRef.current = null;
     setNoticeSlots((s) => clearNoticeIf(s, "edit", notice));
     // listed first, so the unload guard is not detached and attached again
     dropDraft({ pageTitle, text: pending.text, notice });
     markRefusedPending();
-  }, [pageTitle, markRefusedPending, endDraft]);
+  }, [pageTitle, markRefusedPending, endDraft, stopTimer]);
 
   /** Drop a refused draft whose block has left the tree or is hidden under
    * a collapsed ancestor: no textarea can show it there. */
@@ -272,10 +270,7 @@ export function useOutline(
     releaseUnshownDraft();
     const draftNotice = draftRefusal();
     if (draftNotice !== null) {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      stopTimer();
       draftNoticeRef.current = draftNotice;
       markRefusedPending();
       setNotice("edit", draftNotice);
@@ -318,7 +313,7 @@ export function useOutline(
       setFocus(plan.focus);
     }
     return applied;
-  }, [releaseUnshownDraft, draftRefusal, takePendingDraft,
+  }, [releaseUnshownDraft, draftRefusal, takePendingDraft, stopTimer,
       markRefusedPending, pageTitle, sync, setNotice]);
 
   const edit = useCallback((uid: BlockUid, plan: (node: BlockNode,
@@ -484,10 +479,7 @@ export function useOutline(
       if (pending?.uid !== uid) return;
       pendingRef.current = { ...pending, text };
       markRefusedPending();
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      stopTimer();
       // held: the caret is mid [[ref / #tag token — autosaving now
       // would create a page from the half-typed title. The draft stays
       // pending; blur, structural edits, undo, tab-hide and navigation
@@ -674,8 +666,8 @@ export function useOutline(
     onRefusedEdit: (notice) => setNotice("edit", notice),
     onCopyNotice: (text) => setNotice(
       "copy", text === null ? null : copyFailedNotice(text)),
-  }), [run, edit, flushNow, flushOtherDraft, markRefusedPending, unloadOwner, pageTitle,
-      selection, sync, confirm, uploadAndPlace, setNotice]);
+  }), [run, edit, flushNow, flushOtherDraft, stopTimer, markRefusedPending,
+      unloadOwner, pageTitle, selection, sync, confirm, uploadAndPlace, setNotice]);
 
   const dnd = useMemo<OutlineDndApi>(() => ({
     flushDraft: flushNow,

@@ -1151,12 +1151,12 @@ it("keeps a tree up to date while another outline of it is open", () => {
 it("runs a read put off until the writes settle, even if they have", async () => {
   const handle = acquireOutlineSession(rawTitleOf("Settled already"), null);
   const read = vi.fn();
-  handle.whenAnswerable(read, false);
+  handle.putOff("answerable", read, false);
   await Promise.resolve();
   expect(read).toHaveBeenCalledTimes(1);
   const cancelled = vi.fn();
-  handle.whenAnswerable(cancelled, false)();
-  handle.whenAnswerable(cancelled, false);
+  handle.putOff("answerable", cancelled, false)();
+  handle.putOff("answerable", cancelled, false);
   handle.release();
   await Promise.resolve();
   expect(cancelled).not.toHaveBeenCalled();
@@ -1215,8 +1215,8 @@ it("runs a read put off until the replica catches up once, if still wanted",
      }, []);
      const caughtUp = deferred<void>();
      const [read, cancelled] = [vi.fn(), vi.fn()];
-     handle.whenAnswerable(read, caughtUp.promise);
-     handle.whenAnswerable(cancelled, caughtUp.promise)();
+     handle.putOff("answerable", read, caughtUp.promise);
+     handle.putOff("answerable", cancelled, caughtUp.promise)();
      await Promise.resolve();
      expect(read).not.toHaveBeenCalled();
      caughtUp.resolve(undefined);

@@ -114,19 +114,13 @@ export interface OutlineSessionHandle {
   subscribe(listener: () => void): () => void;
   claimEditor(owner: symbol): EditorLease;
   /** Where to read the page from now; null while the writes that wait are
-   * in neither source (whenReadable). */
+   * in neither source. */
   readSource(): ReadSource | null;
   /** outlineState's rule, for the page as it stands now. */
   mayTakeTemplate(): boolean;
-  /** Runs `read` once, when readSource answers again. */
-  whenReadable(read: () => void): () => void;
-  /** Runs `read` once, when no write waits, the replica has caught up or may
-   * have an answer after all: for a replica that had none. */
-  whenAnswerable(read: () => void, behindUntil: BehindUntil): () => void;
-  /** For a view whose read failed: runs `read` once something says that the
-   * page may be there now, and not before, or a failing server would get a
-   * steady stream of requests. */
-  whenToldAgain(read: () => void): () => void;
+  /** Runs `read` once, when `until` says. Returns its cancel. */
+  putOff(until: ReadableWhen, read: () => void,
+         behindUntil?: BehindUntil): () => void;
   beginAuthoritativeRead(source?: ReadSource): ReadToken;
   /** What to do with the answer to `token` (outlineState's judgeAnswer). One
    * that a newer read has superseded is shown, which receiving it refuses. */
@@ -178,10 +172,17 @@ interface RegisteredLoader {
   load: OutlineLoader;
 }
 
-/** A read put off: until the page can be read from somewhere, because the
- * replica had no answer, or because the last one failed. */
+/** What a read put off waits for:
+ *  * `readable`: readSource answers again;
+ *  * `answerable`: no write waits, the replica has caught up or may have an
+ *    answer after all. For a replica that had none;
+ *  * `told`: something says that the page may be there now. For a read that
+ *    failed: tried any sooner, a failing server would get a steady stream of
+ *    requests. */
+export type ReadableWhen = "readable" | "answerable" | "told";
+
 interface PutOff {
-  until: "readable" | "answerable" | "told";
+  until: ReadableWhen;
   /** OutlineState.changes then. A write made since may be the page's first
    * block, and the replica has an answer once it holds it. */
   changes: number;
@@ -216,6 +217,12 @@ const capturedLeftovers = new Set<Set<Leftover>>();
  * read that was to bring it failed or no server was reached. */
 const RETRY_DELAYS_MS = [1_000, 3_000, 9_000];
 
+/** A read that keeps its session, though no view may hold it. A view's is
+ * `out` until its answer comes, and `publishing` while that is shown. One of
+ * a request for several pages is `captured`, and `activated` once the answer
+ * has the page. */
+type HeldRead = "out" | "publishing" | "captured" | "activated";
+
 interface Session {
   title: RawTitle;
   state: OutlineState;
@@ -226,8 +233,7 @@ interface Session {
   waiters: LeaseRecord[];
   authoritativeRead: Promise<void> | null;
   authoritativeAgain: boolean;
-  reservations: number;
-  activatedCaptures: Set<RequestId>;
+  heldReads: Map<RequestId, HeldRead>;
   loaders: Map<symbol, RegisteredLoader>;
   /** The leftovers not known to be on this page. One that has ended stays,
    * with the first read sent since: an earlier one may have it wrong. */
@@ -237,7 +243,6 @@ interface Session {
    * made, which the server does not have, or that this tab took off the page
    * before it was told of the leftover. */
   leftBlocks: Set<BlockUid>;
-  manualReads: Set<RequestId>;
   readers: Set<WaitingReader>;
   ownReadPutOff: OwnPutOff | null;
   /** `tries`: since something last asked for the page. */
@@ -277,13 +282,16 @@ function replayFor(
 }
 
 function maybeDeleteSession(session: Session): void {
-  if (session.handles === 0 && session.reservations === 0 &&
+  if (session.handles === 0 && session.heldReads.size === 0 &&
       session.state.waiting.size === 0 &&
       session.authoritativeRead === null &&
       sessions.get(session.title) === session) {
     sessions.delete(session.title);
   }
 }
+
+const readsOut = (session: Session): RequestId[] =>
+  [...session.heldReads].flatMap(([id, held]) => held === "out" ? [id] : []);
 
 const snapshotOf = (session: Session): SharedOutlineSnapshot => ({
   blocks: session.state.blocks,
@@ -377,7 +385,7 @@ function applyTransition(
 const needsRetry = (session: Session): boolean =>
   (session.ownReadPutOff?.noServer ??
     (session.state.tree === "current" && session.state.mayLack)) &&
-  session.authoritativeRead === null && session.manualReads.size === 0 &&
+  session.authoritativeRead === null && readsOut(session).length === 0 &&
   !isRepairActive() && !isOffline() &&
   (session.pullsAwaited === 0 || session.state.waiting.size === 0);
 
@@ -400,15 +408,11 @@ function scheduleRetry(session: Session): void {
   }, RETRY_DELAYS_MS[retry.tries]);
 }
 
-function expireManualReadsBefore(session: Session, requestId: RequestId): void {
+function expireReadsBefore(session: Session, requestId: RequestId): void {
   session.election.expireRecoveryBefore(requestId);
-  let expired = 0;
-  for (const id of session.manualReads) {
-    if (id >= requestId) continue;
-    session.manualReads.delete(id);
-    expired += 1;
+  for (const id of readsOut(session)) {
+    if (id < requestId) session.heldReads.delete(id);
   }
-  session.reservations -= expired;
 }
 
 function startAuthoritativeRead(
@@ -417,7 +421,7 @@ function startAuthoritativeRead(
   const started = beginRead(session.state, source);
   session.state = started.state;
   session.ownReadPutOff = null;
-  expireManualReadsBefore(session, started.token.requestId);
+  expireReadsBefore(session, started.token.requestId);
   return started.token;
 }
 
@@ -479,14 +483,15 @@ function finishManualRead(
   behindUntil: BehindUntil = false,
   ofPageMadeHere = false,
 ): boolean {
-  if (!session.manualReads.delete(token.requestId)) return false;
+  if (session.heldReads.get(token.requestId) !== "out") return false;
+  session.heldReads.set(token.requestId, "publishing");
   try {
     return blocks !== undefined
       ? receiveAuthoritative(session, token, blocks, behindUntil, false,
                              ofPageMadeHere)
       : false;
   } finally {
-    session.reservations -= 1;
+    session.heldReads.delete(token.requestId);
     scheduleRetry(session);
     session.election.schedule();
     maybeDeleteSession(session);
@@ -498,7 +503,7 @@ function abandonManualRead(
   token: ReadToken,
   error: unknown,
 ): boolean {
-  const current = session.manualReads.has(token.requestId) &&
+  const current = session.heldReads.get(token.requestId) === "out" &&
     token.requestId === session.state.latestRequestId;
   finishManualRead(session, token);
   session.election.noteReadAbandoned(token.requestId, error, current);
@@ -516,7 +521,7 @@ function electLoader(session: Session): OutlineLoader | null {
   return null;
 }
 
-function putOffOwnRead(session: Session, until: PutOff["until"],
+function putOffOwnRead(session: Session, until: ReadableWhen,
                        behindUntil: BehindUntil = false): void {
   session.ownReadPutOff = { until, changes: session.state.changes,
                             noServer: behindUntil === "offline" };
@@ -763,8 +768,7 @@ function canBootstrapExistingSession(session: Session): boolean {
   return session.state.tree === "unread" &&
     session.state.revision === 0 &&
     session.state.waiting.size === 0 &&
-    session.manualReads.size === 0 &&
-    session.reservations === 0 &&
+    session.heldReads.size === 0 &&
     session.authoritativeRead === null &&
     !session.authoritativeAgain;
 }
@@ -787,12 +791,10 @@ function createSession(
     waiters: [],
     authoritativeRead: null,
     authoritativeAgain: false,
-    reservations: 0,
-    activatedCaptures: new Set(),
+    heldReads: new Map(),
     loaders: new Map(),
     leftovers: new Map([...leftovers].map((leftover) => [leftover, null])),
     leftBlocks: new Set(),
-    manualReads: new Set(),
     readers: new Set(),
     ownReadPutOff: null,
     retry: { timer: null, tries: 0 },
@@ -802,9 +804,10 @@ function createSession(
       title,
       latestRequestId: () => session.state.latestRequestId,
       hasActivatedCapture: (requestId) =>
-        session.activatedCaptures.has(requestId),
-      manualReadCount: () => session.manualReads.size,
-      hasManualRead: (requestId) => session.manualReads.has(requestId),
+        session.heldReads.get(requestId) === "activated",
+      manualReadCount: () => readsOut(session).length,
+      hasManualRead: (requestId) =>
+        session.heldReads.get(requestId) === "out",
       repairActive: isRepairActive,
       readPutOff: () =>
         [...session.readers].some(({ until }) => until !== "told"),
@@ -846,8 +849,8 @@ export function acquireOutlineSession(
   const readers = new Set<() => void>();
   const parentControllers = new Set<() => void>();
   const handleId = Symbol(`outline-handle:${title}`);
-  const putOff = (until: PutOff["until"], read: () => void,
-                  behindUntil: BehindUntil = false): (() => void) => {
+  const putOff: OutlineSessionHandle["putOff"] = (
+    until, read, behindUntil = false) => {
     if (released) return () => undefined;
     const reader = { until, read, changes: session.state.changes };
     const cancel = awaitRead(session, reader);
@@ -914,10 +917,7 @@ export function acquireOutlineSession(
     },
     readSource: () => readSource(session.state),
     mayTakeTemplate: () => mayTakeTemplate(session.state),
-    whenReadable: (read) => putOff("readable", read),
-    whenAnswerable: (read, behindUntil) =>
-      putOff("answerable", read, behindUntil),
-    whenToldAgain: (read) => putOff("told", read),
+    putOff,
     judgeAnswer: (token, blocks, behindUntil) => {
       const newest = () => token.requestId === session.state.latestRequestId;
       if (newest()) noteLeftovers(session, blocks, token);
@@ -928,8 +928,7 @@ export function acquireOutlineSession(
     beginAuthoritativeRead: (source) => {
       session.election.noteReadBeginning();
       const token = startAuthoritativeRead(session, source);
-      session.manualReads.add(token.requestId);
-      session.reservations += 1;
+      session.heldReads.set(token.requestId, "out");
       return token;
     },
     receiveAuthoritative: (token, blocks, behindUntil) =>
@@ -1062,7 +1061,8 @@ const heardByRequest = new Set<WsBatch[]>();
 export function hearOutlineBatch(batch: WsBatch): void {
   for (const heard of heardByRequest) heard.push(batch);
   for (const session of [...sessions.values()]) {
-    const requested = session.reservations > session.manualReads.size;
+    const requested = [...session.heldReads.values()].some(
+      (held) => held === "captured" || held === "activated");
     if (session.handles > 0 || requested) hearRemote(session, batch);
   }
 }
@@ -1248,10 +1248,9 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
   for (const [title, session] of sessions) {
     const reserved = reserveAuthoritativeRead(session.state);
     session.state = reserved.state;
-    session.reservations += 1;
+    session.heldReads.set(reserved.token.requestId, "captured");
     let released = false;
     let received = false;
-    let captureActivated = false;
     captures.set(title, {
       receive: (blocks, behindUntil) => {
         if (released || received) return;
@@ -1261,18 +1260,14 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
         );
         if (activatedState === null) return;
         session.state = activatedState;
-        captureActivated = true;
-        session.activatedCaptures.add(reserved.token.requestId);
-        expireManualReadsBefore(session, reserved.token.requestId);
+        session.heldReads.set(reserved.token.requestId, "activated");
+        expireReadsBefore(session, reserved.token.requestId);
         receiveAuthoritative(session, reserved.token, blocks, behindUntil);
       },
       release: () => {
         if (released) return;
         released = true;
-        if (captureActivated) {
-          session.activatedCaptures.delete(reserved.token.requestId);
-        }
-        session.reservations -= 1;
+        session.heldReads.delete(reserved.token.requestId);
         session.election.schedule();
         maybeDeleteSession(session);
       },

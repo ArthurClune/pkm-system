@@ -31,8 +31,8 @@
 // parent read dies or its owner unmounts).
 //
 // Events that start a read: mount and title change ("parent"); the session
-// electing this surface as the recovery controller ("parent"); reload(source)
-// — PageView's resync bump.
+// electing this surface as the recovery controller ("parent"); reload(),
+// PageView's resync bump.
 //
 // Generation and cancellation rules, which the orderings below implement:
 //  * every read takes the next generation, and starting one first releases
@@ -74,7 +74,7 @@ import {
 
 /** Why a read starts: only a "parent" read registers the surface as the
  * recovery controller. */
-export type PageReadSource = "parent" | "resync";
+type PageReadSource = "parent" | "resync";
 
 interface OutlineRead {
   handle: OutlineSessionHandle;
@@ -88,7 +88,7 @@ export interface OutlinePageLoad {
   /** The failure message for the requested title; each surface renders it. */
   error: string | null;
   /** Start a fresh guarded read, e.g. after a resync bump. */
-  reload: (source: PageReadSource) => void;
+  reload: () => void;
 }
 
 export function useOutlinePageLoad(
@@ -130,11 +130,11 @@ export function useOutlinePageLoad(
     const again = () => load(source, handle);
     const fail = (error: unknown) => {
       setErrorState({ title, message: String(error) });
-      cancelPutOffRef.current = handle.whenToldAgain(again);
+      cancelPutOffRef.current = handle.putOff("told", again);
     };
     const from = handle.readSource();
     if (from === null) {
-      cancelPutOffRef.current = handle.whenReadable(again);
+      cancelPutOffRef.current = handle.putOff("readable", again);
       setErrorState(null);
       return;
     }
@@ -169,7 +169,8 @@ export function useOutlinePageLoad(
     let behindUntil: BehindUntil = false;
     const putOff = () => {
       if (seq === seqRef.current) {
-        cancelPutOffRef.current = handle.whenAnswerable(again, behindUntil);
+        cancelPutOffRef.current =
+          handle.putOff("answerable", again, behindUntil);
         readRef.current = null;
       }
       readiness?.release();
@@ -259,8 +260,8 @@ export function useOutlinePageLoad(
   loadedRef.current = payload !== null;
   // With nothing to show yet, whichever read of the page wins must reach
   // this view, and only a "parent" read hears of the others.
-  const reload = useCallback((source: PageReadSource) =>
-    load(loadedRef.current ? source : "parent"), [load]);
+  const reload = useCallback(
+    () => load(loadedRef.current ? "resync" : "parent"), [load]);
   return {
     payload,
     error: errorState?.title === title ? errorState.message : null,

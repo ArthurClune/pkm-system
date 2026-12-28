@@ -139,7 +139,7 @@ What a view does on `reload`:
 | it shows the page | takes only the answer to its own read | the session shows any other |
 | it shows no page yet | takes the answer to whichever read of the page is newest | a read the session starts replaces the view's own |
 
-What a view whose own read failed does (`whenToldAgain`), a page and a sidebar
+What a view whose own read failed does (`putOff("told")`), a page and a sidebar
 panel alike:
 
 | Case | The view | Reason |

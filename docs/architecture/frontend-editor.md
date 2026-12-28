@@ -185,10 +185,10 @@ session may have a later one, with another device's batch on it.
 surfaces, `PageView` and `EditableSidebarPanel`. Both wrap their content in
 `BlockRefProvider`, which fetches refs typed after load, not the bare
 `BlockRefContext.Provider`. `PageView` answers a `resyncGeneration` bump with
-`reload("resync")`; the sidebar does not. A view that shows nothing yet must
+`reload()`; the sidebar does not. A view that shows nothing yet must
 hear of every read of its page, not only its own, or it can say "Loading…"
 for good. For the same reason a view whose read failed stays registered with
-its session, which tells it when to read again (`whenToldAgain`).
+its session, which tells it when to read again (`putOff`).
 
 The hook keys its session by the page's canonical title, which the main
 thread cannot compute. A first read that reports a different

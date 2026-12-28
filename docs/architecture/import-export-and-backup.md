@@ -14,6 +14,10 @@ writing. `rotation.py` prunes the snapshots. The job then runs the markdown
 export from that same snapshot and git-commits it. Any failure exits
 non-zero.
 
+A finished snapshot is only ever opened with `immutable=1`
+(`open_snapshot`). A plain read-only connection leaves `-wal` and `-shm`
+beside it, and the [restore](#restore) refuses a snapshot that has them.
+
 This job and `deploy/icloud_backup.py` each write a success record,
 `backups/last-success/<job>`. **It is a run's last act, written only when every
 step succeeded**, because the record is all `GET /api/backup-status` reads: one
@@ -39,9 +43,9 @@ rebootstrap ([sync-recovery.md § Rebootstrap
 triggers](sync-recovery.md#rebootstrap-triggers)).
 
 The snapshot is copied as bytes, then `init_db` and the rotation run on the
-copy before it is renamed over the target. Opening the snapshot instead would
-leave `-wal` and `-shm` beside it, since a read-only connection to a WAL-mode
-file cannot remove them on close.
+copy before it is renamed over the target. A snapshot with a `-wal` or `-shm`
+beside it is refused: it may be open, or its WAL may hold commits the file
+lacks.
 
 Both tools that swap a whole database file in, the restore and the importer,
 run `db_swap.swap_refusal` on the target. SQLite replays a leftover WAL over

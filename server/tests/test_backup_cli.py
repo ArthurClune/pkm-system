@@ -9,6 +9,7 @@ import pytest
 
 from rawread import read
 from pkm.backup.__main__ import main
+from pkm.backup.restore import restore_snapshot
 from pkm.backup.rotation import backup_name
 from pkm.backup.success import last_success, record_success
 from pkm.schema import DDL
@@ -83,6 +84,32 @@ def test_rotation_prunes_old_dailies(data_dir, tmp_path):
     assert not old.exists()
     assert mid.exists()  # latest of its month: kept forever
     assert (backups / "sqlite" / backup_name(date.today())).exists()
+
+
+def test_rotation_removes_the_wal_files_of_what_it_prunes(data_dir, tmp_path):
+    backups = tmp_path / "backups"
+    folder = backups / "sqlite"
+    folder.mkdir(parents=True)
+    for day in ("05", "06"):  # 06 is May 2020's latest, so it is kept
+        for suffix in ("", "-wal", "-shm"):
+            (folder / f"pkm-2020-05-{day}.sqlite3{suffix}").write_bytes(b"x")
+    main(["--data-dir", str(data_dir), "--backups-dir", str(backups),
+          "--keep-daily", "1"])
+    assert sorted(p.name for p in folder.glob("pkm-2020-*")) == [
+        "pkm-2020-05-06.sqlite3", "pkm-2020-05-06.sqlite3-shm",
+        "pkm-2020-05-06.sqlite3-wal"]
+
+
+def test_the_snapshot_of_a_wal_database_can_be_restored(data_dir, tmp_path):
+    con = sqlite3.connect(data_dir / "pkm.sqlite3")
+    con.execute("PRAGMA journal_mode=WAL")  # as the server's database is
+    con.close()
+    backups = tmp_path / "backups"
+    main(["--data-dir", str(data_dir), "--backups-dir", str(backups)])
+    name = backup_name(date.today())
+    assert [p.name for p in (backups / "sqlite").iterdir()] == [name]
+    assert restore_snapshot(backups / "sqlite" / name,
+                            tmp_path / "restored.sqlite3")
 
 
 def test_live_db_is_untouched(data_dir, tmp_path):

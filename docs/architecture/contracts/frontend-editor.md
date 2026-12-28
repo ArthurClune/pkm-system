@@ -39,8 +39,9 @@ reason that belongs to one row sits in that row.
 
 ## Per-title outline sessions
 
-"Waiting" writes are the page's tickets not yet settled. One is "stored" once
-its `settled` says `persisted`, and "in memory" once it says `failed`. One that
+"Waiting" writes are the page's tickets not yet settled
+(`OutlineState.waiting`). One is "stored" once its `settled` says `persisted`,
+and "in memory" once it says `failed`. One that
 an earlier page load left counts from when the session finds that it is on the
 page, and goes before the others. It is on the page when an op names the page,
 a block of the tree or of an answer, a block this tab took off the tree, or a

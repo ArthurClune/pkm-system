@@ -182,7 +182,7 @@ describe("outline causality", () => {
     });
 
     expect(result.state.blocks[0].text).toBe("server");
-    expect(result.state.relevantWrites.size).toBe(0);
+    expect(result.state.waiting.size).toBe(0);
   });
 
   it("ignores a stale transport token once a newer request exists", () => {
@@ -253,7 +253,7 @@ describe("outline causality", () => {
     expect(repaired.state.blocks.map((node) => node.text)).toEqual([
       "later local", "server repaired",
     ]);
-    expect(repaired.state.relevantWrites).toEqual(new Set(["later"]));
+    expect([...repaired.state.waiting.keys()]).toEqual(["later"]);
   });
 
   it("rejects a repair response when the revision advanced after dispatch", () => {
@@ -562,7 +562,7 @@ describe("a tree that no outline keeps up to date", () => {
     const { state, effects } = transitionOutline(shown, left(SECOND, 1));
     expect(effects).toEqual(LACKS);
     expect(readSource(state)).toBe("replica");
-    expect([...send(state, left(FIRST, 0)).relevantWrites])
+    expect([...send(state, left(FIRST, 0)).waiting.keys()])
       .toEqual([FIRST, SECOND, LAST]);
     expect(transitionOutline(state, left(SECOND, 1)).state).toBe(state);
   });
@@ -1070,7 +1070,7 @@ describe("outline change detection", () => {
       ops: [{ op: "set_collapsed", uid: uidOf("tuid-u1"), collapsed: false }],
     });
 
-    expect(result.state.relevantWrites.has(ticketIdOf("w1"))).toBe(true);
+    expect(result.state.waiting.has(ticketIdOf("w1"))).toBe(true);
     expect(result.state.revision).toBe(0);
     expect(result.state.blocks).toBe(state.blocks);
   });

@@ -236,7 +236,6 @@ interface Session {
   reservations: number;
   activatedCaptures: Set<RequestId>;
   loaders: Map<symbol, RegisteredLoader>;
-  trackedWrites: Set<TicketId>;
   /** The leftovers not known to be on this page. One that has ended stays,
    * with the first read sent since: an earlier one may have it wrong. */
   leftovers: Map<Leftover, RequestId | null>;
@@ -286,7 +285,8 @@ function replayFor(
 
 function maybeDeleteSession(session: Session): void {
   if (session.handles === 0 && session.reservations === 0 &&
-      session.trackedWrites.size === 0 && session.authoritativeRead === null &&
+      session.state.waiting.size === 0 &&
+      session.authoritativeRead === null &&
       sessions.get(session.title) === session) {
     sessions.delete(session.title);
   }
@@ -335,7 +335,7 @@ function awaitRead(session: Session, reader: WaitingReader): () => void {
 
 const isDue = ({ state }: Session, putOff: PutOff): boolean =>
   putOff.until !== "told" &&
-  (state.relevantWrites.size === 0 || (readSource(state) !== null &&
+  (state.waiting.size === 0 || (readSource(state) !== null &&
     (putOff.until === "readable" || putOff.changes !== state.changes)));
 
 /** The readers whose wait is over, taken off the session. */
@@ -386,7 +386,7 @@ const needsRetry = (session: Session): boolean =>
     (session.state.tree === "current" && session.state.mayLack)) &&
   session.authoritativeRead === null && session.manualReads.size === 0 &&
   !isRepairActive() && !isOffline() &&
-  (session.pullsAwaited === 0 || session.state.relevantWrites.size === 0);
+  (session.pullsAwaited === 0 || session.state.waiting.size === 0);
 
 function scheduleRetry(session: Session): void {
   const { retry } = session;
@@ -673,8 +673,7 @@ function trackWrite(
   replay: readonly OutlineReplayAction[],
 ): void {
   if (!scopeContainsTitle(ticket.scope, session.title) ||
-      session.trackedWrites.has(ticket.id)) return;
-  session.trackedWrites.add(ticket.id);
+      session.state.waiting.has(ticket.id)) return;
   applyTransition(session, transitionOutline(session.state, {
     type: "write-started", ticketId: ticket.id, scope: ticket.scope, replay,
   }));
@@ -689,7 +688,6 @@ function trackWrite(
 
 function untrackOnceDelivered(session: Session, ticket: WriteTicket): void {
   void ticket.delivered.then((outcome) => {
-    session.trackedWrites.delete(ticket.id);
     applyTransition(session, transitionOutline(session.state, {
       type: "write-settled", ticketId: ticket.id,
       refused: outcome.status === "failed",
@@ -720,7 +718,6 @@ function noteLeftovers(session: Session, blocks: BlockNode[],
       passLeftover(session, leftover, false);
       continue;
     }
-    session.trackedWrites.add(ticket.id);
     applyTransition(session, transitionOutline(session.state, {
       type: "write-left", ticketId: ticket.id, ops, order,
     }));
@@ -772,10 +769,9 @@ function releaseLease(session: Session, lease: LeaseRecord): void {
 function canBootstrapExistingSession(session: Session): boolean {
   return session.state.tree === "unread" &&
     session.state.revision === 0 &&
-    session.state.relevantWrites.size === 0 &&
+    session.state.waiting.size === 0 &&
     session.manualReads.size === 0 &&
     session.reservations === 0 &&
-    session.trackedWrites.size === 0 &&
     session.authoritativeRead === null &&
     !session.authoritativeAgain;
 }
@@ -802,7 +798,6 @@ function createSession(
     reservations: 0,
     activatedCaptures: new Set(),
     loaders: new Map(),
-    trackedWrites: new Set(),
     leftovers: new Map([...leftovers].map((leftover) => [leftover, null])),
     leftBlocks: new Set(),
     manualReads: new Set(),
@@ -1004,13 +999,12 @@ export function acquireOutlineSession(
       for (const uid of deletedBy(session.state.blocks, ops)) {
         session.leftBlocks.add(uid);
       }
+      // First, for a ticket the delivery registry has not told of: one that
+      // waits already is taken to be tracked.
+      trackWrite(session, ticket, [{ type: "ops", ops: [...ops] }]);
       applyTransition(session, transitionOutline(session.state, {
         type: "local-ops", ticketId: ticket.id, ops, nowMs: Date.now(),
       }));
-      // Same replay the local-ops transition just recorded, so tracking a
-      // ticket the delivery registry has not pre-tracked still leaves this
-      // session able to rebase the edit onto a repaired server tree.
-      trackWrite(session, ticket, [{ type: "ops", ops: [...ops] }]);
     },
     applyOptimistic: (blocks) => {
       if (released) return;
@@ -1179,7 +1173,6 @@ export function forgetLeftoverWrites(): void {
         maybeDeleteSession(session);
         continue;
       }
-      session.trackedWrites.delete(leftover.ticket.id);
       applyTransition(session, transitionOutline(session.state, {
         type: "write-settled", ticketId: leftover.ticket.id, refused: true,
       }));
@@ -1234,7 +1227,7 @@ export function attachActiveOutlineWriteReplay(
   const captured = [...replay];
   unresolved.capturedByTitle.set(title, captured);
   const session = sessions.get(title);
-  if (session?.trackedWrites.has(ticket.id)) {
+  if (session?.state.waiting.has(ticket.id)) {
     applyTransition(session, transitionOutline(session.state, {
       type: "write-replay", ticketId: ticket.id, replay: captured,
     }));

@@ -26,7 +26,7 @@ function deferred<T>() {
 typeProbe(() => {
   const title = "Some page" as const;
   // @ts-expect-error a page title is not a TicketId: the two kinds of key
-  // unresolvedWrites/trackedWrites and capturedByTitle use must not swap.
+  // unresolvedWrites/waiting and capturedByTitle use must not swap.
   const id: TicketId = title;
   void id;
 });

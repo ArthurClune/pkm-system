@@ -48,7 +48,7 @@ the main pane and the sidebar cannot double-edit.
 
 A fetched payload carries a `ReadToken`, and only the newest request can be
 adopted. While an outline keeps the tree up to date, a read also waits until
-the revision is unchanged and no relevant write ticket is unsettled. The pure
+the revision is unchanged and no write to the page waits. The pure
 reducer is `outlineState.ts::transitionOutline`. `repairEpochs.ts` runs the
 post-settlement repair
 ([sync-recovery.md](sync-recovery.md#a-local-write-fails)).

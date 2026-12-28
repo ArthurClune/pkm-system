@@ -805,6 +805,47 @@ describe("poison recovery ownership", () => {
     expect(replica.calls).toContain("commitRecovery");
   });
 
+  test("a recovery that fails once a poison repair has claimed it is left to "
+    + "the repair", async () => {
+    vi.useFakeTimers();
+    try {
+      let applies = true;
+      const replica = fakeReplica({
+        applyChanges: vi.fn(async (window: Changes) => applies
+          ? { status: "applied" as const, cursor: window.next_since }
+          : { status: "needs-bootstrap" as const }),
+      });
+      const claim = fakeClaim();
+      const { states, onState } = collector();
+      let feeds = 0;
+      const sync = createReplicaSync({
+        replica, onState, queue: claim.queue, holdsPoison: claim.holdsPoison,
+        fetchJson: async (path: string) => {
+          if (path !== "/api/sync/snapshot") { feeds += 1; return feed(); }
+          if (applies) return SNAP;
+          claim.claim();
+          throw new ApiError(500, "snapshot");
+        },
+      });
+      await sync.start();
+      applies = false;
+      feeds = 0;
+
+      expect(await sync.start()).toBe(false);
+      expect(claim.holdsPoison()).toBe(true);
+      await vi.advanceTimersByTimeAsync(RETRY_MAX_MS);
+      expect(feeds).toBe(1);
+      expect(states.at(-1)?.mode).toBe("ready");
+
+      applies = true;
+      claim.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(feeds).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a pull that leaves its window to a poison repair has not caught up",
   async () => {
     let applies = false;

@@ -110,6 +110,8 @@ export class ResetBlockedError extends Error {
   }
 }
 
+type RecoveryResult = { ok: true } | { ok: false; error: unknown };
+
 const POISON_OWNS_RECOVERY = "rejected-batch repair in progress";
 
 /** How many times the SAME changes window must fail the SAME way before it is
@@ -639,7 +641,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   // synthetic stand-in that always classifies as network-shaped.
   const recover = async (
     kind: RecoveryCommit["kind"],
-  ): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+  ): Promise<RecoveryResult> => {
     try {
       await runRecovery(kind, {
         flush: "preemptible", reportReplicaFailure: true,
@@ -670,7 +672,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
    * retry the very stall banner this exists to remove. */
   const rebuildForCorruption = async (
     error: unknown,
-  ): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+  ): Promise<RecoveryResult> => {
     console.warn(
       "replica: local database is corrupt, rebuilding it from a snapshot",
       error);
@@ -685,19 +687,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
    * `rebase` rather than `reset` because nothing here suggests the schema or
    * the FTS index is bad: a rebase re-snapshots into the existing schema and
    * keeps the pending queue's rows. */
-  const rebaseForUnappliableWindow = async (
-    error: unknown,
-  ): Promise<{ ok: true } | { ok: false; error: unknown } | "deferred"> => {
-    console.warn(
-      "replica: a changes window will not apply, re-snapshotting past it",
-      error);
-    // Diagnosis before ownership: the report is the only surviving record of a
-    // window nobody has yet explained, and posting it costs nothing if this
-    // run then hands recovery over.
-    await reportReplicaProblem("window-unappliable", error);
-    // Same ownership rule as the corruption branch: a poison repair holds the
-    // recovery lease, so leave the window to the pull that follows it.
-    if (holdsPoison()) return "deferred";
+  const rebaseForUnappliableWindow = async (): Promise<RecoveryResult> => {
     const result = await recover("rebase");
     if (result.ok) {
       rebasedForUnappliableWindow = true;
@@ -751,11 +741,22 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   };
   queue.onRelease?.((owner) => { if (owner === "poison") payPoisonPull(); });
 
-  /** A failed recovery a poison repair now owns is left to that repair,
-   * unless its error is session-fatal: that is about the database, not the
-   * recovery, so the pass fails with it rather than owing a pull. */
-  const leftToPoison = (error: unknown): boolean =>
-    holdsPoison() && !isSessionFatal(error);
+  /** Runs the recovery a pull pass needs. False when a poison repair owns it,
+   * before the run or by the time it failed: the repair holds the recovery
+   * lease, and a normal recovery would flush later valid rows past the
+   * rejected one. The pass must then end. A session-fatal error is about the
+   * database, not the recovery, so the pass fails with it even then. */
+  const recoverInPass = async (
+    run: () => Promise<RecoveryResult>,
+  ): Promise<boolean> => {
+    if (!holdsPoison()) {
+      const result = await run();
+      if (result.ok) return true;
+      if (!holdsPoison() || isSessionFatal(result.error)) throw result.error;
+    }
+    owePoisonPull();
+    return false;
+  };
 
   /** False when the window it read was left to a poison repair. */
   const pullLoop = async (): Promise<boolean> => {
@@ -786,15 +787,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         // be a `reset`, and its own once-per-session budget gates it. A
         // fetch failure is not a ReplicaError and falls through unchanged.
         if (isFreshCorruption(error, rebuiltForCorruption)) {
-          // Same ownership rule as the needs-bootstrap branch below: a
-          // poison repair holds the recovery lease; leave the corruption
-          // for the pull that follows it.
-          if (holdsPoison()) { owePoisonPull(); break; }
-          const rebuilt = await rebuildForCorruption(error);
-          if (!rebuilt.ok) {
-            if (leftToPoison(rebuilt.error)) { owePoisonPull(); break; }
-            throw rebuilt.error;
-          }
+          if (!await recoverInPass(() => rebuildForCorruption(error))) break;
           // The snapshot moved the cursor to its own seq; one more pull
           // confirms nothing landed since and costs an empty window at most.
           continue;
@@ -814,12 +807,13 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
             rebasedForUnappliableWindow) {
           throw error;
         }
-        const rebased = await rebaseForUnappliableWindow(error);
-        if (rebased === "deferred") { owePoisonPull(); break; }
-        if (!rebased.ok) {
-          if (leftToPoison(rebased.error)) { owePoisonPull(); break; }
-          throw rebased.error;
-        }
+        console.warn(
+          "replica: a changes window will not apply, re-snapshotting past it",
+          error);
+        // Before asking who owns the recovery: the report is the only record
+        // of a window nobody has explained, and a repair may replace it.
+        await reportReplicaProblem("window-unappliable", error);
+        if (!await recoverInPass(rebaseForUnappliableWindow)) break;
         continue;
       }
       if (res.status === "pending-changed") {
@@ -831,21 +825,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         continue;
       }
       if (res.status === "needs-bootstrap") {
-        // A rejected batch owns recovery until the provider has deleted its
-        // durable row and scheduled resync. Normal recovery would flush
-        // later valid rows, breaking poison's stronger ordering.
-        if (holdsPoison()) { owePoisonPull(); break; }
-        const rebased = await recover("rebase");
-        if (!rebased.ok) {
-          // A poison signal that arrived mid-recovery (flush-time
-          // preemption) is already reported/retried by its own owner and
-          // must stay silent here too; any other recovery failure is a
-          // genuine failed pull attempt -- rethrow the real error so
-          // isStallShaped classifies it correctly instead of a
-          // synthetic stand-in that always looked network-shaped.
-          if (leftToPoison(rebased.error)) { owePoisonPull(); break; }
-          throw rebased.error;
-        }
+        if (!await recoverInPass(() => recover("rebase"))) break;
         done = feed.latest_seq <= cursor;
       } else {
         adoptCursor(res.cursor, "window");

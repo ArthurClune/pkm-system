@@ -140,10 +140,11 @@ def _rewrites_of(rows: Sequence[Row]) -> tuple[BlockRewrite, ...]:
 
 
 # One statement both charges and reads a base hash's rows. `spent` is
-# what reading them costs: each row's titles in bytes and `ROW_CHARS`, as
-# writing it is, summed over at most the rows `allowance` could pay for,
-# by rowid through `idx_block_rewrites_uid`, so a hash holding millions of
-# rows costs what the budget does. `octet_length` takes a title's size
+# what reading them costs: each row's `ROW_CHARS` and its titles, in bytes
+# where writing them counts characters (`_step_records`), summed over at
+# most the rows `allowance` could pay for, by rowid through
+# `idx_block_rewrites_uid`, so a hash holding millions of rows costs what
+# the budget does. `octet_length` takes a title's size
 # from the row's record header and reads none of its text, overflow pages
 # included; `length(CAST(.. AS BLOB))` would load every measured title.
 # The titles load only when the sum fits: past it the join's seek key is
@@ -716,19 +717,14 @@ def _execute(db: Db, eff: Effect, now_ms: int, *,
         raise AssertionError(f"unhandled effect: {eff!r}")
 
 
-def _page_title(db: Db, page_id: PageId) -> CanonicalTitle | None:
-    row = db.select_one("SELECT title FROM pages WHERE id = ?",
-                        (page_id,))
-    return row["title"] if row is not None else None
-
-
 def _require_page_title(db: Db, page_id: PageId) -> CanonicalTitle:
-    title = _page_title(db, page_id)
-    if title is None:
+    """The stored title of a page the op was applied to, for its broadcast
+    or a header that names it: never a caller's spelling."""
+    row = db.select_one("SELECT title FROM pages WHERE id = ?", (page_id,))
+    if row is None:
         raise AssertionError(
-            f"authoritative page title missing after applied op: page_id={page_id}"
-        )
-    return title
+            f"authoritative page title missing: page_id={page_id}")
+    return row["title"]
 
 
 def _broadcast_page_title(db: Db, op: BlockOp,

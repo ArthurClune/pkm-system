@@ -20,8 +20,8 @@ from replay_cases import replay_rows
 from pkm.contracts.ops import BlockUid, text_hash
 from pkm.refs import extract, normalize_title, strip_code
 from pkm.server.replay_core import BlockRewrite
-from pkm.unlink import (DeletePlan, SourceBlock, apply_delete_rewrite,
-                        plan_page_delete, unlink_stale_refs)
+from pkm.unlink import (DeletePlan, SourceBlock, plan_page_delete,
+                        unlink_stale_refs, unlink_title_refs)
 from props.harness import examples, merge_floors
 from pkm.test_data.ids import canonical_title_of, uid_of
 
@@ -194,7 +194,7 @@ def other_refs_survive(page_blocks: dict[BlockUid, str], original: str,
 
 
 def second_pass_inert(original: str, new: str) -> None:
-    assert apply_delete_rewrite(new, is_target, {}) == new, (original, new)
+    assert unlink_title_refs(new, is_target) == new, (original, new)
 
 
 def replay_reproduces(original: str, new: str, uid: BlockUid,

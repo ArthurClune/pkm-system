@@ -439,8 +439,8 @@ def _replay_step(text: str, step: RewriteStep,
     spends all that is left, so once one edit has run the budget out, the
     batch's later steps stop before splicing: what each costs is then its
     own sent text, not the copies or titles from history. A step a cap
-    stops pays for what it scanned or built (`_spent`), since a stopped
-    step is not kept and the next op would do it all again. A step that
+    stops pays for what it scanned or built (`_spent`), since every
+    op of the batch that reaches the step does that work anew. A step that
     changes the text is charged the rows an op records for it too
     (`_charged`), and stops past the budget the same way."""
     entering = text
@@ -498,9 +498,8 @@ def _charged(step: RewriteStep, entering: str, text: str, work: int,
 
 def _spent(work: int, allowance: int | None) -> int:
     """What a step that stops pays: the `work` it scanned or built, or all
-    that is left of `allowance` when that is less. A stopped step is not
-    kept (`_cached_step`), so a step that paid nothing would be done again
-    by every op of the batch."""
+    that is left of `allowance` when that is less. Paying nothing, it could
+    be done by every op of the batch at no cost to the budget."""
     return work if allowance is None else min(work, allowance)
 
 

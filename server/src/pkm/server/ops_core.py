@@ -636,10 +636,11 @@ class RecordConflictHeader:
 @dataclass(frozen=True)
 class RecordRewrite:
     """`block_rewrites` rows for a rewrite of uid's text the client has not
-    seen -- a stale unlink, a replayed rename or delete, or both: `rewrites`
-    all share the hashes of the whole rewrite (`base_hash` of the text as the
-    client sent it, `after_hash` of the text written), so the client's next
-    hashed edit replays onto the written text instead of conflicting."""
+    seen -- a stale unlink, a replayed rename or delete, or both. The rows
+    of one pass share its hashes, and the passes chain from the text as the
+    client sent it to the text written (`replay_core.rewrite_chain`), so the
+    client's next hashed edit replays onto the written text instead of
+    conflicting."""
     uid: BlockUid
     rewrites: tuple[BlockRewrite, ...]
 

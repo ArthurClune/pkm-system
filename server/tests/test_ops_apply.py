@@ -247,7 +247,14 @@ def test_move_broadcast_uses_the_destination_page_title_after_apply(db):
 def test_applied_page_broadcast_fails_closed_when_authoritative_title_is_missing(
         db, monkeypatch, op):
     """Mutation caught: fall back to op.model_dump() caller spelling."""
-    monkeypatch.setattr(ops_apply, "_page_title", lambda *_args: None)
+    broadcast = ops_apply._broadcast_op
+
+    def with_no_page_row(db, op, ctx):
+        db.execute("PRAGMA defer_foreign_keys = ON")
+        db.execute("UPDATE pages SET id = id + 1000000")
+        return broadcast(db, op, ctx)
+
+    monkeypatch.setattr(ops_apply, "_broadcast_op", with_no_page_row)
 
     with pytest.raises(AssertionError, match="authoritative page title"):
         apply_batch(db, judge_batch(_batch(op)), NOW)

@@ -109,8 +109,7 @@ replayed step to name the title says whether the edit's base linked it
 | hashless, to a live block | last-write-wins |
 | to a gone block, hashed or not | the text lands under a conflict header ([Missing targets](#missing-targets)) |
 
-The replay covers renames and, through `unlink.apply_delete_rewrite`, page
-deletes.
+The replay covers renames and page deletes (`replay_core._replay_step`).
 
 `ops_core.rewrite_effects` records what a `create` or `update_text` wrote
 as a `block_rewrites` chain (`RecordRewrite`), built by
@@ -161,8 +160,8 @@ null where nothing landed.
 - A skipped op resolves no `page_title`.
 - A later op in the batch sees a diverted create's block as missing too, and
   a diverted subtree lands flat.
-- A skipped `create` or `move` journals its destination siblings where
-  nothing else re-ships them (`ops_apply._orphan_move_siblings`).
+- Of the skipped ops, only a gone block's `move` journals its destination
+  siblings (`ops_apply._orphan_move_siblings`).
 
 These are still a 400 for the whole batch:
 

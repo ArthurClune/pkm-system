@@ -225,9 +225,9 @@ which keeps arbitrary strings out of the journal.
 FTS and refs stay untouched. It marks a uid with no block row `deleted`,
 because the feed ships a block tombstone only from a delete row.
 
-A skipped `create` or `move` shifted its destination siblings in the
-client's optimistic apply but not on the server, so the server journals them
-to bring the client back.
+The `move` of a gone block shifted its destination siblings in the client's
+optimistic apply but not on the server. Nothing else would re-ship them, so
+the server journals them to bring the client back.
 
 ## Stale batches
 

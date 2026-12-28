@@ -336,12 +336,6 @@ def plain_copy(text: str) -> str:
     return _NEWLINE_RUN.sub(" ", text)
 
 
-def apply_delete_rewrite(
-    text: str, is_target: TitleMatch, copies: Mapping[BlockUid, str]
-) -> str:
-    return unlink_title_refs(inline_block_refs(text, copies), is_target)
-
-
 # query: a query macro names the page; used_as_attribute: the block's
 # leading `Name::` attribute is the page, which a delete cannot rewrite and
 # the next edit would recreate; attribute: the rewrite would change the

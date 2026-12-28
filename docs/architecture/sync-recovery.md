@@ -156,14 +156,15 @@ identically rebases before the [`stalled`](#replica-mode) banner can show.
 
 ## Replica mode
 
-`ReplicaState.mode` (`sync/replicaSync.ts`) is what `computeEditability` and
-the offline gateway read
-([contract](contracts/sync-recovery.md#replica-mode)).
+`ReplicaState.mode` is what `computeEditability` and the offline gateway read
+([contract](contracts/sync-recovery.md#replica-mode)). `sync/replicaMode.ts`
+decides it, with the backoff retry; `replicaSync` runs the passes, judges
+their errors and keeps the timer.
 
 **A session-fatal error ends replica mode for the session.** A dead worker
 leaves its RPC client terminal and a failed open is latched, so every later
-call fails the same way. `noteUnavailable` is the one writer of `no-replica`
-and of `usable = false`. The queue's latch sees only the queue's own calls,
+call fails the same way. `noteUnavailable` is the one writer of `no-replica`,
+and no mode is reported after it. The queue's latch sees only the queue's own calls,
 so `replicaSync` and `clientRuntime` report the death at theirs.
 
 ## The recovery barrier

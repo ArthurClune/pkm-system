@@ -3,7 +3,8 @@
 What each guard on the web sync path does when a hop fails, case by case.
 `web/src/props/sync/queueModel.ts`, `web/src/props/sync/bannerModel.ts`, the
 sync oracle's order, mode and lease checks (`oracle.ts`, `conflictNoise.ts`,
-`settle.ts`), `web/src/replica/recoveryLease.props.test.ts` and
+`settle.ts`), `web/src/sync/replicaMode.props.test.ts`,
+`web/src/replica/recoveryLease.props.test.ts` and
 `web/src/replica/queueUnreadable.props.test.ts` are written from this file
 and never from the code, so a change in behaviour edits the row here and the
 model together. Each section's principle, and why it holds, is in
@@ -125,9 +126,28 @@ Offline, only `ready` may edit or serve reads from the replica.
 | `recovery-failed` | a `runRecovery` that reports (`reportReplicaFailure`) throws, unless the error is session-fatal (that is `no-replica`) | as `stalled` |
 | `no-replica` | `replicaSync.noteUnavailable(error)`, on a session-fatal error at any replica call or the queue's `onUnavailable` latch; or the session's own report when `runtime === null` | never: only a reload brings a new worker |
 
+| Mode | Reported |
+|---|---|
+| `ready` | by each start that succeeds and each reset that commits, `ready` already or not; by a pull that succeeds only after `stalled` or `recovery-failed` |
+| `stalled` | by the counted failure that makes `STALL_AFTER_FAILURES` since the last success, and by each counted one after it |
+| `recovery-failed` | by each recovery that reports one |
+| `no-replica` | once |
+
+One backoff serves pulls and starts:
+
+| Event | The retry |
+|---|---|
+| a pull or a start fails online, none armed | armed after the current delay, which starts at `RETRY_BASE_MS` and doubles with each one armed, up to `RETRY_MAX_MS` |
+| one fails with a retry armed | the armed one stands, and the delay with it |
+| one fails offline | none is armed; an armed one stands |
+| the same, but not counted towards the stall | as if it counted |
+| a pull, a start or a reset succeeds | cancelled; the delay and the count of failures start again |
+| a recovery reports its failure | as it was; the pull or start it ran in fails too, if there was one |
+| the session is torn down (`stop`) | cancelled, and none is armed again |
+
 | After `noteUnavailable` | Outcome |
 |---|---|
-| retries | none is armed |
+| retries | an armed one is cancelled, and none is armed |
 | a new pass | does not call the replica |
 | `appliedVersion()` | reads null, so every reconnect refetches views |
 | the worker's death | reported at the next replica call, whoever makes it: the queue's latch (`noteReplicaFailure`, emitted as `onUnavailable`), `replicaSync` or `clientRuntime` |

@@ -5,7 +5,7 @@
 // constants stay in the driver files.
 import * as fc from "fast-check";
 import { appendFileSync } from "node:fs";
-import { expect, test } from "vitest";
+import { test } from "vitest";
 import { PATH, SEED } from "./env";
 import { budgetReport, failureReport } from "./gateReport";
 import { runDetails } from "./runDetails";
@@ -130,38 +130,43 @@ interface MutantRun<Ts extends [unknown, ...unknown[]], M extends MutantCase> {
   caughtBy?: (line: string, catches: string) => boolean;
 }
 
-/** Runs the property against one armed mutant and throws unless it fails
- * with a problem line that `caughtBy` accepts for one of the mutant's
- * `catches`. A crash, or another invariant failing alone, is not the
- * property seeing the bug. */
+/** Runs the property against one armed mutant and throws unless some
+ * example fails with a problem line that `caughtBy` accepts for one of the
+ * mutant's `catches`. A crash is not the property seeing the bug. Neither is
+ * another invariant failing alone, but the run goes on past it: one bug can
+ * show as different invariants in different examples, and which of them is
+ * drawn first is the seed's choice. */
 export async function assertMutantCaught<Ts extends [unknown, ...unknown[]],
                                          M extends MutantCase>(
   p: MutantRun<Ts, M>, name: string, mutant: M,
 ): Promise<void> {
   const caughtBy = p.caughtBy ?? ((line, c) => line.startsWith(`${c}: `));
+  const named = (line: string): boolean => mutant.catches.some((c) => caughtBy(line, c));
+  // the problems of the first example that only other invariants saw
+  let unnamed: readonly string[] | undefined;
   await mutant.arm?.();
   let details: fc.RunDetails<[Ts]>;
   try {
     details = await runDetails(propertyOf(p.arbs, async (drawn) => {
       const problems = await p.problems(mutant, ...drawn);
-      if (problems.length > 0) throw new PropertyReport(problems.join("\n"));
+      if (problems.some(named)) throw new PropertyReport(problems.join("\n"));
+      if (problems.length > 0) unnamed ??= problems;
     }), { numRuns: p.numRuns, seed: SEED, endOnFailure: true, limitMs: p.limitMs });
   } finally {
     await mutant.disarm?.();
   }
-  const cutOff = details.interrupted
-    ? ` (cut off by the ${p.limitMs / 1000}s time limit, not a full run)` : "";
-  expect(details.failed, `mutant survived ${details.numRuns} runs${cutOff}` +
-    ` (seed ${details.seed}): ${name}`).toBe(true);
-  const error = details.errorInstance;
-  if (!(error instanceof PropertyReport)) {
-    throw new Error(`mutant caught by a thrown error, not a property report` +
-      ` (seed ${details.seed}): ${name}: ${String(error)}`);
+  if (!details.failed) {
+    const cutOff = details.interrupted
+      ? ` (cut off by the ${p.limitMs / 1000}s time limit, not a full run)` : "";
+    const survived = `survived ${details.numRuns} runs${cutOff} (seed ${details.seed}): ${name}`;
+    throw new Error(unnamed === undefined ? `mutant ${survived}`
+      : `mutant caught, but not by ${mutant.catches.join(" or ")}; it ${survived}:\n` +
+        unnamed.join("\n"));
   }
-  const lines = error.message.split("\n");
-  expect(lines.some((line) => mutant.catches.some((c) => caughtBy(line, c))),
-         `mutant caught, but not by ${mutant.catches.join(" or ")}` +
-         ` (seed ${details.seed}): ${name}:\n${lines.join("\n")}`).toBe(true);
+  if (!(details.errorInstance instanceof PropertyReport)) {
+    throw new Error(`mutant caught by a thrown error, not a property report` +
+      ` (seed ${details.seed}): ${name}: ${String(details.errorInstance)}`);
+  }
   console.log(`teeth: ${name}: caught after ${details.numRuns} runs` +
     ` (seed ${details.seed}, path ${details.counterexamplePath ?? "none"})`);
 }

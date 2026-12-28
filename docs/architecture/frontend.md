@@ -70,6 +70,9 @@ flowchart LR
     end
     subgraph Writes
         ED["useOutline command"] --> SES["outline session<br/>applyLocal → applyOps"]
+        OT["a list, a query cell,<br/>undo and redo"] --> QS["queueAndShow<br/>(outline/queueAndShow.ts)"]
+        QS -->|"pages that are open"| SES
+        QS --> ENQ
         ED --> ENQ["session.actions.enqueue<br/>(via useSyncActions) → OpQueue"]
         ENQ --> ROW["replica: pending_ops row<br/>+ optimistic local apply"]
         ROW --> POST["POST /api/ops<br/>(FIFO drain)"]
@@ -108,7 +111,7 @@ queue and connectivity, which `sync/SyncProvider.tsx` publishes.
 
 | Hook | Value | New identity when |
 |---|---|---|
-| `useSyncActions()` | `enqueue`, `subscribe`, `subscribeLocal`, `subscribeOtherWrites`, `settled`, `attachOutlineReplay`, `retryProblem`, `dismissProblem`, `discardProblem`, `resetReplica` | never: `session.actions`, one object for the session's life |
+| `useSyncActions()` | the functions of `SyncActions` (`sync/session.ts`) | never: `session.actions`, one object for the session's life |
 | `useResyncGeneration()` | `resyncGeneration` | server state may have diverged (reconnect after a gap, repair finished) |
 | `useSyncEditability()` | `canEdit`, `readOnlyReason` | editing becomes allowed or blocked; a flap with a ready replica changes neither |
 | `useSyncHealth()` | `status`, `replicaMode`, `pending`, `unsentInMemory`, `problem` | the socket flaps, or an op is queued or acknowledged |
@@ -222,12 +225,11 @@ grows, until it holds or the reader scrolls. A link to a new page lands at
 the top.
 
 The offset is kept less the height of the banner stack, and that height at the
-time is added as it is restored. The stack is in the page's flow above the
-pane, and on each load "Offline" shows in it until the socket is up. As a
-banner goes, the browser takes its height off `scrollY` to keep the text
-still, so a plain `scrollY` restored under one would leave the text lower by
-that height, and again on each reload. A reader who was at the top gets the
-top, banner and all.
+time is added as it is restored. On each load "Offline" shows in the stack
+until the socket is up. As a banner goes, the browser takes its height off
+`scrollY` to keep the text still. So a plain `scrollY` restored under one would
+leave the text lower by that height, and again on each reload. A reader who
+was at the top gets the top, banner and all.
 
 An offset is keyed by the entry's key in `history.state`. react-router writes
 none for a tab's first entry (its location key is `"default"`), so the hook
@@ -312,12 +314,13 @@ the element it is given as `anchor`. `placeUnderAnchor` puts it under the
 anchor, or above where only that fits, and clamps it into the viewport, since
 an overflowing fixed element grows no scrollbar. While a keyboard or a pinch
 zoom hides part of the window (`windowIsCut`), it is placed in `visibleArea`
-instead, limited to that height with its focused field scrolled into sight. It is
-held by the edge beside its anchor, `bottom` when it is above, and
-`--popover-room` limits its height to what there is on that side: an image that
+instead, limited to that height with its focused field scrolled into sight.
+
+It is held by the edge beside its anchor, `bottom` when it is above, and
+`--popover-room` limits its height to what there is on that side. An image that
 loads in it changes its height, and nothing places it again for that. `Popover`
-writes its place to the element itself. Rendered, it would be painted a frame
-behind its anchor on every scroll.
+writes its place to the element itself, because a rendered place would be
+painted a frame behind the anchor on every scroll.
 
 **An open popover moves only for one of these, or it would drift under the
 pointer:**
@@ -641,4 +644,4 @@ Versions are in `web/package.json`.
 |---|---|
 | Build | Vite with `vite-plugin-pwa` and pnpm. Overrides go in `pnpm-workspace.yaml`, since pnpm 11 ignores `package.json` overrides |
 | Offline | `@sqlite.org/sqlite-wasm` in a Web Worker on the OPFS SAHPool VFS |
-| Lazy-loaded | KaTeX, beautiful-mermaid with a stock Mermaid fallback, react-pdf/pdf.js, highlight.js, fzf, the tables chunk (query results and plain tables), the Todos page, the due strip's rows |
+| Lazy-loaded | KaTeX, beautiful-mermaid with a stock Mermaid fallback, react-pdf/pdf.js, highlight.js, fzf, the tables chunk (query results and plain tables), the Todos, Help and Files pages, the due strip's rows, the assistant panel |

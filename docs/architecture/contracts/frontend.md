@@ -80,7 +80,7 @@ makes a todo, and that are the `section` of no todo in `base`.
 | local, with any `delete` or `move` | kept, whatever it names | the block may hold todos or take them to another page, so the reload has to come after the server has it |
 | remote and quiet, with no load in flight | the same state object | the last answer and any later one agree with it |
 | settled and quiet, while a load is in flight | kept with `wanted` untouched, and judged again when that load lands: it goes if it is still quiet, else `wanted` | typing through a slow load must not start one load after another |
-| kept and delivered, with earlier batches still undelivered | those lose their edits of the blocks this one edits, before it is judged quiet. They keep their other edits, and a delete or move still wants a load once delivered | the server takes this tab's batches in order, but the queue can report one late (`opQueue.ts`, `finishAllDeliveries`). The older text would otherwise cover the newer until that report |
+| kept and delivered, with earlier batches still undelivered | those lose their edits of the blocks this one edits, before it is judged quiet. They keep their other edits, and a delete or move still wants a load once delivered | the server takes this tab's batches in order, but the queue can report one late (`opQueue.ts`, `finishAllGone`). The older text would otherwise cover the newer until that report |
 | delivered and quiet, with no load in flight | leaves `pending`, no reload | |
 | settled and not quiet | kept, and `wanted`; a load started from now on covers it | |
 | `stored`, with a `delete` or `move` | `wanted`; the batch stays in `pending` | offline, the replica's answer already has it |

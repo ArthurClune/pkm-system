@@ -119,9 +119,8 @@ whether a consumer may latch it: yes for everything but a bare timeout.
 
 `sync/syncState.ts` keeps one slot per source of trouble, and `shownProblem`
 ranks them, so a problem behind another shows once what outranks it has gone.
-Offline, `computeEditability` reads `recovery-failed` as read-only. The
-`replica-unusable` banner's action is Reload, not Retry, because the failed
-open or dead worker is latched for the session.
+The `replica-unusable` banner's action is Reload, not Retry, because the
+failed open or dead worker is latched for the session.
 
 A poison problem without its repair outranks an outline one, because its
 Retry is what lifts `poison`. With the replica gone, a banner is kept only
@@ -136,14 +135,14 @@ replica would flash the sentence at every edit.
 ## A pull that keeps failing
 
 A failed pull, and a failed `start()` (init, schema recovery or the first
-bootstrap), reach `noteFailure`. It retries from `RETRY_BASE_MS` doubling to
-`RETRY_MAX_MS`, with no timer while offline; the retry runs whichever of the
-two is still owed. A first bootstrap that fails with the socket up must not
-wait for the next reconnect, which on a desktop can be hours away. One that
-failed offline is left to the reconnect, and so waits with it behind a poison
-repair that fails again.
-`isStallShaped` (`sync/syncFailures.ts`) decides whether it counts towards
-`STALL_AFTER_FAILURES`:
+bootstrap), reach `noteFailure`, which retries whichever of the two is still
+owed on one [backoff](contracts/sync-recovery.md#replica-mode). A first
+bootstrap that fails with the socket up must not wait for the next reconnect,
+which on a desktop can be hours away. One that failed offline is left to the
+reconnect, and so waits with it behind a poison repair that fails again.
+
+`isStallShaped` (`sync/syncFailures.ts`) decides whether a failure counts
+towards `STALL_AFTER_FAILURES`:
 
 | Failure | Counts? | Why |
 |---|---|---|
@@ -164,17 +163,17 @@ their errors and keeps the timer.
 
 **A session-fatal error ends replica mode for the session.** A dead worker
 leaves its RPC client terminal and a failed open is latched, so every later
-call fails the same way. `noteUnavailable` is the one writer of `no-replica`,
-and no mode is reported after it. The queue's latch sees only the queue's own calls,
-so `replicaSync` and `clientRuntime` report the death at theirs.
+call fails the same way. In a session that has a replica, `noteUnavailable` is
+the one writer of `no-replica`, and no mode is reported after it. The queue's
+latch sees only the queue's own calls, so `replicaSync` and `clientRuntime`
+report the death at theirs.
 
 ## The recovery barrier
 
 The queue delivers nothing while its barrier has a holder. **Each owner
 releases only its own claim**, so one repair finishing never lifts a barrier
-another still needs. `BarrierOwner` (`sync/queueState.ts`) is a closed union,
-and `pause(owner)` and `resume(owner)` take one. Who claims and releases
-each, and which POSTs each holds back, is in the
+another still needs. Who claims and releases each `BarrierOwner`
+(`sync/queueState.ts`), and which POSTs each holds back, is in the
 [contract](contracts/sync-recovery.md#the-recovery-barrier).
 
 A recovery's leased flush posts while `lane` holds. The claim only orders
@@ -186,19 +185,10 @@ leased POST settles no ticket, so the repair still replays the write it covers.
 `poison` stops the flush, because a rebase that posts nothing would replay
 posted rows over its commit.
 
-`OpQueue.holds(owner)` reports a claim, and `replicaSync` asks
-`holds("poison")` before it starts or posts a recovery
-([below](#a-batch-the-server-rejects)). `OpQueue.onRelease` fires
-synchronously inside `resume`. `OpQueue.onBarrier` fires at every change of the
-holders, so what the banner last read is what the queue holds.
-
-The drain checks the barrier again after each `nextBatch()` read, whether it
-answered or threw, since a pause can land while the read waits on the worker's
-gate.
-
-`onDesync` reports `{ error, lane }`. A local refusal (a text past a limit, a
-`ReplicaError.rejected` op) also desyncs, but it paused nothing, so its outline
-repair resumes nothing.
+`OpQueue.onRelease` and `OpQueue.onBarrier` fire synchronously, so what the
+banner last read is what the queue holds. The drain checks the barrier again
+after each `nextBatch()` read, since a pause can land while the read waits on
+the worker's gate.
 
 ### Calls that arrive during a run
 
@@ -223,16 +213,12 @@ over an armed retry.
 
 ## A batch the server rejects
 
-`isTerminalRejection` (`sync/rejection.ts`) decides, at each delivery site in
-`opQueue.ts` (the drain's durable and lane deliveries, and a recovery's leased
-POST in `deliverLeased`, lane entries ahead included), whether a failure
-means the batch itself is bad
-([contract](contracts/sync-recovery.md#a-batch-the-server-rejects)).
-
-A batch can meet a 400 its replica could not foresee, such as two devices'
-edits stacking past the
-[depth cap](write-path.md#work-bounds-under-the-write-lock); the rebase
-below then drops its valid ops with the deep one.
+`isTerminalRejection` (`sync/rejection.ts`) decides at every delivery site
+whether a failure means the batch itself is bad
+([contract](contracts/sync-recovery.md#a-batch-the-server-rejects)). A batch
+can meet a 400 its replica could not foresee, such as two devices' edits
+stacking past the [depth cap](write-path.md#work-bounds-under-the-write-lock).
+The repair then drops its valid ops with the deep one.
 
 A poisoned row pauses delivery, and `clientRuntime.ts` runs
 `rebaseAuthoritative`: a `rebase` with flush `"skip"` over a fresh snapshot,
@@ -245,16 +231,14 @@ rebase would replay those rows over their commits:
 
 | Guard | Where |
 |---|---|
-| `rejectDurableBatch`, and `deliverLeased` on a terminal rejection, pause `poison` before the durable mark. The flush's `beforePost` reads `holds("poison")` before every leased batch, and `deliverLeased` reads it again after the lane ahead | `opQueue.ts`, `replicaSync.ts` |
+| `claimRejectedBatch` pauses `poison` synchronously, before the durable mark | `opQueue.ts` |
+| A pull or a manual reset starts no recovery while `holds("poison")` | `replicaSync.ts` (`recoverInPass`, `resetLocalData`) |
+| A preemptible flush asks `holds("poison")` before every leased POST, and again after the lane entries ahead of it | `replicaSync.ts` (`flushLease`), `deliverLeased` |
 | Startup repairs poisoned rows left by an earlier page load before `replicaSync.start()` | `clientRuntime.ts` |
 
-`deliverLeased` claims `poison` synchronously, fails its ticket, starts
-`markRetainedPoison` without awaiting it, and throws. It cannot await the
-mark: `markPoisoned` passes the worker gate, which the run's own recovery lease
-holds, so the mark lands once the run aborts. Because it throws, the row's
-ack never reaches `heldAcks`, so no later commit, the poison repair's own
-included, deletes the row before that repair finds it. A lane entry ahead
-that the server rejects is discarded as in the drain, and the flush goes on.
+`deliverLeased` cannot await the mark of a batch it saw rejected. The mark
+passes the worker gate, which the run's own recovery lease holds, so it lands
+once the run aborts.
 
 A failed repair usually failed offline, so every socket connect retries it
 too. A drain observed while connected does not, so a repair that fails
@@ -332,7 +316,7 @@ asked for the discard ([contract](contracts/sync-recovery.md#reset-rebase-and-fi
 **Within a session, a rebase never replays a batch its flush got an ack for.**
 The server's result can differ from the wire op. The next pull starts at the
 snapshot's seq, so nothing would correct a replay of the wire text.
-`flushBatches` holds each ack in `heldAcks` (`sync/opsAck.ts`), across runs
+`flushBatches` holds each ack in `heldAcks` (`replicaSync.ts`), across runs
 until a commit takes them. `splitAckedRows` (`replica/ackedRows.ts`) deletes
 the matching rows in the snapshot's transaction. Held acks are memory only, so
 after a reload the rows replay once and the stored ack deletes them.

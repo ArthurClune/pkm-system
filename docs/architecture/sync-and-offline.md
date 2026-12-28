@@ -37,9 +37,9 @@ time.
 | Offline API shim | `replica/localApi/` | Serves the read API's JSON shapes from the replica |
 
 The session is built during render, so building it reports nothing, and a
-listener added after construction still hears every emission (the
-`opQueue.ts` header names the two synchronous ones). A StrictMode replay may
-cancel the deferred `dispose()`, so every listener and report checks `live()`
+listener added after construction still hears every emission. The `opQueue.ts`
+header names the synchronous ones and the check a new one needs. A StrictMode
+replay may cancel the deferred `dispose()`, so every report checks `live()`
 first.
 
 ## The replica
@@ -62,9 +62,9 @@ A second file, `/pkm-replica-carry.sqlite3`, holds the queue during a
 [file replacement](sync-recovery.md#reset-rebase-and-file-replacement).
 
 A commit is atomic across the worker's death, because the next read plays
-back the hot `-journal` a killed worker left. The opfs-sahpool VFS does this
-from `@sqlite.org/sqlite-wasm` 3.54.1 on, which
-`web/e2e/replica-hot-journal.spec.ts` pins.
+back the hot `-journal` a killed worker left. That depends on the
+`@sqlite.org/sqlite-wasm` version, and `web/e2e/replica-hot-journal.spec.ts`
+pins it.
 
 `ReplicaRpc` (`replica/client.ts`) types every worker RPC with the branded
 ids. `rpc.ts`'s `serveRpc` is the one place that takes wire data on trust,
@@ -77,9 +77,8 @@ A snapshot can always be re-fetched; an unflushed pending op cannot.
 
 `ReplicaDb.select(sql, keys, params?)` (`replica/db.ts`) returns rows typed
 `Pick<Columns, K>[]`, where `keys` lists the columns the SQL returns
-(`id AS pending_row_id` aliases one). The keys must be an array literal,
-because a widened array would type every column as present. `Columns` in
-`replica/columns.gen.ts` is generated from the server's `rows.Row`
+(`id AS pending_row_id` aliases one). `Columns` in `replica/columns.gen.ts` is
+generated from the server's `rows.Row`
 ([backend.md](backend.md#generated-artifacts-and-parity-fixtures)).
 
 Under vitest only, `select` checks every row against `keys` and `rowProblems`
@@ -103,15 +102,15 @@ sequenceDiagram
     S-->>B: WS: ops echo + {type:"seq", seq}
     B->>S: GET /api/sync/changes?since=cursor
     S-->>B: hydrated changes + next_since
-    B->>B: apply to replica, advance cursor,<br/>refetch visible views if data moved
+    B->>B: views apply the echo,<br/>the replica applies the window and advances its cursor
 ```
 
-The client counts a 2xx ack as success, and its own state comes back through
-the pull every client uses. WS op echoes are never written to the replica: a
-tab drops its own, matched by `client_id`, and uses others' only for live
-views.
-The ack's `seq` is kept with the row delete, so a pull already in flight can
-accept its window ([below](#windows-and-the-pending-queue)).
+The writer's own state also comes back through the pull. WS op echoes are
+never written to the replica: a tab drops its own, matched by `client_id`, and
+uses others' only for live views. An ordinary pull refetches no view
+([When views refetch](#when-views-refetch)). The ack's `seq` is kept with the
+row delete, so a pull already in flight can accept its window
+([below](#windows-and-the-pending-queue)).
 
 `seen_seq` is the replica's cursor at enqueue, which the server uses to drop
 edits that predate a page delete
@@ -121,8 +120,9 @@ with no row, such as a carried one, posts without it and counts as current.
 
 ## The changes feed
 
-`GET /api/sync/changes?since=<cursor>` (`sync_core.dedupe_window`) reads a
-window of raw journal rows in one read transaction.
+`GET /api/sync/changes?since=<cursor>` (`changes_payload` in
+`routes_sync.py`) reads a window of raw journal rows, and hydrates it, in one
+read transaction. `sync_core.dedupe_window` reduces the rows to entities.
 
 - `next_since` advances to the last raw row *scanned*, not the last distinct
   entity, because an entity's older row can share a window with someone else's
@@ -131,10 +131,9 @@ window of raw journal rows in one read transaction.
   its refs, their target pages, its own page, and its parent chain
   (`_with_parent_closure`). A missing dependency fails the replica's deferred
   FK check at COMMIT.
-- `block_refs` never ships; both sides derive it through the parity-pinned
+- `block_refs` never ships. The replica derives it through `reindexBlockRefs`,
+  the counterpart of `store.reindex_refs_for_text`, over the parity-pinned
   extractor.
-- The client loops `pull → apply → cursor = next_since` until
-  `next_since >= latest_seq`.
 
 `sync_core.tombstone_entities` picks the tombstones. Page and sidebar ids
 (`REUSABLE_ID_KINDS`) have no `AUTOINCREMENT`, so deleting the highest id frees
@@ -147,13 +146,12 @@ it for reuse, and a live row does not prove the id names the same entity.
 | A block present now | Its live row (an undo can recreate a uid) |
 | A block absent now | A tombstone, only from the window holding its delete row |
 
-The replica dispatches each tombstone `kind` (`EntityKind`) to its own branch.
-An unknown kind deletes nothing and logs. It must never fall through to a
-delete, or an older replica meeting a newer server's kind destroys an unrelated
-row. `parseTombstoneId` (`sync/wire.ts`) is the one reader of the text id.
-A malformed wire id rolls the window back (`MalformedTombstoneError`), but a
-malformed entry in the deferred record is only dropped with a warning,
-because the record outlives the window.
+`parseTombstoneId` (`sync/wire.ts`) is the one reader of a tombstone's text
+id. An unknown `kind` (`EntityKind`) deletes nothing and logs. It must never
+fall through to a delete, or an older replica meeting a newer server's kind
+destroys an unrelated row. A malformed wire id rolls the window back
+(`MalformedTombstoneError`), but a malformed entry in the deferred record is
+only dropped with a warning, because the record outlives the window.
 
 ## Applying a window over pending edits
 
@@ -195,15 +193,15 @@ A window read before batch B committed lacks B. If B's ack deleted its row
 meanwhile, the window would drop B's edit with nothing left to replay. So
 `pullLoop` snapshots the pending batch ids before each fetch.
 `pendingSetStillCovered` (`replica/pendingGuard.ts`, whose header gives the
-argument) accepts the window only if the ids lost nothing but acked batches,
-and its `latest_seq` has reached every ack the worker holds. Otherwise
-`pullLoop` refetches up to `PENDING_CHANGED_CAP` times, then throws
+argument) accepts the window only if the ids gained nothing and lost only
+acked batches, and its `latest_seq` has reached every ack the worker holds.
+Otherwise `pullLoop` refetches up to `PENDING_CHANGED_CAP` times, then throws
 `PullStarvedError`.
 
-A bootstrap snapshot takes the same check, against the `seq` `sync_snapshot`
-reads in the rows' own read transaction. The queue resumes before
-`replicaSync.start()`, so it can ack a batch while the first snapshot is in
-flight.
+A bootstrap snapshot takes the same check, against the `seq` that
+`snapshot_payload` reads in the rows' own read transaction. The queue resumes
+before `replicaSync.start()`, so it can ack a batch while the first snapshot
+is in flight.
 
 Row ids restart after a schema rebuild, so every delete and poison mark names
 its row by `id` and `batch_id` both (`queue.ts::deleteBatch`, `markPoisoned`).
@@ -235,21 +233,22 @@ names nothing; its commit deletes acked rows itself
 `localOps.ts` records a row's pre-image in `replay_log` before a batch's first
 write to it, and `rewind` (`replica/rewind.ts`) puts every recorded row back.
 The headers of `replica/replayLog.ts` and `rewind.ts` give the record shapes,
-a batch's states and the restore order. `replay_batches` holds each batch's
-`enqueued_ms`, reused as the stamp of every replay, and goes with the batch's
-`pending_ops` row. A page keeps the later of its `updated_at` and the stamp.
+a batch's states and the restore order. Every replay stamps rows with the
+batch's `enqueued_ms` from `replay_batches`, not the clock. A page keeps the
+later of its `updated_at` and the stamp.
 
 `rewind` undoes the shifts of every skipped or re-placed create and move,
 so the replica does not depend on the server journalling a skipped op's
 destination siblings.
 
-`replayPending` redoes a batch that trips an FK pre-check op by op, rolling
-back only the ops that add a violation, and nothing leaves `pending_ops` (the
-`apply.ts` header). No valid op over a sound replica adds one
-(`validOps.props.test.ts`). The check stays as the net under a bug in the
-local apply, which would otherwise fail every window's COMMIT. A queue handler that runs before `init()` installs the
-tables its file lacks (`ensureSchema`), so a log insert cannot roll an
-optimistic apply back.
+`replayPending` checks each batch for foreign-key violations before the
+COMMIT, and rolls back only the ops that add one (the `apply.ts` header gives
+the steps). Nothing leaves `pending_ops`. No valid op over a sound replica
+adds a violation (`validOps.props.test.ts`). The check stays as the net under
+a bug in the local apply, which would otherwise fail every window's COMMIT.
+
+A queue handler that runs before `init()` installs the tables its file lacks
+(`ensureSchema`), so a log insert cannot roll an optimistic apply back.
 
 ## Offline editing and reconnect
 
@@ -266,16 +265,13 @@ the server would always refuse: a
 (`findOpTitleViolation`), in the server's order. It throws `LocalOpError`,
 whose `rejected` flag makes `opQueue` treat it as the server's refusal
 ([sync-recovery.md § A local write fails](sync-recovery.md#a-local-write-fails)).
-It backstops the editor, which refuses such an edit earlier
+The editor refuses such an edit earlier
 ([frontend-editor.md](frontend-editor.md#rules-an-edit-must-not-break)).
 `opQueue.enqueue` judges text limits too, for a session without a usable
 replica.
 
-The optimistic apply mirrors the server's rules as well as its rows: for
-example `set_collapsed` leaves `updated_at` alone. Local `refs` resolve titles
-to negative page ids that `remapLocalPage` (`reconcile.ts`) remaps later. Both
-replica paths derive `block_refs` through `reindexBlockRefs`, the counterpart
-of `store.reindex_refs_for_text`, inside the caller's transaction.
+A title with no page yet gets a negative page id, which `remapLocalPage`
+(`reconcile.ts`) remaps once the server's page arrives.
 
 The shim's response builders declare generated return types, so a server field
 rename fails `pnpm typecheck`. `shared/fixtures/shim_parity.json` pins the
@@ -299,8 +295,8 @@ new `updated_at`.
 The two must agree because of replay. When the feed removes one op's
 target, `replayPending` skips that op and keeps the rest of the batch.
 Rolling the whole batch back would revert its other edits until the ack, and
-the next edit would hash against stale text. A move that another device's move made a cycle
-must skip too, or its subtree vanishes from the page.
+the next edit would hash against stale text. A move that another device's move
+made a cycle must skip too, or its subtree vanishes from the page.
 
 ### The reconnect drain
 
@@ -336,8 +332,7 @@ A connect that joins it gets one more pull before the resync decision, because
 the running one may be past its pull and the server sends no seq frame on
 connect.
 
-A failed completion rejects the `begin()` waiting on it, which the session
-logs; a failed pull or `start()` retries on
+A failed pull or `start()` retries on
 [`noteFailure`'s backoff](sync-recovery.md#a-pull-that-keeps-failing).
 When the reconnect's last pull fails, or was queued behind a pass that
 failed, `start()` resolves false and the reconnect bumps views anyway. The
@@ -346,10 +341,9 @@ is the views' only refetch.
 
 ### The socket
 
-`sync/socket.ts`'s header gives the reconnect policy: exponential backoff,
-no scheduled attempt while the tab is hidden, and an immediate one when it
-returns. A socket still reporting `OPEN` after `RESUME_STALE_MS` hidden is
-closed on return, because iPadOS may have frozen it.
+`sync/socket.ts`'s header gives the reconnect policy. A socket still
+reporting `OPEN` after `RESUME_STALE_MS` hidden is closed on return, because
+iPadOS may have frozen it.
 
 ### Online-only features
 
@@ -357,7 +351,7 @@ These degrade explicitly rather than queueing.
 
 | Feature | Offline |
 |---|---|
-| asset upload, sidebar edits, page deletion, `{{[[query]]}}` | say "online only" |
+| asset upload, sidebar edits, page rename and deletion, `{{[[query]]}}` | fail with `OfflineError` |
 | `/files`, the assistant | unavailable: no shim for `/api/assets/*` or `/api/assistant/*` |
 | a `Local copy::` PDF | a download link, since `/api/local/*` is never cached |
 | a GoodLinks copy (`/api/goodlinks/*`) | "Needs the server" |
@@ -419,7 +413,7 @@ names). `title_parity.json` replays the server's verdicts.
 
 A [forbidden title](titles-and-refs.md#refused-titles) is refused on enqueue
 ([above](#offline-editing-and-reconnect)), but snapshot and feed payloads are
-always accepted, because rejecting one would wedge the queue.
+always accepted, because rejecting one would fail every later pull too.
 
 The replica persists the flag in the payload's own transaction, before
 `reconcileActivationPageTitles` moves or retitles the negative-id pages made

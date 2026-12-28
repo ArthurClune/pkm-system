@@ -589,6 +589,7 @@ Traps that make a Playwright spec (`web/e2e/`) pass vacuously or hang:
 |---|---|
 | A bare `#Tag` at the caret's end reopens autocomplete, which swallows Enter | type a trailing space first |
 | `Escape` blurs and unmounts `textarea.block-input` | re-locate the textarea after it |
+| `getByLabel` matches part of a label, so a label that embeds a filename matches too | pass `{ exact: true }` |
 | The op queue drains in order, so an early block can reach the server first | before a reload, wait on `e2e/server-state.ts::waitForServerText` for the last block created |
 | A `.ws-banner` count of 0 holds whenever the socket is connected | assert the state the banner reports |
 | A unit test cannot see a new window, since jsdom opens none | prove a click opens no window with `context.on("page")` in a spec |

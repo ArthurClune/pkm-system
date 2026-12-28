@@ -7,7 +7,7 @@ This codebase is yours: what it's for and how it's built are your call, and you'
 **IMPORTANT:** Run `beans prime` at the start of every development session. This loads the beans workflow.
 
 Use beans (not TodoWrite) to track development work:
-- Create beans only for feature changes, bug fixes, or epics
+- Create beans only for feature changes, bug fixes, or epics. `beans prime` asks for one for all work; this rule wins
 - Do not create beans for deployments or other operational/release actions; perform those directly
 - Update bean checklists as you work
 - Commit bean files with code changes
@@ -26,6 +26,15 @@ Use superpowers skills for development:
 - verification-before-completion -- run tests before claiming done
 
 For ALL code changes, use worktrees and branches to enable parallel sessions.
+
+Where a superpowers skill differs from this file, this file wins:
+
+| Superpowers | Here |
+|---|---|
+| `git pull`, then `git merge <branch>`, to finish a branch | `git merge --no-ff <branch>` with no pull: the main checkout is shared, and local `main` is often ahead of `origin` |
+| `npm install` in a new worktree | `ln -s <main checkout>/web/node_modules web/node_modules` ([§ Git](#git) has its rules) |
+| the least powerful or cheapest model that can do a task | a suitably sized model. Subtle state, a security property or test-harness judgement needs a strong one, however detailed the plan |
+| no next task while a review has open issues | the next task may start during a review when the two touch different files. Each agent stages only its own files, by path |
 
 ### Architecture docs
 
@@ -49,6 +58,7 @@ Run these from the repo root before considering backend/frontend work verified:
 - Server tests + enforced coverage: `cd server && uv run pytest -q`
 - Server type check: `cd server && uv run pyrefly check` (also runnable as `uv run --project server pyrefly check` from the repo root; pyrefly is declared as a dev dependency in `server/pyproject.toml` so the command works via `uv` without a global install). `pyright` (using `server/.venv`) is also configured via the root `pyrightconfig.json` and may be run for a second opinion, but pyrefly is the supported/committed command.
 - Server lint: `cd server && uv run ruff check` (ruff is a dev dependency in `server/pyproject.toml`, with a minimal `[tool.ruff]` config there; lint only, no formatter pass)
+- Python packages: `uv add`, never `pip`
 - Web verification (typecheck, enforced unit coverage, and Playwright E2E): `cd web && pnpm verify`
 - Web unit tests only: `cd web && pnpm test:unit`
 - Web type check only: `cd web && pnpm typecheck`
@@ -68,9 +78,18 @@ Traps around those commands:
 - Every e2e spec shares one server and one DB. A new spec imports `test` from `web/e2e/ownPage.ts`, whose `ownPage` fixture creates, opens and deletes a page (`scratch.open()` does the same after a spec's own login), and never writes to today's journal; a spec about the journal itself deletes what it wrote in `afterEach`. A spec that writes shared state gets a full-suite run before you report, not just a run of itself.
 - Parallel sessions: give a spec run its own `E2E_PORT`, and a web property run its own `PROPTEST_PORT`. Keep the full Playwright suite, `proptest/check.sh` and `perf/check.sh` serial with each other, and record perf baselines only on a quiet machine. The check refuses a busy one, but load moves timings both ways, so a baseline taken while other suites run makes the next quiet check read "unstable" or "stale-baseline".
 - Run long gates (proptest, perf) in the foreground with a long Bash timeout, not behind a Monitor or background wait: agents have parked on a wait whose notice never came. A run longer than the foreground cap goes one side at a time (`proptest/check.sh server`, then `proptest/check.sh web`).
+- Before narrowing a type or a validation rule, look for out-of-set values in real data, not only in fixtures: imported rows can hold values no current write path makes.
 - A test with a time limit (a property suite, a lint run) fails on a loaded machine and passes alone, so rerun the failing one alone, with nothing else running, before calling it a flake or a product bug.
 - On `main` after a merge, `perf/check.sh` with no side finds no diff. Name the sides: `perf/check.sh backend`, then `perf/check.sh frontend`. There `main` is its own merge base, so a regression the merge brought reads as `stale-baseline`, and the suggested `--rebaseline` would record it. Run perf on the branch before merging, and explain a `stale-baseline` on `main` before rebaselining.
 - Any route, query param, response model or route docstring change stales `web/src/api/openapi.json` (docstrings feed the OpenAPI descriptions). Regenerate per the [generated artifacts table](docs/architecture/backend.md#generated-artifacts-and-parity-fixtures), and regenerate again on the merge result when two branches both touched the server contract or schema. Implementation-plan briefs should list the regen step explicitly.
+
+### Reviewing
+
+- Reproduce a reviewer's finding in the repo's own harness before fixing it. A test whose double is the code under test looks like coverage and is not.
+- Where the code picks A over an obvious B, swap in B and check that a test fails.
+- After a new lint or typing rule, sort the rewrites it caused into real fixes and dodges. A dodge moves the value one step out of the rule's sight (a dict into a variable, a JSON round trip, a renamed key the model ignores). Look too for a rewrite that left its test proving nothing.
+- Ask where the value in a cast came from. A cast at a site that should not need one is a candidate bug.
+- A property suite that passes because an exemption was widened needs evidence: the harness's own record, and teeth for what it still claims to catch. Re-derive a reach floor only for labels the branch's generator change moved.
 
 ### Gates and exemptions
 
@@ -105,7 +124,7 @@ When creating or updating skills, invoke `/superpowers:writing-skills` first.
 
 - Durable guidance (skills, these rules, review criteria) states the aim and the symptom that shows it is missed, never a numeric threshold such as a line budget, a share or a count. A threshold flags healthy cases, passes sick ones, and becomes the goal. A check that helps reports facts for judgement rather than pass/fail on a bound.
 - Never write "load-bearing", in docs, specs, comments or memories. Say what the thing does.
-- `docs/keyboard.md` is for users: it lists shortcuts and carries no design rationale.
+- `docs/keyboard.md` is the help page users read in the app (`/help`): it says what each shortcut and command does, and carries no design rationale.
 - After  every code comment you write, ask yourself, "Is this information the next Claude would spend multiple tool calls trying to understand?". If the answer isn't clearly yes, the code comment is noise - delete it.
 
 ## FCIS
@@ -123,6 +142,7 @@ For routine edits these rules are sufficient. Invoke the `howto-functional-vs-im
 ## Git
 
 - **A worktree's `web/node_modules` is an untracked symlink to the main checkout's.** Only this clone's `.git/info/exclude` ignores it, since `.gitignore`'s `node_modules/` matches a directory, not a link. Never stage it (stage by explicit path, not `git add -A`) and never run `pnpm add`, `install` or `update` through it, which would rewrite the main checkout's packages. A branch that changes web dependencies removes the link and runs `pnpm install --frozen-lockfile` in the worktree. The main checkout needs `pnpm install --frozen-lockfile` after that branch merges, until which its packages are stale. `web/pnpm-workspace.yaml` sets `verifyDepsBeforeRun: false` so that a script run in a worktree does not install through the link by itself; a branch from before that setting merges `main` before it runs any pnpm script.
+- **A subagent that works in a worktree gets its full path**, and is told to run every command from there and to check `pwd` before its first write. A `cd` into the main checkout makes later edits and test runs use the wrong tree without an error. When it finishes, check the main checkout's branch, `git status` and log for work that landed there.
 - **Use --no-ff when merging branches**: `git merge --no-ff branch-name` to preserve branch structure in history
 - **Check `git status -sb` immediately before every commit in the main checkout.** Parallel sessions share it and may have switched its branch since you last looked.
 - Use `git diff --no-ext-diff` when you need a patch to apply or stash through: this machine sets `GIT_EXTERNAL_DIFF=difft`, whose output is not a patch.

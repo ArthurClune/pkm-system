@@ -1,6 +1,6 @@
 ---
 name: functional-core-imperative-shell
-description: Use when designing new modules, refactoring files that mix business logic with I/O, or when unsure whether code belongs in Functional Core or Imperative Shell - not needed for routine edits, where the FCIS rules in CLAUDE.md suffice
+description: Use when designing new modules, refactoring files that mix business logic with I/O, or when unsure whether code belongs in Functional Core or Imperative Shell - not needed for routine edits, where the FCIS rules in AGENTS.md suffice
 user-invocable: false
 ---
 
@@ -14,7 +14,7 @@ user-invocable: false
 
 ## When to Use
 
-The FCIS pattern applies to all code; the short rules in CLAUDE.md cover routine edits. Invoke this skill for **structural decisions**:
+The FCIS pattern applies to all code; the short rules in AGENTS.md cover routine edits. Invoke this skill for **structural decisions**:
 
 - Designing a new module or package layout
 - Refactoring a file that mixes business logic with I/O

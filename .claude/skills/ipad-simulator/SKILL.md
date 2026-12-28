@@ -37,6 +37,7 @@ Import the same file from a check script (run it with `uv run --with selenium py
 
 - **Can**: real WebKit layout, CSS support (`CSS.supports`), React handlers for click/focus/input/drag (via synthetic events), popover geometry, JS errors during an action.
 - **Cannot**: UIKit's own touch pipeline. W3C touch actions fire `dragstart` but UIKit swallows every later move, so `dragover`/`drop` never arrive from a real gesture. Report that limit on the bean; a physical iPad is the only closure.
+- **Cannot**: the on-screen keyboard. The simulator reports a hardware keyboard, and turning `AutomaticMinimizationEnabled` off and rebooting did not change that. A layout or focus check that involves the keyboard needs a physical iPad.
 
 ## Hard rules (each one has bitten)
 

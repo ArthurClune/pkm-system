@@ -1,6 +1,6 @@
 ---
 name: beans
-description: Track development work with beans issue tracker. Use when working on code, implementing features, fixing bugs, or when user asks to create/manage issues.
+description: Track development work with beans issue tracker. Use when implementing a feature, fixing a bug, starting an epic, or when the user asks to create or manage issues.
 ---
 
 # Beans Issue Tracker
@@ -9,9 +9,11 @@ Use this skill when working on development tasks. Beans tracks issues, features,
 
 ## When to Use
 
-- Working on code or configuration
-- Implementing new features or fixing bugs in this repo
+- Implementing a feature, fixing a bug or starting an epic in this repo
 - User explicitly asks to create an issue or track work
+
+Other work gets no bean. `AGENTS.md` § Task Tracking sets this, and it overrides
+the "all work" wording in `beans prime`.
 
 ## Workflow
 

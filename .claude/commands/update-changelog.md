@@ -1,6 +1,5 @@
 ---
 description: Use when asked to update CHANGELOG.md with recent work
-model: claude-opus-5-5
 ---
 
 Update `CHANGELOG.md` at the repository root with the work since its last entry. Sources: beans and git commits on `main`.
@@ -19,7 +18,7 @@ Each day entry has this shape:
 - A commit that moves rules or lessons from agent memory into the repo (AGENTS.md, a doc, a skill) gets a bullet saying what moved and where.
 - Repo housekeeping (symlinks, agent config, moving docs) gets none.
 
-Match the tone and length of the entries for 2026-07-12, 2026-08-27, and 2026-10-01. Mechanism detail and lessons belong in beans or memory.
+Match the tone and length of the entries for 2026-07-12, 2026-08-27, and 2026-10-01. Mechanism detail and history belong in beans and git. A lesson belongs in `AGENTS.md`, or the doc or skill that owns its subject; memory takes only one that is personal to the user or this machine.
 
 Before saving, reread what you wrote and rewrite any sentence that:
 

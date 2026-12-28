@@ -10,6 +10,11 @@ when connected — same verbs, same login). Never copy or open `pkm.sqlite3`,
 never hand-curl `/api/...`, never sign a `pkm_session` cookie yourself. If
 the CLI can't do something, surface that to your partner instead.
 
+One exception: when you are debugging PKM itself (lost text, a sync or schema
+fault), you may read a copy of the database. Copy `pkm.sqlite3` and its `-wal`
+to the scratchpad, query the copy, and say that you are doing it. Never open
+the live file.
+
 ## Invocation and auth
 
 `pkm` is not on PATH. From the repo root:

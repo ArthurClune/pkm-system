@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Literal, Union
 
 from pkm.contracts.ops import (MAX_OUTLINE_DEPTH,
-                               BlockOp, BlockUid,
+                               BlockOp, BlockUid, ClientId,
                                CreateOp, CreatePageOp, DeleteOp, MoveOp,
                                OpBatch, OrderIdx, PageId,
                                SetCollapsedOp, SetHeadingOp,
@@ -27,6 +27,8 @@ from pkm.contracts.responses import SkipReason, SkippedOp
 from pkm.contracts.titles import RawTitle
 from pkm.refs import (CanonicalTitle, TitleRefusal, describe_title_length,
                       extract, title_length_over, title_refusal)
+from pkm.server.block_authors import (NOBODY, Authors, Held, when_created,
+                                      when_written)
 from pkm.server.conflict_notes import (MOVE_CYCLE_NOTE, block_missing_note,
                                        deleted_header_text,
                                        live_block_header_text,
@@ -295,10 +297,12 @@ class PageContext:
 class CreateContext:
     """A create whose parent, if it names one, exists. `page_id` is where
     the block lands: its live parent's page, or op.page_title's for a
-    top-level create; `depth` is the level it lands at, 1 at top level."""
+    top-level create; `depth` is the level it lands at, 1 at top level;
+    `authors` what the uid's record holds, None when it has none."""
     uid_taken: bool
     page_id: PageId
     depth: int
+    authors: Authors | None
 
 
 @dataclass(frozen=True)
@@ -332,7 +336,8 @@ class SubtreeRow:
 
 @dataclass(frozen=True)
 class DeleteConflictContext:
-    """A hashed delete whose subtree diverged: the delete still wins, and
+    """A guarded delete of what the client did not know of, going by its
+    hash or by the blocks' authors: the delete still wins, and
     `rows` (deepest first) land as copies under a header naming
     `page_title`, the block's own page. `landing.entry_uid` is the root's
     copy; `copy_uids` maps every other row's uid to its copy's uid."""
@@ -421,9 +426,15 @@ def descendant_copy_effects(
 
 @dataclass(frozen=True)
 class BlockContext:
-    """set_collapsed, set_heading, set_view_type, or a hashless update_text
-    of a live block."""
+    """set_collapsed, set_heading or set_view_type of a live block."""
     block: BlockInfo
+
+
+@dataclass(frozen=True)
+class PlainEditContext:
+    """A hashless update_text on a live block."""
+    block: BlockInfo
+    held: Held
 
 
 @dataclass(frozen=True)
@@ -431,6 +442,7 @@ class TextEditContext:
     """A hashed update_text on a live block that `classify_text_edit` found
     identical or clean."""
     block: BlockInfo
+    held: Held
     outcome: TextEditOutcome
 
 
@@ -438,10 +450,10 @@ class TextEditContext:
 class TextConflictContext:
     """A hashed update_text on a live block that `classify_text_edit` found
     a conflict: `outcome.text`, the edit with rewrites replayed, wins, and
-    `current_text` lands under a header naming `page_title`, the block's
-    own page."""
+    `held.text` lands under a header naming `page_title`, the block's own
+    page."""
     block: BlockInfo
-    current_text: str
+    held: Held
     page_title: CanonicalTitle
     landing: ConflictLanding
     outcome: TextEditOutcome
@@ -515,8 +527,8 @@ SkippedContext = Union[SkipContext, LandedSkipContext, StuckMoveContext]
 # it to the Union
 SKIPPED_CONTEXTS = (SkipContext, LandedSkipContext, StuckMoveContext)
 OpContext = Union[PageContext, CreateContext, MoveContext, DeleteContext,
-                  DeleteConflictContext, BlockContext, TextEditContext,
-                  TextConflictContext, ReplayOverLimitContext, SkipContext,
+                  DeleteConflictContext, BlockContext, PlainEditContext,
+                  TextEditContext, TextConflictContext, ReplayOverLimitContext, SkipContext,
                   LandedSkipContext, StuckMoveContext]
 
 
@@ -641,6 +653,12 @@ class RecordRewrite:
 
 
 @dataclass(frozen=True)
+class SetAuthors:
+    uid: BlockUid
+    authors: Authors
+
+
+@dataclass(frozen=True)
 class JournalBlock:
     """A changes-journal row for uid without writing the block. The feed
     hydrates each journalled uid from current state, so a live uid ships as
@@ -662,7 +680,7 @@ class JournalBlock:
 Effect = Union[ShiftSiblings, InsertBlock, UpdateText, SetParent,
                DeleteBlocks, SetCollapsed, SetHeading, SetViewType,
                ReindexRefs, TouchPage, SetPageId, RecordConflictHeader,
-               RecordRewrite, JournalBlock]
+               RecordRewrite, SetAuthors, JournalBlock]
 
 def conflict_entry_effects(
     target_uid: BlockUid, lost_text: str, header_text: str,
@@ -821,6 +839,31 @@ def rewrite_effects(
     return (RecordRewrite(original.uid, rows),) if rows else ()
 
 
+def author_effects(op: BlockOp, ctx: OpContext, planned: tuple[Effect, ...],
+                   client_id: ClientId) -> tuple[Effect, ...]:
+    """The change to the record of whose words op.uid holds, from `planned`,
+    the effects of the op as applied; none when the record stays as it is.
+    An op that writes no text to its own uid (a skip, an `over_limit` edit)
+    changes none. A replay that copies a deleted block's text in leaves the
+    block nobody's, as the page's delete did."""
+    if isinstance(ctx, CreateContext):
+        assert isinstance(op, CreateOp)
+        before, after = ctx.authors, when_created(ctx.authors, client_id)
+    elif isinstance(ctx, (PlainEditContext, TextEditContext,
+                          TextConflictContext)):
+        assert isinstance(op, UpdateTextOp)
+        if not any(isinstance(e, UpdateText) and e.uid == op.uid
+                   and e.text != ctx.held.text for e in planned):
+            return ()
+        before = ctx.held.authors
+        copies_in = (not isinstance(ctx, PlainEditContext)
+                     and any(step.inlines for step in ctx.outcome.replayed))
+        after = NOBODY if copies_in else when_written(before, client_id)
+    else:
+        return ()
+    return () if after == before else (SetAuthors(op.uid, after),)
+
+
 def impossible_uid_reason(op: BlockOp, skip: Skip) -> str | None:
     """The 400 a skipped op still gets when the uid it would journal or
     land under could never have been minted (fails UID_RE). Clients only
@@ -896,7 +939,7 @@ def plan_op(index: int, op: BlockOp, ctx: OpContext) -> tuple[Effect, ...]:
         assert isinstance(op, UpdateTextOp) and op.base_text_hash is not None
         assert ctx.outcome.kind == "conflict"
         header_text = overwritten_header_text(ctx.page_title, op.uid)
-        return (*conflict_entry_effects(op.uid, ctx.current_text,
+        return (*conflict_entry_effects(op.uid, ctx.held.text,
                                         header_text, ctx.landing),
                 UpdateText(op.uid, ctx.outcome.text),
                 ReindexRefs(op.uid, ctx.outcome.text),
@@ -951,9 +994,8 @@ def plan_op(index: int, op: BlockOp, ctx: OpContext) -> tuple[Effect, ...]:
     if isinstance(ctx, DeleteContext):
         assert isinstance(op, DeleteOp)
         return (DeleteBlocks(ctx.subtree), TouchPage(ctx.block.page_id))
-    # BlockContext
-    if isinstance(op, UpdateTextOp):                 # hashless
-        assert op.base_text_hash is None
+    if isinstance(ctx, PlainEditContext):
+        assert isinstance(op, UpdateTextOp) and op.base_text_hash is None
         return (UpdateText(op.uid, op.text),
                 ReindexRefs(op.uid, op.text),
                 TouchPage(ctx.block.page_id))

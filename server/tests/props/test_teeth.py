@@ -69,6 +69,31 @@ def test_ops_refuses_text_past_a_limit(monkeypatch: pytest.MonkeyPatch
         "status_matches_model")
 
 
+def test_ops_notes_another_clients_words(monkeypatch: pytest.MonkeyPatch
+                                         ) -> None:
+    """A write leaves the block its maker's, so an undo's or redo's delete
+    takes another client's words with no copy."""
+    monkeypatch.setattr(OpsMachine, "authors_agree", lambda _: None)
+    monkeypatch.setattr(ops_core, "when_written", lambda before, _: before)
+    expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
+        settings(TEETH, max_examples=600, stateful_step_count=30))),
+        "no_text_lost")
+
+
+def test_ops_asks_about_every_block_that_goes(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An undo's or redo's delete is judged by its root alone, so what
+    another client put below it goes with no copy."""
+    real = ops_apply.are_all_from
+    monkeypatch.setattr(
+        ops_apply, "are_all_from",
+        lambda unless, blocks, client_id: real(
+            unless, list(blocks)[-1:], client_id))
+    expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
+        settings(TEETH, max_examples=600, stateful_step_count=30))),
+        "no_text_lost")
+
+
 def _walk_ends_at(monkeypatch: pytest.MonkeyPatch,
                   end: Callable[[Sha256Hex, Sha256Hex | None],
                                 Sha256Hex | None]) -> None:

@@ -41,6 +41,8 @@ NAMES: dict[str, tuple[str, ...]] = {
     "seq": ("SyncSeq",),
     "seen_seq": ("SyncSeq",),
     "client_id": ("ClientId",),
+    "made_by": ("ClientId",),
+    "placed_by": ("ClientId",),
     "batch_id": ("BatchId",),
     # Other server brands
     "goodlinks_id": ("GoodlinksId",),
@@ -147,7 +149,7 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
     "ClientId": (_CONTRACTS, "server/src/pkm/client/api.py",
                  "server/tooling/perfcheck/build.py",
                  "server/tooling/proptest/sync_server.py",
-                 "web/src/uid.ts", _WEB_WIRE),
+                 "web/src/uid.ts", _WEB_ROWS, _WEB_WIRE),
     # `_batch_id` mints one id per client batch; so does `newBatchId`.
     "BatchId": (_CONTRACTS, "server/src/pkm/client/workflows.py",
                 "server/tooling/perfcheck/build.py",

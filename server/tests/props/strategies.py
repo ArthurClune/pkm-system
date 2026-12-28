@@ -256,6 +256,10 @@ def op_for(draw: st.DrawFn, model: Model, uids: list[BlockUid],
                 op["page_title"] = title
         elif kind == "delete":
             op.update(_subtree_hash_field(draw, model, uid))
+            unless = _weighted(draw, [(4, None), (1, "made_here"),
+                                      (1, "placed_here")])
+            if unless is not None:
+                op["copy_unless"] = unless
         elif kind == "set_collapsed":
             op["collapsed"] = draw(st.booleans())
         elif kind == "set_heading":

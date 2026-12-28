@@ -16,7 +16,7 @@ from props.harness import DAILY_TITLE
 from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
                                LONG_WITHIN_CAP, NEST_IN_CODE, PAST_LIMIT_TEXTS,
                                TEXT_CAP)
-from props.model import (MBlock, Model, Outcome, Rewrite, link_counts, positions_after,
+from props.model import (CLIENT, MBlock, Model, Outcome, Rewrite, link_counts, positions_after,
                          replay_chain, unlink_stale)
 from props.strategies import (PAGES, batch_for, cli_batch, op_for, seed_tree,
                               texts, uid_pool)
@@ -262,6 +262,27 @@ def test_guarded_delete_with_matching_subtree_keeps_nothing():
     out = m.apply([{"op": "delete", "uid": P,
                     "base_subtree_hash": subtree_hash([(P, "p"), (C, "c")])}])
     assert m.blocks == {} and out.kept_texts == ()
+
+
+def test_the_authors_of_a_block_follow_its_writes():
+    other = client_id_of("another")
+    m = model(blk(A, text="old"))
+    m.apply([{"op": "update_text", "uid": A, "text": "old"}], None, other)
+    assert m.authors[A] == (CLIENT, CLIENT)
+    m.apply([{"op": "delete", "uid": A}, create(A, 0)], None, other)
+    assert m.authors[A] == (None, other)
+    m.apply([{"op": "update_text", "uid": A, "text": "new"}])
+    assert m.authors[A] == (None, None)
+
+
+@pytest.mark.parametrize("unless", ["made_here", "placed_here"])
+def test_a_replayed_delete_keeps_all_texts_when_any_is_anothers(unless):
+    other = client_id_of("another")
+    m = model(blk(P, text="p"), blk(C, parent=P, text="c"))
+    delete = {"op": "delete", "uid": P, "copy_unless": unless}
+    assert copy.deepcopy(m).apply([delete]).kept_texts == ()
+    m.apply([create(X, 0, parent=C, text="x")], None, other)
+    assert set(m.apply([delete]).kept_texts) == {"p", "c", "x"}
 
 
 def test_set_ops_on_live_block():

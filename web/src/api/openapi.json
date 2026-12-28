@@ -3499,6 +3499,21 @@
               }
             ],
             "title": "Base Subtree Hash"
+          },
+          "copy_unless": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "made_here",
+                  "placed_here"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copy Unless"
           }
         },
         "type": "object",

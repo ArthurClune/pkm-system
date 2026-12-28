@@ -46,6 +46,11 @@ HeadingLevel = Literal[1, 2, 3]
 # What a block_rewrites row records; see the table in schema.py.
 RewriteKind = Literal["retitle", "unlink", "inline"]
 
+# Whose words a replayed delete may take without a copy: those of blocks its
+# own client made (the undo of a create), or last put back (the redo of a
+# delete).
+CopyUnless = Literal["made_here", "placed_here"]
+
 # Every BlockOp's `op` discriminator, widened back to a plain union for
 # contexts (SkippedOp.op) that report on an op without being one -- each
 # per-op class below still pins its own single-value Literal, which is
@@ -235,6 +240,11 @@ class DeleteOp(WellFormedModel):
     # so text another device wrote is never silently destroyed.
     base_subtree_hash: Sha256Hex | None = Field(default=None, min_length=64,
                                                  max_length=64)
+    # Set only by an undo or redo, in place of base_subtree_hash: the server
+    # keeps the same copy unless every block that goes is, by its own record
+    # (docs/architecture/contracts/write-path.md § Block authors), all the
+    # sending client's. Beside a hash it alone is read.
+    copy_unless: CopyUnless | None = None
 
 
 class SetCollapsedOp(WellFormedModel):

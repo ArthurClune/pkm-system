@@ -32,12 +32,13 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from pkm.contracts.ops import (UID_RE, BlockUid, OrderIdx, Sha256Hex, SyncSeq,
+from pkm.contracts.ops import (UID_RE, BlockUid, ClientId, OrderIdx, Sha256Hex, SyncSeq,
                                subtree_hash, text_hash)
 from pkm.contracts.titles import RawTitle
 from pkm.refs import (attribute_title_span, extract, is_blank_title,
                       strip_code, title_syntax_reason)
-from pkm.test_data.ids import order_idx_of, raw_title_of, uid_of
+from pkm.test_data.ids import (client_id_of, order_idx_of, raw_title_of,
+                               uid_of)
 from props.limit_texts import (LIMIT_TEXTS, NESTING_CAP, PAST_LIMIT_TEXTS,
                                TEXT_CAP)
 
@@ -48,6 +49,14 @@ UNTITLED = "Untitled"
 # A replayed edit follows at most this many recorded rewrites
 # (contracts/write-path.md § Conflicts, the `RewriteHistory.walk` table).
 MAX_REPLAY_STEPS = 10
+
+# The client of a batch that names none.
+CLIENT = client_id_of("proptest")
+
+# contracts/write-path.md § Block authors: who first made a block, and who
+# last put it back, each None once another has written in it.
+Authors = tuple[ClientId | None, ClientId | None]
+SHARED: Authors = (None, None)
 
 Op = Mapping[str, Any]
 SkipEntry = tuple[int, str, str, str]
@@ -416,7 +425,8 @@ class Model:
     exists, `rewrites` each uid's recorded rewrites, newest first, and
     `deletions` each page delete as `(title, journal head after it)`.
     `made` is the turn each page was made at, which a rename keeps, and
-    `died` the turn a title's page was last deleted at."""
+    `died` the turn a title's page was last deleted at. `authors` has whose
+    words each uid's block holds, and outlives the block."""
 
     def __init__(self) -> None:
         self.blocks: dict[BlockUid, MBlock] = {}
@@ -427,8 +437,10 @@ class Model:
         self.turn = 0
         self.made: dict[str, int] = {}
         self.died: dict[str, int] = {}
+        self.authors: dict[BlockUid, Authors] = {}
         # filled per batch for Outcome.paths
         self._paths: list[str] = []
+        self._client = CLIENT
 
     @classmethod
     def from_rows(cls, pages: Iterable[str], rows: Iterable[MBlock]) -> Model:
@@ -437,6 +449,7 @@ class Model:
         for row in rows:
             m.blocks[row.uid] = row
             m.pages.add(row.page)
+            m.authors[row.uid] = (CLIENT, CLIENT)
             m._touch(row.text)
         m._end_turn()
         return m
@@ -467,11 +480,14 @@ class Model:
         return {row for uid, steps in self.rewrites.items()
                 for step in steps for row in step.rows(uid)}
 
-    def apply(self, ops: Sequence[Op], seen_seq: SyncSeq | None = None) -> Outcome:
+    def apply(self, ops: Sequence[Op], seen_seq: SyncSeq | None = None,
+              client_id: ClientId = CLIENT) -> Outcome:
         """Apply one batch atomically: a 400 leaves the model unchanged
         (contracts/write-path.md § Ops, the batch row)."""
         saved = (dict(self.blocks), set(self.pages), set(self.deleted),
-                 {u: list(s) for u, s in self.rewrites.items()})
+                 {u: list(s) for u, s in self.rewrites.items()},
+                 dict(self.authors))
+        self._client = client_id
         stale = self.stale_titles(seen_seq)
         skipped: list[SkipEntry] = []
         kept: list[str] = []
@@ -482,7 +498,8 @@ class Model:
             for index, op in enumerate(ops):
                 self._apply_op(index, op, skipped, kept, stale)
         except _Rejected:
-            self.blocks, self.pages, self.deleted, self.rewrites = saved
+            (self.blocks, self.pages, self.deleted, self.rewrites,
+             self.authors) = saved
             return Outcome(400)
         for text in kept:
             self._touch(text)
@@ -509,8 +526,7 @@ class Model:
         if blockers:
             return replace(plan, status=409, blockers=blockers)
         for uid in on_page:
-            del self.blocks[uid]
-            self.deleted.add(uid)
+            self._remove(uid)
         for uid, block in list(self.blocks.items()):
             new, unlinked, applied = plan.rewrite(block.text)
             if new != block.text:
@@ -519,6 +535,10 @@ class Model:
                     text_hash(block.text), text_hash(new),
                     frozenset({title} if unlinked else ()),
                     tuple(sorted(applied.items())), block.text))
+            if applied:
+                # contracts/write-path.md § Block authors, the row of a page
+                # delete that copies text in
+                self.authors[uid] = SHARED
         self.pages.discard(title)
         self.deletions.append((title, seq))
         self.died[title] = self.turn
@@ -772,6 +792,9 @@ class Model:
             self.pages.add(page)
         key = op["order_idx"]
         self._shift(page, parent, key)
+        # § Block authors, the two rows of a create.
+        made = self.authors.get(uid, (self._client, None))[0]
+        self.authors[uid] = (self._mine(made), self._client)
         # § Ops, row `create`, any: a create keeps its heading and
         # view_type, and starts uncollapsed.
         self.blocks[uid] = MBlock(
@@ -887,6 +910,9 @@ class Model:
         # Row "`hash(current)` equals the hash the replay reached": clean
         # apply.
         self._write(block, text)
+        if any(step.inlines for step in replayed):
+            # § Block authors, the row of an edit that copies text in
+            self.authors[block.uid] = SHARED
         self._record_written(block.uid, sent, text, stale, replayed)
 
     def _owners(self, titles: Collection[str],
@@ -904,6 +930,19 @@ class Model:
     def _write(self, block: MBlock, text: str) -> None:
         self.blocks[block.uid] = replace(block, text=text)
         self._touch(text)
+        if text != block.text:
+            # § Block authors, the row of an `update_text`
+            made, placed = self.authors.get(block.uid, SHARED)
+            self.authors[block.uid] = (self._mine(made), self._mine(placed))
+
+    def _mine(self, author: ClientId | None) -> ClientId | None:
+        return author if author == self._client else None
+
+    def _remove(self, uid: BlockUid) -> None:
+        del self.blocks[uid]
+        self.deleted.add(uid)
+        # § Block authors, the row of a delete, by any route
+        self.authors.setdefault(uid, SHARED)
 
     def _move(self, op: Op, block: MBlock, skip: SkipFn,
               stale: frozenset[str]) -> None:
@@ -951,7 +990,20 @@ class Model:
     def _delete(self, op: Op, uid: BlockUid, kept: list[str]) -> None:
         subtree = self.subtree(uid)
         base = op.get("base_subtree_hash")
-        if base is not None and subtree_hash(
+        unless = op.get("copy_unless")
+        if unless is not None:
+            # contracts/write-path.md § Conflicts, the `delete` rows with
+            # `copy_unless`, which outranks a hash beside it.
+            column = {"made_here": 0, "placed_here": 1}[unless]
+            theirs = [u for u in subtree
+                      if self.authors[u][column] != self._client]
+            if theirs:
+                kept.extend(self.blocks[u].text for u in subtree)
+            self._paths.append(
+                "delete unless: " + ("own words alone" if not theirs else
+                                     "another's words"
+                                     + ("" if uid in theirs else " below")))
+        elif base is not None and subtree_hash(
                 (u, self.blocks[u].text) for u in subtree) != base:
             # contracts/write-path.md § Conflicts, row "Guarded `delete` whose
             # subtree changed": the delete wins, but every text of the subtree
@@ -959,8 +1011,7 @@ class Model:
             kept.extend(self.blocks[u].text for u in subtree)
         # § Ops, row `delete`: removes the block and its subtree.
         for u in subtree:
-            del self.blocks[u]
-            self.deleted.add(u)
+            self._remove(u)
 
 
 # --- `pkm batch` positions ---------------------------------------------------

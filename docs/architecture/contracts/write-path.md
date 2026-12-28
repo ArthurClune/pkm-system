@@ -3,6 +3,8 @@
 What `POST /api/ops` and `DELETE /api/page/{title}` do, case by case.
 `server/tests/props/model.py` is written from this file and never from the
 code, so a change in behaviour edits the row here and the model together.
+The fake server of the web's undo tests and properties
+(`web/src/test-authors.ts`) is written from [Block authors](#block-authors).
 Each section's principle, and why it holds, is in
 [write-path.md](../write-path.md) under the same section name; a reason that
 belongs to one row sits in that row.
@@ -47,7 +49,7 @@ conflict on a block the same day appends under the same header.
 | Block gone, hint names no current page | `` [[conflict]] `Page` (page not found) — edit to a block the server no longer has `` |
 | Block gone, hint missing, blank or [refused](../titles-and-refs.md#refused-titles) | `` [[conflict]] (page unknown) — edit to a block the server no longer has `` |
 | Block exists, move target gone or inside it, or a replayed edit over a text limit | `` [[conflict]] [[Page]] — ((uid)) `` |
-| Guarded `delete` whose subtree changed | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
+| Guarded `delete` whose subtree changed, or a replayed one that takes another client's words | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
 | Any of these, when the page's name would put the header past a [text limit](#work-bounds-under-the-write-lock) | the name replaced by `(page title too long)` (`LONG_TITLE_LABEL`) |
 
 A page that exists is named by its stored title, never the hint's spelling
@@ -135,10 +137,45 @@ as a `block_rewrites` chain (`RecordRewrite`), built by
 | no `base_subtree_hash` | the subtree goes; nothing lands |
 | `base_subtree_hash` matches | the subtree goes; nothing lands |
 | `base_subtree_hash` differs | the subtree goes, but first every descendant's text, blank ones included, lands under the conflict header, nested, with fresh uids (`ops_core.descendant_copy_effects`) |
+| `copy_unless`, and every block that goes is the client's by [its record](#block-authors) | the subtree goes; nothing lands |
+| `copy_unless`, and any block that goes is not | as `base_subtree_hash` differing: every text of the subtree lands, the client's own too |
+| `copy_unless` beside a `base_subtree_hash` | judged by `copy_unless` alone |
 
 `base_subtree_hash` covers the uid and text of the block and every
 descendant, not order or nesting (`pkm.contracts.ops.subtree_hash`, with
 its web twin in `replica/subtreeHash.ts`).
+
+## Block authors
+
+`block_authors` has one row per block, which outlives it. A block with no row
+is nobody's.
+
+| Column | Holds |
+|---|---|
+| `made_by` | the client that first created the block, while no other has written its text; else null |
+| `placed_by` | the client that last created it, while no other has written its text since; else null |
+
+| Event | `made_by` | `placed_by` |
+|---|---|---|
+| `create`, no row yet | the client | the client |
+| `create`, row there | kept if it is the client, else null | the client |
+| `update_text` that changes the stored text, clean or in conflict | kept if it is the client, else null | the same |
+| the same, and a replayed step copies a deleted block's text in for a `((ref))` | null | null |
+| `update_text` that leaves the stored text as it is | kept | kept |
+| a page delete that copies the text of a `((ref))` into the block (`store.delete_page_unlinking`) | null | null |
+| any other rewrite by the server: a rename, a merge, a page or asset delete that takes a link out | kept | kept |
+| `move`, `set_heading`, `set_view_type`, `set_collapsed` | kept | kept |
+| the block is deleted by any route, row there | kept | kept |
+| the same, no row | null | null |
+| a skipped op, an `over_limit` edit, a batch that is a 400 | kept | kept |
+
+| `copy_unless` | Sent by | A block is the client's when |
+|---|---|---|
+| `made_here` | the undo of a create | `made_by` is the batch's `client_id` |
+| `placed_here` | the redo of a delete | `placed_by` is the batch's `client_id` |
+
+`shared/fixtures/block_authors.json` holds the server and the web's fake server
+to these.
 
 ## Missing targets
 

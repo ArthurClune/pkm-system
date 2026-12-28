@@ -18,6 +18,7 @@ from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
                                text_hash)
 from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.refs import normalize_title
+from pkm.server.block_authors import NOBODY, Held
 from pkm.server.conflict_notes import (deleted_header_text,
                                        live_block_header_text,
                                        orphan_header_text,
@@ -34,7 +35,8 @@ from pkm.server.ops_core import (BlockContext, BlockInfo, ConflictLanding,
                                  DeleteConflictContext, DeleteContext,
                                  ExistingHeader, FreshHeader, InsertBlock,
                                  JournalBlock, LandedSkipContext, MoveContext,
-                                 OpError, PageContext, RecordConflictHeader,
+                                 OpError, PageContext, PlainEditContext,
+                                 RecordConflictHeader,
                                  RecordRewrite, ReindexRefs, SetCollapsed,
                                  SetHeading, SetPageId, SetParent, SetViewType,
                                  ShiftSiblings, Skip, SkipContext,
@@ -92,6 +94,10 @@ def _skip_ctx(op: BlockOp, *, block_exists: bool = False,
         None)
 
 
+def _held(text: str) -> Held:
+    return Held(text, NOBODY)
+
+
 def _outcome(kind: TextEditKind, text: str) -> TextEditOutcome:
     """An outcome of `kind` landing `text`, after no replay."""
     return TextEditOutcome(kind, text, (), normalize_title, {}, 0, False,
@@ -123,7 +129,7 @@ def test_plan_create():
                   view_type="numbered")
     effects = plan_op(0, op, CreateContext(uid_taken=False,
                                            page_id=page_id_of(1),
-                                           depth=2))
+                                           depth=2, authors=None))
     assert effects == (
         ShiftSiblings(page_id_of(1), uid_of("uid_b2"), order_idx_of(1)),
         InsertBlock(uid=uid_of("newuid1"), page_id=page_id_of(1),
@@ -138,27 +144,27 @@ def test_plan_create_rejects_bad_uid_and_dup():
     with pytest.raises(OpError, match="invalid uid"):
         plan_op(0, CreateOp(op="create", uid=malformed_uid("a!"), page_title=raw_title_of("P"),
                             order_idx=order_idx_of(0), text=""),
-                CreateContext(uid_taken=False, page_id=page_id_of(1), depth=1))
+                CreateContext(uid_taken=False, page_id=page_id_of(1), depth=1, authors=None))
     with pytest.raises(OpError, match="already exists"):
         plan_op(0, CreateOp(op="create", uid=uid_of("uid_b3"), page_title=raw_title_of("P"),
                             order_idx=order_idx_of(0), text=""),
-                CreateContext(uid_taken=True, page_id=page_id_of(1), depth=1))
+                CreateContext(uid_taken=True, page_id=page_id_of(1), depth=1, authors=None))
 
 
 def test_plan_create_refuses_a_level_past_the_depth_cap():
     op = CreateOp(op="create", uid=uid_of("deep01"), page_title=raw_title_of("P"),
                   order_idx=order_idx_of(0), text="")
     assert plan_op(0, op, CreateContext(uid_taken=False, page_id=page_id_of(1),
-                                        depth=MAX_OUTLINE_DEPTH))
+                                        depth=MAX_OUTLINE_DEPTH, authors=None))
     with pytest.raises(OpError) as e:
         plan_op(3, op, CreateContext(uid_taken=False, page_id=page_id_of(1),
-                                     depth=MAX_OUTLINE_DEPTH + 1))
+                                     depth=MAX_OUTLINE_DEPTH + 1, authors=None))
     assert (e.value.index, e.value.reason) == (
         3, "block deep01 would sit 101 levels deep; the limit is 100")
     # a taken uid outranks depth
     with pytest.raises(OpError, match="already exists"):
         plan_op(0, op, CreateContext(uid_taken=True, page_id=page_id_of(1),
-                                     depth=MAX_OUTLINE_DEPTH + 1))
+                                     depth=MAX_OUTLINE_DEPTH + 1, authors=None))
 
 
 def test_plan_move_refuses_a_subtree_landing_past_the_depth_cap():
@@ -182,7 +188,7 @@ def test_plan_create_rejects_a_uid_with_a_trailing_newline():
     with pytest.raises(OpError, match="invalid uid"):
         plan_op(0, CreateOp(op="create", uid=malformed_uid("abcdef\n"), page_title=raw_title_of("P"),
                             order_idx=order_idx_of(0), text=""),
-                CreateContext(uid_taken=False, page_id=page_id_of(1), depth=1))
+                CreateContext(uid_taken=False, page_id=page_id_of(1), depth=1, authors=None))
 
 
 def test_plan_create_page_executes_nothing():
@@ -193,7 +199,7 @@ def test_plan_create_page_executes_nothing():
 
 def test_plan_update_text():
     effects = plan_op(0, UpdateTextOp(op="update_text", uid=uid_of("uid_b3"),
-                                      text="new"), BlockContext(B))
+                                      text="new"), PlainEditContext(B, _held("old")))
     assert effects == (UpdateText(uid_of("uid_b3"), "new"),
                        ReindexRefs(uid_of("uid_b3"), "new"),
                        TouchPage(page_id_of(1)))
@@ -418,7 +424,7 @@ def test_op_error_carries_index():
     with pytest.raises(OpError) as e:
         plan_op(7, CreateOp(op="create", uid=malformed_uid("a!"), page_title=raw_title_of("P"),
                             order_idx=order_idx_of(0), text=""),
-                CreateContext(uid_taken=False, page_id=page_id_of(1), depth=1))
+                CreateContext(uid_taken=False, page_id=page_id_of(1), depth=1, authors=None))
     assert e.value.index == 7 and "invalid uid" in e.value.reason
 
 
@@ -431,11 +437,12 @@ def test_a_context_that_does_not_fit_the_op_is_a_programmer_error_not_a_400():
     edit = UpdateTextOp(op="update_text", uid=uid_of("uid_b3"), text="x",
                         base_text_hash=text_hash("y"))
     with pytest.raises(AssertionError):
-        plan_op(0, edit, TextEditContext(B, _outcome("conflict", "x")))
+        plan_op(0, edit, TextEditContext(B, _held("y"),
+                                         _outcome("conflict", "x")))
     # each hashed-edit context holds only the outcome kinds it plans
     with pytest.raises(AssertionError):
         plan_op(0, edit, TextConflictContext(
-            B, "y", canonical_title_of("Machine Learning"), _landing(),
+            B, _held("y"), canonical_title_of("Machine Learning"), _landing(),
             _outcome("clean", "x")))
     with pytest.raises(AssertionError):
         plan_op(0, edit, ReplayOverLimitContext(
@@ -542,9 +549,9 @@ def _text_ctx(op: UpdateTextOp, current: str,
     outcome = classify_text_edit(op.text, op.base_text_hash, current, (),
                                  normalize_title)
     if outcome.kind != "conflict":
-        return TextEditContext(_BLK, outcome)
-    return TextConflictContext(_BLK, current, page_title, _landing(header),
-                               outcome)
+        return TextEditContext(_BLK, _held(current), outcome)
+    return TextConflictContext(_BLK, _held(current), page_title,
+                               _landing(header), outcome)
 
 
 def test_missing_block_creates_daily_header_naming_the_hint():
@@ -631,7 +638,7 @@ def test_identical_text_is_noop_even_with_stale_hash():
 
 def test_hashless_edit_applies_as_sent():
     op = UpdateTextOp(op="update_text", uid=uid_of("uid_t1"), text="new")
-    effs = plan_op(0, op, BlockContext(_BLK))
+    effs = plan_op(0, op, PlainEditContext(_BLK, _held("old")))
     assert any(isinstance(e, UpdateText) for e in effs)
     assert not any(isinstance(e, InsertBlock) for e in effs)
 
@@ -678,7 +685,7 @@ def test_conflict_applies_the_replayed_edit_not_the_callers_text():
                       text="note about [[Old]] plus comment",
                       base_text_hash=text_hash(t0))
     ctx = TextConflictContext(
-        _BLK, t1, canonical_title_of("Machine Learning"), _landing(),
+        _BLK, _held(t1), canonical_title_of("Machine Learning"), _landing(),
         _outcome("conflict", "note about [[New]] plus comment"))
     effs = plan_op(0, op, ctx)
     assert effs[-3:] == (

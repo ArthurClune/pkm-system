@@ -32,6 +32,8 @@ def _canonical_op(op: BlockOp) -> dict[str, object]:
         del dump["page_title"]
     if isinstance(op, DeleteOp) and op.base_subtree_hash is None:
         del dump["base_subtree_hash"]
+    if isinstance(op, DeleteOp) and op.copy_unless is None:
+        del dump["copy_unless"]
     return dump
 
 

@@ -18,6 +18,7 @@ from pkm.refs import (CanonicalTitle, NormalizedTitle, describe_title_length,
                       title_length_over, title_syntax_reason)
 from pkm.rename import rewrite_title_refs_map, spelled_or_canonical
 from pkm.rows import Row
+from pkm.server.block_authors import NOBODY, Authors
 from pkm.server.replay_core import BlockRewrite
 from pkm.server.sync_meta import read_title, title_reader
 from pkm.text_limits import (TextLimitViolation, describe_text_limit,
@@ -219,6 +220,18 @@ def insert_block_rewrites(
         " new_title, created_at, kind) VALUES (?,?,?,?,?,?,?)",
         [(uid, r.base_hash, r.after_hash, r.old_text, r.new_text,
           now_ms, r.kind) for r in rows])
+
+
+def set_block_authors(db: Db, uid: BlockUid, authors: Authors) -> None:
+    """Record whose words the block holds (block_authors.py). Only the
+    delete trigger writes `block_authors` beside this."""
+    db.execute(
+        "INSERT INTO block_authors(uid, made_by, placed_by) VALUES (?,?,?)"
+        " ON CONFLICT(uid) DO UPDATE SET made_by = excluded.made_by,"
+        " placed_by = excluded.placed_by"
+        " WHERE made_by IS NOT excluded.made_by"
+        " OR placed_by IS NOT excluded.placed_by",
+        (uid, authors.made_by, authors.placed_by))
 
 
 def _record_block_rewrite(
@@ -514,6 +527,9 @@ def delete_page_unlinking(db: Db, page_id: PageId,
             (new_text, now_ms, uid))
         _record_delete_rewrite(
             db, uid, original, new_text, plan, title, now_ms)
+        if plan.inlined.get(uid):
+            # the text copied in can be anyone's, and its own block goes
+            set_block_authors(db, uid, NOBODY)
         reindex_refs_for_text(db, uid, new_text, now_ms)
     delete_page_rows(db, page_id, title)
     if date_for_title(title) is None:

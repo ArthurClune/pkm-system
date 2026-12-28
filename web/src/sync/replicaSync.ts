@@ -157,14 +157,9 @@ export interface ReplicaSyncDeps {
    * The recovery flush posts each leased batch through `deliverLeased`, so
    * it goes out after the lane entries it follows, and every POST and
    * skipped-op signal is the queue's. `onRelease` of "poison" pays the pull
-   * a poison repair left owed. A flush without `deliverLeased` throws. */
-  queue?: Pick<OpQueue, "pause" | "resume"> &
-    Partial<Pick<OpQueue, "onRelease" | "deliverLeased" | "settleCommitted" |
-                          "settleDiscarded">>;
-  /** Whether the queue's barrier holds "poison": a poison repair, or a
-   * rejected row still waiting for one, owns recovery, so a normal recovery
-   * must neither start nor post past it. Defaults to never. */
-  holdsPoison?: () => boolean;
+   * a poison repair left owed. */
+  queue: Pick<OpQueue, "pause" | "resume" | "holds" | "onRelease" |
+                       "deliverLeased" | "settleCommitted" | "settleDiscarded">;
   /** True while the socket is down (mirrors the offline gateway's own
    * `session.status() === "reconnecting"` predicate). A failed pull's retry
    * is pointless here -- every retry while offline just reproduces the same
@@ -264,13 +259,11 @@ const clientInfo = (): Record<string, unknown> => {
 };
 
 export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
-  const { replica, fetchJson, onState } = deps;
-  const queue = deps.queue ?? {
-    pause: () => undefined,
-    resume: () => undefined,
-  };
+  const { replica, fetchJson, onState, queue } = deps;
   const isOffline = deps.isOffline ?? (() => false);
-  const holdsPoison = deps.holdsPoison ?? (() => false);
+  /** A poison repair, or a rejected row still waiting for one, owns
+   * recovery: a normal recovery must neither start nor post past it. */
+  const holdsPoison = (): boolean => queue.holds("poison");
   let cursor = INITIAL_SEQ;
   // See appliedVersion(): bumped only through adoptCursor, so a new place that
   // moves the replica forward has to state whether views must refetch.
@@ -416,7 +409,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   const settleApplied = (
     batches: readonly { batch_id: BatchId; skipped: readonly SkippedOp[] }[],
   ): void => {
-    queue.settleCommitted?.(batches);
+    queue.settleCommitted(batches);
   };
 
   /** `pending`: the rows init read, which a database queued into before its
@@ -452,17 +445,13 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     beforePost: () => void,
     afterAck: () => void,
   ): Promise<void> => {
-    const deliverLeased = queue.deliverLeased;
     for (const b of batches) {
       // poisoned batches were already rejected by the server; retrying
       // them forever would wedge recovery
       if (b.poisoned) continue;
       beforePost();
-      if (deliverLeased === undefined) {
-        throw new Error("no queue to deliver a leased batch");
-      }
       // beforePost runs again inside, after the lane ahead.
-      const reading = await deliverLeased(b, beforePost);
+      const reading = await queue.deliverLeased(b, beforePost);
       heldAcks.push({ id: b.id, batch_id: b.batch_id, seq: reading.seq ?? null });
       afterAck();
     }
@@ -601,7 +590,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       token = null; // commit released the worker gate
       adoptCursor(snapshot.seq, "snapshot");
       // The queue knows which of the leased rows the server has.
-      if (kind === "reset") queue.settleDiscarded?.(lease.batches);
+      if (kind === "reset") queue.settleDiscarded(lease.batches);
       if (options.forceReadyOnSuccess) noteSuccess("started");
     } catch (error: unknown) {
       if (token !== null) {
@@ -739,7 +728,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     owedAfterPoison = false;
     void pull();
   };
-  queue.onRelease?.((owner) => { if (owner === "poison") payPoisonPull(); });
+  queue.onRelease((owner) => { if (owner === "poison") payPoisonPull(); });
 
   /** Runs the recovery a pull pass needs. False when a poison repair owns it,
    * before the run or by the time it failed: the repair holds the recovery

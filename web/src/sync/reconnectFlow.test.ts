@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 import type { Changes } from "../replica/apply";
 import { ReplicaUnusableError } from "../replica/errors";
-import { memReplica } from "./memReplica";
+import { idleQueue, memReplica } from "./memReplica";
 import { createReconnectFlow, type ReconnectFlow } from "./reconnectFlow";
 import { createReplicaSync } from "./replicaSync";
 import type { DrainOutcome } from "./opQueue";
@@ -344,6 +344,7 @@ test("a reconnect resyncs once a pull reports the replica has become unusable",
   const sync = createReplicaSync({
     replica,
     fetchJson: async () => QUIET_FEED,
+    queue: idleQueue(),
     onState: () => undefined,
   });
   const { flow, trace } = harness({
@@ -374,6 +375,7 @@ function realSyncHarness(fetch: (n: number) => Promise<Changes>) {
   const sync = createReplicaSync({
     replica: memReplica(),
     fetchJson: async () => { fetches += 1; return fetch(fetches); },
+    queue: idleQueue(),
     onState: () => undefined,
   });
   const { flow, trace } = harness({

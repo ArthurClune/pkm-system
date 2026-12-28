@@ -157,9 +157,7 @@ const fetchJson: ReplicaSyncDeps["fetchJson"] = async (path) =>
 function wire(replica: Replica, post: (body: OpBatch) => Promise<OpsAck>) {
   const queue = createOpQueue(replica, { post });
   const replicaSync = createReplicaSync({
-    replica, fetchJson, queue,
-    holdsPoison: () => queue.holds("poison"),
-    onState: () => undefined,
+    replica, fetchJson, queue, onState: () => undefined,
   });
   const runtime = createClientRuntime({
     queue, replica, replicaSync,

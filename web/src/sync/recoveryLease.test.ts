@@ -16,6 +16,7 @@ import { buildHandlers, LEASE_EXPIRED } from "../replica/workerHandlers";
 import {
   batchIdOf, canonicalTitleOf, orderIdxOf, pageIdOf, seqOf, uidOf,
 } from "../test-helpers";
+import { idleQueue } from "./memReplica";
 import {
   createReplicaSync, LEASE_RENEW_EVERY_MS, RETRY_BASE_MS, SNAPSHOT_STALL_MS,
   type ReplicaState,
@@ -170,7 +171,9 @@ test("a Reset whose snapshot download outlasts the lease commits while the " +
   const { replica, t } = await replicaOn(BEFORE);
   const srv = server(EVERY_10S_FOR_300S);
   const { states, onState } = collector();
-  const sync = createReplicaSync({ replica, fetchJson: srv.fetchJson, onState });
+  const sync = createReplicaSync({
+    replica, fetchJson: srv.fetchJson, queue: idleQueue(), onState,
+  });
 
   const reset = watch(sync.resetLocalData({ discardPending: false }));
   await advance(300_000 + 5_000);
@@ -187,7 +190,9 @@ test("a rebase whose download outlasts the lease commits once and fetches " +
   const { replica, t } = await replicaOn(BEFORE);
   const srv = server(EVERY_10S_FOR_300S);
   const { states, onState } = collector();
-  const sync = createReplicaSync({ replica, fetchJson: srv.fetchJson, onState });
+  const sync = createReplicaSync({
+    replica, fetchJson: srv.fetchJson, queue: idleQueue(), onState,
+  });
 
   const started = watch(sync.start());
   await advance(300_000 + 5_000);
@@ -206,7 +211,8 @@ test("a recovery whose download goes silent fails at the stall and gives " +
   const { replica } = await replicaOn(BEFORE);
   const srv = server([10_000, SILENT]);
   const sync = createReplicaSync({
-    replica, fetchJson: srv.fetchJson, onState: () => undefined,
+    replica, fetchJson: srv.fetchJson, queue: idleQueue(),
+    onState: () => undefined,
   });
 
   const reset = watch(sync.resetLocalData({ discardPending: false }));
@@ -235,7 +241,8 @@ async () => {
      ...Array<number>(10).fill(10_000)],
     { honoursStall: false });
   const sync = createReplicaSync({
-    replica, fetchJson: srv.fetchJson, onState: () => undefined,
+    replica, fetchJson: srv.fetchJson, queue: idleQueue(),
+    onState: () => undefined,
   });
 
   const reset = watch(sync.resetLocalData({ discardPending: false }));
@@ -263,10 +270,9 @@ test("a recovery whose flush POST hangs stops renewing, and the worker frees " +
   const srv = server([]);
   const sync = createReplicaSync({
     replica: counted, fetchJson: srv.fetchJson, onState: () => undefined,
-    queue: {
-      pause: () => undefined, resume: () => undefined,
+    queue: idleQueue({
       deliverLeased: () => new Promise<never>(() => undefined),
-    },
+    }),
   });
 
   void sync.resetLocalData({ discardPending: false }).catch(() => undefined);
@@ -286,7 +292,8 @@ test("a bootstrap's snapshot fetch is stall-bounded", async () => {
   const { replica } = await replicaOn(null);
   const srv = server([10_000]);
   const sync = createReplicaSync({
-    replica, fetchJson: srv.fetchJson, onState: () => undefined,
+    replica, fetchJson: srv.fetchJson, queue: idleQueue(),
+    onState: () => undefined,
   });
 
   const started = watch(sync.start());

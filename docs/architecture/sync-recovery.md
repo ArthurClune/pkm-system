@@ -185,8 +185,8 @@ leased POST settles no ticket, so the repair still replays the write it covers.
 `poison` stops the flush, because a rebase that posts nothing would replay
 posted rows over its commit.
 
-`OpQueue.holds(owner)` reports a claim, and `replicaSync` reads
-`holds("poison")` as its `holdsPoison` dep
+`OpQueue.holds(owner)` reports a claim, and `replicaSync` asks
+`holds("poison")` before it starts or posts a recovery
 ([below](#a-batch-the-server-rejects)). `OpQueue.onRelease` fires
 synchronously inside `resume`. `OpQueue.onBarrier` fires at every change of the
 holders, so what the banner last read is what the queue holds.
@@ -244,7 +244,7 @@ rebase would replay those rows over their commits:
 
 | Guard | Where |
 |---|---|
-| `rejectDurableBatch`, and `deliverLeased` on a terminal rejection, pause `poison` before the durable mark. The flush's `beforePost` reads `holdsPoison()` before every leased batch, and `deliverLeased` reads it again after the lane ahead | `opQueue.ts`, `replicaSync.ts` |
+| `rejectDurableBatch`, and `deliverLeased` on a terminal rejection, pause `poison` before the durable mark. The flush's `beforePost` reads `holds("poison")` before every leased batch, and `deliverLeased` reads it again after the lane ahead | `opQueue.ts`, `replicaSync.ts` |
 | Startup repairs poisoned rows left by an earlier page load before `replicaSync.start()` | `clientRuntime.ts` |
 
 `deliverLeased` claims `poison` synchronously, fails its ticket, starts

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import Callable, Final, Iterator, Literal, Mapping, Sequence
 
@@ -38,6 +39,7 @@ from pkm.refs import (
     bracket_spans,
     extract,
     link_nesting_depth,
+    normalize_title,
     parse_block_uid,
     strip_code,
     tag_spans,
@@ -48,6 +50,13 @@ from pkm.todo import with_state
 
 # Given a title as written, is it the deleted page.
 TitleMatch = Callable[[str], bool]
+
+
+def names_one_of(titles: AbstractSet[str],
+                 canonical: Callable[[str], str]) -> TitleMatch:
+    """Whether a title as written is one of `titles`, which are canonical."""
+    return lambda raw: canonical(normalize_title(raw)) in titles
+
 
 # Most copy text one page delete may count over all its referring blocks,
 # each copy at its projected length once per place it lands. It bounds the

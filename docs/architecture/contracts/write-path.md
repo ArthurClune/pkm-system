@@ -80,7 +80,7 @@ replayed step to name the title says whether the edit's base linked it
 | renames a page to it, or merges one into it, with no such row | had none |
 | none | may have had one |
 
-| The base's link, followed through every step | Owner of the edit's links to the title (`stale_unlink_titles`) | Reason |
+| The base's link, followed through every step | Owner of the edit's links to the title (`replay_core.ownership`) | Reason |
 |---|---|---|
 | none | the stale unlink | the edit added the link, to the page deleted |
 | a step unlinks it | the replay: they go plain | |

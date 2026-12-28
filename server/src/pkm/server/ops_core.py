@@ -35,9 +35,7 @@ from pkm.server.conflict_notes import (MOVE_CYCLE_NOTE, block_missing_note,
                                        overwritten_header_text,
                                        stale_page_move_note)
 from pkm.server.replay_core import (BlockRewrite, RewriteStep, StepKey,
-                                    TextEditOutcome, rewrite_chain,
-                                    over_limit_landing_text,
-                                    stale_titles_linked)
+                                    TextEditOutcome, rewrite_chain)
 from pkm.text_limits import (TextLimitViolation,
                               describe_text_limit, text_limit_violation)
 
@@ -450,9 +448,8 @@ class TextConflictContext:
 @dataclass(frozen=True)
 class ReplayOverLimitContext:
     """A hashed update_text on a live block that `classify_text_edit` found
-    `over_limit`: the block keeps its text, and the edit lands under a
-    header naming `page_title`, the block's own page, as
-    `over_limit_landing_text` makes it from the outcome."""
+    `over_limit`: the block keeps its text, and `outcome.text` lands under a
+    header naming `page_title`, the block's own page."""
     block: BlockInfo
     page_title: CanonicalTitle
     landing: ConflictLanding
@@ -790,35 +787,22 @@ def _plan_skip_own(op: BlockOp, ctx: SkippedContext) -> tuple[Effect, ...]:
 
 
 def rewrite_effects(
-    original: BlockOp, planned: tuple[Effect, ...],
-    stale: AbstractSet[CanonicalTitle],
-    canonical: Callable[[str], str],
+    uid: BlockUid, sent: str, written: str,
+    unlinked: AbstractSet[CanonicalTitle], canonical: Callable[[str], str],
     replayed: Sequence[RewriteStep] = (),
-    settled: str | None = None,
     known: Mapping[StepKey, str] | None = None,
 ) -> tuple[Effect, ...]:
-    """The rewrite rows for a create / update_text whose written text differs
-    from the text the client sent, because of a stale unlink and / or a
-    replayed rename or delete: `original` is the op as the client sent it,
-    `planned` the effects of the op as applied, `stale` the canonical deleted
-    titles the stale unlink made plain, `replayed` the steps a hashed
-    update_text's replay consumed, `settled` the text a clean or identical
-    edit leaves in the block (an identical one plans no write), and `known`
-    the steps the replay made (`rewrite_chain`). Text that was parked rather
-    than written to the op's uid leaves no rows."""
-    if not isinstance(original, (CreateOp, UpdateTextOp)):
+    """The rewrite rows for a create / update_text that left the text
+    `written` in block `uid`, where the client sent `sent`: `unlinked` the
+    deleted titles whose links in it the stale unlink made plain, `replayed`
+    the steps a hashed update_text's replay took, and `known` what that
+    replay made of them (`rewrite_chain`). Not for text that was parked
+    rather than written, whose block the client's next edit does not
+    replay from."""
+    if not (unlinked or replayed) or written == sent:
         return ()
-    written = next((e.text for e in reversed(planned)
-                    if isinstance(e, (InsertBlock, UpdateText))
-                    and e.uid == original.uid), settled)
-    if written is None:
-        return ()
-    titles = stale_titles_linked(original.text, stale, canonical)
-    if not (titles or replayed) or written == original.text:
-        return ()
-    rows = rewrite_chain(original.text, written, titles, replayed,
-                         canonical, known)
-    return (RecordRewrite(original.uid, rows),) if rows else ()
+    rows = rewrite_chain(sent, written, unlinked, replayed, canonical, known)
+    return (RecordRewrite(uid, rows),) if rows else ()
 
 
 def impossible_uid_reason(op: BlockOp, skip: Skip) -> str | None:
@@ -907,11 +891,8 @@ def plan_op(index: int, op: BlockOp, ctx: OpContext) -> tuple[Effect, ...]:
         assert isinstance(op, UpdateTextOp) and op.base_text_hash is not None
         assert ctx.outcome.kind == "over_limit"
         header_text = live_block_header_text(ctx.page_title, op.uid)
-        outcome = ctx.outcome
-        landed = over_limit_landing_text(op.text, outcome.replayed,
-                                         outcome.canonical, outcome.blind)
-        return (*conflict_entry_effects(op.uid, landed, header_text,
-                                        ctx.landing),
+        return (*conflict_entry_effects(op.uid, ctx.outcome.text,
+                                        header_text, ctx.landing),
                 JournalBlock(op.uid, False))
     if isinstance(ctx, MoveContext):
         assert isinstance(op, MoveOp)

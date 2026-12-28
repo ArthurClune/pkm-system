@@ -4,8 +4,7 @@ Runs inside the caller's transaction; never commits or rolls back."""
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Collection, Mapping, Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from typing import Union
 
@@ -14,20 +13,20 @@ from pkm.contracts.ops import (MAX_OUTLINE_DEPTH, BlockOp, BlockUid,
                                CreateOp, CreatePageOp,
                                DeleteOp, ExpectedBlock, MoveOp,
                                PageId, SetCollapsedOp, SetHeadingOp,
-                               SetViewTypeOp, Sha256Hex, UpdateTextOp,
+                               SetViewTypeOp, Sha256Hex, SyncSeq, UpdateTextOp,
                                new_uid, subtree_hash, text_hash)
 from pkm.contracts.responses import SkippedOp
 from pkm.database import Db
 from pkm.contracts.titles import UNTITLED_PAGE_TITLE, RawTitle
-from pkm.refs import (CanonicalTitle, canonical_daily_title, is_blank_title,
-                      normalize_title)
+from pkm.refs import CanonicalTitle, canonical_daily_title, is_blank_title
 from pkm.rows import Row
 from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
                                  BlockContext, BlockInfo,
                                  ConflictLanding, CreateContext,
                                  DeleteBlocks, DeleteConflictContext,
                                  DeleteContext, Effect,
-                                 ExistingHeader, FreshHeader, InsertBlock,
+                                 ExistingHeader, FreshHeader,
+                                 HashedEditContext, InsertBlock,
                                  JournalBlock, LandedSkipContext, MoveContext,
                                  JudgedBatch, OpContext, PageContext,
                                  RecordConflictHeader, RecordRewrite,
@@ -44,17 +43,17 @@ from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
                                  delete_diverged, plan_op,
                                  skip_report, rewrite_effects)
 from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK, ROW_CHARS,
-                                    BlockRewrite, RewriteHistory, RewriteStep,
-                                    StaleLinks, StepKey, TextEditOutcome,
+                                    BlockRewrite, Ownership, RewriteHistory,
+                                    SentText, TextEditOutcome, Walk,
                                     classify_text_edit, followed_titles,
-                                    stale_titles_linked, stale_unlink_titles,
+                                    ownership, sent_text, titles_to_look_up,
                                     unlink_stale_text)
 from pkm.server.store import (BlankTitleError, fetch_page,
                               get_or_create_page, insert_block_rewrites,
                               live_titles, older_pages,
                               reindex_refs_for_text, stale_titles)
 from pkm.server.sync_meta import title_reader
-from pkm.unlink import TitleMatch
+from pkm.unlink import TitleMatch, names_one_of
 
 # Every op that addresses a block by uid: BlockOp minus create_page.
 _AddressedOp = Union[CreateOp, UpdateTextOp, MoveOp, DeleteOp,
@@ -468,23 +467,35 @@ class BatchReplay:
       time as a walk reaches it (`walk`) and kept as the batch records
       more (`recorded`). A block can hold millions of rows, and many ops
       can edit one block, so each op reads only the hashes its walk
-      reaches, and pays for them."""
+      reaches, and pays for them;
+    - `deleted`, the titles deleted after `seen_seq`, the batch's
+      (`store.stale_titles`)."""
     allowance: int
+    deleted: frozenset[CanonicalTitle] = frozenset()
+    seen_seq: SyncSeq | None = None
     histories: dict[BlockUid, RewriteHistory] = dataclasses.field(
         default_factory=dict)
+    _older: frozenset[CanonicalTitle] | None = None
+
+    def older(self, db: Db) -> frozenset[CanonicalTitle]:
+        """`store.older_pages`, read at the first edit that asks: most
+        batches have none."""
+        if self._older is None:
+            self._older = older_pages(db, self.seen_seq)
+        return self._older
 
     def history(self, uid: BlockUid) -> RewriteHistory:
         return self.histories.setdefault(uid, RewriteHistory.lazy())
 
     def walk(self, db: Db, uid: BlockUid, base_hash: Sha256Hex,
-             current: Sha256Hex) -> RewriteHistory:
-        """The block's history, with every hash a walk from `base_hash` to
-        `current`, the hash of the block's text, takes a step from read, or
-        marked too costly to read."""
+             current: Sha256Hex) -> Walk:
+        """The walk from `base_hash` to `current`, the hash of the block's
+        text, with every hash it takes a step from read, or marked too
+        costly to read."""
         history = self.history(uid)
         while (unread := history.next_unread(base_hash, current)) is not None:
             self._read(db, uid, history, unread)
-        return history
+        return history.walk_to(base_hash, current)
 
     def _read(self, db: Db, uid: BlockUid, history: RewriteHistory,
               base_hash: Sha256Hex) -> None:
@@ -542,10 +553,50 @@ class BatchReplay:
         return tuple(fresh)
 
 
+def _owned(db: Db, sent: SentText, walk: Walk, current_text: str,
+           replay: BatchReplay, canonical: _Canonical) -> Ownership:
+    """`ownership`, with what it asks the database."""
+    if not sent.linked:
+        return Ownership()
+    followed = followed_titles(sent.linked, walk.steps, canonical)
+    return ownership(sent.linked, followed, current_text, walk.reached,
+                     replay.deleted, replay.older(db),
+                     live_titles(db, titles_to_look_up(followed)), canonical)
+
+
+def _hashed_edit_context(
+        db: Db, op: UpdateTextOp, base_hash: Sha256Hex, block: BlockInfo,
+        now_ms: int, sent: SentText, replay: BatchReplay,
+        canonical: _Canonical) -> HashedEditContext:
+    """Context for an edit of a live block made on the text `base_hash` is
+    the hash of (`classify_text_edit`)."""
+    row = db.select_one(
+        "SELECT b.text, p.title FROM blocks b"
+        " JOIN pages p ON p.id = b.page_id WHERE b.uid = ?",
+        (op.uid,))
+    assert row is not None  # classify_skip covered the block's absence
+    walk = replay.walk(db, op.uid, base_hash, text_hash(row["text"]))
+    owned = _owned(db, sent, walk, row["text"], replay, canonical)
+    # a replay matches titles the way the rename or delete did: under
+    # plain-space titles `[[ Old ]]` is the page Old, and left linked it
+    # re-creates the page
+    outcome = classify_text_edit(sent, owned, walk, row["text"], canonical,
+                                 replay.allowance)
+    if outcome.kind in ("identical", "clean"):
+        return TextEditContext(block, outcome)
+    # only an edit that lands an entry pays for today's daily page and its
+    # extra queries
+    landing = _conflict_landing(db, op.uid, now_ms, canonical=canonical)
+    if outcome.kind == "over_limit":
+        return ReplayOverLimitContext(block, row["title"], landing, outcome)
+    return TextConflictContext(block, row["text"], row["title"], landing,
+                               outcome)
+
+
 def _context_for(db: Db, op: BlockOp, now_ms: int,
                  is_stale: TitleMatch | None = None, *,
                  replay: BatchReplay, canonical: _Canonical,
-                 stale_links: StaleLinks | None = None,
+                 sent: SentText | None = None,
                  ) -> OpContext:
     """Read what `op` needs, classify it once (classify_skip, then
     classify_text_edit for a hashed edit), and return the context type
@@ -553,7 +604,8 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
     deleted after the batch's `seen_seq`; None when there are none.
     `replay` is what the batch's hashed edits share (`BatchReplay`),
     `canonical` the batch's title reader. `op` is as `unlink_stale_text`
-    left it, and `stale_links` what that made plain in a hashed edit."""
+    left it, and `sent` its text before and after that; None when it is
+    unchanged."""
     if isinstance(op, CreatePageOp):
         page = _resolve_page(db, op.page_title, now_ms, canonical=canonical)
         return PageContext(page["page_id"])
@@ -622,47 +674,10 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
             block, rows, _require_page_title(db, block.page_id), landing,
             copy_uids)
     if isinstance(op, UpdateTextOp) and op.base_text_hash is not None:
-        row = db.select_one(
-            "SELECT b.text, p.title FROM blocks b"
-            " JOIN pages p ON p.id = b.page_id WHERE b.uid = ?",
-            (op.uid,))
-        assert row is not None  # classify_skip covered the block's absence
-        base = op.base_text_hash
-        history = replay.walk(db, op.uid, base, text_hash(row["text"]))
-        unlinked: frozenset[CanonicalTitle] = frozenset()
-        sent: str | None = None
-        if stale_links is not None:
-            current = text_hash(row["text"])
-            steps = [at.step for at in history.walk(base, current)
-                     if at.step is not None]
-            reached = steps[-1].after_hash if steps else base
-            followed = followed_titles(stale_links.titles, steps, canonical)
-            unlinked = stale_unlink_titles(
-                stale_links, followed, row["text"], reached == current,
-                live_titles(db, {now for title, now in followed.items()
-                                 if now is not None and now != title}),
-                canonical)
-            if unlinked != stale_links.titles:
-                sent = stale_links.sent
-        # a replay matches titles the way the rename or delete did: under
-        # plain-space titles `[[ Old ]]` is the page Old, and left linked
-        # it re-creates the page
-        outcome = classify_text_edit(
-            op.text, op.base_text_hash, row["text"], history, canonical,
-            replay.allowance, unlinked, sent)
-        if outcome.kind == "over_limit":
-            return ReplayOverLimitContext(
-                block, row["title"],
-                _conflict_landing(db, op.uid, now_ms, canonical=canonical),
-                outcome)
-        if outcome.kind != "conflict":
-            return TextEditContext(block, outcome)
-        # only a real conflict pays for today's daily page and its extra
-        # queries
-        return TextConflictContext(
-            block, row["text"], row["title"],
-            _conflict_landing(db, op.uid, now_ms, canonical=canonical),
-            outcome)
+        return _hashed_edit_context(
+            db, op, op.base_text_hash, block, now_ms,
+            sent if sent is not None else SentText(op.text, op.text),
+            replay, canonical)
     return BlockContext(block)
 
 
@@ -828,49 +843,35 @@ def apply_batch(db: Db, judged: JudgedBatch,
     # proptest/sync_server.py replaces this through this module global, so
     # call it by its bare name.
     stale = stale_titles(db, batch.seen_seq)
-    is_stale: TitleMatch | None = None
-    if stale:
-
-        def is_stale(raw: str) -> bool:
-            return canonical(normalize_title(raw)) in stale
-    replay = BatchReplay(MAX_BATCH_REPLAY_WORK)
-    # read at the first edit that links a deleted title: most batches have none
-    older: frozenset[CanonicalTitle] | None = None
-    for index, op in enumerate(batch.ops):
-        sent = op
+    is_stale = names_one_of(stale, canonical) if stale else None
+    replay = BatchReplay(MAX_BATCH_REPLAY_WORK, stale, batch.seen_seq)
+    for index, original in enumerate(batch.ops):
+        op = original
         if is_stale is not None:
             if isinstance(op, CreatePageOp) and is_stale(op.page_title):
                 # the replica's local page goes through dropStrandedLocalPages
                 continue
             op = unlink_stale_text(op, is_stale)
-        stale_links: StaleLinks | None = None
-        if (isinstance(sent, UpdateTextOp) and op is not sent
-                and sent.base_text_hash is not None):
-            if older is None:
-                older = older_pages(db, batch.seen_seq)
-            stale_links = StaleLinks(sent.text, frozenset(
-                stale_titles_linked(sent.text, stale, canonical)), stale,
-                older)
+        sent = sent_text(original, op, stale, canonical)
         ctx = _context_for(db, op, now_ms, is_stale, replay=replay,
-                           canonical=canonical, stale_links=stale_links)
+                           canonical=canonical, sent=sent)
         effects = plan_op(index, op, ctx)
-        replayed: tuple[RewriteStep, ...] = ()
-        known: Mapping[StepKey, str] = {}
-        unlinked: AbstractSet[CanonicalTitle] = stale
+        # proptest/sync_server.py replaces rewrite_effects through this
+        # module global, so call it by its bare name.
         if isinstance(ctx, HASHED_EDIT_CONTEXTS):
-            replay.charge(ctx.outcome)
-            # an over_limit edit lands as sent: no replayed text to record
-            if ctx.outcome.kind != "over_limit":
-                replayed = ctx.outcome.replayed
-                known = ctx.outcome.known
-                unlinked = ctx.outcome.unlinked
-        if replayed or (is_stale is not None and op is not sent):
-            # proptest/sync_server.py replaces this through this module
-            # global, so call it by its bare name.
-            effects += rewrite_effects(
-                sent, effects, unlinked, canonical, replayed,
-                ctx.outcome.text if isinstance(ctx, TextEditContext) else None,
-                known)
+            assert isinstance(original, UpdateTextOp)
+            outcome = ctx.outcome
+            replay.charge(outcome)
+            if outcome.kind != "over_limit":
+                effects += rewrite_effects(
+                    original.uid, original.text, outcome.text,
+                    outcome.unlinked, canonical, outcome.replayed,
+                    outcome.known)
+        elif sent is not None and isinstance(ctx, (CreateContext,
+                                                   BlockContext)):
+            assert isinstance(original, (CreateOp, UpdateTextOp))
+            effects += rewrite_effects(original.uid, sent.sent, sent.plain,
+                                       sent.linked, canonical, (), {})
         for eff in effects:
             if isinstance(eff, RecordRewrite):
                 eff = RecordRewrite(eff.uid,

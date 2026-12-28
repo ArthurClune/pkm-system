@@ -22,6 +22,7 @@ import pytest
 
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
+from replay_cases import classify
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
 
@@ -682,11 +683,9 @@ def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     history.add_unread(second)
     assert history.next_unread(first, None) is None
     assert _walked(history, first) == [(first, second), (second, None)]
-    outcome = replay_core.classify_text_edit("[[z]] [[y]]", first, "current",
-                                             history, normalize_title)
-    assert outcome.kind == "over_limit" and outcome.blind
-    assert replay_core.over_limit_landing_text(
-        "[[z]] [[y]] #w", outcome.replayed, normalize_title, True) == "z y w"
+    outcome = classify("[[z]] [[y]] #w", first, "current",
+                       history, normalize_title)
+    assert (outcome.kind, outcome.text) == ("over_limit", "z y w")
 
 
 def _walked(history: replay_core.RewriteHistory, base: Sha256Hex
@@ -735,5 +734,6 @@ def test_walk_stops_at_the_bound_without_none():
     walked = _walked(history, hashes[0])
     assert walked == [(hashes[i], hashes[i + 1]) for i in range(n)]
     assert history.next_unread(hashes[0], None) is None
-    replayed = replay_core.replay("x", hashes[0], history, normalize_title, current=None)
-    assert not replayed.blind and len(replayed.steps) == n
+    walk = history.walk_to(hashes[0], None)
+    assert not walk.blind and len(walk.steps) == n
+    assert replay_core.replay("x", walk, normalize_title).text == "x"

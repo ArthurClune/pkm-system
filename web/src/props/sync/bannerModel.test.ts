@@ -12,10 +12,8 @@ const mode = (m: "ready" | "stalled" | "no-replica" | "recovery-failed",
   type: "replica-state", prev: "ready", status,
   state: m === "ready" ? { mode: m } : { mode: m, error: "x" },
 });
-const view = (events: SyncEvent[], held = false): unknown => {
-  const want = expectedBanner(events, held);
-  return "view" in want ? want.view : want;
-};
+const view = (events: SyncEvent[], held = false): string =>
+  expectedBanner(events, held).view;
 
 describe("expectedBanner", () => {
   it("shows the poison problem's latest phase while the replica is there", () => {
@@ -112,10 +110,21 @@ describe("expectedBanner", () => {
                  { type: "dismiss" }])).toBe("replica-stalled");
   });
 
-  it("does not judge a dismissed stall that another problem hid", () => {
-    expect(view([mode("stalled"), { type: "reset-failed", error: "e" },
-                 { type: "dismiss" }, { type: "poison-discovery-failed", error: "e" },
-                 { type: "poison-discovery-cleared" }]))
-      .toEqual({ unmodelled: "a dismissed stall, then another problem" });
+  it("brings a dismissed stall back when a later problem ends while it lasts", () => {
+    const dismissed: SyncEvent[] = [mode("stalled"),
+      { type: "reset-failed", error: "e" }, { type: "dismiss" }];
+    const discovery: SyncEvent[] = [
+      { type: "poison-discovery-failed", error: "e" },
+      { type: "poison-discovery-cleared" }];
+    const notice: SyncEvent[] = [
+      { type: "outline-repair-succeeded", error: "e" }, { type: "dismiss" }];
+    for (const later of [discovery, notice]) {
+      expect(expectedBanner([...dismissed, ...later], false)).toEqual({
+        view: "replica-stalled",
+        rules: expect.arrayContaining([
+          "a dismissed stall back when a later problem ended"]) as string[],
+      });
+      expect(view([...dismissed, mode("ready"), ...later])).toBe("none");
+    }
   });
 });

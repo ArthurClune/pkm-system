@@ -13,7 +13,8 @@
 //             problem without its repair
 //   stall     the stalled banner, idle or with its reset's phase. A delivery
 //             problem that begins puts it back to idle; a ready report ends
-//             it unless a reset runs; a dismiss ends a reset's outcome
+//             it unless a reset runs; a dismiss ends a reset's outcome,
+//             until a stall report or the end of a later delivery problem
 //   ranking   poison, outline, online-only, stall. What is behind is kept,
 //             so it shows when what outranks it ends
 //   gone      once a no-replica report has come, a poison problem is dropped
@@ -21,9 +22,6 @@
 //             batch), and the online-only banner stands behind the rest
 //   paused    the online-only banner carries paused exactly while the queue
 //             holds a poison or startup claim
-// Not modelled: whether a stall whose reset outcome was dismissed shows again
-// when a later delivery problem ends, before the next stall report. No
-// contract row says, and nothing depends on it.
 import type { SyncEvent, SyncProblem } from "../../sync/syncState";
 
 /** A problem as the banner rule sees it: its kind, a repair's phase, a
@@ -31,15 +29,12 @@ import type { SyncEvent, SyncProblem } from "../../sync/syncState";
 export type BannerView = string;
 
 /** The view, and the rules that decided it, for the tally. */
-export type BannerExpectation =
-  | { view: BannerView; rules: string[] }
-  | { unmodelled: string };
+export interface BannerExpectation { view: BannerView; rules: string[] }
 
 type Poison = "mark-failed" | "running" | "failed" | "repaired" | "discovery";
 type Outline = "running" | "failed" | "repaired";
-/** `dismissed`: a reset's outcome was. `unsaid`: the case not modelled. */
-type Stall = "none" | "idle" | "running" | "blocked" | "failed" | "dismissed"
-  | "unsaid";
+/** `dismissed`: a reset's outcome was. */
+type Stall = "none" | "idle" | "running" | "blocked" | "failed" | "dismissed";
 
 const POISON_VIEW: Record<Poison, BannerView> = {
   "mark-failed": "rejected-batch mark-failed",
@@ -85,12 +80,15 @@ interface Life {
   gone: boolean;
   stalled: boolean;
   stall: Stall;
+  /** A delivery problem began over a dismissed stall, and nothing else has
+   * brought the stall back since: for the tally. */
+  overDismissed: boolean;
   rules: string[];
 }
 
 function deliveryProblemBegins(s: Life): void {
-  if (!s.stalled) s.stall = "none";
-  else s.stall = s.stall === "dismissed" || s.stall === "unsaid" ? "unsaid" : "idle";
+  if (s.stall === "dismissed") s.overDismissed = true;
+  s.stall = s.stalled ? "idle" : "none";
 }
 
 function poisonBegins(s: Life, phase: Poison): void {
@@ -136,13 +134,14 @@ function resetReports(s: Life, phase: "running" | "blocked" | "failed"): void {
 export function expectedBanner(events: readonly SyncEvent[],
                                held: boolean): BannerExpectation {
   const s: Life = { poison: null, outline: null, gone: false, stalled: false,
-                    stall: "none", rules: [] };
+                    stall: "none", overDismissed: false, rules: [] };
   for (const e of events) {
     const before: Poison | null = s.poison;
     const kept = s.gone && needsNoWorker(s.poison);
     switch (e.type) {
       case "replica-state": {
         const mode = e.state.mode;
+        if (mode !== "starting") s.overDismissed = false;
         if (mode === "no-replica") {
           if (!s.gone) {
             s.rules.push(s.poison !== null ? `gone over ${s.poison}`
@@ -164,7 +163,7 @@ export function expectedBanner(events: readonly SyncEvent[],
                    (mode === "recovery-failed" && e.status === "connected")) {
           if (s.stall === "dismissed") s.rules.push("a dismissed stall reported again");
           s.stalled = true;
-          if (s.stall === "none" || s.stall === "dismissed" || s.stall === "unsaid") {
+          if (s.stall === "none" || s.stall === "dismissed") {
             s.stall = "idle";
           }
         }
@@ -188,6 +187,7 @@ export function expectedBanner(events: readonly SyncEvent[],
       case "reset-blocked": resetReports(s, "blocked"); break;
       case "reset-failed": resetReports(s, "failed"); break;
       case "reset-succeeded":
+        s.overDismissed = false;
         s.stalled = false;
         s.stall = "none";
         break;
@@ -216,6 +216,10 @@ export function expectedBanner(events: readonly SyncEvent[],
       s.poison = null;
       if (s.outline !== null) s.rules.push(`gone, outline ${s.outline} shown`);
     }
+    if (s.overDismissed && s.poison === null && s.outline === null) {
+      s.overDismissed = false;
+      s.rules.push("a dismissed stall back when a later problem ended");
+    }
   }
   if (s.poison !== null) {
     if (s.stalled) s.rules.push(`${s.poison} over stalled`);
@@ -227,7 +231,6 @@ export function expectedBanner(events: readonly SyncEvent[],
   }
   if (s.gone) return { view: held ? "replica-unusable paused" : "replica-unusable", rules: s.rules };
   switch (s.stall) {
-    case "unsaid": return { unmodelled: "a dismissed stall, then another problem" };
     case "none":
     case "dismissed": return { view: "none", rules: s.rules };
     case "idle": return { view: "replica-stalled", rules: s.rules };

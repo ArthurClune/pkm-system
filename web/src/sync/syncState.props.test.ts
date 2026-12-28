@@ -55,9 +55,30 @@ const eventArb: fc.Arbitrary<SyncEvent> = fc.oneof(
     ({ type: "delivery-held", held })) },
 );
 
+/** A reset's outcome dismissed while the stall lasts: single draws put these
+ * three in order too rarely for what follows them to be reached. */
+const dismissedStall: readonly SyncEvent[] = [
+  { type: "replica-state", prev: "ready", status: "connected",
+    state: { mode: "stalled", error: "s" } },
+  { type: "reset-failed", error: "z" },
+  { type: "dismiss" },
+];
+
+const eventsArb: fc.Arbitrary<SyncEvent[]> = fc.array(fc.oneof(
+  { weight: 30, arbitrary: eventArb.map((e): readonly SyncEvent[] => [e]) },
+  { weight: 1, arbitrary: fc.constant(dismissedStall) },
+), { maxLength: 24, size: "max" }).map((parts) => parts.flat());
+
 type Step = (state: SyncState, event: SyncEvent) => SyncState;
 const step: Step = (state, e) => transitionSync(state, e).state;
 
+const RUNS = 20_000;
+const DISMISSED_BACK = "a dismissed stall back when a later problem ended";
+/** The share of the examples that must reach it: about a quarter of the
+ * lowest in eight unseeded runs. */
+const DISMISSED_BACK_FLOOR = 0.0005;
+
+/** How many examples reached each label. */
 const tally = new Map<string, number>();
 const count = (label: string): void => {
   tally.set(label, (tally.get(label) ?? 0) + 1);
@@ -76,10 +97,6 @@ function finding(events: readonly SyncEvent[], fold: Step,
     if (e.type === "delivery-held") held = e.held;
     state = fold(state, e);
     const want = expectedBanner(events.slice(0, i + 1), held);
-    if ("unmodelled" in want) {
-      reached(`unmodelled: ${want.unmodelled}`);
-      continue;
-    }
     const shown = viewOf(shownProblem(state));
     if (shown !== want.view) {
       return `after ${events.slice(0, i + 1).map((x) => x.type).join(", ")}: shows ${
@@ -92,13 +109,17 @@ function finding(events: readonly SyncEvent[], fold: Step,
 }
 
 const property = (fold: Step, reached: (label: string) => void) =>
-  fc.property(fc.array(eventArb, { maxLength: 24, size: "max" }), (events) => {
-    const found = finding(events, fold, reached);
+  fc.property(eventsArb, (events) => {
+    const labels = new Set<string>();
+    const found = finding(events, fold, (label) => { labels.add(label); });
+    labels.forEach(reached);
     if (found !== null) throw new Error(found);
   });
 
 test("the banner shows what the contract says after any events", async () => {
-  await fc.assert(property(step, count), { numRuns: 20_000 });
+  await fc.assert(property(step, count), { numRuns: RUNS });
+  expect((tally.get(DISMISSED_BACK) ?? 0) / RUNS, DISMISSED_BACK)
+    .toBeGreaterThan(DISMISSED_BACK_FLOOR);
   for (const label of [
     "shown: outline-rejected running", "shown: outline-rejected failed",
     "shown: outline-rejected repaired", "shown: replica-stalled",
@@ -122,6 +143,11 @@ test("the banner shows what the contract says after any events", async () => {
 });
 
 const mutants: Record<string, Step> = {
+  "a dismissed stall stays away when a later problem ends": (state, e) => {
+    const next = step(state, e);
+    return state.stalled !== undefined && state.stall === undefined
+      && e.type !== "replica-state" ? { ...next, stall: undefined } : next;
+  },
   "a batch's notice hides an unrepaired outline problem": (state, e) =>
     e.type === "repair-succeeded" && state.poison === undefined
       && state.outline !== undefined
@@ -147,6 +173,6 @@ const mutants: Record<string, Step> = {
 };
 
 test.each(Object.entries(mutants))("the property catches: %s", async (_name, mutant) => {
-  const run = await runDetails(property(mutant, () => undefined), { numRuns: 20_000 });
+  const run = await runDetails(property(mutant, () => undefined), { numRuns: RUNS });
   expect(run.failed).toBe(true);
 });

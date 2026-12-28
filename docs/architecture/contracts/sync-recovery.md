@@ -87,7 +87,7 @@ A draft is asked about under the same rows, and also when any batch waits
 | an outline problem and a stalled replica | the outline problem | the same background stall report |
 | a poison problem ends to nothing (a failed mark discarded, a discovery cleared) while the replica is still stalled | `replica-stalled`, idle, with the error in `SyncState.stalled` (`stallBehind`) | the poison problem only outranked the stall, which is still true |
 | a `repaired` notice, poison or outline, dismissed while the replica is still stalled | the same (`dismiss`) | the same |
-| a `blocked` or `failed` reset outcome dismissed | nothing, until the next stall report raises `replica-stalled` idle again | the user has acknowledged the stall itself |
+| a `blocked` or `failed` reset outcome dismissed | nothing, until the next stall report, or the end of a later poison or outline problem while the replica is still stalled, brings `replica-stalled` back idle | the user has acknowledged that outcome; the stall is still true, and showing it is the safe side |
 | a reset `running`, `blocked` or `failed`, and a poison or outline problem begins | that problem; when it ends while the replica is still stalled, `replica-stalled` idle | the user may start another reset |
 | a reset ends `blocked` or `failed` with no poison or outline problem shown | `replica-stalled` with that outcome, even if a ready report or another problem came and went since it started | the user asked for the reset and must learn how it ended |
 | the same with one shown | that problem; the outcome is not kept | it outranks the stall |

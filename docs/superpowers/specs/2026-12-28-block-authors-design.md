@@ -45,7 +45,8 @@ A server-only table, not replicated, one row per block:
 | Create, no row yet | the client | the client |
 | Create, row there (an undo or redo puts it back) | kept if it is this client, else null | the client |
 | `update_text` by a client that changes the text | kept if it is this client, else null | the same |
-| A rename, page delete, asset delete or other rewrite by the server | kept | kept |
+| A page delete copies the text of a `((ref))` into the block | null | null |
+| Any other rewrite by the server: a rename, a page or asset delete | kept | kept |
 | Move, heading, view, collapse | kept | kept |
 | The block is deleted, by any route | kept; a block with no row gets one with both null | the same |
 | An op that is skipped, or a batch that is refused | kept | kept |
@@ -53,6 +54,9 @@ A server-only table, not replicated, one row per block:
 The delete's row comes from a trigger, so that page deletes and journal cleanup
 are covered too. Without it, putting back a block that is older than the table
 would look like making a new one.
+
+The text that a page delete copies in can be another device's, and its own block
+is gone. So the block counts as shared from then on, and a copy is kept.
 
 A block with no row is nobody's. That is every block from before the table, and
 the answer for those is a copy, as now.
@@ -90,8 +94,9 @@ redo changes nothing on the server, so nothing has to be taken back.
 ## What changes for the user
 
 - pkm-eca8: a copy is kept.
-- Fewer copies that nobody needs: after a file, a page or a `((ref))` in the
-  line was deleted, after a child was moved away, after a refused write.
+- Fewer copies that nobody needs: after a file or a page that the line links was
+  deleted, after a child was moved away, after a refused write. The copy after a
+  `((ref))` in the line was replaced by its text stays.
 - One more in a rare case: another device changes a line and changes it back.
   The tab knew the text as its own. The server counts the line as shared.
 

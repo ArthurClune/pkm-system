@@ -245,7 +245,9 @@ destination siblings.
 
 `replayPending` redoes a batch that trips an FK pre-check op by op, rolling
 back only the ops that add a violation, and nothing leaves `pending_ops` (the
-`apply.ts` header). A queue handler that runs before `init()` installs the
+`apply.ts` header). No valid op over a sound replica adds one
+(`validOps.props.test.ts`). The check stays as the net under a bug in the
+local apply, which would otherwise fail every window's COMMIT. A queue handler that runs before `init()` installs the
 tables its file lacks (`ensureSchema`), so a log insert cannot roll an
 optimistic apply back.
 

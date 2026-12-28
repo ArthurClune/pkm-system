@@ -2,11 +2,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BlockGroup } from "../api/payloads";
+import { acquireOutlineSession } from "../outline/outlineSessions";
 import { WriteDiscardedError, type DeliveryOutcome, type WriteOutcome,
          type WriteTicket } from "../sync/opQueue";
 import { SyncContext, type Sync } from "../sync/SyncProvider";
 import {
-  canonicalTitleOf, defer, jsonResponse, makeSync, pageIdOf, ticketIdOf,
+  block, canonicalTitleOf, defer, jsonResponse, makeSync, pageIdOf, ticketIdOf,
   uidOf,
 } from "../test-helpers";
 import { UnlinkedSection } from "./UnlinkedSection";
@@ -190,4 +191,19 @@ it("a link that a reset discards lists the block again without an error",
   expect(screen.getByText("Acme mention 1")).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Link" })[0]).toBeEnabled();
   expect(document.querySelector(".error")).toBeNull();
+});
+
+it("shows the link in the open page before the write is delivered", async () => {
+  vi.stubGlobal("fetch", vi.fn(() =>
+    Promise.resolve(jsonResponse(listing([1], 1)))));
+  const { sync } = controlledSync();
+  const open = acquireOutlineSession(canonicalTitleOf("Source"),
+                                     [block("uid_u1", "Acme mention 1")]);
+  renderSection(sync);
+  fireEvent.click(await screen.findByRole("button", { name: "Link" }));
+
+  // An edit made there now is made on the linked text.
+  expect(open.getSnapshot().blocks!.map((b) => b.text))
+    .toEqual(["[[ACME]] mention 1"]);
+  open.release();
 });

@@ -47,6 +47,7 @@ import { loadOutlineBlocks } from "./loadOutlineBlocks";
 import { nothingTo } from "./notices";
 import { substituteMissingDaily } from "./missingPage";
 import { peekOutlineSession } from "./outlineSessions";
+import { queueAndShow } from "./queueAndShow";
 import { readOwnWrites } from "./readOwnWrites";
 
 export interface HistoryDispatch {
@@ -472,9 +473,7 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
   try {
     plan = planReplay(handle.getSnapshot().blocks, entry, kind);
     if (plan.refusal === null) {
-      const write = send(sync, entry, plan);
-      handle.applyLocal(write, plan.wireOps);
-      outcome = write;
+      outcome = send(sync, entry, plan);
     } else {
       outcome = plan.refusal;
     }
@@ -488,10 +487,11 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
   return outcome;
 }
 
-/** Sends the plan, and has the entry hold what it did. */
+/** Sends the plan, shows it in the open page, and has the entry hold what it
+ * did. */
 function send(sync: HistoryDispatch, entry: HistoryEntry,
               plan: PlannedReplay): WriteTicket {
-  const write = sync.enqueue(plan.wireOps, ["page", entry.pageTitle]);
+  const write = queueAndShow(sync, plan.wireOps, [entry.pageTitle]);
   Object.assign(entry, plan.entry);
   return write;
 }

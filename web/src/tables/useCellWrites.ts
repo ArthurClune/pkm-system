@@ -14,7 +14,7 @@ import { useCallback, useRef } from "react";
 import type { BlockOp } from "../api/ops";
 import type { QueryRecordModel } from "../api/payloads";
 import { textLimitNotice, textLimitViolation } from "../grammar/textLimits";
-import { peekOutlineSession } from "../outline/outlineSessions";
+import { queueAndShow } from "../outline/queueAndShow";
 import { WriteDiscardedError, type DeliveryOutcome,
          type WriteTicket } from "../sync/opQueue";
 import { useSyncActions } from "../sync/SyncProvider";
@@ -53,18 +53,10 @@ export function useCellWrites(patch: Patch) {
     }
     let ticket: WriteTicket;
     try {
-      ticket = sync.enqueue(ops, ["page", r.page_title]);
+      ticket = queueAndShow(sync, ops, [r.page_title]);
     } catch (e: unknown) {
       show(String(e));
       return false;
-    }
-    const handle = peekOutlineSession(r.page_title);
-    if (handle) {
-      try {
-        handle.applyLocal(ticket, ops);
-      } finally {
-        handle.release();
-      }
     }
     patch(r.key, shown);
     const done = ticket.delivered

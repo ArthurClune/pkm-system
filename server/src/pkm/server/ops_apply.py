@@ -75,9 +75,9 @@ def _resolve_page(db: Db, title: RawTitle, now_ms: int, *,
 
     A page_title that normalizes to "" (a whitespace-only string passes
     pydantic's min_length=1) must never reject a batch: an offline client
-    replays queued batches, and a rejected one wedges its queue
-    permanently. Get-or-create semantics put every blank title on the same
-    page rather than minting one each."""
+    drops a rejected one, with every other edit in it. Get-or-create
+    semantics put every blank title on the same page rather than minting
+    one each."""
     try:
         return get_or_create_page(db, title, now_ms, canonical=canonical)
     except BlankTitleError:

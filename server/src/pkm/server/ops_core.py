@@ -856,7 +856,7 @@ def author_effects(op: BlockOp, ctx: OpContext, planned: tuple[Effect, ...],
 def impossible_uid_reason(op: BlockOp, skip: Skip) -> str | None:
     """The 400 a skipped op still gets when the uid it would journal or
     land under could never have been minted (fails UID_RE). Clients only
-    mint valid uids, so this never wedges a real queue; it keeps arbitrary
+    mint valid uids, so this never costs one a batch; it keeps arbitrary
     strings out of the journal and conflict_headers."""
     assert not isinstance(op, CreatePageOp)  # never classified skipped
     if not isinstance(op, CreateOp) and not UID_RE.fullmatch(op.uid):

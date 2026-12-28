@@ -282,6 +282,14 @@ describe("enqueueBatch on delete", () => {
       .toBe(JSON.stringify(ops));
   });
 
+  test("leaves a replay's delete, which the server judges, unhashed", () => {
+    seedSubtree();
+    const ops: BlockOp[] = [
+      { op: "delete", uid: uidOf("tuid-r"), copy_unless: "made_here" }];
+    enqueueBatch(t.db, ops, 99, bid("batch-del-replay"));
+    expect(storedOps()).toEqual(ops);
+  });
+
   test("leaves a delete of a block the replica lacks unhashed", () => {
     enqueueBatch(t.db, [{ op: "delete", uid: uidOf("uid_ghost") }], 99, bid("batch-del-ghost"));
     expect(storedOps()[0]).not.toHaveProperty("base_subtree_hash");

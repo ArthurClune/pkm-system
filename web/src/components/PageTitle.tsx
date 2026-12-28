@@ -9,7 +9,6 @@ import { useNavigate } from "react-router";
 import { ApiError } from "../api/client";
 import { apiPost } from "../api/typedClient";
 import type { CanonicalTitle, RawTitle } from "../api/brands";
-import { noteRetitledHere } from "../outline/ownWrites";
 import { pagePath } from "../paths";
 import { asRawTitle } from "../replica/titles";
 import { dateForTitle } from "../replica/daily";
@@ -39,7 +38,6 @@ export function PageTitle({ title, headingRef }: {
     if (!newTitle || newTitle === title) return;
     try {
       const r = await rename(newTitle, false);
-      noteRetitledHere(title, r.title);
       void navigate(pagePath(r.title));
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -49,7 +47,6 @@ export function PageTitle({ title, headingRef }: {
         if (!ok) return;
         try {
           const r = await rename(newTitle, true);
-          noteRetitledHere(title, r.title);
           void navigate(pagePath(r.title));
         } catch (retryError) {
           setError(String(retryError));

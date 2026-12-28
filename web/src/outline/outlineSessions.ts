@@ -43,7 +43,6 @@ import {
   type TreeStanding,
 } from "./outlineState";
 import { madeHere } from "./missingPage";
-import { noteOwnWrite } from "./ownWrites";
 import {
   createParentReadElection,
   type ParentReadElection,
@@ -1113,7 +1112,6 @@ export function trackActiveOutlineWrite(
       ticket, ops: [...ops], capturedByTitle: new Map(),
     });
     writesMade += 1;
-    noteOwnWrite(ops);
     for (const title of ticket.scope.slice(1)) lastMade.set(title, writesMade);
     void ticket.delivered.finally(() => {
       if (unresolvedWrites.get(ticket.id)?.ticket !== ticket) return;

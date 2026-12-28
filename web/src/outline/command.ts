@@ -6,14 +6,12 @@
 import type { CanonicalTitle, Sha256Hex } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
-import { stampBaseTextHashes, stampOwnDeletes,
-         withoutStamps } from "./baseTextHash";
+import { stampBaseTextHashes, withoutStamps } from "./baseTextHash";
 import { pendingTextOps, type PendingDraft } from "./draft";
 import { editRefusal } from "./editRefusal";
 import type { EditResult, FocusTarget } from "./edits";
 import { halfOf, historyAnchors, invertOps, replayedEntry, resolveAnchors,
          type HistoryEntry, type ReplayKind } from "./history";
-import { forRedo, forUndo, type OwnBlocks } from "./ownText";
 import { applyOps, findNode } from "./tree";
 
 /** `none`: the command planned no ops, so it was not judged, and a notice
@@ -130,22 +128,26 @@ export interface PlannedReplay {
   /** The tree `resolved` leaves; null when `live` is null. */
   next: BlockNode[] | null;
   /** Texts stamped against `live`, or when that is null with what they were
-   * made on, and deletes with what this tab put there. [] when refused. */
+   * made on. [] when refused. */
   wireOps: BlockOp[];
-  /** The batch that this replays, as the entry had it. */
-  recorded: BlockOp[];
   /** The entry once this is sent. */
   entry: HistoryEntry;
 }
 
+/** A replay's deletes as the server is to judge them: it knows who wrote what
+ * goes, and this tab does not (docs/architecture/write-path.md § Block
+ * authors). */
+const askingForCopies = (ops: readonly BlockOp[], kind: ReplayKind) =>
+  ops.map((op): BlockOp => (op.op === "delete" ? { ...op,
+    copy_unless: kind === "undo" ? "made_here" : "placed_here" } : op));
+
 /** An undo or redo of `entry` onto `live`, the page's tree as it is now, or
- * null when it could not be read. `own` has what this tab put in the blocks
- * that it deletes. */
+ * null when it could not be read. */
 export function planReplay(live: BlockNode[] | null, entry: HistoryEntry,
-                           kind: ReplayKind, own: OwnBlocks): PlannedReplay {
+                           kind: ReplayKind): PlannedReplay {
   const { pageTitle } = entry;
   const { batch, anchors, focus } = halfOf(entry, kind);
-  const nothing = { recorded: batch, wireOps: [], entry };
+  const nothing = { wireOps: [], entry };
   // Placements and texts are resolved before stamping, so the hashes cover the
   // ops that actually ship (history.ts states the anchor rules).
   const batchNow = resolveAnchors(live, pageTitle, batch, anchors);
@@ -168,12 +170,10 @@ export function planReplay(live: BlockNode[] | null, entry: HistoryEntry,
   // The hash must be taken against the tree as it is now, not as it was when
   // the entry was recorded, or a replay after any later edit would carry a
   // stale hash and land a spurious daily-note [[conflict]] header.
-  const stamped = live ? stampBaseTextHashes(live, pageTitle, resolved)
-    : resolved;
+  const asked = askingForCopies(resolved, kind);
   return {
     ...plan,
-    wireOps: stampOwnDeletes(live, pageTitle, stamped, batch, own,
-                             kind === "undo" ? forUndo : forRedo),
+    wireOps: live ? stampBaseTextHashes(live, pageTitle, asked) : asked,
     entry: live ? replayedEntry(entry, kind, live, resolved) : entry,
   };
 }

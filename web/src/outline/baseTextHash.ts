@@ -16,7 +16,8 @@
 // whether or not it carries a hash.) "Two tabs open is normal" is the
 // argument for the online-only fallback, and this was that decision's cost.
 // A hashless delete likewise removes the subtree outright; a hashed one whose
-// subtree changed elsewhere keeps the server's texts on the daily note.
+// subtree changed elsewhere keeps the server's texts on the daily note. An
+// undo's or redo's delete says copy_unless instead, and gets no hash.
 //
 // page_title is stamped independently of the hash: it never gates
 // whether the op applies, it only labels the daily-note header the server
@@ -40,8 +41,6 @@ import type { BlockNode } from "../api/payloads";
 import type { BlockOp, DeleteOp, UpdateTextOp } from "../api/ops";
 import { sha256Hex } from "../replica/sha256";
 import { subtreeHash } from "../replica/subtreeHash";
-import { noteOwnOps, ownSubtreeHash, knownSubtree, type OwnBlocks,
-         type OwnTextOf } from "./ownText";
 import { applyOpInPlace, cloneTree, findNode } from "./tree";
 
 // A type predicate, not a boolean: `create_page` carries no `uid`, so without
@@ -49,7 +48,8 @@ import { applyOpInPlace, cloneTree, findNode } from "./tree";
 const needsStamp = (op: BlockOp): op is UpdateTextOp | DeleteOp =>
   (op.op === "update_text" &&
    (op.base_text_hash === undefined || op.page_title === undefined))
-  || (op.op === "delete" && op.base_subtree_hash === undefined);
+  || (op.op === "delete" && op.base_subtree_hash === undefined
+      && op.copy_unless === undefined);
 
 /** The (uid, text) pair of `node` and of every descendant, the input
  * subtreeHash takes. */
@@ -108,32 +108,6 @@ export function stampBaseTextHashes(
     }
   }
   return stamped;
-}
-
-/** The deletes of a replay hashed on what this tab put in their blocks, not on
- * what is there: anything else is what the server is to keep a copy of.
- * `live` is null for a page that cannot be read, and `recorded` is the batch
- * that `ops` replays. */
-export function stampOwnDeletes(
-  live: BlockNode[] | null, pageTitle: CanonicalTitle,
-  ops: readonly BlockOp[], recorded: readonly BlockOp[], blocks: OwnBlocks,
-  textOf: OwnTextOf,
-): BlockOp[] {
-  if (!ops.some((op) => op.op === "delete")) return [...ops];
-  // Both as the ops before each delete leave them.
-  const tree = live && cloneTree(live);
-  const own: OwnBlocks = new Map(blocks);
-  return ops.map((op, i) => {
-    let stamped = op;
-    if (op.op === "delete") {
-      const node = tree && findNode(tree, op.uid);
-      stamped = { ...op, base_subtree_hash: ownSubtreeHash(own, textOf,
-        node ? nodeSubtreePairs(node) : knownSubtree(own, op.uid)) };
-    }
-    noteOwnOps(own, [stamped], [recorded[i]]);
-    if (tree) applyOpInPlace(tree, stamped, pageTitle);
-    return stamped;
-  });
 }
 
 /** The op without its stamps. Undo history records ops unstamped, so a replay

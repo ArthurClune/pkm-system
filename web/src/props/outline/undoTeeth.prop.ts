@@ -3,16 +3,18 @@
 // made over, and to make it on a text that has changed. The property must
 // catch each by the invariant it breaks.
 import { vi } from "vitest";
-import type { BlockOp } from "../../api/ops";
-import * as hashing from "../../outline/baseTextHash";
+import type { BlockOp, DeleteOp } from "../../api/ops";
+import type { BlockNode } from "../../api/payloads";
+import { nodeSubtreePairs } from "../../outline/baseTextHash";
 import * as carrying from "../../outline/carryEdit";
+import * as planning from "../../outline/command";
 import * as history from "../../outline/history";
 import * as notices from "../../outline/notices";
 import * as sessions from "../../outline/outlineSessions";
-import * as owning from "../../outline/ownText";
-import * as writing from "../../outline/ownWrites";
 import { findNode } from "../../outline/tree";
+import { subtreeHash } from "../../replica/subtreeHash";
 import { QueueDisposedError, type WriteTicket } from "../../sync/opQueue";
+import { BlockAuthors, type Subtree } from "../../test-authors";
 import { expectMutantsCaught, type MutantCase } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
 import { exampleArb, runUndo, type Example } from "./undoRun";
@@ -21,7 +23,9 @@ captureFaultWarnings("undo teeth");
 
 const { writesWaitingOn } = { ...sessions };
 const { carryEdit } = { ...carrying };
-const { noteOwnOps } = { ...owning };
+const { planReplay } = { ...planning };
+// Called on the record that the mutant is given.
+const take = Reflect.get(BlockAuthors.prototype, "take") as BlockAuthors["take"];
 const { replayedEntry, resolveAnchors } = { ...history };
 type Waiting = sessions.WaitingWrite;
 
@@ -80,17 +84,26 @@ function besideChanged(from: string, to: string, live: string): boolean {
     && [old[i - 1], old[i + 1]].some((next) =>
       next !== undefined && !now.includes(next)));
 }
-/** A replay's deletes are hashed as `stamp` has it. */
-const deleteMutant = (stamp: (op: BlockOp) => BlockOp): MutantCase =>
-  historyMutant(() => {
-    vi.spyOn(hashing, "stampOwnDeletes").mockImplementation(
-      (_, __, ops) => ops.map(stamp));
-  }, "copy");
-/** What is this tab's own is noted as `note` has it. */
-const ownMutant = (note: typeof noteOwnOps): MutantCase =>
-  historyMutant(() => {
-    vi.spyOn(owning, "noteOwnOps").mockImplementation(note);
-  }, "copy");
+/** A replay's deletes are sent as `ask` has it. */
+const deleteMutant = (
+  ask: (op: DeleteOp, live: BlockNode[] | null) => DeleteOp,
+): MutantCase => historyMutant(() => {
+  vi.spyOn(planning, "planReplay").mockImplementation((live, entry, kind) => {
+    const plan = planReplay(live, entry, kind);
+    return { ...plan, wireOps: plan.wireOps.map((op) =>
+      (op.op === "delete" ? ask(op, live) : op)) };
+  });
+}, "copy");
+/** The server notes who wrote what, or judges a delete, by what `see` makes of
+ * the block before the op. */
+const serverMutant = (
+  see: (op: BlockOp, before: Subtree, after: Subtree) => Subtree,
+): MutantCase => historyMutant(() => {
+  vi.spyOn(BlockAuthors.prototype, "take").mockImplementation(
+    function mutated(this: BlockAuthors, op, by, before, after) {
+      return take.call(this, op, by, see(op, before, after), after);
+    });
+}, "copy");
 const MADE = sessions.writesMadeOn([]);
 
 const MUTANTS: Record<string, MutantCase> = {
@@ -117,26 +130,23 @@ const MUTANTS: Record<string, MutantCase> = {
       Reflect.deleteProperty(QueueDisposedError, Symbol.hasInstance);
     },
   },
-  "a delete goes by what its block holds now": deleteMutant((op) => op),
-  "a delete carries no hash": deleteMutant((op) => (op.op === "delete"
-    ? { op: "delete", uid: op.uid } : op)),
-  "this tab's later edits of a block are taken for another's": ownMutant(
-    (own, ops, recorded) => {
-      if (ops.every((op) => op.op !== "update_text")) {
-        noteOwnOps(own, ops, recorded);
-      }
-    }),
-  "a text made on another device's is taken for this tab's": ownMutant(
-    (own, ops, recorded) => noteOwnOps(own, ops.map((op) => (
-      op.op === "update_text" ? { ...op, base_text_hash: undefined } : op)),
-    recorded)),
-  "blocks that an undo put back are taken for this tab's": ownMutant(
-    (own, ops) => noteOwnOps(own, ops,
-                             ops.some((op) => op.op === "create") ? null
-                               : ops)),
-  "words that an undo put back are taken for this tab's": ownMutant(
-    (own, ops, recorded) => noteOwnOps(own, ops,
-      recorded?.some((op) => op.op === "update_text") ? null : recorded)),
+  "a delete goes by what its block holds now": deleteMutant((op, live) => {
+    const node = live && findNode(live, op.uid);
+    return { op: "delete", uid: op.uid, ...(node ? {
+      base_subtree_hash: subtreeHash(nodeSubtreePairs(node)) } : {}) };
+  }),
+  "a delete asks for no copy": deleteMutant(
+    ({ uid }) => ({ op: "delete", uid })),
+  "an undo asks who put the block back": deleteMutant(
+    (op) => ({ ...op, copy_unless: "placed_here" })),
+  "a redo asks who made the block": deleteMutant(
+    (op) => ({ ...op, copy_unless: "made_here" })),
+  "a block that a redo finds there is taken to be put back by it": serverMutant(
+    (op, before) => (op.op === "create" ? [] : before)),
+  "a write leaves the block to who made it": serverMutant(
+    (op, before, after) => (op.op === "update_text" ? after : before)),
+  "a delete asks about the block alone, not those under it": serverMutant(
+    (op, before) => (op.op === "delete" ? before.slice(0, 1) : before)),
   "a text goes to a block that is not on the page without a hash":
     historyMutant(() => {
       vi.spyOn(history, "resolveAnchors").mockImplementation(
@@ -147,18 +157,6 @@ const MUTANTS: Record<string, MutantCase> = {
               ? { op: op.op, uid: op.uid, text: op.text } : op)) };
         });
     }, "copy"),
-  "a notice's Undo is taken for an edit": historyMutant(() => {
-    vi.spyOn(writing, "runNoticeUndo").mockImplementation(({ run }) => run());
-  }, "copy"),
-  "a delete knows only the block itself when that is not on the page":
-    historyMutant(() => {
-      vi.spyOn(owning, "knownSubtree").mockImplementation(
-        (_, root) => [[root, null]]);
-    }, "copy"),
-  "a redo goes by what the block was first made with": historyMutant(() => {
-    vi.spyOn(owning, "forRedo").mockImplementation(
-      (block) => block.made ?? block.restored!);
-  }, "copy"),
   "a word is told by its place in the text":
     carryMutant(byPlace, "text", "order"),
   "a move goes on the server's page without waiting for it": mutant(

@@ -3,16 +3,17 @@
 // names its property first (valid, meaning, silent, undoable, focus,
 // refusal, copy, undo-stack, undo-all, redo-all) so a failing run says which
 // one broke.
+import type { BlockUid } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import { textLimitViolation } from "../../grammar/textLimits";
 import { linkedTitleRefusal } from "../../replica/titles";
 import { takeRedo, takeUndo, type HistoryState } from "../../outline/history";
 import { nodeSubtreePairs } from "../../outline/baseTextHash";
-import { noteOwnOps, type OwnBlocks } from "../../outline/ownText";
-import { applyOps, applyOpsWithChange, blocksEqual,
+import { applyOpInPlace, applyOpsWithChange, blocksEqual, cloneTree,
          findNode } from "../../outline/tree";
-import { subtreeHash } from "../../replica/subtreeHash";
+import { BlockAuthors } from "../../test-authors";
+import { clientIdOf } from "../../test-mint";
 import { PAGE_TITLE } from "./arbitraries";
 import { expectedRows } from "./model";
 import { readingRows, rowsDiff, structural, treeProblems, type Row } from "./reading";
@@ -62,15 +63,22 @@ function focusProblems(step: Step, afterRows: readonly Row[]): string[] {
   return [];
 }
 
-/** A replay's deletes, each hashed on what its block holds: nobody else
- * writes here, so the server must have nothing to keep a copy of. */
-function copyProblems(base: BlockNode[], sent: readonly BlockOp[]): string[] {
-  return sent.flatMap((op, i) => {
-    if (op.op !== "delete") return [];
-    const node = findNode(applyOps(base, sent.slice(0, i), PAGE_TITLE), op.uid);
-    const holds = node && subtreeHash(nodeSubtreePairs(node));
-    return op.base_subtree_hash === holds ? []
-      : [`copy: the server would keep a copy of ${op.uid}`];
+const TAB = clientIdOf("outline-tab");
+
+/** The server takes a batch, on the page as it has it: nobody else writes
+ * here, so it must have nothing to keep a copy of. */
+function copyProblems(base: BlockNode[], sent: readonly BlockOp[],
+                      authors: BlockAuthors): string[] {
+  const page = cloneTree(base);
+  return sent.flatMap((op) => {
+    const holds = (): [BlockUid, string][] => {
+      const node = "uid" in op ? findNode(page, op.uid) : null;
+      return node ? nodeSubtreePairs(node) : [];
+    };
+    const before = holds();
+    applyOpInPlace(page, op, PAGE_TITLE);
+    return "uid" in op && authors.take(op, TAB, before, holds())
+      ? [`copy: the server would keep a copy of ${op.uid}`] : [];
   });
 }
 
@@ -84,8 +92,7 @@ export function stepProblems(step: Step): string[] {
     if (!step.undo) throw new Error("checks: undo/redo step without expected rows");
     const diff = structuralDiff(step.undo.expectedRows, afterRows);
     if (diff) problems.push(`undo-stack: ${step.command.kind} ${diff}`);
-    return [...problems, ...changedProblems(step), ...focusProblems(step, afterRows),
-            ...copyProblems(step.base, step.sent ?? [])];
+    return [...problems, ...changedProblems(step), ...focusProblems(step, afterRows)];
   }
 
   // A command with no visible row to act on is a noop.
@@ -120,7 +127,7 @@ export function stepProblems(step: Step): string[] {
 }
 
 /** Replays every entry on one side of the stack, newest first. */
-function replayAll(tree: BlockNode[], history: HistoryState, own: OwnBlocks,
+function replayAll(tree: BlockNode[], history: HistoryState, authors: BlockAuthors,
                    direction: "undo" | "redo",
                    problems: string[], property: string):
     { tree: BlockNode[]; history: HistoryState } {
@@ -128,9 +135,8 @@ function replayAll(tree: BlockNode[], history: HistoryState, own: OwnBlocks,
     const { state, entry } = direction === "undo" ? takeUndo(history) : takeRedo(history);
     if (!entry) return { tree, history };
     history = state;
-    const { blocks, wireOps, recorded } = replayEntry(tree, entry, direction, own);
-    problems.push(...copyProblems(tree, wireOps));
-    noteOwnOps(own, wireOps, recorded);
+    const { blocks, wireOps } = replayEntry(tree, entry, direction);
+    problems.push(...copyProblems(tree, wireOps, authors));
     tree = blocks;
     for (const p of treeProblems(tree)) problems.push(`${property}: ${direction} ${k}: ${p}`);
   }
@@ -141,12 +147,15 @@ export function sequenceProblems(start: BlockNode[], run: Run): string[] {
   const problems = run.steps.flatMap((step, i) =>
     stepProblems(step).map((p) => `${p} [step ${i} ${step.command.kind}]`));
 
-  const own: OwnBlocks = new Map(run.own);
-  const undone = replayAll(run.end, run.history, own, "undo", problems, "undo-all");
+  const authors = new BlockAuthors();
+  for (const { pre, ops } of run.batches) {
+    problems.push(...copyProblems(pre, ops, authors));
+  }
+  const undone = replayAll(run.end, run.history, authors, "undo", problems, "undo-all");
   const missed = structuralDiff(readingRows(start), readingRows(undone.tree));
   if (missed) problems.push(`undo-all: the start ${missed}`);
 
-  const redone = replayAll(undone.tree, undone.history, own, "redo", problems, "redo-all");
+  const redone = replayAll(undone.tree, undone.history, authors, "redo", problems, "redo-all");
   // The rows recorded with the newest entry, not run.end: a sequence that
   // ended in undo still holds entries on its redo stack, and one that ended in
   // redo reached run.end through the replay under test.

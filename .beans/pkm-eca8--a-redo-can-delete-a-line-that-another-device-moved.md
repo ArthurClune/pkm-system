@@ -1,11 +1,11 @@
 ---
 # pkm-eca8
 title: A redo can delete a line that another device moved to another page, with no copy
-status: todo
+status: completed
 type: bug
 priority: high
 created_at: 2026-12-28T02:11:41Z
-updated_at: 2026-12-28T15:27:44Z
+updated_at: 2026-12-28T17:47:34Z
 parent: pkm-1aqj
 ---
 
@@ -84,13 +84,39 @@ refused whole. Its text goes to the daily note. Main puts N back.
 The first is for the sync design review (pkm-xqld).
 
 - [x] Decide which way
-- [ ] A failing test for the steps above, at the server or in
-      web/src/outline/undoDelete.test.ts
-- [ ] A scene in the undo property that reaches it in a normal run, with a floor
+- [x] A failing test for the steps above, at the server (test_block_authors.py),
+      in web/src/outline/undoDelete.test.ts and in a browser
+      (web/e2e/undo-delete.spec.ts)
+- [x] A scene in the undo property that reaches it in a normal run, with a floor
       and a mutant
-- [ ] The rows for a block that another device moved away, in
-      docs/architecture/contracts/frontend-editor.md
+- [x] The rows, in docs/architecture/contracts/write-path.md, Block authors: the
+      server owns the rule now, so it needs none for a block moved away
 
 ## Decided
 
 Arthur, 2026-12-28: none of the four. The server records which client made each block and whether another has written in it since, and an undo's or redo's delete asks it to keep a copy unless all of that is this tab's. The delete then need not name its page, and the tab's own record (ownText.ts) goes. Design: docs/superpowers/specs/2026-12-28-block-authors-design.md, approved the same day.
+
+
+## Summary of Changes
+
+**Symptom.** After an undo and two redos, another device's line was gone from
+the page it had been moved to, and today's daily note had no
+`deleted while edited elsewhere` copy of it.
+
+**Cause.** The tab judged which words were its own from what it had sent. A redo
+that the server refused, or skipped because the block was there, still counted
+as having put the block back.
+
+**Fix.** The server records which client made each block and which last put it
+back, and forgets either once another client writes in it (`block_authors`). An
+undo's or redo's `delete` carries `copy_unless` in place of a hash, and the
+server keeps a copy unless that record names the sender for every block that
+goes. A create that is refused or skipped changes no row, which closes the steps
+above. The tab's own record (`ownText.ts`, `ownWrites.ts`) is gone.
+
+**Rule.** docs/architecture/write-path.md, Block authors, with its cases in
+contracts/write-path.md.
+
+Another device's change that is changed back now keeps a copy where it kept none
+before, as the design decided. What is left of the needless copies is in
+pkm-ppws and pkm-f7hi, and a loss of another kind, a join, in pkm-27ze.

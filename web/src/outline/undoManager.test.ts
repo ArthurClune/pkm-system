@@ -3,8 +3,6 @@ import type { Sha256Hex } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { sha256Hex } from "../replica/sha256";
-import { subtreeHash } from "../replica/subtreeHash";
-import { noteOwnWrite } from "./ownWrites";
 import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { block, defer, makeSync, orderIdxOf, uidOf, shaOf, ticketIdOf, canonicalTitleOf } from "../test-helpers";
 import { acquireOutlineSession, isOutlineSessionActive } from "./outlineSessions";
@@ -192,34 +190,29 @@ it("redo stamps against the current tree, not the recorded one", () => {
   handle.release();
 });
 
-it("an undo that deletes is stamped against the tree at replay time", () => {
-  // The inverse of a create is a delete, recorded unstamped: its subtree hash
-  // must cover the block's text as it is when the undo replays, or undoing a
-  // block the user has since typed into would land a spurious conflict copy.
-  const sync = makeSync();
-  const before = [block("tuid-a", "first", { order_idx: orderIdxOf(0) })];
-  const create: BlockOp[] = [{ op: "create", uid: uidOf("tuid-n"), page_title: PAGE,
-                               parent_uid: null, order_idx: orderIdxOf(1), text: "" }];
-  const inverse = invertOps(before, PAGE, create);
-  expect(inverse).toEqual([{ op: "delete", uid: "tuid-n" }]);
-  const handle = acquireOutlineSession(PAGE, [
-    ...before, block("tuid-n", "", { order_idx: orderIdxOf(1) })]);
-  recordHistory({ pageTitle: PAGE, ops: create, inverse: inverse!,
-                  anchors: historyAnchors(before, PAGE, create, inverse!),
-                  freshAssets: [], focusBefore: null, focusAfter: null });
-  const typed: BlockOp[] = [{ op: "update_text", uid: uidOf("tuid-n"), text: "typed later" }];
-  noteOwnWrite(create);
-  noteOwnWrite(typed);
-  handle.applyLocal(sync.enqueue(typed, ["page", PAGE]), typed);
+it.each([["undo", "made_here"], ["redo", "placed_here"]] as const)(
+  "an %s that deletes leaves it to the server what needs a copy",
+  (kind, copy_unless) => {
+    // No hash: this tab cannot tell who wrote what is there.
+    const sync = makeSync();
+    const [A, N] = [block("tuid-a", "first", { order_idx: orderIdxOf(0) }),
+                    block("tuid-n", "new", { order_idx: orderIdxOf(1) })];
+    const [before, ops]: [BlockNode[], BlockOp[]] = kind === "undo"
+      ? [[A], [{ op: "create", uid: N.uid, page_title: PAGE,
+                 parent_uid: null, order_idx: N.order_idx, text: N.text }]]
+      : [[A, N], [{ op: "delete", uid: N.uid }]];
+    const inverse = invertOps(before, PAGE, ops)!;
+    const handle = acquireOutlineSession(PAGE, applyOps(before, ops, PAGE));
+    recordHistory({ pageTitle: PAGE, ops, inverse,
+                    anchors: historyAnchors(before, PAGE, ops, inverse),
+                    freshAssets: [], focusBefore: null, focusAfter: null });
+    performUndo(sync);
+    if (kind === "redo") performRedo(sync);
 
-  expect(performUndo(sync)).toBe(true);
-
-  expect(sync.sent[sync.sent.length - 1]).toEqual([{
-    op: "delete", uid: "tuid-n",
-    base_subtree_hash: subtreeHash([["tuid-n", "typed later"]]),
-  }]);
-  handle.release();
-});
+    expect(sync.sent.at(-1)).toEqual(
+      [{ op: "delete", uid: N.uid, copy_unless }]);
+    handle.release();
+  });
 
 it("undo re-keys placements against the mounted tree, not the recorded keys", () => {
   // Two moves up in a row: undoing the second shifts keys up, so the first

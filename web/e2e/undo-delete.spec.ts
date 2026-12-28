@@ -3,7 +3,7 @@
 import type { Page } from "@playwright/test";
 import type { PagePayload, SearchPayload } from "../src/api/payloads";
 import type { BlockUid, RawTitle } from "../src/api/brands";
-import { rawTitleOf } from "../src/test-mint";
+import { rawTitleOf, uidOf } from "../src/test-mint";
 import { leaveApp } from "./leaveApp";
 import { expect, test } from "./ownPage";
 import { serverJson } from "./wireJson";
@@ -46,6 +46,11 @@ const textsOf = async (page: Page, title: RawTitle) =>
   (await onServer(page, title)).map((b) => b.text);
 const uidWith = async (page: Page, title: RawTitle, text: string) =>
   (await onServer(page, title)).find((b) => b.text === text)!.uid;
+
+/** What is under a block at the top of the page. */
+const under = async (page: Page, title: RawTitle, uid: BlockUid) =>
+  (await onServer(page, title)).find((b) => b.uid === uid)
+    ?.children.map((b) => b.text);
 
 /** Pages that a test made besides its own. */
 const movedTo: RawTitle[] = [];
@@ -226,6 +231,66 @@ for (const [where, isSecond] of [["", false], [" in a second tab", true]] as con
       expect(copy.texts).toEqual(["buy milk and tea"]);
     });
 }
+
+test("keeps what another device put under a line that a redo deletes elsewhere",
+  async ({ page, ownPage: { title } }) => {
+    const other = rawTitleOf(`${title} moved`);
+    movedTo.push(other);
+    await typeLines(page, title, "shopping", "list");
+    const list = await uidWith(page, title, "list");
+    const [tea, milk] = ["tea", "milk"].map((name) =>
+      uidOf(`e2eud${Date.now()}${name}`));
+    await elsewhere(page, [{ op: "create", uid: tea, page_title: title,
+      parent_uid: list, order_idx: 0, text: "tea" }]);
+    const texts = page.locator(".block-text");
+    await page.keyboard.press("Escape");
+    await expect(texts).toHaveText(["shopping", "list", "tea"]);
+
+    await texts.nth(2).click();
+    await page.locator("textarea.block-input").press("Control+Meta+ArrowUp");
+    await expect(page.locator(".block-row.selected")).toHaveCount(1);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => under(page, title, list)).toEqual([]);
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => under(page, title, list)).toEqual(["tea"]);
+    await elsewhere(page, [{ op: "create", uid: milk, page_title: title,
+      parent_uid: tea, order_idx: 0, text: "milk" }]);
+    await page.keyboard.press("Escape");
+    await expect(texts).toHaveText(["shopping", "list", "tea", "milk"]);
+
+    // Its undo of "list" is on its way while the other device moves "tea".
+    let held = 0;
+    let release = () => {};
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("**/api/ops", async (route) => {
+      held += 1;
+      await released;
+      await route.continue();
+    });
+    const rows = page.locator(".block-row");
+    for (let i = 0; i < 20 && await rows.count() > 1; i++) {
+      await page.keyboard.press("ControlOrMeta+z");
+      await page.waitForTimeout(100);
+    }
+    await expect.poll(() => held).toBeGreaterThan(0);
+    await elsewhere(page, [{ op: "move", uid: tea, page_title: other,
+      parent_uid: null, order_idx: 0 }]);
+    release();
+    await expect.poll(() => textsOf(page, title)).toEqual(["shopping"]);
+
+    for (let i = 0; i < 20 && (await textsOf(page, other)).length > 0; i++) {
+      await page.keyboard.press("ControlOrMeta+Shift+z");
+      await page.waitForTimeout(200);
+    }
+    expect(await textsOf(page, other)).toEqual([]);
+    const copy = (await kept(page, title)).find((b) =>
+      b.snippet.includes("moved]] — deleted while edited elsewhere"));
+    expect(copy, "no copy was kept").toBeDefined();
+    const [tree] = (await onServer(page, copy!.page_title))
+      .find((b) => b.uid === copy!.uid)!.children;
+    expect([tree.text, ...tree.children.map((b) => b.text)])
+      .toEqual(["tea", "milk"]);
+  });
 
 test("keeps another device's words that a cell's Undo put back",
   async ({ page, ownPage: { title } }) => {

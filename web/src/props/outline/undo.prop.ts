@@ -13,11 +13,11 @@
 // would go with it, and never of this tab's words alone ("copy"). So does one
 // that writes over such words in a block which was moved to another page.
 // No DOM and no server.
-import { test } from "vitest";
+import { expect, test } from "vitest";
 import { checkGateProperty, EXAMPLES } from "../gate";
 import { bump, type Reach, type Tally } from "../reach";
 import { captureFaultWarnings } from "../warningsCapture";
-import { exampleArb, runUndo, type Example } from "./undoRun";
+import { exampleArb, runUndo, type Example, type Step } from "./undoRun";
 
 captureFaultWarnings("undo");
 
@@ -27,16 +27,18 @@ const PROPERTY_LIMIT_MS = 60_000;
 
 const REACH: Reach = {
   per: EXAMPLES,
-  // Floors: half the lowest share over 180 unseeded runs, 2026-12-28.
+  // Floors: half the lowest share over 180 unseeded runs, 2026-12-28, and over
+  // 31 for those of blocks deleted and put back.
   floors: {
-    "a delete's redo takes another device's words": 0.0016,
-    "a delete's redo takes nothing of another device's": 0.028,
+    "a delete's redo takes another device's words": 0.032,
+    "a delete's redo takes nothing of another device's": 0.053,
     "a move delivered while the page is read": 0.059,
     "a move put on an answer that had it": 0.0076,
     "a move that the server has and has not said so": 0.032,
     "a new block's undo takes another device's words": 0.11,
     "a new block's undo takes nothing of another device's": 0.18,
     "a notice's Undo puts another device's word back": 0.03,
+    "a redo found them there, moved to another page": 0.026,
     "a step with only one of its words changed again": 0.028,
     "a text goes to a block on another page": 0.041,
     "a word cut here stays off, its return refused": 0.0013,
@@ -46,7 +48,7 @@ const REACH: Reach = {
     "a write refused while the page is read": 0.011,
     "an undo and its redo are both refused": 0.031,
     "and that after one beside another change": 0.033,
-    "another device's words are under the block": 0.031,
+    "another device's words are under the block": 0.076,
     "another device's write": 0.34,
     "another pressed after one": 0.029,
     "made in a text with a word twice": 0.027,
@@ -56,7 +58,7 @@ const REACH: Reach = {
     "pressed while a replay is out": 0.17,
     "redo beside another change": 0.0068,
     "redo of a word added or cut, beside another change": 0.0046,
-    "redo puts back another device's words with a block": 0.01,
+    "redo puts back another device's words with a block": 0.053,
     "redo straight after one beside another change": 0.11,
     "the redo of a move": 0.012,
     "the redo of a step with one of its blocks gone": 0.04,
@@ -69,14 +71,45 @@ const REACH: Reach = {
     "the undo of a word changed again since": 0.066,
     "the undo of an edit is refused": 0.052,
     "the words are as they were already": 0.014,
-    "this tab's blocks are under it": 0.052,
+    "this tab's blocks are under it": 0.061,
     "undo beside another change": 0.14,
     "undo of a word added or cut, beside another change": 0.098,
-    "undo puts back another device's words with a block": 0.0082,
+    "undo puts back another device's words with a block": 0.049,
     "undo straight after one beside another change": 0.074,
     "words that this tab had cut are in it": 0.06,
   },
 };
+
+const step = (t: string, extra: object = {}) => ({ t, ...extra }) as Step;
+const TAKEN = [step("deliver"), step("deliver")];
+const pressed = (t: "undo" | "redo", ...meanwhile: Step[]): Step[] =>
+  [step(t), step("limit"), step("answer", { late: true }), ...meanwhile,
+   ...TAKEN];
+const newest = { block: 0, at: 0, stored: true };
+/** A new block deleted and put back, in which another device then writes. */
+const written = [step("make", newest), ...TAKEN, step("remove", newest),
+  ...TAKEN, ...pressed("undo"), step("other", { ...newest, how: "swap" })];
+
+// Too rare to be drawn in most runs: the last redo takes a word of another
+// device's that is only there because this tab put it back. They run first: a
+// property cut off by its time limit leaves an example running.
+test.each([
+  ["another device deleted it before",
+   pressed("undo", step("gone", newest))],
+  ["this tab had cut it, and its return was refused",
+   [step("write", { ...newest, how: "cut" }), ...TAKEN,
+    step("unwrite", newest), ...pressed("undo", step("refuse"))]],
+])("a redone delete owes no copy of a word: %s", async (_, between) => {
+  for (const replica of [false, true]) {
+    const { problems, reached } = await runUndo({ replica,
+      steps: [...written, ...between, ...pressed("redo"), ...pressed("redo")] });
+    expect(problems).toEqual([]);
+    expect(reached)
+      .toContain("redo puts back another device's words with a block");
+    expect(reached)
+      .toContain("a delete's redo takes nothing of another device's");
+  }
+});
 
 test("undo property", async () => {
   const tally: Tally = new Map();

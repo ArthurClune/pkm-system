@@ -105,7 +105,8 @@ export function enqueueBatch(db: ReplicaDb, sent: BlockOp[], nowMs: number,
               ...(title !== null ? { page_title: title } : {}),
             };
           }
-        } else if (op.op === "delete" && op.base_subtree_hash === undefined) {
+        } else if (op.op === "delete" && op.base_subtree_hash === undefined
+                   && op.copy_unless === undefined) {
           // capture BEFORE this op's own optimistic apply; a block unknown
           // locally goes out hashless and the server deletes it unguarded
           const pairs = currentSubtreePairs(db, op.uid);

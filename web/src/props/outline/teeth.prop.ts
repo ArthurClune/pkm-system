@@ -15,9 +15,9 @@ import { vi } from "vitest";
 import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import type { EditResult } from "../../outline/edits";
+import type * as Command from "../../outline/command";
 import type * as EditRefusal from "../../outline/editRefusal";
 import type * as History from "../../outline/history";
-import type * as OwnText from "../../outline/ownText";
 import { applyOps, findNode, selectableUids } from "../../outline/tree";
 import { expectMutantsCaught } from "../gate";
 import { PAGE_TITLE, sequenceArb } from "./arbitraries";
@@ -29,18 +29,18 @@ import { orderIdxOf } from "../../test-helpers";
 type InvertOps = typeof History.invertOps;
 type InvertMutant = (real: InvertOps, ...args: Parameters<InvertOps>) => ReturnType<InvertOps>;
 type Judge = typeof EditRefusal.editRefusal;
-type Note = typeof OwnText.noteOwnOps;
-type NoteMutant = (real: Note, ...args: Parameters<Note>) => void;
+type Plan = typeof Command.planReplay;
+type PlanMutant = (real: Plan, ...args: Parameters<Plan>) => ReturnType<Plan>;
 type JudgeMutant = (real: Judge, ...args: Parameters<Judge>) => ReturnType<Judge>;
 
 /** The armed core mutants; null serves the real function. */
 interface Swapped {
   invertOps: InvertMutant | null;
   editRefusal: JudgeMutant | null;
-  noteOwnOps: NoteMutant | null;
+  planReplay: PlanMutant | null;
 }
 const swapped = vi.hoisted((): Swapped =>
-  ({ invertOps: null, editRefusal: null, noteOwnOps: null }));
+  ({ invertOps: null, editRefusal: null, planReplay: null }));
 
 vi.mock("../../outline/history", async (importOriginal) => {
   const real = await importOriginal<typeof History>();
@@ -64,14 +64,13 @@ vi.mock("../../outline/editRefusal", async (importOriginal) => {
   };
 });
 
-vi.mock("../../outline/ownText", async (importOriginal) => {
-  const real = await importOriginal<typeof OwnText>();
+vi.mock("../../outline/command", async (importOriginal) => {
+  const real = await importOriginal<typeof Command>();
   return {
     ...real,
-    noteOwnOps: (...args: Parameters<Note>) => {
-      const wrong = swapped.noteOwnOps;
-      if (wrong === null) real.noteOwnOps(...args);
-      else wrong(real.noteOwnOps, ...args);
+    planReplay: (...args: Parameters<Plan>) => {
+      const wrong = swapped.planReplay;
+      return wrong === null ? real.planReplay(...args) : wrong(real.planReplay, ...args);
     },
   };
 });
@@ -158,9 +157,11 @@ const MUTANTS: Record<string, Mutant> = {
       ops.some((op) => op.op === "move") ? "refused by the mutant"
         : real(treeAfter, ops, alsoShipping),
     ["refusal"]),
-  "a replay's delete takes a later edit here for another device's": inCore(
-    "noteOwnOps", (real, own, ops, recorded) => {
-      if (ops.every((op) => op.op !== "update_text")) real(own, ops, recorded);
+  "a redo's delete asks who made the block, not who put it back": inCore(
+    "planReplay", (real, ...args) => {
+      const plan = real(...args);
+      return { ...plan, wireOps: plan.wireOps.map((op) => (op.op === "delete"
+        ? { ...op, copy_unless: "made_here" } : op)) };
     }, ["copy"]),
   "deleteSelection deletes only the first root": {
     catches: MEANING,

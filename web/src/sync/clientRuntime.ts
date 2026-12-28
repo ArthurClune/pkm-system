@@ -89,12 +89,12 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   // Set in the step the run reads its targets, so no call joins a run that
   // will not delete its rows.
   let deleting = false;
-  let repairSucceeded = false;
-  // The last repair attempt failed and nothing has superseded it. A failed
-  // snapshot fetch is most often the network going away, and nothing else
-  // retries it: without a reconnect retry the recovery barrier would hold
-  // every later edit until a click on Retry or a reload.
-  let repairFailed = false;
+  // How the last repair ended: "none" before the first, while one runs and
+  // once a failed mark has superseded it. A connect retries one that failed. A
+  // failed snapshot fetch is most often the network going away, and nothing
+  // else retries it: without that the recovery barrier would hold every later
+  // edit until a click on Retry or a reload.
+  let lastRepair: "none" | "failed" | "succeeded" = "none";
   let discovering = true;
 
   /** The queue's latch hears only the queue's own replica calls, so a
@@ -110,16 +110,15 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
     // A failed repair's rows are still poisoned, so a later run takes them
     // too: its success releases "poison".
     repairTargets = orderedPoisonEvents(
-      repairFailed ? repairTargets : [], events);
-    repairSucceeded = false;
+      lastRepair === "failed" ? repairTargets : [], events);
     // A run owed past dispose() or an unmount must not start, yet counts as
     // failed: after a StrictMode replay the session lives on, and its
     // connect's retryFailedRepair repairs these rows.
     if (!live()) {
-      repairFailed = true;
+      lastRepair = "failed";
       return false;
     }
-    repairFailed = false;
+    lastRepair = "none";
     // Held already when the rejection came this session; a row found by
     // startup discovery is claimed here.
     queue.pause("poison");
@@ -140,20 +139,21 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         emit({ type: "repair-succeeded", event });
       }
       if (live()) queue.resume("poison");
-      repairSucceeded = true;
+      lastRepair = "succeeded";
+      return true;
     } catch (error: unknown) {
-      repairFailed = true;
+      lastRepair = "failed";
       noteIfFatal(error);
       emit({ type: "repair-failed", event, error: messageOf(error) });
+      return false;
     }
-    return repairSucceeded;
   };
   const repairOnce = coalesce<readonly PoisonEvent[], boolean>(runRepair, {
     merge: orderedPoisonEvents, joinable: () => !deleting,
   });
 
   const repair = (events: readonly PoisonEvent[]): Promise<boolean> => {
-    if (events.length === 0) return Promise.resolve(repairSucceeded);
+    if (events.length === 0) return Promise.resolve(lastRepair === "succeeded");
     // A joined call's rows reach the running repair through this list; a
     // starting or owed run rebuilds it from its own arguments.
     repairTargets = orderedPoisonEvents(repairTargets, events);
@@ -223,7 +223,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   // replica may only resume syncing once a repair actually succeeded — a
   // restart after a failed one would sync past rows still awaiting repair.
   const restartAfterRepair = async (): Promise<void> => {
-    if (repairSucceeded && live()) await replicaSync.start();
+    if (lastRepair === "succeeded" && live()) await replicaSync.start();
   };
 
   const runRetry = (plan: PoisonRetryPlan): Promise<void> => {
@@ -264,8 +264,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
     queue.onPoisonMarkFailed(({ event, error }) => {
       if (!live()) return;
       repairTargets = [event];
-      repairSucceeded = false;
-      repairFailed = false;
+      lastRepair = "none";
       emit({ type: "poison-mark-failed", event, error: messageOf(error) });
     }),
     // A marking round that matched no row leaves no repair to release the
@@ -306,11 +305,12 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
       // A connect that arrives mid-repair waits for it: a fetch hung on the
       // connection the socket just replaced fails only after the reconnect,
       // and the next connect may be far off. Repairs start only once
-      // discovery has answered, so the flag also keeps this off the startup
-      // gate. A retry clears the flag as it starts, so of several connects
-      // waiting on one failed attempt only the first retries it.
+      // discovery has answered, so a failed one also means that the startup
+      // gate is gone. A retry is no longer "failed" once it starts, so of
+      // several connects waiting on one failed attempt only the first
+      // retries it.
       await repairOnce.idle();
-      if (!live() || !repairFailed) return;
+      if (!live() || lastRepair !== "failed") return;
       await runRetry({ kind: "repair-targets" });
     },
     discardPoisonIntents: () => {

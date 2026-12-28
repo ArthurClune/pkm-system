@@ -260,9 +260,11 @@ Rules a change to the gate must keep:
   `*Teeth.prop.ts` such as `tables/cellTeeth.prop.ts`) each break a rule
   (a mutant, a broken transport mode, a `/__proptest/*/teeth` route) through
   `expectMutantsCaught` (`props/gate.ts`), which must see a problem line
-  naming one of the mutant's `catches`. A clean run must pass. A mutant names
-  every invariant its bug breaks, since which one fires first depends on the
-  seed; sweep a few `PROPTEST_SEED` values before trusting a teeth test.
+  naming one of the mutant's `catches`. A clean run must pass. An example only
+  other invariants saw does not count, and the web run goes on past it: one
+  bug can show as different invariants in different examples. So `catches`
+  names the invariants the teeth are there to prove. Sweep a few
+  `PROPTEST_SEED` values before trusting a teeth test.
 - A property that must keep reaching a case asserts it with a floor: a share
   of an example count that a label must exceed. Without one, a property that
   stopped drawing a case stays green on the cases it still draws. On the

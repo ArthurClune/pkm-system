@@ -45,7 +45,9 @@ const REACH: Reach = {
     "abort lands during a later turn": 0.008,
     "abort lands for an ended turn": 0.064,
     "an aborted stream still delivers an event": 0.017,
-    "an old stream's event during a later turn in another chat": 0.001,
+    // from 30 runs, 2026-12-28; far under this, the arbitraries' scene
+    // has stopped being drawn
+    "an old stream's event during a later turn in another chat": 0.059,
     "an old stream's event for an ended turn in another chat": 0.01,
     "answer": 0.005,
     "confirm 404": 0.0001,

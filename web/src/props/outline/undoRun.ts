@@ -320,9 +320,13 @@ export async function runUndo(
   /** Those of them that the server refused to have put back since. A replay
    * can still put a block back as this tab showed it, with the word in it. */
   const refusedBack = new Set<string>();
-  /** Those that another device wrote and that a delete owes a copy of. */
-  const owed = () => new Set([...theirs].filter((word) =>
-    !settledFor.has(word) && !refusedBack.has(word)));
+  /** Those that another device deleted with their block. */
+  const goneThere = new Set<string>();
+  /** Those that another device wrote and that a replay owes a copy of. Only
+   * the redo of a delete owes none for the two above. */
+  const owed = (isRedoneDelete: boolean) => new Set([...theirs].filter((word) =>
+    !settledFor.has(word) && !(isRedoneDelete
+      && (refusedBack.has(word) || goneThere.has(word)))));
   const wordsOn = (page: Page) =>
     new Set(page.flatMap((row) => wordsOf(row.text)));
   /** The server gets the write. */
@@ -580,7 +584,7 @@ export async function runUndo(
       if (rows.length === 0 || op?.op !== "delete") return;
       const keeps = op.base_subtree_hash != null
         && op.base_subtree_hash !== subtreeHash(pairsOf(rows));
-      const rule = copyOf(edit, rows, owed(), touched[kind]);
+      const rule = copyOf(edit, rows, owed(kind === "redo"), touched[kind]);
       if (keeps) {
         for (const row of rows) {
           for (const word of wordsOf(row.text)) settledFor.add(word);
@@ -630,7 +634,7 @@ export async function runUndo(
       const isThere = page.some((r) => r.id === id);
       const rule = copyOfText(row.text, text,
         textOf(isThere ? page : kind === "undo" ? edit.after : edit.before, id),
-        owed());
+        owed(false));
       if (!isThere) {
         reached.add("a text goes to a block on another page");
         if (rule === "must") {
@@ -878,9 +882,8 @@ export async function runUndo(
           strays.add(id);
         }
         if (s.t === "gone") {
-          // Nobody is owed a copy of what that device deleted itself.
           for (const row of subtreeOf(server, id)) {
-            for (const word of wordsOf(row.text)) settledFor.add(word);
+            for (const word of wordsOf(row.text)) goneThere.add(word);
           }
         }
         server = s.t === "away" ? withAway(server, id)

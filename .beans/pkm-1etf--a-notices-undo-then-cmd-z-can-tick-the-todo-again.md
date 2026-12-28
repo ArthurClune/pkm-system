@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T10:19:23Z
-updated_at: 2026-12-28T02:56:08Z
+updated_at: 2026-12-28T03:43:38Z
 parent: pkm-1aqj
 ---
 
@@ -76,3 +76,12 @@ back in front of one that the next undo was to take out. That one was then
 taken for gone from its old place, and stayed. `carryEdit` now holds a word that
 both changes took out, and one put in elsewhere, to be in doubt, so the user is
 told.
+
+
+**Correction to the record.** The message of ce7ab3ea says that all six
+corrected rules of the undo model came from the contract. Three did. The other
+three had no row, and their rows were written in that commit and accepted in
+review: a word goes back beside one it was beside when their order changed; what
+another device deleted itself is owed no copy; what this tab cut, and the server
+refused to have put back, is owed no copy. The last two hold for the redo of a
+delete only, and the model now says so too.

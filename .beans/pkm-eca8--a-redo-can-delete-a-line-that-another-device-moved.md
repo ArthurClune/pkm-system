@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: high
 created_at: 2026-12-28T02:11:41Z
-updated_at: 2026-12-28T03:43:38Z
+updated_at: 2026-12-28T15:11:58Z
 parent: pkm-1aqj
 ---
 
@@ -90,3 +90,7 @@ The first is for the sync design review (pkm-xqld).
       and a mutant
 - [ ] The rows for a block that another device moved away, in
       docs/architecture/contracts/frontend-editor.md
+
+## Decided
+
+Arthur, 2026-12-28: none of the four. The server records which client made each block and whether another has written in it since, and an undo's or redo's delete asks it to keep a copy unless all of that is this tab's. The delete then need not name its page, and the tab's own record (ownText.ts) goes. Design: docs/superpowers/specs/2026-12-28-block-authors-design.md, whose details he has still to approve.

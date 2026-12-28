@@ -1,11 +1,11 @@
 ---
 # pkm-xqld
 title: Review the sync design and trim the architecture docs after the bug-fix round
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-27T21:20:01Z
-updated_at: 2026-12-27T22:11:12Z
+updated_at: 2026-12-28T15:07:08Z
 blocked_by:
     - pkm-1etf
     - pkm-kf3d

@@ -772,8 +772,11 @@ def _broadcast_op(db: Db, op: BlockOp,
 
     For create/create_page and any move that lands on a different page, the
     broadcast page_title comes from the authoritative stored page row the op
-    actually applied to, not from the caller's spelling."""
+    actually applied to, not from the caller's spelling. For a hashed edit
+    the text is the one its replay left in the block, not the one sent."""
     d = op.model_dump()
+    if isinstance(ctx, (TextEditContext, TextConflictContext)):
+        d["text"] = ctx.outcome.text
     title = _broadcast_page_title(db, op, ctx)
     if title is not None:
         d["page_title"] = title

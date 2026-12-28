@@ -23,8 +23,10 @@ from pkm.contracts.ops import (BlockOp, BlockUid, MoveOp, Sha256Hex,
                                UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import RawTitle
+from pkm.database import Db
 from pkm.server import ops_apply, ops_core, replay_core
 from pkm.server.ops_apply import BatchReplay
+from pkm.server.ops_core import OpContext
 from pkm.server.replay_core import RewriteHistory
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
@@ -87,6 +89,22 @@ def test_ops_replays_nothing_over_the_current_text(
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=600, stateful_step_count=30))),
         "model_agrees", "deletes_agree")
+
+
+def test_typed_back_echoes_the_text_stored(monkeypatch: pytest.MonkeyPatch
+                                           ) -> None:
+    """The echo of a replayed edit has the text as sent."""
+    real = ops_apply._broadcast_op
+
+    def as_sent(db: Db, op: BlockOp, ctx: OpContext) -> dict[str, object]:
+        echoed = real(db, op, ctx)
+        return ({**echoed, "text": op.text}
+                if isinstance(op, UpdateTextOp) else echoed)
+
+    monkeypatch.setattr(ops_apply, "_broadcast_op", as_sent)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data(), st.just(TURNS))(typed_back)),
+        "echo_has_the_text_stored")
 
 
 def test_typed_back_ends_a_walk_part_way(monkeypatch: pytest.MonkeyPatch

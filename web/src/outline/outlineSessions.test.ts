@@ -3,7 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeliveryOutcome, TicketId, WriteOutcome, WriteTicket } from "../sync/opQueue";
 import type { RawTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
-import { block, orderIdxOf, uidOf, ticketIdOf, clientIdOf, typeProbe, rawTitleOf } from "../test-helpers";
+import { sha256Hex } from "../replica/sha256";
+import { block, canonicalTitleOf, orderIdxOf, uidOf, ticketIdOf, clientIdOf, typeProbe,
+         rawTitleOf } from "../test-helpers";
+import { stampBaseTextHashes } from "./baseTextHash";
 import { acquireOutlineSession, attachActiveOutlineWriteReplay,
          captureActiveOutlineReads, forgetLeftoverWrites,
          isOutlineEditorActive, isOutlineSessionActive,
@@ -569,6 +572,27 @@ it("outline repair rejects when an active session has no loader", async () => {
   } finally {
     session.release();
   }
+});
+
+it("shows another device's edit as the server stored it, without a read", () => {
+  // The device sent "see [[AI]] x", not having seen the page renamed.
+  const title = rawTitleOf("Another device's edit");
+  const outline = acquireOutlineSession(
+    title, [block("tuid-u1", "see [[Cognition]]")]);
+  const read = vi.fn(() => new Promise<BlockNode[]>(() => undefined));
+  outline.setAuthoritativeLoader("editable", read);
+
+  outline.applyRemote({ client_id: clientIdOf("remote"), ts: 1,
+    ops: [update("see [[Cognition]] x")] });
+
+  const shown = outline.getSnapshot().blocks;
+  expect(shown[0].text).toBe("see [[Cognition]] x");
+  expect(read).not.toHaveBeenCalled();
+  // so that is the text an edit made here says it replaces
+  expect(stampBaseTextHashes(shown, canonicalTitleOf("Another device's edit"),
+                             [update("see [[Cognition]] x y")])[0])
+    .toMatchObject({ base_text_hash: sha256Hex("see [[Cognition]] x") });
+  outline.release();
 });
 
 it("keeps repair pending when a remote revision advances during its GET", async () => {

@@ -341,6 +341,10 @@ the event loop there. The web relies on that: a nudge with no echo just before
 it is a write by another route, such as a page rename or delete, which only
 the nudge reports (`subscribeOtherWrites` in `sync/session.ts`).
 
+An echoed `create` or `update_text` carries the text as stored, after the
+stale unlink and the replay ([Conflicts](#conflicts)), not as sent. An open
+page shows that text without reading the block, and hashes its next edit on it.
+
 A route under [`write_txn`](#the-write-lock) nudges after its `with` block:
 `notify.nudge_threadpool` from a sync-def route, `await nudge(request, db)`
 from `post_ops`. `test_journal_advancing_contract.py` asserts the nudge only

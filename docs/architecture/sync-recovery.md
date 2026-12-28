@@ -117,14 +117,15 @@ whether a consumer may latch it: yes for everything but a bare timeout.
 
 ### What the UI shows
 
-`bannerForMode` (`sync/syncState.ts`) folds each mode report into a banner.
+`sync/syncState.ts` keeps one slot per source of trouble, and `shownProblem`
+ranks them, so a problem behind another shows once what outranks it has gone.
 Offline, `computeEditability` reads `recovery-failed` as read-only. The
 `replica-unusable` banner's action is Reload, not Retry, because the failed
 open or dead worker is latched for the session.
 
 A poison problem without its repair outranks an outline one, because its
-Retry is what lifts `poison`. With the replica gone, `transitionSync` ranks
-the banners by whether their action still works
+Retry is what lifts `poison`. With the replica gone, a banner is kept only
+while its action still works
 ([contract](contracts/sync-recovery.md#what-the-ui-shows)).
 
 `OfflineIndicator.tsx` holds the wording of the `replica-unusable` banner,

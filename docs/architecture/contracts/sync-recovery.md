@@ -74,32 +74,34 @@ A draft is asked about under the same rows, and also when any batch waits
 
 ## What the UI shows
 
+`SyncState` (`sync/syncState.ts`) has a slot per source: `poison`, `outline`,
+`gone` and `stall`. `shownProblem` ranks them in that order.
+
 | Problems at once, replica present | Shown | Reason |
 |---|---|---|
-| a poison problem without its repair, and an outline problem | the poison problem; the outline problem waits in `outlineBehind` | |
+| a poison problem without its repair, and an outline problem | the poison problem; the outline problem waits in `outline` | |
 | an outline problem without its repair is shown, and a batch's repair succeeds | the outline problem, never the `repaired` notice | the notice asks for nothing, and the outline problem's Retry must stay in reach |
-| a poison problem in any phase, `repaired` included, and a stalled replica, in either order | the poison problem. A poison event replaces `replica-stalled` (`poisonProblem`; `poisonEnded` for `repaired`), and a stall report leaves any other problem shown (`replicaStalled`) | the stall report is a background one, made again at each failed retry while online (`noteFailure` in `replicaSync.ts`) |
-| an outline problem and a stalled replica | the outline problem (`outline` replaces `replica-stalled`) | the same background stall report |
-| a poison problem ends to nothing (a failed mark discarded, a discovery cleared) while the replica is still stalled | `replica-stalled`, idle, with the error in `SyncState.stalled` (`poisonEnded`) | the poison problem only outranked the stall, which is still true |
+| a poison problem in any phase, `repaired` included, and a stalled replica, in either order | the poison problem | the stall report is a background one, made again at each failed retry while online (`noteFailure` in `replicaSync.ts`) |
+| an outline problem and a stalled replica | the outline problem | the same background stall report |
+| a poison problem ends to nothing (a failed mark discarded, a discovery cleared) while the replica is still stalled | `replica-stalled`, idle, with the error in `SyncState.stalled` (`stallBehind`) | the poison problem only outranked the stall, which is still true |
 | a `repaired` notice, poison or outline, dismissed while the replica is still stalled | the same (`dismiss`) | the same |
-| a `blocked` or `failed` reset outcome dismissed | nothing, until the next stall report raises `replica-stalled` idle again (`replicaStalled`) | the user has acknowledged the stall itself |
+| a `blocked` or `failed` reset outcome dismissed | nothing, until the next stall report raises `replica-stalled` idle again | the user has acknowledged the stall itself |
 
 `SyncState.stalled` holds the latest stall report's error whichever problem
 shows. A ready or no-replica report and `reset-succeeded` clear it. So the
 stalled banner goes only when the stall ends or the user dismisses a reset's
 outcome, never because another problem came and went.
 
-With the replica gone, `transitionSync` ranks the banners by whether their
-action still works:
+With the replica gone, a banner is kept only while its action still works:
 
-| Shown problem | With `SyncState.replicaGone` set | Why |
+| Shown problem | With `SyncState.gone` set | Why |
 |---|---|---|
 | `replica-stalled` | replaced by `replica-unusable` | Reset needs the replica |
-| `rejected-batch` running or failed, `poison-discovery` (`needsWorker`) | replaced by the outline problem in `outlineBehind`, else `replica-unusable` | the repair and discovery run on the worker, so their Retry cannot work and a reload can |
+| `rejected-batch` running or failed, `poison-discovery` (`needsWorker`) | dropped, which shows the outline problem if there is one, else `replica-unusable` | the repair and discovery run on the worker, so their Retry cannot work and a reload can |
 | `rejected-batch` mark-failed | kept | Discard needs no worker, and a replica that never opens fails the same mark after a reload |
 | `outline-rejected`, a repaired `rejected-batch` | kept | the outline Retry reads through the server; Dismiss needs nothing |
 
-`replicaGone` brings `replica-unusable` back when a kept problem ends.
+`gone` stays set, so `replica-unusable` shows when a kept problem ends.
 
 The `replica-unusable` banner's wording (`OfflineIndicator.tsx`):
 

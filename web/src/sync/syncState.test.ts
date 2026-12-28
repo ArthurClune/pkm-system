@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { PoisonEvent } from "./opQueue";
 import type { ReplicaState } from "./replicaSync";
-import { computeEditability, transitionSync, type ReplicaMode, type SyncEvent,
+import { computeEditability, shownProblem, transitionSync, type ReplicaMode, type SyncEvent,
          type SyncProblem, type SyncState, type SyncStatus } from "./syncState";
 import { pendingRowIdOf, batchIdOf, offType } from "../test-helpers";
 
 // Test-only: production code builds a SyncState inline (session.ts starts
-// from `{ problem: undefined }`), so this constructor lives here rather than
+// from `{}`), so this constructor lives here rather than
 // as a production export.
-const createSyncState = (): SyncState => ({ problem: undefined });
+const createSyncState = (): SyncState => ({});
 
 const poison = (over: Partial<PoisonEvent> = {}): PoisonEvent => ({
   id: pendingRowIdOf(1),
@@ -19,7 +19,16 @@ const poison = (over: Partial<PoisonEvent> = {}): PoisonEvent => ({
   ...over,
 });
 
-const withProblem = (problem: SyncProblem | undefined) => ({ problem });
+/** A state with `problem` in its source's slot and nothing else known. */
+function withProblem(problem: SyncProblem): SyncState {
+  switch (problem.kind) {
+    case "rejected-batch":
+    case "poison-discovery": return { poison: problem };
+    case "outline-rejected": return { outline: problem };
+    case "replica-unusable": return { gone: problem };
+    case "replica-stalled": return { stall: problem };
+  }
+}
 
 const modeReport = (
   state: ReplicaState, status: SyncStatus = "connected",
@@ -98,7 +107,7 @@ describe("transitionSync replica-state", () => {
     (status) => {
       const t = transitionSync(createSyncState(),
         modeReport({ mode: "stalled", error: "db locked" }, status));
-      expect(t.state.problem).toEqual({
+      expect(shownProblem(t.state)).toEqual({
         kind: "replica-stalled", error: "db locked", reset: "idle",
       });
       expect(t.effects).toEqual([]);
@@ -108,7 +117,7 @@ describe("transitionSync replica-state", () => {
     const failed: ReplicaState = { mode: "recovery-failed", error: "boom" };
     const connected = transitionSync(createSyncState(),
       modeReport(failed, "connected"));
-    expect(connected.state.problem).toEqual({
+    expect(shownProblem(connected.state)).toEqual({
       kind: "replica-stalled", error: "boom", reset: "idle",
     });
     for (const status of ["connecting", "reconnecting"] as const) {
@@ -123,7 +132,7 @@ describe("transitionSync replica-state", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "idle",
     }), modeReport({ mode: "ready" }, "connected", "stalled"));
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
     expect(t.effects).toEqual([]);
   });
 
@@ -133,13 +142,13 @@ describe("transitionSync replica-state", () => {
     };
     const t = transitionSync(withProblem(running),
       modeReport({ mode: "ready" }, "connected", "stalled"));
-    expect(t.state.problem).toEqual(running);
+    expect(shownProblem(t.state)).toEqual(running);
   });
 
   it("no-replica with an error raises replica-unusable", () => {
     const t = transitionSync(createSyncState(),
       modeReport({ mode: "no-replica", error: "worker died" }, "connected", "ready"));
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-unusable", error: "worker died",
     });
     expect(t.effects).toEqual([]);
@@ -153,7 +162,7 @@ describe("transitionSync replica-state", () => {
         kind: "replica-stalled", error: "x", reset,
       }), modeReport({ mode: "no-replica", error: "worker died" },
                      "connected", "stalled"));
-      expect(t.state.problem).toEqual({
+      expect(shownProblem(t.state)).toEqual({
         kind: "replica-unusable", error: "worker died",
       });
     }
@@ -175,8 +184,8 @@ describe("transitionSync replica-state", () => {
     ];
     for (const [current, end] of ends) {
       const held = transitionSync(withProblem(current), gone).state;
-      expect(held.problem).toEqual(current);
-      expect(transitionSync(held, end).state.problem).toEqual(unusable);
+      expect(shownProblem(held)).toEqual(current);
+      expect(shownProblem(transitionSync(held, end).state)).toEqual(unusable);
     }
   });
 
@@ -184,7 +193,7 @@ describe("transitionSync replica-state", () => {
     const shown = transitionSync(createSyncState(),
       modeReport({ mode: "no-replica", error: "worker died" })).state;
     const after = transitionSync(shown, { type: "ops-skipped" });
-    expect(after.state.problem).toBe(shown.problem);
+    expect(shownProblem(after.state)).toBe(shownProblem(shown));
     expect(after.effects).toEqual([{ type: "bump-resync" }]);
   });
 
@@ -202,7 +211,7 @@ describe("transitionSync replica-state", () => {
     for (const current of kept) {
       const t = transitionSync(withProblem(current),
         modeReport({ mode: "no-replica", error: "worker died" }, "connected"));
-      expect(t.state.problem).toEqual(current);
+      expect(shownProblem(t.state)).toEqual(current);
     }
   });
 
@@ -222,7 +231,7 @@ describe("transitionSync replica-state", () => {
     "turning ready while disconnected bumps resync (%s)", (status) => {
       const t = transitionSync(createSyncState(),
         modeReport({ mode: "ready" }, status, "starting"));
-      expect(t.state.problem).toBeUndefined();
+      expect(shownProblem(t.state)).toBeUndefined();
       expect(t.effects).toEqual([{ type: "bump-resync" }]);
     });
 
@@ -230,7 +239,7 @@ describe("transitionSync replica-state", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "idle",
     }), modeReport({ mode: "ready" }, "reconnecting", "stalled"));
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
     expect(t.effects).toEqual([{ type: "bump-resync" }]);
   });
 
@@ -256,7 +265,7 @@ describe("transitionSync rejected-batch repair", () => {
     const t = transitionSync(createSyncState(), {
       type: "poison-mark-failed", event, error: "rpc down",
     });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "rejected-batch", event, repair: "mark-failed", error: "rpc down",
     });
     expect(t.effects).toEqual([]);
@@ -266,13 +275,13 @@ describe("transitionSync rejected-batch repair", () => {
     const running = transitionSync(createSyncState(), {
       type: "repair-started", event,
     });
-    expect(running.state.problem).toEqual({
+    expect(shownProblem(running.state)).toEqual({
       kind: "rejected-batch", event, repair: "running",
     });
     expect(running.effects).toEqual([]);
 
     const done = transitionSync(running.state, { type: "repair-succeeded", event });
-    expect(done.state.problem).toEqual({
+    expect(shownProblem(done.state)).toEqual({
       kind: "rejected-batch", event, repair: "repaired",
     });
     expect(done.effects).toEqual([{ type: "bump-resync" }]);
@@ -282,7 +291,7 @@ describe("transitionSync rejected-batch repair", () => {
     const t = transitionSync(withProblem({
       kind: "rejected-batch", event, repair: "running",
     }), { type: "repair-failed", event, error: "boom" });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "rejected-batch", event, repair: "failed", error: "boom",
     });
     expect(t.effects).toEqual([]);
@@ -295,7 +304,7 @@ describe("transitionSync rejected-batch repair", () => {
     const t = transitionSync(withProblem({
       kind: "rejected-batch", event, repair: "mark-failed", error: "rpc down",
     }), { type: "poison-intents-discarded" });
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
     expect(t.effects).toEqual([]);
   });
 
@@ -305,14 +314,14 @@ describe("transitionSync rejected-batch repair", () => {
     const running = transitionSync(withProblem({
       kind: "rejected-batch", event, repair: "running",
     }), { type: "poison-intents-discarded" });
-    expect(running.state.problem).toEqual({
+    expect(shownProblem(running.state)).toEqual({
       kind: "rejected-batch", event, repair: "running",
     });
 
     const stalled = transitionSync(withProblem({
       kind: "replica-stalled", error: "stall", reset: "idle",
     }), { type: "poison-intents-discarded" });
-    expect(stalled.state.problem).toEqual({
+    expect(shownProblem(stalled.state)).toEqual({
       kind: "replica-stalled", error: "stall", reset: "idle",
     });
   });
@@ -321,12 +330,12 @@ describe("transitionSync rejected-batch repair", () => {
     const repaired = transitionSync(withProblem({
       kind: "rejected-batch", event, repair: "repaired",
     }), { type: "dismiss" });
-    expect(repaired.state.problem).toBeUndefined();
+    expect(shownProblem(repaired.state)).toBeUndefined();
 
     const running = transitionSync(withProblem({
       kind: "rejected-batch", event, repair: "running",
     }), { type: "dismiss" });
-    expect(running.state.problem).toEqual({
+    expect(shownProblem(running.state)).toEqual({
       kind: "rejected-batch", event, repair: "running",
     });
   });
@@ -337,7 +346,7 @@ describe("transitionSync poison discovery", () => {
     const t = transitionSync(createSyncState(), {
       type: "poison-discovery-failed", error: "read failed",
     });
-    expect(t.state.problem).toEqual({ kind: "poison-discovery", error: "read failed" });
+    expect(shownProblem(t.state)).toEqual({ kind: "poison-discovery", error: "read failed" });
   });
 
   it("reports a session committed to online-only", () => {
@@ -346,7 +355,7 @@ describe("transitionSync poison discovery", () => {
     const t = transitionSync(createSyncState(), modeReport({
       mode: "no-replica", error: "Access Handles cannot be created",
     }));
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-unusable",
       error: "Access Handles cannot be created",
     });
@@ -363,14 +372,14 @@ describe("transitionSync poison discovery", () => {
     const t = transitionSync(withProblem(failed), modeReport({
       mode: "no-replica", error: "Access Handles cannot be created",
     }));
-    expect(t.state.problem).toEqual(failed);
+    expect(shownProblem(t.state)).toEqual(failed);
   });
 
   it("clears a discovery problem, leaving other problems alone", () => {
     const cleared = transitionSync(withProblem({
       kind: "poison-discovery", error: "x",
     }), { type: "poison-discovery-cleared" });
-    expect(cleared.state.problem).toBeUndefined();
+    expect(shownProblem(cleared.state)).toBeUndefined();
 
     const other: SyncProblem = {
       kind: "outline-rejected", repair: "running", error: "y",
@@ -378,7 +387,7 @@ describe("transitionSync poison discovery", () => {
     const kept = transitionSync(withProblem(other), {
       type: "poison-discovery-cleared",
     });
-    expect(kept.state.problem).toEqual(other);
+    expect(shownProblem(kept.state)).toEqual(other);
   });
 });
 
@@ -399,30 +408,30 @@ describe("transitionSync with the replica gone", () => {
   it("a repair that fails after the replica died offers Reload", () => {
     const state = fold(createSyncState(),
       { type: "repair-started", event }, gone, repairFailed);
-    expect(state.problem).toEqual(unusable);
+    expect(shownProblem(state)).toEqual(unusable);
   });
 
   it("a replica that dies after a repair failed offers Reload", () => {
     const state = fold(createSyncState(),
       { type: "repair-started", event }, repairFailed, gone);
-    expect(state.problem).toEqual(unusable);
+    expect(shownProblem(state)).toEqual(unusable);
   });
 
   it("a running repair yields when the replica dies, and its failure " +
      "keeps the same banner", () => {
     const yielded = fold(createSyncState(), { type: "repair-started", event }, gone);
-    expect(yielded.problem).toEqual(unusable);
+    expect(shownProblem(yielded)).toEqual(unusable);
     const t = transitionSync(yielded, repairFailed);
-    expect(t.state.problem).toBe(yielded.problem);
+    expect(shownProblem(t.state)).toBe(shownProblem(yielded));
   });
 
   it("a discovery that fails after the replica died offers Reload", () => {
-    expect(fold(createSyncState(), gone, discoveryFailed).problem)
+    expect(shownProblem(fold(createSyncState(), gone, discoveryFailed)))
       .toEqual(unusable);
   });
 
   it("a replica that dies after discovery failed offers Reload", () => {
-    expect(fold(createSyncState(), discoveryFailed, gone).problem)
+    expect(shownProblem(fold(createSyncState(), discoveryFailed, gone)))
       .toEqual(unusable);
   });
 
@@ -432,7 +441,7 @@ describe("transitionSync with the replica gone", () => {
       { type: "repair-started", event } as const, repairFailed,
       discoveryFailed,
     ]) {
-      expect(transitionSync(yielded, next).state.problem).toBe(yielded.problem);
+      expect(shownProblem(transitionSync(yielded, next).state)).toBe(shownProblem(yielded));
     }
   });
 
@@ -442,7 +451,7 @@ describe("transitionSync with the replica gone", () => {
       { type: "poison-discovery-cleared" } as const, { type: "dismiss" } as const,
       { type: "poison-intents-discarded" } as const,
     ]) {
-      expect(transitionSync(yielded, next).state.problem).toBe(yielded.problem);
+      expect(shownProblem(transitionSync(yielded, next).state)).toBe(shownProblem(yielded));
     }
   });
 
@@ -451,10 +460,10 @@ describe("transitionSync with the replica gone", () => {
     const repaired = fold(createSyncState(),
       { type: "repair-started", event }, gone,
       { type: "repair-succeeded", event });
-    expect(repaired.problem).toEqual({
+    expect(shownProblem(repaired)).toEqual({
       kind: "rejected-batch", event, repair: "repaired",
     });
-    expect(fold(repaired, { type: "dismiss" }).problem).toEqual(unusable);
+    expect(shownProblem(fold(repaired, { type: "dismiss" }))).toEqual(unusable);
   });
 
   it("a failed mark keeps its banner: Discard needs no worker", () => {
@@ -465,7 +474,7 @@ describe("transitionSync with the replica gone", () => {
     };
     for (const state of [fold(createSyncState(), gone, markFailed),
                          fold(createSyncState(), markFailed, gone)]) {
-      expect(state.problem).toEqual({
+      expect(shownProblem(state)).toEqual({
         kind: "rejected-batch", event, repair: "mark-failed", error: "rpc",
       });
     }
@@ -479,20 +488,20 @@ describe("transitionSync with the replica gone", () => {
     };
     const state = fold(createSyncState(),
       { type: "repair-started", event }, outlineFailed, repairFailed, gone);
-    expect(state.problem).toEqual({
+    expect(shownProblem(state)).toEqual({
       kind: "outline-rejected", repair: "failed", error: "reject",
       repairError: "bad",
     });
-    expect(state.outlineBehind).toBeUndefined();
+    expect(state.poison).toBeUndefined();
     const done = fold(state, { type: "outline-repair-succeeded", error: "reject" },
                       { type: "dismiss" });
-    expect(done.problem).toEqual(unusable);
+    expect(shownProblem(done)).toEqual(unusable);
   });
 
   it("an outline repair that starts after a yielded one is shown", () => {
     const state = fold(createSyncState(), discoveryFailed, gone,
                        { type: "outline-repair-started", error: "reject" });
-    expect(state.problem).toEqual({
+    expect(shownProblem(state)).toEqual({
       kind: "outline-rejected", repair: "running", error: "reject",
     });
   });
@@ -516,16 +525,16 @@ describe("transitionSync delivery held for a poison repair", () => {
     const state = fold(createSyncState(), held,
       { type: "repair-started", event }, gone,
       { type: "repair-failed", event, error: "rpc" });
-    expect(state.problem).toEqual(paused);
+    expect(shownProblem(state)).toEqual(paused);
   });
 
   it("a hold that starts after the banner marks it paused, and its " +
      "release unmarks it", () => {
     const shown = fold(createSyncState(), gone);
-    expect(shown.problem).toEqual({ kind: "replica-unusable", error: "worker died" });
+    expect(shownProblem(shown)).toEqual({ kind: "replica-unusable", error: "worker died" });
     const pausedState = fold(shown, held);
-    expect(pausedState.problem).toEqual(paused);
-    expect(fold(pausedState, released).problem)
+    expect(shownProblem(pausedState)).toEqual(paused);
+    expect(shownProblem(fold(pausedState, released)))
       .toEqual({ kind: "replica-unusable", error: "worker died" });
   });
 
@@ -535,17 +544,17 @@ describe("transitionSync delivery held for a poison repair", () => {
       { type: "repair-started", event },
       { type: "outline-repair-failed", error: "reject", repairError: "bad" },
       { type: "repair-failed", event, error: "rpc" }, gone);
-    expect(state.problem).toMatchObject({ kind: "outline-rejected" });
+    expect(shownProblem(state)).toMatchObject({ kind: "outline-rejected" });
     const done = fold(state,
       { type: "outline-repair-succeeded", error: "reject" }, { type: "dismiss" });
-    expect(done.problem).toEqual(paused);
+    expect(shownProblem(done)).toEqual(paused);
   });
 
   it("the paused banner keeps its identity across unrelated events and " +
      "a repeated hold", () => {
     const shown = fold(createSyncState(), held, gone);
     for (const next of [{ type: "ops-skipped" } as const, held]) {
-      expect(transitionSync(shown, next).state.problem).toBe(shown.problem);
+      expect(shownProblem(transitionSync(shown, next).state)).toBe(shownProblem(shown));
     }
   });
 
@@ -554,13 +563,13 @@ describe("transitionSync delivery held for a poison repair", () => {
       kind: "rejected-batch", event, repair: "mark-failed", error: "rpc",
     };
     const state = fold(withProblem(markFailed), gone, held);
-    expect(state.problem).toEqual(markFailed);
-    expect(fold(state, { type: "poison-intents-discarded" }).problem)
+    expect(shownProblem(state)).toEqual(markFailed);
+    expect(shownProblem(fold(state, { type: "poison-intents-discarded" })))
       .toEqual(paused);
   });
 
   it("with the replica present a hold shows nothing", () => {
-    expect(fold(createSyncState(), held).problem).toBeUndefined();
+    expect(shownProblem(fold(createSyncState(), held))).toBeUndefined();
   });
 });
 
@@ -569,14 +578,14 @@ describe("transitionSync outline repair", () => {
     const running = transitionSync(createSyncState(), {
       type: "outline-repair-started", error: "reject",
     });
-    expect(running.state.problem).toEqual({
+    expect(shownProblem(running.state)).toEqual({
       kind: "outline-rejected", repair: "running", error: "reject",
     });
 
     const done = transitionSync(running.state, {
       type: "outline-repair-succeeded", error: "reject",
     });
-    expect(done.state.problem).toEqual({
+    expect(shownProblem(done.state)).toEqual({
       kind: "outline-rejected", repair: "repaired", error: "reject",
     });
     expect(done.effects).toEqual([{ type: "bump-resync" }]);
@@ -584,7 +593,7 @@ describe("transitionSync outline repair", () => {
     const failed = transitionSync(running.state, {
       type: "outline-repair-failed", error: "reject", repairError: "still bad",
     });
-    expect(failed.state.problem).toEqual({
+    expect(shownProblem(failed.state)).toEqual({
       kind: "outline-rejected", repair: "failed", error: "reject",
       repairError: "still bad",
     });
@@ -597,11 +606,11 @@ describe("transitionSync outline repair", () => {
     const started = transitionSync(withProblem(failed), {
       type: "outline-repair-started", error: "over limit",
     });
-    expect(started.state.problem).toEqual(failed);
+    expect(shownProblem(started.state)).toEqual(failed);
     const succeeded = transitionSync(started.state, {
       type: "outline-repair-succeeded", error: "over limit",
     });
-    expect(succeeded.state.problem).toEqual(failed);
+    expect(shownProblem(succeeded.state)).toEqual(failed);
     expect(succeeded.effects).toEqual([{ type: "bump-resync" }]);
   });
 
@@ -615,13 +624,13 @@ describe("transitionSync outline repair", () => {
     const running = transitionSync(hidden.state, {
       type: "repair-started", event: poison(),
     });
-    expect(running.state.problem).toMatchObject({
+    expect(shownProblem(running.state)).toMatchObject({
       kind: "rejected-batch", repair: "running",
     });
     const repaired = transitionSync(running.state, {
       type: "repair-succeeded", event: poison(),
     });
-    expect(repaired.state.problem).toEqual({
+    expect(shownProblem(repaired.state)).toEqual({
       kind: "outline-rejected", repair: "failed", error: "reject",
       repairError: "still bad",
     });
@@ -635,13 +644,13 @@ describe("transitionSync outline repair", () => {
     const marked = transitionSync(withProblem(outline), {
       type: "poison-mark-failed", event: poison(), error: "io",
     });
-    expect(marked.state.problem).toMatchObject({
+    expect(shownProblem(marked.state)).toMatchObject({
       kind: "rejected-batch", repair: "mark-failed",
     });
     const discarded = transitionSync(marked.state, {
       type: "poison-intents-discarded",
     });
-    expect(discarded.state.problem).toEqual(outline);
+    expect(shownProblem(discarded.state)).toEqual(outline);
   });
 
   it("keeps an unrepaired outline problem when an earlier batch's repair " +
@@ -659,7 +668,7 @@ describe("transitionSync outline repair", () => {
     ] satisfies SyncEvent[]).reduce<SyncState>(
       (s, e) => transitionSync(s, e).state, createSyncState());
     const t = transitionSync(shown, { type: "repair-succeeded", event: poison() });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "outline-rejected", repair: "failed", error: "reject",
       repairError: "still bad",
     });
@@ -670,7 +679,7 @@ describe("transitionSync outline repair", () => {
     const t = transitionSync(withProblem({
       kind: "outline-rejected", repair: "repaired", error: "reject",
     }), { type: "dismiss" });
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
   });
 });
 
@@ -678,7 +687,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
   it("sets a stalled problem with reset idle", () => {
     const t = transitionSync(createSyncState(),
       modeReport({ mode: "stalled", error: "replica db locked" }));
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "replica db locked", reset: "idle",
     });
     expect(t.effects).toEqual([]);
@@ -690,7 +699,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
     };
     const t = transitionSync(withProblem(existing),
       modeReport({ mode: "stalled", error: "replica db locked" }));
-    expect(t.state.problem).toEqual(existing);
+    expect(shownProblem(t.state)).toEqual(existing);
     expect(t.effects).toEqual([]);
   });
 
@@ -700,7 +709,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
     });
     const t = transitionSync(running,
       modeReport({ mode: "stalled", error: "new error" }, "connected", "stalled"));
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "new error", reset: "running",
     });
   });
@@ -711,7 +720,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
     });
     const t = transitionSync(blocked,
       modeReport({ mode: "stalled", error: "new error" }, "connected", "stalled"));
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "new error", reset: "blocked", pending: 3,
     });
   });
@@ -720,7 +729,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "idle",
     }), modeReport({ mode: "ready" }, "connected", "stalled"));
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
   });
 
   it("does not clear a replica-stalled problem on unstall while a reset is running", () => {
@@ -729,20 +738,20 @@ describe("transitionSync replica-stalled lifecycle", () => {
     };
     const t = transitionSync(withProblem(running),
       modeReport({ mode: "ready" }, "connected", "stalled"));
-    expect(t.state.problem).toEqual(running);
+    expect(shownProblem(t.state)).toEqual(running);
   });
 
   it("leaves other problem kinds alone on unstall", () => {
     const other: SyncProblem = { kind: "poison-discovery", error: "y" };
     const t = transitionSync(withProblem(other),
       modeReport({ mode: "ready" }, "connected", "stalled"));
-    expect(t.state.problem).toEqual(other);
+    expect(shownProblem(t.state)).toEqual(other);
   });
 
   it("does nothing on unstall when there is no problem", () => {
     const t = transitionSync(createSyncState(),
       modeReport({ mode: "ready" }, "connected", "stalled"));
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
     expect(t.effects).toEqual([]);
   });
 
@@ -750,7 +759,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "failed", resetError: "boom",
     }), { type: "reset-started" });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "x", reset: "running",
       pending: undefined, resetError: undefined,
     });
@@ -759,7 +768,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
 
   it("defensively creates a replica-stalled problem on reset-started if missing", () => {
     const t = transitionSync(createSyncState(), { type: "reset-started" });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "", reset: "running",
       pending: undefined, resetError: undefined,
     });
@@ -769,7 +778,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "running",
     }), { type: "reset-blocked", pending: 4 });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "x", reset: "blocked", pending: 4,
       resetError: undefined,
     });
@@ -779,7 +788,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "running",
     }), { type: "reset-failed", error: "reset boom" });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "x", reset: "failed",
       resetError: "reset boom", pending: undefined,
     });
@@ -789,14 +798,14 @@ describe("transitionSync replica-stalled lifecycle", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "running",
     }), { type: "reset-succeeded" });
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
     expect(t.effects).toEqual([{ type: "bump-resync" }]);
   });
 
   it("bumps resync on reset-succeeded but leaves an unrelated problem alone", () => {
     const other: SyncProblem = { kind: "poison-discovery", error: "y" };
     const t = transitionSync(withProblem(other), { type: "reset-succeeded" });
-    expect(t.state.problem).toEqual(other);
+    expect(shownProblem(t.state)).toEqual(other);
     expect(t.effects).toEqual([{ type: "bump-resync" }]);
   });
 
@@ -805,7 +814,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
       kind: "rejected-batch", event: poison(), repair: "running",
     };
     const t = transitionSync(withProblem(existing), { type: "reset-started" });
-    expect(t.state.problem).toEqual(existing);
+    expect(shownProblem(t.state)).toEqual(existing);
     expect(t.effects).toEqual([]);
   });
 
@@ -814,7 +823,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
       kind: "rejected-batch", event: poison(), repair: "running",
     };
     const t = transitionSync(withProblem(existing), { type: "reset-blocked", pending: 2 });
-    expect(t.state.problem).toEqual(existing);
+    expect(shownProblem(t.state)).toEqual(existing);
     expect(t.effects).toEqual([]);
   });
 
@@ -823,13 +832,13 @@ describe("transitionSync replica-stalled lifecycle", () => {
       kind: "rejected-batch", event: poison(), repair: "running",
     };
     const t = transitionSync(withProblem(existing), { type: "reset-failed", error: "boom" });
-    expect(t.state.problem).toEqual(existing);
+    expect(shownProblem(t.state)).toEqual(existing);
     expect(t.effects).toEqual([]);
   });
 
   it("defensively creates a replica-stalled problem with reset blocked when missing", () => {
     const t = transitionSync(createSyncState(), { type: "reset-blocked", pending: 5 });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "", reset: "blocked", pending: 5,
       resetError: undefined,
     });
@@ -837,7 +846,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
 
   it("defensively creates a replica-stalled problem with reset failed when missing", () => {
     const t = transitionSync(createSyncState(), { type: "reset-failed", error: "boom" });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "", reset: "failed",
       resetError: "boom", pending: undefined,
     });
@@ -847,21 +856,21 @@ describe("transitionSync replica-stalled lifecycle", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "blocked", pending: 3,
     }), { type: "dismiss" });
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
   });
 
   it("dismisses a failed replica-stalled problem", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "failed", resetError: "boom",
     }), { type: "dismiss" });
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
   });
 
   it("does not dismiss an idle replica-stalled problem (only signal of a broken replica)", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "idle",
     }), { type: "dismiss" });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "x", reset: "idle",
     });
   });
@@ -870,7 +879,7 @@ describe("transitionSync replica-stalled lifecycle", () => {
     const t = transitionSync(withProblem({
       kind: "replica-stalled", error: "x", reset: "running",
     }), { type: "dismiss" });
-    expect(t.state.problem).toEqual({
+    expect(shownProblem(t.state)).toEqual({
       kind: "replica-stalled", error: "x", reset: "running",
     });
   });
@@ -890,61 +899,61 @@ describe("transitionSync stall behind a problem that ends", () => {
 
   it("shows the stall when discarded poison intents end the problem", () => {
     const s = fold([stall, markFailed, { type: "poison-intents-discarded" }]);
-    expect(s.problem).toEqual(stalledBanner);
+    expect(shownProblem(s)).toEqual(stalledBanner);
   });
 
   it("shows the stall when discovery clears", () => {
     const s = fold([stall, { type: "poison-discovery-failed", error: "x" },
       { type: "poison-discovery-cleared" }]);
-    expect(s.problem).toEqual(stalledBanner);
+    expect(shownProblem(s)).toEqual(stalledBanner);
   });
 
   it("keeps a repaired notice until dismissed, then shows the stall", () => {
     const repaired = fold([stall, { type: "repair-started", event },
       { type: "repair-succeeded", event }]);
-    expect(repaired.problem)
+    expect(shownProblem(repaired))
       .toEqual({ kind: "rejected-batch", event, repair: "repaired" });
     const t = transitionSync(repaired, { type: "dismiss" });
-    expect(t.state.problem).toEqual(stalledBanner);
+    expect(shownProblem(t.state)).toEqual(stalledBanner);
   });
 
   it("shows the stall when a repaired outline notice is dismissed", () => {
     const repaired = fold([stall,
       { type: "outline-repair-succeeded", error: "reject" }]);
-    expect(repaired.problem?.kind).toBe("outline-rejected");
+    expect(shownProblem(repaired)?.kind).toBe("outline-rejected");
     const t = transitionSync(repaired, { type: "dismiss" });
-    expect(t.state.problem).toEqual(stalledBanner);
+    expect(shownProblem(t.state)).toEqual(stalledBanner);
   });
 
   it("remembers a stall reported while a poison problem shows", () => {
     const s = fold([markFailed, stall, { type: "poison-intents-discarded" }]);
-    expect(s.problem).toEqual(stalledBanner);
+    expect(shownProblem(s)).toEqual(stalledBanner);
   });
 
   it("shows no banner when the stall ended behind the poison problem", () => {
     const s = fold([stall, markFailed,
       modeReport({ mode: "ready" }, "connected", "stalled"),
       { type: "poison-intents-discarded" }]);
-    expect(s.problem).toBeUndefined();
+    expect(shownProblem(s)).toBeUndefined();
   });
 
   it("never brings the stall back once the replica is gone", () => {
     const s = fold([stall, markFailed,
       modeReport({ mode: "no-replica", error: "worker died" }),
       { type: "poison-intents-discarded" }]);
-    expect(s.problem)
+    expect(shownProblem(s))
       .toEqual({ kind: "replica-unusable", error: "worker died" });
   });
 
   it("clears the remembered stall when a reset succeeds", () => {
     const s = fold([stall, markFailed, { type: "reset-succeeded" },
       { type: "poison-intents-discarded" }]);
-    expect(s.problem).toBeUndefined();
+    expect(shownProblem(s)).toBeUndefined();
   });
 
   it("still clears a dismissed failed reset outcome to nothing", () => {
     const s = fold([stall, { type: "reset-failed", error: "no" }]);
-    expect(transitionSync(s, { type: "dismiss" }).state.problem)
+    expect(shownProblem(transitionSync(s, { type: "dismiss" }).state))
       .toBeUndefined();
   });
 });
@@ -953,13 +962,13 @@ describe("transitionSync ops-skipped", () => {
   it("bumps resync without raising a problem", () => {
     const t = transitionSync(createSyncState(), { type: "ops-skipped" });
     expect(t.effects).toEqual([{ type: "bump-resync" }]);
-    expect(t.state.problem).toBeUndefined();
+    expect(shownProblem(t.state)).toBeUndefined();
   });
 
   it("bumps resync but leaves an unrelated problem alone", () => {
     const other: SyncProblem = { kind: "poison-discovery", error: "y" };
     const t = transitionSync(withProblem(other), { type: "ops-skipped" });
-    expect(t.state.problem).toEqual(other);
+    expect(shownProblem(t.state)).toEqual(other);
     expect(t.effects).toEqual([{ type: "bump-resync" }]);
   });
 });

@@ -163,9 +163,10 @@ source. A page opened then shows as loading until the writes settle.
 
 Writes that an earlier page load left in the queue count too. The queue does
 not record which pages a batch is on, so a session finds its own by the pages
-and blocks their ops name (`noteLeftovers`). Sessions are told of them only once the replica
-can answer (`trackLeftoverWrite`). Told earlier, a page would have no source
-until they were delivered.
+and blocks their ops name (`noteLeftovers`). Sessions are told of them only once
+the replica can answer (`trackLeftoverWrite`). Told earlier, a page would have
+no source until they were delivered. Until then the page shows without them, and
+an edit to such a block starts from its old text.
 
 The replica leaves a batch the server refused off every page it answers with
 (`takeOffRefused`). It does not wait for the poison repair, because a repair

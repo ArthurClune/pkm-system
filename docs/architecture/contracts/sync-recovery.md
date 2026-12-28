@@ -179,7 +179,7 @@ One backoff serves pulls and starts:
 |---|---|
 | the ordinary drain, durable rows and lane entries alike | any owner, and a socket that is down |
 | the same, when an owner claims or the socket drops while its `nextBatch()` is out | the same, whether the read answers or throws, a worker that dies included |
-| a recovery's leased flush (`OpQueue.deliverLeased`, lane entries ahead of the batch included) | `poison` only; it posts while `lane` holds, and a lane entry ahead that the server rejects is discarded as the drain discards one, and the flush goes on |
+| a recovery's leased flush (`OpQueue.deliverLeased`, lane entries ahead of the batch included) | `poison` only, and only a preemptible flush asks: the blocking one of Reset local data stops at the rejected batch itself, and a reset replays nothing. It posts while `lane` holds, and a lane entry ahead that the server rejects is discarded as the drain discards one, and the flush goes on |
 
 ## A batch the server rejects
 

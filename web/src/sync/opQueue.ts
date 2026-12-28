@@ -7,8 +7,8 @@
 // (session.ts) adds its own as it builds the queue, and starts no queue work
 // before its startup(), which SyncProvider reaches from an effect. No event may
 // precede those subscriptions, and none may reach a report during a render.
-// Every emission but three follows at least one await (persist runs on
-// persistChain, delivery waits on a POST). resume emits onRelease
+// Every emission but those named here follows at least one await (persist
+// runs on persistChain, delivery waits on a POST). resume emits onRelease
 // synchronously, so its listener acts on the release before any other call
 // can claim the owner again; that also needs a release listener to report
 // nothing synchronously. Every claim and release emits onBarrier

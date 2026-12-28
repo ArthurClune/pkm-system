@@ -92,8 +92,12 @@ When verifying several changes in one session, steps 2–3 run **once**; each
 subsequent check is reload-and-drive against the same environment:
 
 - Keep the scratch server and the agent-browser session alive between checks.
-  After a rebuild, a page reload picks up the new bundle — the server reads
-  `web/dist` from disk per request, no restart needed.
+  The server reads `web/dist` from disk per request, so a rebuild needs no
+  restart. The first reload after it still boots the old bundle from the
+  service worker's precache, and the page then reloads itself into the new
+  one a few seconds later. Before you act or take a screenshot, wait until
+  the page's `script[src*="app-assets/index-"]` is the one named in
+  `web/dist/index.html`.
 - Content created by earlier checks is an asset (search/autolink tests need
   something to find), not pollution. Recreate the data dir only when a change
   touches DB schema/migrations or the test specifically needs an empty DB.
@@ -133,6 +137,13 @@ they cannot say.
 
 ## Gotchas
 
+- Headless CDP cannot read the clipboard (`agent-browser clipboard read` is
+  refused too). To assert what the app copied, replace
+  `navigator.clipboard.writeText` in the page with a function that stores its
+  argument on `window`, then read that. Use `localhost` or `127.0.0.1`: the
+  clipboard API needs a secure context.
+- A shortcut that macOS itself handles does not reproduce headless, so a pass
+  here does not show that the keypress reaches the app.
 - The headless tab occasionally resets to `about:blank` and drops cookies
   (daemon restart). Just reopen, log in again, and retry — check the server's
   request log to confirm whether the action under test actually fired before

@@ -131,6 +131,13 @@ const takesLostDays = (): PageReadSeam => {
 };
 
 const MUTANTS: Record<string, Mutant> = {
+  "a view gives the session the page it is drawn with": {
+    catches: ["heard"],
+    seam: { ...REAL_SEAM, drawn: (session, page) => {
+      if (session.getSnapshot().blocks === page) return;
+      session.receiveAuthoritative(session.beginAuthoritativeRead(), page);
+    } },
+  },
   // Nothing brings a write that was left, if the page is never the replica's.
   "a server read is shown while a write waits": swap([
     "shown", "read", "complete"], (real) => ({

@@ -51,7 +51,8 @@ export type Step =
   /** As a page, or as a day of the journal. */
   | { kind: "open"; day: boolean }
   /** The oldest read still out answers. `heard`: the batches other devices
-   * sent arrive once it is in, before the outline that shows it mounts. */
+   * sent arrive once it is in, before the outline that shows it mounts, or
+   * before the one on screen is drawn with it. */
   | { kind: "answer"; heard?: boolean }
   | { kind: "leave" }
   | { kind: "replica"; ready: boolean };
@@ -234,6 +235,15 @@ const lateBatchArb: fc.Arbitrary<Step[]> = fc.tuple(
   { kind: "answer", heard: true },
 ]);
 
+/** The page on screen is read again with one change of another device's, and
+ * the next one comes before it is drawn. */
+const undrawnArb: fc.Arbitrary<Step[]> = fc.tuple(commandArb, commandArb).map(
+  ([first, second]) => [
+    { kind: "open", day: false }, { kind: "answer" },
+    { kind: "elsewhere", command: first }, { kind: "refetch" },
+    { kind: "elsewhere", command: second }, { kind: "answer", heard: true },
+  ]);
+
 /** This tab hears of the writes an earlier page load left with the page on
  * screen. */
 const leftArb: fc.Arbitrary<Step[]> = fc.boolean().map((day) => [
@@ -308,6 +318,7 @@ const mixedArb: fc.Arbitrary<Step[]> = fc.tuple(fc.oneof(
   { weight: 1, arbitrary: refusedArb },
   { weight: 1, arbitrary: undeletedArb },
   { weight: 1, arbitrary: lateBatchArb },
+  { weight: 1, arbitrary: undrawnArb },
   { weight: 1, arbitrary: leftArb },
   { weight: 1, arbitrary: lostArb },
   { weight: 1, arbitrary: deniedArb },

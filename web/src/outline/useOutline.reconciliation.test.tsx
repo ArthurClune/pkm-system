@@ -12,7 +12,6 @@ import {
   orderIdxOf,
   pagePayload,
   READ_INIT,
-  stubFetch,
   canonicalTitleOf,
   uidOf,
   clientIdOf,
@@ -119,18 +118,21 @@ it("adopts Page A while only Page B has an unsettled write", () => {
   const sync = makeSync("connected", { pending: 1 });
   let pageA!: Outline;
   let pageB!: Outline;
-  const renderViews = (a: BlockNode[]) => (
+  render(
     <SyncContext.Provider value={sync}>
-      <Harness titleText="Page A" initial={a}
+      <Harness titleText="Page A" initial={[block("tuid-a", "old A")]}
         onReady={(value) => { pageA = value; }} />
       <Harness titleText="Page B" initial={[block("tuid-b", "B")]}
         onReady={(value) => { pageB = value; }} />
-    </SyncContext.Provider>
+    </SyncContext.Provider>,
   );
-  const { rerender } = render(renderViews([block("tuid-a", "old A")]));
 
   act(() => pageB.handlers.onSetHeading(uidOf("tuid-b"), 1));
-  rerender(renderViews([block("tuid-a", "server A")]));
+  act(() => {
+    const session = pageA.session!;
+    session.receiveAuthoritative(session.beginAuthoritativeRead(),
+                                 [block("tuid-a", "server A")]);
+  });
 
   expect(pageA.blocks[0].text).toBe("server A");
 });
@@ -183,11 +185,42 @@ it("delivery replaces a blocked pre-delivery response with exactly one fresh rea
   expect(outline.blocks[0]).toMatchObject({ text: "authoritative", heading: 1 });
 });
 
-it("a new parent tree flushes a live draft before adopting it", () => {
-  stubFetch([["/api/page/", pagePayload(canonicalTitleOf("Page A"), [block("tuid-a", "server A")])]]);
+it("a page read again keeps a live draft, whose flush names what it was typed over", () => {
   const sync = makeSync("connected", {
     settled: () => new Promise(() => undefined),
   });
+  let outline!: Outline;
+  render(
+    <SyncContext.Provider value={sync}>
+      <Harness titleText="Page A" initial={[block("tuid-a", "old A")]}
+        onReady={(value) => { outline = value; }} />
+    </SyncContext.Provider>,
+  );
+  act(() => {
+    outline.handlers.onFocusBlock(uidOf("tuid-a"), 0);
+    // Held, so no debounce timer is involved.
+    typeInto(outline, uidOf("tuid-a"), "typed", true);
+  });
+
+  act(() => {
+    const session = outline.session!;
+    session.receiveAuthoritative(session.beginAuthoritativeRead(),
+                                 [block("tuid-a", "server A")]);
+  });
+
+  expect(outline.blocks[0].text).toBe("server A");
+  expect(outline.handlers.pendingDraft(uidOf("tuid-a"))?.text).toBe("typed");
+  expect(sync.sent).toEqual([]);
+  act(() => outline.handlers.onBlurBlock(uidOf("tuid-a")));
+  expect(sync.sent).toEqual([[{
+    op: "update_text", uid: "tuid-a", text: "typed",
+    base_text_hash: sha256Hex("old A"), page_title: "Page A",
+  }]]);
+  expect(outline.blocks[0].text).toBe("typed");
+});
+
+it("keeps a remote edit that comes before a view draws the page it read", () => {
+  const sync = makeSync();
   let outline!: Outline;
   const view = (initial: BlockNode[]) => (
     <SyncContext.Provider value={sync}>
@@ -195,22 +228,20 @@ it("a new parent tree flushes a live draft before adopting it", () => {
         onReady={(value) => { outline = value; }} />
     </SyncContext.Provider>
   );
-  const { rerender } = render(view([block("tuid-a", "old A")]));
+  const { rerender } = render(view([block("tuid-a", "one")]));
+
   act(() => {
-    outline.handlers.onFocusBlock(uidOf("tuid-a"), 0);
-    // Held, so no debounce timer is involved.
-    typeInto(outline, uidOf("tuid-a"), "typed", true);
+    const session = outline.session!;
+    session.receiveAuthoritative(session.beginAuthoritativeRead(),
+                                 [block("tuid-a", "two")]);
+    const read = session.getSnapshot().blocks;
+    sync.emit({
+      client_id: clientIdOf("other"), ts: 1,
+      ops: [{ op: "update_text", uid: uidOf("tuid-a"), text: "three" }],
+    });
+    rerender(view(read));
   });
 
-  rerender(view([block("tuid-a", "server A")]));
-
-  expect(sync.sent).toEqual([[{
-    op: "update_text", uid: "tuid-a", text: "typed",
-    base_text_hash: sha256Hex("old A"), page_title: "Page A",
-  }]]);
-  // The flushed draft is an unsettled relevant write, so the parent tree waits.
-  expect(outline.blocks[0].text).toBe("typed");
-  act(() => outline.handlers.onBlurBlock(uidOf("tuid-a")));
-  // The draft was consumed by that flush, not duplicated by the blur.
-  expect(sync.sent).toHaveLength(1);
+  expect(outline.blocks[0].text).toBe("three");
+  expect(outline.session!.getSnapshot().blocks[0].text).toBe("three");
 });

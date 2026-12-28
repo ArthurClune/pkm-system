@@ -145,8 +145,8 @@ delivery waits for it, so batches send a page round once at most.
 A batch does not say whether a read has it, and one applied twice can put
 older text back. So one that comes before an outline has mounted on the read
 is not applied: the page is read again. Once an outline is mounted every batch
-is applied, and one that its read already had shows older text until the next
-read.
+is applied, also between a read's answer and its drawing. One that its read
+already had shows older text until the next read.
 
 The replica leaves a batch the server refused off every page it answers with
 (`takeOffRefused`). It does not wait for the poison repair, because a repair
@@ -173,6 +173,11 @@ holds this tab's unsettled writes, and an undo hashed against a server copy
 that lacks them would come back as a conflict.
 
 ### Driving a session from a view
+
+**A tree goes from the session to the outline, never back.** A view puts what it
+read into the session and hands `useOutline` the session's blocks as `initial`,
+which only the first mount uses. By the time a view is drawn with a tree, the
+session may have a later one, with another device's batch on it.
 
 `outline/useOutlinePageLoad.ts` is the read lifecycle for both single-page
 surfaces, `PageView` and `EditableSidebarPanel`. Both wrap their content in

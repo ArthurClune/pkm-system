@@ -38,7 +38,7 @@ import { reindexBlockRefs } from "./blockRefs";
 import type { DroppedBatch, PendingBatch, PendingRowId } from "./client";
 import { foreignKeyViolations, type ReplicaDb, rollbackToSavepoint,
          type SqlValue } from "./db";
-import { applyLocalOps } from "./localOps";
+import { tryLocalOp } from "./localOps";
 import { deleteMeta, getMeta, setMeta,
          setPlainSpaceTitleCanonicalization } from "./meta";
 import { parseTombstoneId, tombstoneIdOfWire, type TombstoneId } from "../sync/wire";
@@ -173,9 +173,8 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
  * a payload's applied_batches deletes the batches it already holds
  * (dropAppliedPending). The batches replayed here still flush to the server
  * unchanged.
- * An op whose block or parent the feed removed is skipped inside
- * applyLocalOps, as the server skips it. An op that still throws is rolled
- * back alone, as enqueueBatch rolls it back, so the rest of its batch lands.
+ * An op whose block or parent the feed removed is skipped, as the server
+ * skips it, and an op that still throws is rolled back alone (tryLocalOp).
  * An op whose rows dangle counts as no-longer-applicable too: deferred FKs
  * let the op itself succeed, so each batch is first screened by
  * targetedFkHit, and only a batch it flags is rolled back to its savepoint
@@ -268,26 +267,21 @@ export const targetedFkHit = (db: ReplicaDb, batchId: BatchId): boolean =>
        AS n`, ["n"],
     [batchId])[0].n === 1;
 
-/** Apply a batch's ops one at a time, each under its own savepoint, rolling
- * back an op that throws and, given a baseline, one that adds an FK
- * violation to it. */
+/** Apply a batch's ops one at a time (tryLocalOp). Given a baseline, an op
+ * that adds an FK violation to it is rolled back too. */
 function replayOps(db: ReplicaDb, b: PendingBatch, stamp: number,
                    freed: FreedPages,
                    baseline: Set<string> | null): void {
   let current = baseline;
+  const addsNone = (): boolean => {
+    if (current === null) return true;
+    const after = fkViolations(db);
+    if (addsFkViolation(current, after)) return false;
+    current = after;
+    return true;
+  };
   for (const op of b.ops) {
-    db.exec("SAVEPOINT replay_op");
-    try {
-      applyLocalOps(db, [op], stamp, { batchId: b.batch_id, freed });
-      if (current !== null) {
-        const after = fkViolations(db);
-        if (addsFkViolation(current, after)) rollbackToSavepoint(db, "replay_op");
-        else current = after;
-      }
-    } catch (error: unknown) {
-      rollbackToSavepoint(db, "replay_op", error);
-    }
-    db.exec("RELEASE replay_op");
+    tryLocalOp(db, op, stamp, { batchId: b.batch_id, freed }, addsNone);
   }
 }
 

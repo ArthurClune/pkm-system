@@ -19,7 +19,7 @@ import type { BatchId, BlockUid, OrderIdx, PageId, RawTitle } from "../api/brand
 import type { BlockOp, CreateOp, MoveOp } from "../api/ops";
 import { reindexBlockRefs } from "./blockRefs";
 import type { Columns } from "./columns.gen";
-import type { ReplicaDb } from "./db";
+import { type ReplicaDb, rollbackToSavepoint } from "./db";
 import { skipsOnMissingTarget } from "./missingTarget";
 import { existingLocalPageId, localPageTitle, pageIdByTitle } from "./pageLookup";
 import { type Placement, type PlacementFacts, placementFor } from "./placement";
@@ -48,9 +48,6 @@ export class LocalOpError extends Error {
     }
   }
 }
-
-const titleViolationError = (violation: OpTitleViolation): LocalOpError =>
-  new LocalOpError(describeOpTitleViolation(violation), violation);
 
 /** The batch a page mint is recorded under, and the ids a window's rewind
  * freed by title. */
@@ -283,23 +280,40 @@ function applyOne(db: ReplicaDb, op: BlockOp, nowMs: number,
   }
 }
 
-/** Apply a batch atomically; a throwing op rolls the whole batch back.
- * An op on a missing target, or a move that would make a cycle, is skipped
- * rather than thrown on, as the server skips it, so the rest of the batch
- * still lands (the replica may simply be behind the editor). What still
- * throws: a create onto an existing uid, a title the grammar refuses.
- * Callers treat the local apply as best-effort cache maintenance, never as
- * durability.
+/** Apply one op, or throw part-way through it: a create onto an existing
+ * uid, or a title the grammar refuses or the cap does. An op on a missing
+ * target, or a move that would make a cycle, is skipped rather than thrown
+ * on, as the server skips it. The title is judged here as well as at
+ * enqueue, because a batch queued by an older build is replayed too, and one
+ * the server will refuse must not show.
  *
  * Every write is recorded under `batchId` first. `freed` is the ids a
  * window's rewind freed by title, for a replay's mints to reuse. */
-export function applyLocalOps(db: ReplicaDb, ops: BlockOp[], nowMs: number,
-                              { batchId, freed }:
-                                { batchId: BatchId; freed?: FreedPages },
-): void {
-  const violation = findOpTitleViolation(ops);
-  if (violation !== null) throw titleViolationError(violation);
-  db.transaction(() => {
-    for (const op of ops) applyOne(db, op, nowMs, { batchId, freed });
-  });
+export function applyLocalOp(db: ReplicaDb, op: BlockOp, nowMs: number,
+                             record: MintRecord): void {
+  const violation = findOpTitleViolation([op]);
+  if (violation !== null) {
+    throw new LocalOpError(describeOpTitleViolation(violation), violation);
+  }
+  applyOne(db, op, nowMs, record);
+}
+
+/** applyLocalOp as best-effort cache upkeep, inside the caller's
+ * transaction: an op that throws, or that `accept` then refuses, is rolled
+ * back alone, so the rest of its batch lands. Returns whether it was kept.
+ * Durability never depends on it. */
+export function tryLocalOp(db: ReplicaDb, op: BlockOp, nowMs: number,
+                           record: MintRecord,
+                           accept: () => boolean = () => true): boolean {
+  let kept = false;
+  db.exec("SAVEPOINT local_op");
+  try {
+    applyLocalOp(db, op, nowMs, record);
+    kept = accept();
+    if (!kept) rollbackToSavepoint(db, "local_op");
+  } catch (error: unknown) {
+    rollbackToSavepoint(db, "local_op", error);
+  }
+  db.exec("RELEASE local_op");
+  return kept;
 }

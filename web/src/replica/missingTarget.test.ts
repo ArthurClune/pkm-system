@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest";
 import type { BlockUid, OrderIdx, RawTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { applyChanges } from "./apply";
-import { applyLocalOps } from "./localOps";
+import { applyLocalOp } from "./localOps";
 import { setMeta } from "./meta";
 import { skipsOnMissingTarget } from "./missingTarget";
 import { enqueueBatch } from "./queue";
@@ -136,7 +136,7 @@ describe("skipsOnMissingTarget", () => {
 // optimistic placement is the one the feed later confirms. A replay case
 // enqueues the ops and then applies a feed window that ships nothing, so
 // the window rewinds the batch and replays it as a first apply.
-describe("applyLocalOps placement agrees with the server", () => {
+describe("applyLocalOp placement agrees with the server", () => {
   test.each(fixture.placement_cases)("$name", async (c) => {
     const t = await openTestDb();
     try {
@@ -163,7 +163,9 @@ describe("applyLocalOps placement agrees with the server", () => {
           pages: [], blocks: [], sidebar: [], tombstones: [],
         }, 100)).toEqual({ status: "applied", cursor: 1 });
       } else {
-        applyLocalOps(t.db, c.ops.map(mintOp), 99, { batchId: batchIdOf("t") });
+        for (const op of c.ops.map(mintOp)) {
+          applyLocalOp(t.db, op, 99, { batchId: batchIdOf("t") });
+        }
       }
 
       const placed = new Map(t.db.select(

@@ -10,7 +10,7 @@ import type { BlockUid } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { targetedFkHit } from "./apply";
 import type { ReplicaDb, SqlValue } from "./db";
-import { applyLocalOps } from "./localOps";
+import { tryLocalOp } from "./localOps";
 import { openTestDb, type TestDb } from "./testDb";
 import { batchIdOf, malformedUid, orderIdxOf, uidOf, rawTitleOf } from "../test-helpers";
 
@@ -20,25 +20,15 @@ const fkKeys = (db: ReplicaDb): Set<string> =>
     .map((v) => JSON.stringify([v.table, v.rowid, v.parent, v.fkid])));
 
 class Undo extends Error {}
-/** Run inside the wrapper's transaction (so applyLocalOps joins it), then roll
- * back. */
+/** Run inside the wrapper's transaction, then roll back. */
 const inTxn = (db: ReplicaDb, fn: () => void): void => {
   try { db.transaction(() => { fn(); throw new Undo(); }); }
   catch (e) { if (!(e instanceof Undo)) throw e; }
 };
 
-/** The replay's first pass: each op under its own savepoint, a throw rolls it
- * back. */
+/** The replay's first pass. */
 const replay = (db: ReplicaDb, ops: BlockOp[], rawBatchId: string): void => {
-  for (const op of ops) {
-    db.exec("SAVEPOINT replay_op");
-    try {
-      applyLocalOps(db, [op], 5, { batchId: batchIdOf(rawBatchId) });
-    } catch {
-      db.exec("ROLLBACK TO replay_op");
-    }
-    db.exec("RELEASE replay_op");
-  }
+  for (const op of ops) tryLocalOp(db, op, 5, { batchId: batchIdOf(rawBatchId) });
 };
 
 const UIDS = ["u_aaaaa1", "u_aaaaa2", "u_aaaaa3", "u_aaaaa4", "u_aaaaa5",

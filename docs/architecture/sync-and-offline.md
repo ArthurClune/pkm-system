@@ -254,9 +254,9 @@ optimistic apply back.
 ## Offline editing and reconnect
 
 Offline, reads and search come from the replica through the local API shim,
-and edits enqueue durably. `enqueueBatch` applies each optimistically under its
-own SAVEPOINT; an op that cannot apply locally is skipped, never dropped from
-the queue.
+and edits enqueue durably. `enqueueBatch` and `replayPending` apply each op
+through `tryLocalOp`; an op that cannot apply locally is rolled back alone,
+never dropped from the queue.
 
 `enqueueBatch` first refuses, whole and before anything is stored, a batch
 the server would always refuse: a

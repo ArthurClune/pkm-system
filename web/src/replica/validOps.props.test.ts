@@ -10,7 +10,7 @@ import type { BlockUid } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { applySnapshot } from "./apply";
 import { foreignKeyViolations, type ReplicaDb } from "./db";
-import { applyLocalOps } from "./localOps";
+import { tryLocalOp } from "./localOps";
 import { batchesArb, type DrawnBatch, replicaStateArb, snapshotOf } from "./replayArbs";
 import { openTestDb, type TestDb } from "./testDb";
 
@@ -58,13 +58,7 @@ const applyAndCheck = (db: ReplicaDb, batches: DrawnBatch[], fksOn: boolean): vo
   for (const { batchId, ops } of batches) {
     for (const op of ops) {
       label(db, op, fksOn);
-      db.exec("SAVEPOINT one_op");
-      try {
-        applyLocalOps(db, [op], 5, { batchId });
-      } catch {
-        db.exec("ROLLBACK TO one_op");
-      }
-      db.exec("RELEASE one_op");
+      tryLocalOp(db, op, 5, { batchId });
       expect(foreignKeyViolations(db), JSON.stringify(op)).toEqual([]);
     }
   }

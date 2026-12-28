@@ -158,6 +158,9 @@ export function resolveAnchors(live: BlockNode[] | null,
   const carets = new Map<BlockUid, CarriedEdit["at"]>();
   if (!anchors.some((a) => a)) return { ops: [...batch], carets };
   const tree = live && cloneTree(live);
+  const isBack = new Set(batch.map((op) => op.op === "update_text"
+    && findNode(live ?? [], op.uid)?.text === textLeft(batch, op.uid)
+    ? op.uid : null));
   const ops: BlockOp[] = [];
   for (const [i, op] of batch.entries()) {
     const anchor = anchors[i] ?? null;
@@ -166,7 +169,10 @@ export function resolveAnchors(live: BlockNode[] | null,
       const node = tree && findNode(tree, op.uid);
       if (anchor && "was" in anchor) {
         if (node) {
-          const carried = carryEdit(anchor.was, op.text, node.text);
+          // The last of the batch's texts may be there already, as when the
+          // server refused the step: its parts would each be made again.
+          const last = isBack.has(op.uid) ? node.text : op.text;
+          const carried = carryEdit(anchor.was, last, node.text);
           if (!carried) return null;
           resolved = { ...op, text: carried.text };
           carets.set(op.uid, carried.at);

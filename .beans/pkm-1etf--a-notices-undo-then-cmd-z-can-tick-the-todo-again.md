@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T10:19:23Z
-updated_at: 2026-12-28T00:39:08Z
+updated_at: 2026-12-28T02:56:08Z
 parent: pkm-1aqj
 ---
 
@@ -63,3 +63,16 @@ nothing to. Each refusal turned over only what its own replay had done. A
 refused replay now counts for nothing, so the change is as the one before it
 left it. Rules for both: docs/architecture/frontend-editor.md, The undo
 history, and its contract.
+
+
+**A word put in twice.** The server refused a step that had edited one text
+twice, and Cmd-Z then made each edit back on a text that had neither: "one two
+two" became "one two two two". A text that already reads as the step would
+leave it now stays (`resolveAnchors`).
+
+
+**A Cmd-Z that did nothing and said nothing.** An earlier undo had put a word
+back in front of one that the next undo was to take out. That one was then
+taken for gone from its old place, and stayed. `carryEdit` now holds a word that
+both changes took out, and one put in elsewhere, to be in doubt, so the user is
+told.

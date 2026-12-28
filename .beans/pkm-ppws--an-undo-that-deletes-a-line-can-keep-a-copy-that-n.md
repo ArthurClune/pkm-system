@@ -17,7 +17,7 @@ An undo or redo that deletes a block has the server keep a copy when the block h
 | `[label]([[Page]])` in the line, and Page deleted in this tab. The server keeps only the label (`_unlink_bracket` in `pkm/unlink.py`), and `retitled` keeps the form of the link | "see x now" | review, unit run |
 | `##[[Page]]`, the same | the line | review, one of 25 mismatches read |
 | Another device moves a child of the line to another page, and this tab then deletes the line and undoes the making of the child | the child | the undo property |
-| A cell is set, its block deleted, that undone, the cell notice's Undo pressed, and the delete redone, where the cell had another device's word | the line | the undo property |
+| A line's delete is undone, an earlier text is put back in it by a cell notice's Undo or by undoing an edit, and the delete is redone, where another device had written or cut words in the line | the line | the undo property |
 | This tab's own write to a block on another page is refused | the line | the undo property |
 
 The label form needs what `_alias_label` and `_unlink_bracket` do, tags in the label included. It is not a one-line change to `retitled`.

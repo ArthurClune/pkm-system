@@ -242,12 +242,18 @@ function partOn(words: readonly string[], part: Part, kind: Kind): Answers {
     // Nothing tells whether it is the one that the edit cut, as when that
     // write was refused, or one that would now be there twice.
     if (words.includes(word)) return { texts: null, mayStop: true };
-    const places = Array.from({ length: words.length + 1 }, (_, i) => i)
-      .filter((i) => words.every((w, j) =>
-        (!part.left.includes(w) || j < i) && (!part.right.includes(w) || j >= i)));
+    const gaps = Array.from({ length: words.length + 1 }, (_, i) => i);
+    const between = gaps.filter((i) => words.every((w, j) =>
+      (!part.left.includes(w) || j < i) && (!part.right.includes(w) || j >= i)));
+    // Undone beside another change, the words around it can come back in
+    // another order. It then goes beside one that it was beside.
+    const beside = gaps.filter((i) =>
+      (i > 0 && words[i - 1] === part.left.at(-1))
+      || (i < words.length && words[i] === part.right[0]));
+    const places = between.length > 0 ? between : beside;
     return {
       texts: places.map((i) => [...words.slice(0, i), word, ...words.slice(i)]),
-      mayStop: gapInDoubt(words, part),
+      mayStop: between.length === 0 || gapInDoubt(words, part),
     };
   }
   const i = words.indexOf(takes);
@@ -284,8 +290,7 @@ function answersFor(edit: TextEdit, kind: Kind, block: number, live: string,
   const [now, then] = kind === "undo" ? [was, goal] : [goal, was];
   const parts = edit.parts.filter((p) => p.block === block);
   if (live === now) return clearly([wordsOf(then)]);
-  // Each part is judged on the text that it left, which may never have been.
-  if (live === then) return { texts: [wordsOf(then)], mayStop: parts.length > 1 };
+  if (live === then) return clearly([wordsOf(then)]);
   if (edit.unclear?.has(block)) return { texts: null, mayStop: true };
   if ([live, now, then].some((t) => wordsOf(t).some((w) => repeated.has(w)))) {
     return { texts: null, mayStop: true };

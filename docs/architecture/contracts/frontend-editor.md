@@ -360,7 +360,8 @@ change, `made` in `useTodoWrites`), and so what the next one of it goes by:
 | The caret | at the same words of the text that it is for |
 | A text, when the page lacked another block that the replay changes | the same as when it had every one |
 | The rest, when the page lacked a block that the replay changes | as it was before that replay |
-| All of it, when the page could not be read, or the server refused the replay | as it was before that replay |
+| All of it, when the page could not be read | as it was before that replay |
+| All of it, when the server refused the replay | the same as when it took it: the page goes back to the text that the replay found |
 | A list's change | those of its todos that the replay changed, each between the two texts. One that it left alone is not in it any more |
 
 A replay starts once the one before it is over, in the order of the presses.
@@ -395,14 +396,17 @@ splits them:
 | A word that the edit changed was changed again since | `CHANGED_SINCE`: nothing is sent, and the block keeps the later text |
 | Words were put in at the gap between two words where the replay would put words in | the same, since nothing says which come first |
 | The words on both sides of where the replay would put words in are gone | the same |
+| Those words are in another order, as when undos beside another change put them back | the words go in beside one that they were beside, or the same |
 | Words went on one side of a word that the edit changed, or of the word beside it, and came on the other, so that another word is where it was | the same where that leaves in doubt which word is which, else the edit's words go back |
+| The word to take out is not where it was, and is there in another place | the same |
 | The word to take out is the only one that is left of the text | the same, since the one space there was may have gone with either |
 | Cuts on both sides of a space left two spaces, or one at an end of the text | as for the words around it, or the same |
 | A word is there twice, and it is in doubt whether the one that the edit changed was changed again | the same |
 | A word is there twice, and it is in doubt which of the two an edit's words go beside | the same |
 | Two words would touch where neither text had either of them touch a word on that side | the same. A mark may still touch a word that it touched in one of them |
 | One text of a step with several is `CHANGED_SINCE` | none of the step is sent |
-| A step edits one text twice | each edit is judged on the text that the one before it leaves, which the block may never have had. So the step may be `CHANGED_SINCE` where the block already reads as it would leave it |
+| The block already reads as the step would leave it, as when the server refused the step | it stays, however many edits of it the step has |
+| A step edits one text twice | each edit is judged on the text that the one before it leaves. Once a replay has run on a page that lacked another block of the step, the two count as one |
 | A block of a step is gone from the page, and others of it are not | the others are judged and changed as if it were not in the step |
 | The page cannot be read | the recorded text, hashed on the text that the edit or its last replay left. If the block has another by then, the server keeps a copy of it |
 | The block is gone from the page, moved by another device to another one | the same. The copy names the page that the block is on |
@@ -434,7 +438,9 @@ Which texts of a block are this tab's own (`noteOwnOps`):
 | Written by a replay over an own text | own if the text it had recorded is | the same |
 | Put back by the Undo of a cell's notice (`runNoticeUndo`) | as by a replay | the same |
 | Written while the block was gone, and a replay then puts the block back with an own text | own; the text put back is the last own one | the same |
-| Put back by the Undo of a cell's notice after a delete of the block was undone, with another device's word in it | not own | not own, so a copy is kept that nobody needs |
+| Put back by the Undo of a cell's notice or by a text's replay, after a delete of the block was undone, when another device had written or cut words in it | not own | not own, so a copy is kept that nobody needs |
+| Another device's, in a block that it then deleted itself, and a replay puts it back | as it was before | own: that device took it out, so nobody is owed a copy |
+| Another device's, which this tab cut, and the server refused to have it put back; a replay then puts the block back with it | as it was before | own: this tab took it out, so nobody is owed a copy |
 | An own text as a rename, a merge or a page's deletion made here leaves it (`retitled`) | own | own |
 | An own text that the server rewrote for another reason, as when a file is deleted from the Files page | not own, so a copy is kept that nobody needs | the same |
 | Written by another device or another tab | own only if it is the same as an own one | the same |

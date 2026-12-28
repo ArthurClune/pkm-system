@@ -178,13 +178,20 @@ export function carryEdit(
   }));
   const both = readings.flatMap(({ m, onlyMine }) =>
     m.filter((x) => !onlyMine.includes(x)));
+  // A word that both took out, and that one of them put in elsewhere, moved.
+  const putIn = new Set(readings.flatMap(({ onlyMine, rest }) => [
+    ...onlyMine.flatMap((x) => own.slice(x.toStart, x.toEnd)),
+    ...rest.flatMap((y) => now.slice(y.toStart, y.toEnd))]));
+  const isMoved = both.some((x) => old.slice(x.start, x.end).some((word) =>
+    isWord(word) && putIn.has(word)));
   // Where both put words in at one gap between two words, nothing says which
   // come first: the space there may be the one before them or after.
   const last = old.filter(isWord).length - 1;
   const sameGap = ({ onlyMine, rest }: Reading) =>
     growths(old, own, onlyMine).some((x) => growths(old, now, rest).some((y) =>
       Math.max(x.from, y.from, 1) <= Math.min(x.until, y.until, last)));
-  if (readings.some((r) => some(r.m, r.rest, atSamePlace) || sameGap(r))
+  if (isMoved
+      || readings.some((r) => some(r.m, r.rest, atSamePlace) || sameGap(r))
       || disputed(old, now, readings.flatMap((r) => r.onlyMine), both)
       || disputed(old, own, readings.flatMap((r) => r.rest), both)) return null;
   const apart = readings.filter(({ m, rest }) => !some(m, rest, toSameWords))

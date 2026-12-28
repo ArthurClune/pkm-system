@@ -57,6 +57,17 @@ describe("carryEdit", () => {
     expect(text(from, to, live)).toBeNull();
   });
 
+  it("puts a word back beside one that it was beside, when the other is not "
+    + "where it was", () => {
+    expect(text("one three", "one two three", "x three one"))
+      .toBe("x two three one");
+  });
+
+  it("does not take a word for gone that is there in another place", () => {
+    expect(text("one two new", "one two", "new two")).toBeNull();
+    expect(text("one two new", "one two", "two")).toBe("two");
+  });
+
   it("keeps what was put right after a word with it", () => {
     expect(text("[[Milk]]", "[[Oat milk]]", "[[Milk]], tea"))
       .toBe("[[Oat milk]], tea");

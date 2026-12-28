@@ -317,6 +317,21 @@ export async function runUndo(
   const settledFor = new Set<string>();
   /** Those that an edit here took out. */
   const cut = new Set<string>();
+  /** Those of them that the server refused to have put back since. A replay
+   * can still put a block back as this tab showed it, with the word in it. */
+  const refusedBack = new Set<string>();
+  /** Those that another device wrote and that a delete owes a copy of. */
+  const owed = () => new Set([...theirs].filter((word) =>
+    !settledFor.has(word) && !refusedBack.has(word)));
+  const wordsOn = (page: Page) =>
+    new Set(page.flatMap((row) => wordsOf(row.text)));
+  /** The server gets the write. */
+  const land = (write: Write) => {
+    write.meets(server);
+    server = write.putOn(server);
+    if (!write.refusable) return;
+    for (const word of wordsOn(server)) refusedBack.delete(word);
+  };
   /** The blocks that another device changed ever, and since an undo last put
    * them back. */
   const touched = { undo: new Set<number>(), redo: new Set<number>() };
@@ -324,6 +339,11 @@ export async function runUndo(
     touched.undo.add(id);
     touched.redo.add(id);
   };
+  /** The blocks that another device ever wrote in. An earlier text put back
+   * there may be one that this tab did not make, and then neither is what it
+   * makes of that. */
+  const visited = new Set<number>();
+  const putEarlier = (id: number) => { if (visited.has(id)) touch(id); };
   /** The blocks that another device took from under one that a step made, and
    * those they were under. A replay's delete can leave a copy of them that
    * nobody needs. */
@@ -541,7 +561,12 @@ export async function runUndo(
     const id = takesOut(edit, kind);
     const back = putsBack(edit, kind);
     if (back !== null) {
-      return () => { for (const row of back) touched.redo.delete(row.id); };
+      return (page) => {
+        // One that is there, or on another page, is not put back.
+        for (const row of back) {
+          if (!page.some((r) => r.id === row.id)) touched.redo.delete(row.id);
+        }
+      };
     }
     if (id === null) return () => undefined;
     const refused = refusals;
@@ -552,19 +577,17 @@ export async function runUndo(
     return (page) => {
       const rows = subtreeOf(page, id);
       const op = ops.find((o) => o.op === "delete");
-      // One refused since took text with it that this delete goes by.
-      if (rows.length === 0 || op?.op !== "delete" || refused !== refusals) {
-        return;
-      }
+      if (rows.length === 0 || op?.op !== "delete") return;
       const keeps = op.base_subtree_hash != null
         && op.base_subtree_hash !== subtreeHash(pairsOf(rows));
-      const rule = copyOf(edit, rows, new Set([...theirs]
-        .filter((word) => !settledFor.has(word))), touched[kind]);
+      const rule = copyOf(edit, rows, owed(), touched[kind]);
       if (keeps) {
         for (const row of rows) {
           for (const word of wordsOf(row.text)) settledFor.add(word);
         }
       }
+      // One refused since took text with it that this delete goes by.
+      if (refused !== refusals) return;
       const what = kind === "undo" ? "a new block's undo" : "a delete's redo";
       if (rule === "must") {
         reached.add(`${what} takes another device's words`);
@@ -596,6 +619,7 @@ export async function runUndo(
     for (const id of new Set(edit.parts.map((p) => p.block))) {
       const row = now.find((r) => r.id === id);
       if (row === undefined) continue;
+      putEarlier(id);
       let [text, keeps] = [row.text, false];
       for (const op of ops) {
         if (op.op !== "update_text" || op.uid !== uid(id)) continue;
@@ -606,7 +630,7 @@ export async function runUndo(
       const isThere = page.some((r) => r.id === id);
       const rule = copyOfText(row.text, text,
         textOf(isThere ? page : kind === "undo" ? edit.after : edit.before, id),
-        new Set([...theirs].filter((word) => !settledFor.has(word))));
+        owed());
       if (!isThere) {
         reached.add("a text goes to a block on another page");
         if (rule === "must") {
@@ -834,10 +858,7 @@ export async function runUndo(
           && !wordsOf(is).includes(word))) {
           reached.add("a notice's Undo puts another device's word back");
         }
-        // One that a delete's redo may take is copied all the same.
-        const meets = () => {
-          if (wordsOf(was).some((word) => theirs.has(word))) touch(id);
-        };
+        const meets = () => { putEarlier(id); };
         runNoticeUndo({ replays: ops, run: () => {
           send((p) => withText(p, id, was), false, s.stored, ops, meets);
         } });
@@ -855,6 +876,12 @@ export async function runUndo(
           up = under(up)) {
           strays.add(up);
           strays.add(id);
+        }
+        if (s.t === "gone") {
+          // Nobody is owed a copy of what that device deleted itself.
+          for (const row of subtreeOf(server, id)) {
+            for (const word of wordsOf(row.text)) settledFor.add(word);
+          }
         }
         server = s.t === "away" ? withAway(server, id)
           : withoutSubtree(server, id);
@@ -879,6 +906,7 @@ export async function runUndo(
         made += 1;
         const on = { ...s, block: aimed(server, s.block) };
         theirs.add(`x${made}`);
+        visited.add(on.block);
         touch(on.block);
         const [after, { from }] = edited(server, on, `x${made}`);
         server = after;
@@ -892,6 +920,7 @@ export async function runUndo(
         made += 1;
         theirs.add(`x${made}`);
         const row = newRow(server, s.block, `x${made}`);
+        visited.add(row.id);
         touch(row.id);
         server = withBlock(server, row);
         break;
@@ -935,8 +964,7 @@ export async function runUndo(
         const first = writes.find((w) => w.state === "waiting");
         if (!first) break;
         first.state = "taken";
-        first.meets(server);
-        server = first.putOn(server);
+        land(first);
         if (first.places && pressed.length > 0) {
           reached.add("a move that the server has and has not said so");
         }
@@ -951,13 +979,18 @@ export async function runUndo(
         if (s.t === "refuse") {
           refusals += 1;
           first.state = "refused";
+          for (const word of wordsOn(first.putOn(server))) {
+            if (cut.has(word) && !wordsOn(server).has(word)) {
+              refusedBack.add(word);
+              reached.add("a word cut here stays off, its return refused");
+            }
+          }
           first.onRefused?.();
           first.out.resolve({ status: "failed", error: "no" });
           break;
         }
         if (first.state === "waiting") {
-          first.meets(server);
-          server = first.putOn(server);
+          land(first);
         }
         first.state = "delivered";
         first.out.resolve({ status: "delivered" });

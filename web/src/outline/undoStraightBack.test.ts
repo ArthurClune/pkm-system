@@ -193,6 +193,17 @@ it("a later change is still kept by the redo", () => {
   expect(shown()).toEqual(["please buy milk today"]);
 });
 
+it("an edit of one text in two parts that was refused is not undone twice",
+  () => {
+    open("one two two");
+    edit(text(A, "one new two"), text(A, "one new"));
+    // What the page reads once the write is taken back.
+    elsewhere(text(A, "one two two"));
+    performUndo(sync);
+    expect(shown()).toEqual(["one two two"]);
+    expect(notices).toEqual([]);
+  });
+
 it("an undo that the server refused is not redone, and can be tried again",
   async () => {
     open("buy");

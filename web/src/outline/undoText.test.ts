@@ -145,7 +145,8 @@ describe("undo of a text changed since", () => {
       base_text_hash: sha256Hex("{{DONE}} oat milk"), page_title: PAGE }]);
   });
 
-  it("of a block that is gone sends what it always has", async () => {
+  it("has the server keep a changed text of a block gone from the page, "
+    + "which another device may have moved", async () => {
     const page = open("milk");
     page.edit("oat milk");
     close();
@@ -154,9 +155,28 @@ describe("undo of a text changed since", () => {
     setHistoryPageLoader(async () => []);
     performUndo(page.sync);
     await historyIdle();
-    expect(page.sync.sent.at(-1)).toEqual(
-      [{ op: "update_text", uid: A, text: "milk" }]);
+    expect(page.sync.sent.at(-1)).toEqual([{
+      op: "update_text", uid: A, text: "milk",
+      base_text_hash: sha256Hex("oat milk"), page_title: PAGE }]);
   });
+
+  it("and its redo hash a text moved away on what the last one left",
+    async () => {
+      const page = open("milk");
+      page.edit("oat milk");
+      close();
+      close = () => undefined;
+      await Promise.resolve();
+      setHistoryPageLoader(async () => []);
+      performUndo(page.sync);
+      performRedo(page.sync);
+      performUndo(page.sync);
+      await historyIdle();
+      expect(page.sync.sent.slice(1).flat().map((op) =>
+        op.op === "update_text" && [op.text, op.base_text_hash])).toEqual([
+        ["milk", sha256Hex("oat milk")], ["oat milk", sha256Hex("milk")],
+        ["milk", sha256Hex("oat milk")]]);
+    });
 
   it("has the server keep a changed text when the page can't be read",
     async () => {

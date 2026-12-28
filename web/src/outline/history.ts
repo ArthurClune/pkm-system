@@ -170,9 +170,10 @@ export function resolveAnchors(live: BlockNode[] | null,
           if (!carried) return null;
           resolved = { ...op, text: carried.text };
           carets.set(op.uid, carried.at);
-        } else if (!tree) {
-          // The server may have another text, and keeps a copy of one that
-          // this hash is not of.
+        } else {
+          // Not read, or not on this page: another device may have moved it
+          // to one where it was changed. The server keeps a copy of a text
+          // that this hash is not of.
           resolved = { ...op, base_text_hash: sha256Hex(anchor.was),
                        page_title: pageTitle };
         }

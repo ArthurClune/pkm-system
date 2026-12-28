@@ -64,3 +64,13 @@ it("takes the text put back for its own when the block had gone unseen", () => {
   expect([...own.get(KID)!.restored!.hashes])
     .toContain(sha256Hex("goat milk"));
 });
+
+it("goes by the text put back, not one written while the block was gone", () => {
+  const own: OwnBlocks = new Map();
+  for (const op of [put(KID, "milk"), type("oat milk"), cut(KID), type("tea")]) {
+    noteOwnOps(own, [op], null);
+  }
+  const back = [put(KID, "oat milk")];
+  noteOwnOps(own, back, back);
+  expect(own.get(KID)!.made!.last).toBe("oat milk");
+});

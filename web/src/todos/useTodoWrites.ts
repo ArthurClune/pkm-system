@@ -19,7 +19,7 @@ import type { BlockNode, PagePayload } from "../api/payloads";
 import { apiGet, replicaGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
 import { nothingTo } from "../outline/notices";
-import { asReplay } from "../outline/ownWrites";
+import { asReplay, type NoticeUndo } from "../outline/ownWrites";
 import { peekOutlineSession,
          type WaitingWrite } from "../outline/outlineSessions";
 import { readOwnWrites } from "../outline/readOwnWrites";
@@ -43,7 +43,9 @@ type Kind = "undo" | "redo";
 const NAMES = { undo: "Undo", redo: "Redo" } as const;
 
 /** Shows a notice, and gives what takes it down. */
-type Show = (message: string, undo?: () => void) => () => void;
+type Show = (message: string, undo?: NoticeUndo) => () => void;
+/** `sendEdits` tells of each batch of a replay. */
+const undoBy = (run: () => void): NoticeUndo => ({ replays: null, run });
 
 /** The lists on the screen, newest last. */
 const lists: Show[] = [];
@@ -59,7 +61,7 @@ interface Told {
   /** Once it knows that it will send, and before it does. */
   done: () => void;
   /** For an Undo that sent nothing. */
-  again: () => void;
+  again: NoticeUndo;
 }
 
 /** Shows a notice on the newest list; with none on the screen, on the next
@@ -215,7 +217,7 @@ export function useTodoWrites() {
         });
       },
     };
-    const undo = () => undoChange(entry);
+    const undo = undoBy(() => undoChange(entry));
     const tellLate: Told["tell"] = (...notice) => {
       takeDown = say(...notice);
     };
@@ -265,7 +267,7 @@ export function useTodoWrites() {
   ): Promise<ListReplay> {
     const { tell, tellLate, done, again } = told;
     // A notice has no Redo to offer.
-    const retry = (undo: () => void) => kind === "undo" ? undo : undefined;
+    const retry = (undo: NoticeUndo) => kind === "undo" ? undo : undefined;
     const read = new Map<BlockUid, string | null>();
     // Again after each read: a draft may have been typed during it.
     for (;;) {
@@ -297,10 +299,10 @@ export function useTodoWrites() {
     }
     const onFailed = (failed: readonly TodoEdit[], error: unknown) => {
       const some = failed.flatMap((e) => undone.get(e) ?? []);
-      const more = () => {
+      const more = undoBy(() => {
         void run(some, kind,
                  { tell, tellLate, done: () => undefined, again: more });
-      };
+      });
       tellLate(replayFailureMessage(NAMES[kind], failed, error), retry(more));
     };
     const refusal = refusalOf(inverses);
@@ -352,7 +354,7 @@ export function useTodoWrites() {
       made = edits.filter((e) => !failed.includes(e));
       if (made.length === 0) dropHistory(entry);
       tellLate(failureMessage(failed, error), made.length > 0
-        ? () => undoChange(entry) : undefined);
+        ? undoBy(() => undoChange(entry)) : undefined);
     });
   }, [liveText, textOf, sendEdits, undoEdits, record, show, today]);
 

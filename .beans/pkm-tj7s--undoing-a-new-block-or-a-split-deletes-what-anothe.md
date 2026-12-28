@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T17:03:52Z
-updated_at: 2026-12-27T21:07:57Z
+updated_at: 2026-12-28T00:12:48Z
 parent: pkm-1aqj
 ---
 
@@ -42,4 +42,9 @@ The undo still removes the block, and another device's later words are saved as 
 
 **Found by the property while this was written**, each with a unit test: two waiting undos that put one block back; a block under one that the tab knew nothing of; words of another device that an undo puts back; a line made, edited, deleted, all undone and made again.
 
-**Left.** A copy that nobody needs can still be kept when the server rewrote this tab's text for a reason that the tab does not follow: a file deleted from the Files page, or a block reference written out by a page's delete. An edit from another tab of the same browser counts as another device's.
+**After review.** Two more ways to lose another device's words with no copy, and no notice:
+
+- It moved the block to another page and wrote in it there. Cmd-Z then emptied the block. The recorded text was sent with no hash, since the page read lacked the block. It now goes with the hash of what the edit left (`resolveAnchors`).
+- A query cell was set over its words, and the notice's Undo put them back. They then counted as this tab's own, and undoing the line took them. That Undo now goes through `asReplay`, and a notice's Undo has to name the batch it sends (`NoticeUndo`).
+
+**Left.** A copy that nobody needs can still be kept (pkm-ppws), and a block joined into a new line can go with it (pkm-27ze). An edit from another tab of the same browser counts as another device's.

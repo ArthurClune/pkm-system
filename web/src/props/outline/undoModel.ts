@@ -26,6 +26,8 @@ export interface Row {
   readonly under?: number;
   readonly key: number;
   readonly text: string;
+  /** Another device moved it, with all under it, to another page. */
+  readonly away?: boolean;
 }
 export type Page = readonly Row[];
 
@@ -41,7 +43,7 @@ export const textOf = (page: Page, id: number): string =>
 export const withText = (page: Page, id: number, text: string): Page =>
   page.map((row) => (row.id === id ? { ...row, text } : row));
 
-const atTop = (row: Row): boolean => row.under === undefined;
+const atTop = (row: Row): boolean => row.under === undefined && !row.away;
 
 export const orderOf = (page: Page): number[] =>
   page.filter(atTop).map((row) => row.id);
@@ -58,6 +60,15 @@ export function withoutSubtree(page: Page, id: number): Page {
   const gone = new Set(subtreeOf(page, id));
   return page.filter((row) => !gone.has(row));
 }
+
+/** The rows of the page itself. */
+export const here = (page: Page): Page =>
+  page.filter((row) => row.away)
+    .reduce((rest, row) => withoutSubtree(rest, row.id), page);
+
+export const withAway = (page: Page, id: number): Page =>
+  page.map((row) => (row.id === id ? { ...row, under: undefined, away: true }
+    : row));
 
 /** Nothing is made of a block that is there, or under one that is not. */
 export const withBlock = (page: Page, row: Row): Page =>
@@ -168,6 +179,17 @@ export function copyOf(edit: AnyEdit, rows: Page, theirs: ReadonlySet<string>,
   if (rows.some((row) => wordsOf(row.text).some(
     (word) => theirs.has(word) && !known.has(word)))) return "must";
   return rows.some((row) => touched.has(row.id)) ? "may" : "never";
+}
+
+/** Whether the server must keep a copy of `live`, the text that a replay's
+ * writes make into `left`. `madeOn` is the text they go by. */
+export function copyOfText(live: string, left: string, madeOn: string,
+                           theirs: ReadonlySet<string>):
+    "must" | "never" | "may" {
+  if (live === madeOn) return "never";
+  const [kept, known] = [left, madeOn].map(wordsOf);
+  return wordsOf(live).some((word) => theirs.has(word)
+    && !kept.includes(word) && !known.includes(word)) ? "must" : "may";
 }
 
 /** What may become of a text, null where that is any that `lossOf` allows. */

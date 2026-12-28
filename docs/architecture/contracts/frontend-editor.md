@@ -399,8 +399,9 @@ splits them:
 | A word is there twice, and it is in doubt which of the two an edit's words go beside | the same |
 | Two words would touch where neither text had either of them touch a word on that side | the same. A mark may still touch a word that it touched in one of them |
 | One text of a step with several is `CHANGED_SINCE` | none of the step is sent |
-| The page cannot be read | the recorded text, hashed on the text that the edit left. If the block has another by then, the server keeps a copy of it |
-| The block is gone | the recorded text, with no hash |
+| The page cannot be read | the recorded text, hashed on the text that the edit or its last replay left. If the block has another by then, the server keeps a copy of it |
+| The block is gone from the page, moved by another device to another one | the same. The copy names the page that the block is on |
+| The block is gone from the server | the same. The server puts the recorded text, unless it is blank, [on the daily note](write-path.md#conflicts), naming the page that was undone |
 | The caret | goes to the words it was at, wherever they are now |
 | A redo | as an undo, with before and after exchanged |
 
@@ -415,7 +416,7 @@ deletion, goes ahead whatever the block holds by then. What its
 | It holds another text | holding the last own one (`ownSubtreeHash`) | yes, of all that goes |
 | This tab neither made it nor put it back | not there | yes, of all that goes |
 | Another device moved it away or removed it, and the page shows that | not there | no |
-| The page cannot be read, or lacks the block to delete | holding the last own text, with every block this tab knows to be under it (`knownSubtree`) | if the server has anything else |
+| The page cannot be read, or lacks the block to delete | holding the last own text, with every block this tab knows to be under it (`knownSubtree`) | if the server has anything else. So also when this tab's last write there was refused, or when another device took the block, or one under it, from under one that this tab deleted: a copy that nobody needs |
 
 Which texts of a block are this tab's own (`noteOwnOps`):
 
@@ -426,6 +427,9 @@ Which texts of a block are this tab's own (`noteOwnOps`):
 | Written here over an own text, from an outline, a list or a query cell | own | own |
 | Written here over a text that is not own | not own | not own |
 | Written by a replay over an own text | own if the text it had recorded is | the same |
+| Put back by the Undo of a cell's notice (`runNoticeUndo`) | as by a replay | the same |
+| Written while the block was gone, and a replay then puts the block back with an own text | own; the text put back is the last own one | the same |
+| Put back by the Undo of a cell's notice after a delete of the block was undone, with another device's word in it | not own | not own, so a copy is kept that nobody needs |
 | An own text as a rename, a merge or a page's deletion made here leaves it (`retitled`) | own | own |
 | An own text that the server rewrote for another reason, as when a file is deleted from the Files page | not own, so a copy is kept that nobody needs | the same |
 | Written by another device or another tab | own only if it is the same as an own one | the same |

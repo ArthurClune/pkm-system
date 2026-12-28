@@ -392,13 +392,22 @@ every older one.
 
 Undoing a new line, or redoing a deletion, removes a whole block, and another
 device may have written in it or put blocks under it. **Such a delete never takes
-another device's words without a copy, and never leaves a copy of this tab's
-own.** The user asked for the block to go, so it goes, and the server puts the
-copy on the daily note ([Conflicts](write-path.md#conflicts)). A hash of
-what the block holds now would hide the other device's words. A hash of what
-the edit left would copy whatever the user typed there afterwards. So the tab
-records the texts that came only from its own writes (`ownText.ts`) and hashes
-the block as holding those.
+another device's words without a copy.** The user asked for the block to go, so
+it goes, and the server puts the copy on the daily note
+([Conflicts](write-path.md#conflicts)). A hash of what the block holds now would
+hide the other device's words. A hash of what the edit left would copy whatever
+the user typed there afterwards. So the tab records the texts that came only
+from its own writes (`ownText.ts`) and hashes the block as holding those. In
+doubt it takes a text for another's, since a copy too many loses nothing.
+
+A write that puts an earlier text back can bring another device's words with it.
+It must say so (`asReplay`), or those words would count as this tab's own from
+then on. A notice's Undo is therefore given with the batch that it sends
+(`NoticeUndo`), not as a bare function.
+
+Another device can also move a block to another page and write in it there. The
+page read shows only that the block is not on it, so its text is sent hashed on
+what the edit left, as when the page cannot be read.
 
 Replays run one at a time in keypress order, and some must first read a page
 or a block. **Such a read must hold this tab's own writes that are still on

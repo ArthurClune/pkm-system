@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: low
 created_at: 2026-12-27T22:55:07Z
-updated_at: 2026-12-27T22:55:07Z
+updated_at: 2026-12-28T00:12:48Z
 ---
 
 In a second tab, undoing moves can leave a block one place off. No text is lost. A second tab has no replica, so an undo there puts the tab's own waiting writes on the server's answer (`readOwnWrites`), and the answer does not say which of them it has.
@@ -32,3 +32,6 @@ The undo property already reaches the first case ("a move put on an answer that 
 - [ ] The offline case is explained, and fixed or split off
 - [ ] The property judges the order there too
 - [ ] The rows "Such a write is still waiting when the server answers" in contracts/frontend-editor.md say the new rule
+
+
+A text of this tab that waits is put on such an answer twice as well. It then hides what came after it, so a delete made next can leave a copy that nobody needs. The property found that, and does not judge it while `twice` holds.

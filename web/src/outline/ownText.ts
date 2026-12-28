@@ -60,6 +60,14 @@ function putBack(was: OwnBlock | undefined, text: string): Grown {
     : grownFrom(text);
 }
 
+/** And what it leaves it `made` with: a write that found it gone is not in it
+ * now. */
+function madeAgain(was: OwnBlock | undefined, text: string): Grown | null {
+  const made = was?.made ?? null;
+  return made && was?.gone && made.hashes.has(sha256Hex(text))
+    ? { ...made, last: text } : made;
+}
+
 function childrenOf(own: OwnBlocks, parent: BlockUid): BlockUid[] {
   return [...own].filter(([, b]) => b.parent === parent && !b.gone)
     .map(([uid]) => uid);
@@ -76,7 +84,7 @@ export function noteOwnOps(own: OwnBlocks, ops: readonly BlockOp[],
       own.set(op.uid, {
         parent, gone: parent !== null && (own.get(parent)?.gone ?? false),
         ...(recorded === null ? { made: grownFrom(op.text), restored: null }
-          : { made: was?.made ?? null, restored: putBack(was, op.text) }),
+          : { made: madeAgain(was, op.text), restored: putBack(was, op.text) }),
       });
       continue;
     }

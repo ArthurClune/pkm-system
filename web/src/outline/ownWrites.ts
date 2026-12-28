@@ -23,6 +23,19 @@ export function asReplay<T>(recorded: readonly BlockOp[], send: () => T): T {
   }
 }
 
+/** What a notice's Undo does. */
+export interface NoticeUndo {
+  /** The batch that `run` sends, which can hold another device's words. Null
+   * when `run` does not send in its own task, and calls asReplay itself. */
+  readonly replays: readonly BlockOp[] | null;
+  readonly run: () => void;
+}
+
+export function runNoticeUndo({ replays, run }: NoticeUndo): void {
+  if (replays) asReplay(replays, run);
+  else run();
+}
+
 /** For a page renamed from this tab, or deleted, which is `to` null. */
 export function noteRetitledHere(from: RawTitle,
                                  to: RawTitle | null): void {

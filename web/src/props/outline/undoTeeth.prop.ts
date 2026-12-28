@@ -10,6 +10,8 @@ import * as history from "../../outline/history";
 import * as notices from "../../outline/notices";
 import * as sessions from "../../outline/outlineSessions";
 import * as owning from "../../outline/ownText";
+import * as writing from "../../outline/ownWrites";
+import { findNode } from "../../outline/tree";
 import { QueueDisposedError, type WriteTicket } from "../../sync/opQueue";
 import { expectMutantsCaught, type MutantCase } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
@@ -20,6 +22,7 @@ captureFaultWarnings("undo teeth");
 const { writesWaitingOn } = { ...sessions };
 const { carryEdit } = { ...carrying };
 const { noteOwnOps } = { ...owning };
+const { resolveAnchors } = { ...history };
 type Waiting = sessions.WaitingWrite;
 
 /** The replays go by what `see` makes of the writes that are waiting. */
@@ -128,6 +131,24 @@ const MUTANTS: Record<string, MutantCase> = {
   "words that an undo put back are taken for this tab's": ownMutant(
     (own, ops, recorded) => noteOwnOps(own, ops,
       recorded?.some((op) => op.op === "update_text") ? null : recorded)),
+  "a text goes to a block that is not on the page without a hash":
+    historyMutant(() => {
+      vi.spyOn(history, "resolveAnchors").mockImplementation(
+        (live, title, batch, anchors) => {
+          const made = resolveAnchors(live, title, batch, anchors);
+          return made && live && { ...made, ops: made.ops.map((op) =>
+            (op.op === "update_text" && !findNode(live, op.uid)
+              ? { op: op.op, uid: op.uid, text: op.text } : op)) };
+        });
+    }, "copy"),
+  "a notice's Undo is taken for an edit": historyMutant(() => {
+    vi.spyOn(writing, "runNoticeUndo").mockImplementation(({ run }) => run());
+  }, "copy"),
+  "a delete knows only the block itself when that is not on the page":
+    historyMutant(() => {
+      vi.spyOn(owning, "knownSubtree").mockImplementation(
+        (_, root) => [[root, null]]);
+    }, "copy"),
   "a redo goes by what the block was first made with": historyMutant(() => {
     vi.spyOn(owning, "forRedo").mockImplementation(
       (block) => block.made ?? block.restored!);

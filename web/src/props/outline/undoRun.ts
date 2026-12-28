@@ -15,6 +15,7 @@ import { planCommand } from "../../outline/command";
 import * as notices from "../../outline/notices";
 import { trackActiveOutlineWrite } from "../../outline/outlineSessions";
 import { applyOps } from "../../outline/tree";
+import { runNoticeUndo } from "../../outline/ownWrites";
 import { historyIdle, performRedo, performUndo, recordHistory,
          registerOutlineHistory, resetHistory } from "../../outline/undoManager";
 import { sha256Hex } from "../../replica/sha256";
@@ -24,9 +25,10 @@ import { block, defer, jsonResponse, makeSync,
          pagePayload } from "../../test-helpers";
 import { canonicalTitleOf, orderIdxOf, ticketIdOf,
          uidOf } from "../../test-mint";
-import { asReplayed, copyOf, editWords, hasGone, keyFor, orderOf, orderWith, putsBack, repeatsIn,
-         subtreeOf, takesOut, textOf, verdictOn, withBlock, withPlace, withText,
-         withoutSubtree, wordsOf, wrongText, type AnyEdit, type How, type Kind,
+import { asReplayed, copyOf, copyOfText, editWords, hasGone, here, keyFor,
+         orderOf, orderWith, putsBack, repeatsIn, subtreeOf, takesOut, textOf,
+         verdictOn, withAway, withBlock, withPlace, withText, withoutSubtree,
+         wordsOf, wrongText, type AnyEdit, type How, type Kind,
          type Page, type Part, type Row } from "./undoModel";
 
 /** `block` counts through those that are there. */
@@ -52,6 +54,10 @@ export type Step =
   | ({ readonly t: "write"; readonly stored: boolean } & Aim)
   /** Another device's write. */
   | ({ readonly t: "other" } & Aim)
+  /** The Undo of the last write's notice. */
+  | { readonly t: "unwrite"; readonly stored: boolean }
+  /** Another device moves a block that a step made to another page. */
+  | { readonly t: "away"; readonly block: number }
   | { readonly t: Kind }
   /** The server takes the first waiting write, and has not said so yet. */
   | { readonly t: "take" }
@@ -101,6 +107,10 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 3, arbitrary: fc.record({
     t: fc.constant("write" as const), ...aim, stored }) },
   { weight: 2, arbitrary: fc.record({ t: fc.constant("other" as const), ...aim }) },
+  { weight: 1, arbitrary: fc.record({
+    t: fc.constant("unwrite" as const), stored }) },
+  { weight: 1, arbitrary: fc.record({
+    t: fc.constant("away" as const), block: anyBlock }) },
   { weight: 7, arbitrary: only("undo") },
   { weight: 3, arbitrary: only("redo") },
   { weight: 3, arbitrary: only("take") },
@@ -142,6 +152,32 @@ const cutScene: fc.Arbitrary<Step[]> = fc.record({
   { t: "other", block: 0, at, how: "add" },
   { t: "edit", block: 0, at, how: "cut", stored: isStored, with: null },
   ...replayed("undo"), ...replayed("undo")]);
+/** A word that another device put in a new block, cut by a write that history
+ * does not have and put back by its notice's Undo. */
+const unwriteScene: fc.Arbitrary<Step[]> = fc.record({
+  stored, at: fc.nat({ max: 2 }), back: fc.nat({ max: 3 }),
+}).map(({ stored: isStored, at, back }) => [
+  { t: "make", block: 0, stored: isStored }, ...DELIVERED,
+  { t: "other", block: 0, at, how: "add" },
+  { t: "write", block: 0, at, how: "cut", stored: isStored },
+  ...(back > 0 ? [{ t: "unwrite", stored: isStored } as const] : []),
+  ...DELIVERED, ...replayed("undo")]);
+/** A new block, perhaps with another under it, that another device moves to
+ * another page and perhaps writes in. */
+const awayScene: fc.Arbitrary<Step[]> = fc.record({
+  edit: fc.option(fc.record({
+    t: fc.constant("edit" as const), ...aim, block: fc.constant(0), stored,
+    with: fc.constant(null) }), { freq: 4 }),
+  under: fc.boolean(), others: fc.array(fc.record({
+    t: fc.constant("other" as const), ...aim,
+    block: fc.nat({ max: 1 }) }), { maxLength: 1 }),
+  again: fc.constantFrom<Kind>("undo", "undo", "redo"),
+}).map(({ edit, under, others, again }) => [
+  { t: "make", block: 0, stored: true }, ...DELIVERED,
+  ...(under ? [{ t: "cell", block: 0, stored: true } as const] : []),
+  ...(edit ? [edit] : []), ...DELIVERED,
+  { t: "away", block: under ? 1 : 0 }, ...others,
+  ...replayed("undo"), ...replayed(again)]);
 /** An edit undone beside another device's change, and redone and perhaps
  * undone once more, straight away or beside one more change. */
 const backScene: fc.Arbitrary<Step[]> = fc.record({
@@ -160,7 +196,9 @@ export const exampleArb: fc.Arbitrary<Example> = fc.record({
     { weight: 72, arbitrary: stepArb.map((step) => [step]) },
     { weight: 3, arbitrary: scene },
     { weight: 1, arbitrary: cutScene },
-    { weight: 1, arbitrary: backScene }), { maxLength: 24, size: "max" })
+    { weight: 1, arbitrary: backScene },
+    { weight: 1, arbitrary: unwriteScene },
+    { weight: 1, arbitrary: awayScene }), { maxLength: 24, size: "max" })
     .map((steps) => steps.flat()),
 });
 
@@ -260,6 +298,10 @@ export async function runUndo(
     touched.undo.add(id);
     touched.redo.add(id);
   };
+  /** The blocks that another device took from under one that a step made, and
+   * those they were under. A replay's delete can leave a copy of them that
+   * nobody needs. */
+  const strays = new Set<number>();
   const repeated = new Set<string>();
   const noteRepeats = (page: Page) => {
     for (const { text } of page) {
@@ -273,7 +315,10 @@ export async function runUndo(
     writes.filter((w) => w.state === "waiting" || w.state === "taken");
   /** The page once the server has every write that this tab made. */
   const mine = () =>
-    withWrites(server, writes.filter((w) => w.state === "waiting"));
+    here(withWrites(server, writes.filter((w) => w.state === "waiting")));
+  /** The last write that has a notice, with the texts it was made on and
+   * left. */
+  let noticed: { id: number; was: string; is: string } | null = null;
 
   const begin = () => {
     began = writes.length;
@@ -398,10 +443,10 @@ export async function runUndo(
         const row: Row = { id, under, key: op.order_idx, text: op.text };
         put = (p) => withBlock(p, row);
       } else if (!there) {
-        if (op.op === "move" || (op.op === "update_text"
-            && op.base_text_hash != null)) {
-          wrong ??= `order: sent ${JSON.stringify(op)}`;
-        }
+        if (op.op === "move") wrong ??= `order: sent ${JSON.stringify(op)}`;
+        // It may be on another page.
+        if (op.op === "update_text") puts.push((p) => withText(p, id, op.text));
+        if (op.op === "delete") puts.push((p) => withoutSubtree(p, id));
         continue;
       } else if (op.op === "move") {
         put = (p) => withPlace(p, id, op.order_idx);
@@ -466,6 +511,7 @@ export async function runUndo(
   /** Judges a replay's delete on what the server has when it gets it, and
    * notes what one puts back. */
   const copies = ({ edit: { is: edit }, kind }: Pressed,
+                  { page: on, twice }: Over,
                   ops: readonly BlockOp[]): Write["meets"] => {
     const id = takesOut(edit, kind);
     const back = putsBack(edit, kind);
@@ -474,6 +520,10 @@ export async function runUndo(
     }
     if (id === null) return () => undefined;
     const refused = refusals;
+    // Off the page nothing shows that a text of this tab's was refused, and
+    // one put on twice hides what came after it.
+    const unseen = twice
+      || (refused > 0 && !on.some((row) => row.id === id));
     return (page) => {
       const rows = subtreeOf(page, id);
       const op = ops.find((o) => o.op === "delete");
@@ -507,10 +557,44 @@ export async function runUndo(
       }
       if (rule === "must" && !keeps) {
         problems.push(`copy: none of ${JSON.stringify(rows)}`);
-      } else if (rule === "never" && keeps) {
+      } else if (rule === "never" && keeps && !unseen
+        && ![...strays].some((s) => subtreeOf(page, s).includes(rows[0]))) {
         problems.push(`copy: one of this tab's own ${JSON.stringify(rows)}`);
       }
     };
+  };
+
+  /** Judges a replay's texts on what the server has when it gets them. */
+  const textCopies = ({ edit: { is: edit }, kind }: Pressed, { page }: Over,
+                      ops: readonly BlockOp[]): Write["meets"] => (now) => {
+    if (!("parts" in edit)) return;
+    for (const id of new Set(edit.parts.map((p) => p.block))) {
+      const row = now.find((r) => r.id === id);
+      if (row === undefined) continue;
+      let [text, keeps] = [row.text, false];
+      for (const op of ops) {
+        if (op.op !== "update_text" || op.uid !== uid(id)) continue;
+        keeps ||= op.base_text_hash != null
+          && op.base_text_hash !== sha256Hex(text);
+        text = op.text;
+      }
+      const isThere = page.some((r) => r.id === id);
+      const rule = copyOfText(row.text, text,
+        textOf(isThere ? page : kind === "undo" ? edit.after : edit.before, id),
+        new Set([...theirs].filter((word) => !settledFor.has(word))));
+      if (!isThere) {
+        reached.add("a text goes to a block on another page");
+        if (rule === "must") {
+          reached.add("one that another device wrote in there");
+        }
+      }
+      if (keeps) for (const word of wordsOf(row.text)) settledFor.add(word);
+      if (rule === "must" && !keeps) {
+        problems.push(`copy: none of "${row.text}", now "${text}"`);
+      } else if (rule === "never" && keeps) {
+        problems.push(`copy: one of "${row.text}", which it was made on`);
+      }
+    }
   };
 
   const noteReplay = ({ edit: of, kind }: Pressed, { page, twice }: Over,
@@ -565,7 +649,8 @@ export async function runUndo(
     noteReplay(first, on, sent.now);
     noteRepeats(sent.now);
     const ticket = send(sent.putOn, sent.places, true, ops,
-                        copies(first, ops));
+                        "parts" in first.edit.is ? textCopies(first, on, ops)
+                          : copies(first, on, ops));
     const { edit, kind } = first;
     edit.is = asReplayed(edit.is, kind, on.page, sent.now);
     edit.made = kind === "redo";
@@ -586,8 +671,8 @@ export async function runUndo(
     offline: () => false,
     handle: () => {
       reached.add("the replica answers");
-      const page = withWrites(server, writes.filter((w) =>
-        w.state === "waiting" && w.stored));
+      const page = here(withWrites(server, writes.filter((w) =>
+        w.state === "waiting" && w.stored)));
       return Promise.resolve(
         { handled: true, body: pagePayload(PAGE, blocksOf(page)) });
     },
@@ -598,7 +683,7 @@ export async function runUndo(
     if (writes.length === began && mayWait()) {
       problems.push("early: asked while a move was waiting");
     }
-    ask = { page: server, has: has(), known: waiting(), release: (page) => {
+    ask = { page: here(server), has: has(), known: waiting(), release: (page) => {
       resolve(jsonResponse(pagePayload(PAGE, blocksOf(page))));
     } };
   }));
@@ -606,7 +691,7 @@ export async function runUndo(
   const answer = async (late: boolean) => {
     if (ask === null) return;
     const { known, release } = ask;
-    const [page, had] = late ? [server, has()] : [ask.page, ask.has];
+    const [page, had] = late ? [here(server), has()] : [ask.page, ask.has];
     ask = null;
     const kept = known.filter((w) => w.state !== "refused");
     if (kept.length < known.length) {
@@ -696,6 +781,46 @@ export async function runUndo(
         }
         const entry = command(page, ops, s.stored);
         if (s.t === "edit") record(entry, { parts, before: page, after });
+        else {
+          const [{ block: id }] = parts;
+          noticed = { id, was: textOf(page, id), is: textOf(after, id) };
+        }
+        break;
+      }
+      case "unwrite": {
+        if (noticed === null) break;
+        const { id, was, is } = noticed;
+        noticed = null;
+        const ops: BlockOp[] = [{ op: "update_text", uid: uid(id), text: was,
+                                  base_text_hash: sha256Hex(is),
+                                  page_title: PAGE }];
+        if (wordsOf(was).some((word) => theirs.has(word)
+          && !wordsOf(is).includes(word))) {
+          reached.add("a notice's Undo puts another device's word back");
+        }
+        // One that a delete's redo may take is copied all the same.
+        const meets = () => {
+          if (wordsOf(was).some((word) => theirs.has(word))) touch(id);
+        };
+        runNoticeUndo({ replays: ops, run: () => {
+          send((p) => withText(p, id, was), false, s.stored, ops, meets);
+        } });
+        noteRepeats(mine());
+        break;
+      }
+      case "away": {
+        const id = aimed(here(server), s.block);
+        // The blocks at the top stay, for the moves.
+        if (id < BLOCKS) break;
+        // This tab may delete what it was under and put that back. It then
+        // takes this one to have gone and come back with it.
+        const under = (of: number) => server.find((r) => r.id === of)?.under;
+        for (let up = under(id); up !== undefined && up >= BLOCKS;
+          up = under(up)) {
+          strays.add(up);
+          strays.add(id);
+        }
+        server = withAway(server, id);
         break;
       }
       case "move": {

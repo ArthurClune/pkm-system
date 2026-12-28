@@ -7,6 +7,7 @@
 // the notice under the pointer would lose the click, or land it on the new
 // notice's Undo, so a notice made during a press waits until the press ends.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { runNoticeUndo, type NoticeUndo } from "../outline/ownWrites";
 
 export interface ViewNotice {
   id: number;
@@ -47,9 +48,9 @@ export function useWriteNotice() {
   }, []);
 
   /** Replaces the notice, and gives what takes it down. Its Undo takes it
-   * down, then runs `undo`. */
+   * down, then does `undo`. */
   const show = useCallback((
-    message: string, undo?: () => void,
+    message: string, undo?: NoticeUndo,
   ): (() => void) => {
     const id = ++ids.current;
     const dismiss = () => setNotice((cur) => (cur?.id === id ? null : cur));
@@ -60,7 +61,7 @@ export function useWriteNotice() {
         if (used) return;
         used = true;
         dismiss();
-        undo();
+        runNoticeUndo(undo);
       };
     }
     if (press.current.on) press.current.held = made;

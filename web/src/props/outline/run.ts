@@ -62,9 +62,9 @@ export interface Step {
    * folded draft too, so applyOps(after, inverse) gives that tree, not `base`.
    * null = not invertible. */
   inverse: BlockOp[] | null;
-  /** For undo/redo: the rows the entry should restore. */
   /** For undo/redo, the batch as sent. */
   sent?: BlockOp[];
+  /** For undo/redo: the rows the entry should restore. */
   undo?: { expectedRows: Row[] };
   /** For a command the editor refused: its notice. */
   refused?: string;

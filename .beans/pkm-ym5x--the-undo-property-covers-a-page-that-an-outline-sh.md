@@ -5,7 +5,7 @@ status: todo
 type: task
 priority: low
 created_at: 2026-12-27T19:09:22Z
-updated_at: 2026-12-27T19:09:22Z
+updated_at: 2026-12-28T00:12:48Z
 parent: pkm-1aqj
 ---
 
@@ -20,3 +20,10 @@ browser tests cover that path, and no property does.
 - [ ] The same model judges the result (`undoModel.ts`), with a label and a
       floor for a replay on an open outline
 - [ ] A mutant that only an open outline shows is caught
+
+
+Two rules of `outline/ownText.ts` are too rarely decisive on a page that no outline shows, and their mutants can survive the 20,000 examples of a mutant run. Both have unit tests.
+
+- [ ] Blocks under a deleted one are gone too. Its mutant survived 1 run of 6: "the blocks under a deleted one are taken to be there"
+- [ ] A second waiting undo that puts a block back goes on from the texts since the first. Its mutant starts the record again
+- [ ] A refused make or delete, which the harness does not refuse

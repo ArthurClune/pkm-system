@@ -358,8 +358,9 @@ same escape but keeps the queue. Each damage and its escape is a row in the
 row's id and `poisoned` mark, because the runtime deletes the poisoned row
 by id afterwards. It is discarded as soon as the new file has imported its
 rows, because a carry kept past a failed snapshot would later bring back
-batches acked since. `rebaseOrReplaceFile`'s docstring walks where the rows
-are at each step.
+batches acked since. Every replacement that keeps the queue goes through
+`moveQueue` (`replica/workerHandlers.ts`), and `queueMove.test.ts` stops it at
+each step.
 
 Adoption of a leftover carry comes first in every queue handler, because
 otherwise an edit reaching a restarted worker would take the carried ids, and

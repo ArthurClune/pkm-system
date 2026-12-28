@@ -226,9 +226,10 @@ The carry, `/pkm-replica-carry.sqlite3` (`carryStore.ts`):
 | Step | Rule |
 |---|---|
 | what it holds | the rows no ack covers, verbatim, ids and `poisoned` included |
+| its write fails | the old file stays, with its rows. A carry the write created is discarded; one that was there before is kept |
 | the damaged file is unlinked | only after the carry commits |
 | the new file | imports the rows by id (`importPendingRows`) |
 | that import commits | the carry is discarded, before the snapshot applies |
-| a queue handler | reaches the database through `queueDb`, which adopts a leftover carry first |
+| a queue handler | reaches the database through `queueDb`, which adopts a leftover carry first, then gives a new file its schema and an older one the client tables it lacks |
 | `rebuildOrReplaceFile`, `rebaseOrReplaceFile`, `replaceUnreadableQueue`, `diagnostics` | use `db()`, never `queueDb` |
 | both files damaged at once | the only case in which a row is lost |

@@ -246,8 +246,8 @@ destination siblings.
 `replayPending` redoes a batch that trips an FK pre-check op by op, rolling
 back only the ops that add a violation, and nothing leaves `pending_ops` (the
 `apply.ts` header). A queue handler that runs before `init()` installs the
-tables an older file lacks (`ensureClientTables`), so a log insert cannot
-roll an optimistic apply back.
+tables its file lacks (`ensureSchema`), so a log insert cannot roll an
+optimistic apply back.
 
 ## Offline editing and reconnect
 

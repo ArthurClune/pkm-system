@@ -169,12 +169,17 @@ for (const where of ["a page", "a sidebar panel"] as const) {
     const { paper, link } = await linkedPaper(page, home);
     // The replica answers instead, and has not pulled the line.
     let reads = 0;
+    // The second read waits until the page has been seen without the line.
+    let seen!: () => void;
+    const seenEmpty = new Promise<void>((done) => { seen = done; });
     await page.route("**/api/sync/changes*", (route) => route.abort());
     const isPaper = (url: URL) =>
       decodeURIComponent(url.pathname) === `/api/page/${paper}`;
-    await page.route(isPaper, (route) => {
+    await page.route(isPaper, async (route) => {
       reads += 1;
-      return reads === 1 ? route.abort() : route.continue();
+      if (reads === 1) return route.abort();
+      await seenEmpty;
+      return route.continue();
     });
     await write(paper, "from elsewhere");
 
@@ -182,6 +187,7 @@ for (const where of ["a page", "a sidebar panel"] as const) {
     const surface = where === "a page" ? page.locator("main")
       : page.getByRole("region", { name: `sidebar: ${paper}` });
     await expect(surface.getByText(START)).toBeVisible();
+    seen();
     await expect(surface.locator(".block-text")).toHaveText(["from elsewhere"]);
     expect(reads).toBe(2);
     expect(await serverTexts(paper)).toEqual(["from elsewhere"]);

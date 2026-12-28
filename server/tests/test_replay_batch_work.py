@@ -22,6 +22,7 @@ from collections.abc import Callable
 import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
+from replay_cases import classify
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
 
@@ -98,7 +99,7 @@ def test_an_edit_pays_for_its_replay_once(client, seeded_config):
             (SRC,)))
     finally:
         con.close()
-    once = loop_steps(MODULES, lambda: replay_core.classify_text_edit(
+    once = loop_steps(MODULES, lambda: classify(
         SENT, text_hash(original), "current", rows, normalize_title))
     got = []
     route = loop_steps(MODULES, lambda: got.append(
@@ -473,7 +474,7 @@ def _over_limit_batch(text: str, rows: tuple[replay_core.BlockRewrite, ...],
     def run() -> None:
         allowance = replay_core.MAX_BATCH_REPLAY_WORK
         for _ in range(ops):
-            outcome = replay_core.classify_text_edit(
+            outcome = classify(
                 text, text_hash(text), "current", rows, normalize_title,
                 allowance=allowance)
             assert outcome.kind == "over_limit"
@@ -596,14 +597,13 @@ def test_the_rows_reuse_the_replay_and_record_the_same(
         replay_core.BlockRewrite(hashes[i], hashes[i + 1], old, new, kind)
         for i, records in reversed(list(enumerate(chain)))
         for kind, old, new in records)
-    sent = UpdateTextOp(op="update_text", uid=uid_of("uid_u0000001"),
-                        text=sent_text, base_text_hash=hashes[0])
+    uid = uid_of("uid_u0000001")
     unlinked = unlink_stale_refs(
         sent_text, lambda raw: canonical_title_of(normalize_title(raw))
         in stale)
     current = "elsewhere" if conflicting else "unused"
-    outcome = replay_core.classify_text_edit(unlinked, hashes[0], current,
-                                             rewrites, normalize_title)
+    outcome = classify(unlinked, hashes[0], current,
+                       rewrites, normalize_title)
     if outcome.kind == "over_limit":
         return
     # the replay itself, against one that keeps nothing
@@ -613,19 +613,18 @@ def test_the_rows_reuse_the_replay_and_record_the_same(
         assert stepped is not None
         plain = stepped
     assert outcome.text == plain
-    planned = (ops_core.UpdateText(sent.uid, outcome.text),)
-    reused = ops_core.rewrite_effects(sent, planned, stale, normalize_title,
-                                      outcome.replayed, outcome.text,
-                                      outcome.known)
-    replayed = ops_core.rewrite_effects(sent, planned, stale,
-                                        normalize_title, outcome.replayed,
-                                        outcome.text)
+    named = replay_core.stale_titles_linked(sent_text, stale, normalize_title)
+    reused = ops_core.rewrite_effects(
+        uid, sent_text, outcome.text, set(named), normalize_title,
+        outcome.replayed, outcome.known)
+    replayed = ops_core.rewrite_effects(
+        uid, sent_text, outcome.text, set(named), normalize_title,
+        outcome.replayed)
     assert reused == replayed
     event("rows" if reused else "no rows")
     if len(stale) > 1:
         event("several stale titles, rows" if reused
               else "several stale titles, no rows")
-    named = replay_core.stale_titles_linked(sent_text, stale, normalize_title)
     if unlink_stale_refs(
             sent_text, lambda raw: normalize_title(raw) in named) != unlinked:
         event("the titles named unlink less than all")
@@ -668,13 +667,17 @@ def test_one_pass_finds_the_stale_titles_probing_each_found(
     assert replay_core.stale_titles_linked(text, stale, canonical) == probed
     written = unlink_stale_refs(
         text, lambda raw: canonical(normalize_title(raw)) in stale)
-    sent = UpdateTextOp(op="update_text", uid=uid_of("uid_u0000001"),
-                        text=text, base_text_hash=text_hash("base"))
-    planned = (ops_core.UpdateText(sent.uid, written),)
-    rows = ops_core.rewrite_effects(sent, planned, stale, canonical)
+    op = UpdateTextOp(op="update_text", uid=uid_of("uid_u0000001"),
+                      text=text, base_text_hash=text_hash("base"))
+    sent = replay_core.sent_text(op, replay_core.unlink_stale_text(
+        op, unlink.names_one_of(stale, canonical)), stale, canonical)
+    assert sent is not None
+    assert sent.plain == written and sent.linked == set(probed)
+    rows = ops_core.rewrite_effects(op.uid, text, written, sent.linked,
+                                    canonical)
     expected = replay_core.rewrite_chain(text, written, probed, (), canonical) \
         if probed and written != text else ()
-    assert rows == ((ops_core.RecordRewrite(sent.uid, expected),)
+    assert rows == ((ops_core.RecordRewrite(op.uid, expected),)
                     if expected else ())
     event(f"{len(probed)} of {len(stale)} titles linked")
     if unlink_stale_refs(

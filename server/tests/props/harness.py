@@ -27,6 +27,7 @@ from pkm.database import Db, connect
 from pkm.server.app import create_app
 from pkm.server.config import Config
 from pkm.server.db import open_db
+from pkm.server.notify import Frame, OpsFrame
 from props.model import MBlock
 
 FROZEN_NOW = datetime(2026, 7, 9, 12, 0, tzinfo=ZoneInfo("Europe/London"))
@@ -86,6 +87,8 @@ class FreshApp:
     client: TestClient
     config: Config
     root: Path
+    # the ops of each frame sent to other clients, oldest first
+    echoes: list[list[dict[str, object]]]
 
     def close(self) -> None:
         shutil.rmtree(self.root, ignore_errors=True)
@@ -99,10 +102,20 @@ def fresh_app(template: Path) -> FreshApp:
     root = Path(tempfile.mkdtemp(prefix="pkm-proptest-app-"))
     config = make_config(root)
     shutil.copyfile(template, config.db_path)
-    client = TestClient(create_app(config))
+    app = create_app(config)
+    echoes: list[list[dict[str, object]]] = []
+    broadcast = app.state.hub.broadcast
+
+    async def recording_broadcast(message: Frame) -> None:
+        if isinstance(message, OpsFrame):
+            echoes.append(message.ops)
+        await broadcast(message)
+
+    app.state.hub.broadcast = recording_broadcast
+    client = TestClient(app)
     r = client.post("/api/login", json={"password": TEST_PASSWORD})
     assert r.status_code == 200
-    return FreshApp(client=client, config=config, root=root)
+    return FreshApp(client=client, config=config, root=root, echoes=echoes)
 
 
 def seed_ops(page: str, rows: Sequence[MBlock]) -> list[dict]:

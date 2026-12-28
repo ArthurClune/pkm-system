@@ -242,7 +242,7 @@ def _record_block_rewrite(
     A title a link moved to that the text linked already, as a merge can
     find, gets a row to itself. The two links read the same from then on,
     and a stale edit needs to know the block had its own
-    (`replay_core.stale_unlink_titles`).
+    (`replay_core.ownership`).
     """
     before, after = text_hash(original_text), text_hash(new_text)
     moved = {old_title: new_title

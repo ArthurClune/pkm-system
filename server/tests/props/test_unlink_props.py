@@ -16,11 +16,12 @@ import pytest
 from hypothesis import given, settings, strategies as st
 
 from hostile import count, event
+from replay_cases import replay_rows
 from pkm.contracts.ops import BlockUid, text_hash
 from pkm.refs import extract, normalize_title, strip_code
-from pkm.server.replay_core import BlockRewrite, replay
-from pkm.unlink import (DeletePlan, SourceBlock, apply_delete_rewrite,
-                        plan_page_delete, unlink_stale_refs)
+from pkm.server.replay_core import BlockRewrite
+from pkm.unlink import (DeletePlan, SourceBlock, plan_page_delete,
+                        unlink_stale_refs, unlink_title_refs)
 from props.harness import examples, merge_floors
 from pkm.test_data.ids import canonical_title_of, uid_of
 
@@ -193,16 +194,16 @@ def other_refs_survive(page_blocks: dict[BlockUid, str], original: str,
 
 
 def second_pass_inert(original: str, new: str) -> None:
-    assert apply_delete_rewrite(new, is_target, {}) == new, (original, new)
+    assert unlink_title_refs(new, is_target) == new, (original, new)
 
 
 def replay_reproduces(original: str, new: str, uid: BlockUid,
                       plan: DeletePlan) -> None:
     rows = _rows(original, new, uid, plan)
     assert rows, (original, new)
-    replayed = replay(
+    replayed = replay_rows(
         original, text_hash(original), rows[::-1], normalize_title, current=None)
-    assert (replayed.text, replayed.base_hash) == (new, text_hash(new)), (
+    assert (replayed.text, replayed.end) == (new, text_hash(new)), (
         original, new)
 
 

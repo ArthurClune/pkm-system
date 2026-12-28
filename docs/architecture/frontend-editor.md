@@ -174,6 +174,11 @@ page, as for one that is not open, but still answers a `behind` one. That tree
 holds this tab's unsettled writes, and an undo hashed against a server copy
 that lacks them would come back as a conflict.
 
+A write that is not made in an outline (a list, a query cell, Link in the
+unlinked references, an undo or redo) goes through `queueAndShow`. One that is
+only queued leaves an open outline on the old text until it is delivered, which
+offline means until reconnect.
+
 ### Driving a session from a view
 
 **A tree goes from the session to the outline, never back.** A view puts what it
@@ -722,7 +727,7 @@ The two hosts differ in where a write lands:
 | | Plain `{{table}}` | Query table |
 |---|---|---|
 | A cell is | a block in the table's subtree | a record's `Key::` line, usually on another page |
-| A write goes through | `onEditInBlock`, as one outline undo step | `useCellWrites`: `enqueue` scoped to the record's page, and `applyLocal` on that page's open session |
+| A write goes through | `onEditInBlock`, as one outline undo step | `useCellWrites`, by `queueAndShow` |
 | Undone by | Cmd-Z, like any outline edit | the `WriteNotice`'s Undo, which sends the inverse captured with that write (`inverseCellWrite`). Cmd-Z does not reach it |
 | Write notice | none: the changed block is in view, and a notice's Undo could only undo the newest history entry | one per write, naming the key, value and page |
 | A dropped write | like any outline edit ([a batch the server rejects](sync-recovery.md#a-batch-the-server-rejects)) | reverts the cell and names the failure when the ticket's `delivered` fails, or says nothing if a reset the user asked for discarded it. A `settled` failure alone changes nothing, because the queue still delivers an op the replica did not reject ([a local write fails](sync-recovery.md#a-local-write-fails)) |

@@ -21,6 +21,7 @@ import { editRefusal } from "../outline/editRefusal";
 import { nothingTo } from "../outline/notices";
 import { peekOutlineSession,
          type WaitingWrite } from "../outline/outlineSessions";
+import { queueAndShow } from "../outline/queueAndShow";
 import { readOwnWrites } from "../outline/readOwnWrites";
 import { findNode } from "../outline/tree";
 import { dropHistory, flushOutlineDrafts, isOutlineMounted, recordHistory,
@@ -135,22 +136,11 @@ async function readTexts(
   }
 }
 
-/** Sends one batch and shows it in the pages' open outlines. `onFailed` runs
- * if the server never gets it. */
+/** Sends one batch. `onFailed` runs if the server never gets it. */
 function send(sync: SyncActions, ops: BlockOp[],
               titles: readonly CanonicalTitle[],
               onFailed: (error: unknown) => void): void {
-  const ticket = sync.enqueue(ops, ["page", ...titles]);
-  for (const title of titles) {
-    const handle = peekOutlineSession(title);
-    if (!handle) continue;
-    try {
-      handle.applyLocal(ticket, ops);
-    } finally {
-      handle.release();
-    }
-  }
-  void ticket.delivered.then((outcome) => {
+  void queueAndShow(sync, ops, titles).delivered.then((outcome) => {
     if (outcome.status === "failed") onFailed(outcome.error);
   }, onFailed);
 }

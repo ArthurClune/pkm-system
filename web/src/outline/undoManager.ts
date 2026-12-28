@@ -83,8 +83,8 @@ let state: HistoryState<Entry> = emptyHistory();
 const placed = new WeakMap<Entry, number>();
 let clock = 0;
 let recordedAt = 0;
-// Whether each change is made now, going by what was sent last.
-const made = new WeakMap<Entry, { is: boolean }>();
+// Whether each change is made now, going by what was sent last and not refused.
+const made = new WeakMap<Entry, () => boolean>();
 // The changes HISTORY_CAP took off the undo stack. Their notice may still be
 // up, and its Undo needs no stack.
 const fallen = new WeakSet<Entry>();
@@ -185,7 +185,7 @@ export function recordHistory(entry: Entry): void {
   clearNotices();
   recordedAt = ++clock;
   placed.set(entry, recordedAt);
-  made.set(entry, { is: true });
+  made.set(entry, () => true);
   const had = state.undo;
   state = recordEntry(state, entry);
   noteFallen(had);
@@ -239,7 +239,7 @@ function take(entry: Entry, kind: Kind, taken: typeof state): PutBack {
 /** Whether there is nothing to replay: the replay before this one, which it
  * was to reverse, sent nothing or was refused. */
 const standsAs = (entry: Entry, kind: Kind): boolean =>
-  made.get(entry)?.is === (kind === "redo");
+  made.get(entry)?.() === (kind === "redo");
 
 /** For a change that the server refused. */
 export function dropHistory(entry: ListEntry): void {
@@ -270,7 +270,7 @@ function replayList(entry: ListEntry, kind: Kind, putBack: PutBack): void {
       if (standsAs(entry, kind)) return;
       const result = await entry.replay(kind);
       if (mine !== epoch) return;
-      if (result === "sent") made.set(entry, { is: kind === "redo" });
+      if (result === "sent") made.set(entry, () => kind === "redo");
       if (result !== "sent") putBack(result === "gone");
     } catch (e: unknown) {
       console.error("undo/redo of a list's change failed", e);
@@ -405,12 +405,12 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
   };
   const sent = ({ delivered }: Dispatched): Dispatched => {
     if (refused) return { delivered };
-    const now = { is: kind === "redo" };
-    made.set(entry, now);
+    const was = made.get(entry);
+    let isRefused = false;
+    made.set(entry, () => (isRefused && was ? was() : kind === "redo"));
     void delivered.then((o) => {
-      // The server refused it. A later replay's send has its own.
-      if (o.status === "failed"
-          && !(o.error instanceof QueueDisposedError)) now.is = !now.is;
+      isRefused = o.status === "failed"
+        && !(o.error instanceof QueueDisposedError);
     });
     return { delivered };
   };

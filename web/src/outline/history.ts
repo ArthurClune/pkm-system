@@ -209,20 +209,6 @@ function textLeft(ops: readonly BlockOp[],
   return op && "text" in op ? op.text : undefined;
 }
 
-/** Where a caret in `from` is in `to`: after as many of the words before it
- * as `to` has. */
-function caretAcross(from: string, to: string, cursor: number): number {
-  const [before, after] = [from.slice(0, cursor), from.slice(cursor)];
-  if (to.startsWith(before)) return cursor;
-  if (after !== "" && to.endsWith(after)) return to.length - after.length;
-  for (let i = 0; i < cursor; i++) {
-    if (i > 0 && before[i - 1] !== " ") continue;
-    const at = to.indexOf(before.slice(i));
-    if (at >= 0) return at + cursor - i;
-  }
-  return Math.min(cursor, to.length);
-}
-
 /** `half` made of these ops, with its caret at the same words. */
 function halfWith(half: Half, ops: readonly [BlockOp, OpAnchor | null][]): Half {
   const batch = ops.map(([op]) => op);
@@ -230,28 +216,57 @@ function halfWith(half: Half, ops: readonly [BlockOp, OpAnchor | null][]): Half 
   const [was, is] = [half.batch, batch].map((b) => textLeft(b, focus?.uid));
   return { batch, anchors: ops.map(([, anchor]) => anchor),
            focus: focus && was !== undefined && is !== undefined
-             ? { ...focus, cursor: caretAcross(was, is, focus.cursor) }
+             ? { ...focus, cursor: carryEdit(was, was, is)?.at(focus.cursor)
+                 ?? is.length }
              : focus };
+}
+
+type TextAt = (uid: BlockUid) => string | undefined;
+
+/** `half` as it takes each text from `was` to `is`, where both have one. */
+function halfBetween(half: Half, was: TextAt, is: TextAt): Half {
+  const done = new Set<BlockUid>();
+  return halfWith(half, half.batch.map((op, i) => {
+    const [from, to] = op.op === "update_text"
+      ? [was(op.uid), is(op.uid)] : [];
+    if (op.op !== "update_text" || from === undefined || to === undefined) {
+      return [op, half.anchors[i]];
+    }
+    const anchor = { was: done.has(op.uid) ? to : from };
+    done.add(op.uid);
+    return [{ ...op, text: to }, anchor];
+  }));
 }
 
 /** `entry` once a replay of `kind` was made on `live` as `resolved`: its texts
  * are those that this found and left, and the other half gives back what it
  * found. Moves stay as recorded, since they go by the block they are in front
- * of. So does all of it when `resolved` has a part that did nothing to this
- * page. */
+ * of. When `resolved` has a part that did nothing to this page, all does but
+ * the texts of the blocks that are there. */
 export function replayedEntry(entry: HistoryEntry, kind: ReplayKind,
                               live: BlockNode[],
                               resolved: readonly BlockOp[]): HistoryEntry {
   const { pageTitle } = entry;
   const back = invertOps(live, pageTitle, resolved);
-  if (back === null) return entry;
-  const read = historyAnchors(live, pageTitle, resolved, back);
   const done = halfOf(entry, kind);
+  const other = halfOf(entry, kind === "undo" ? "redo" : "undo");
+  const withHalves = (did: Half, next: Half): HistoryEntry => {
+    const [undo, redo] = kind === "undo" ? [did, next] : [next, did];
+    return { ...entry, inverse: undo.batch, ops: redo.batch,
+             anchors: { inverse: undo.anchors, ops: redo.anchors },
+             focusBefore: undo.focus, focusAfter: redo.focus };
+  };
+  if (back === null) {
+    const found: TextAt = (uid) => findNode(live, uid)?.text;
+    const left: TextAt = (uid) => textLeft(resolved, uid);
+    return withHalves(halfBetween(done, found, left),
+                      halfBetween(other, left, found));
+  }
+  const read = historyAnchors(live, pageTitle, resolved, back);
   const did = halfWith(done, done.batch.map((op, i) =>
     op.op === "update_text" ? [resolved[i], read.ops[i]]
       : [op, done.anchors[i]]));
 
-  const other = halfOf(entry, kind === "undo" ? "redo" : "undo");
   const recreated = new Set(back.map((op) => op.op === "create" && op.uid));
   // invertOps leaves these out, and a redo may need them.
   const ops: [BlockOp, OpAnchor | null][] = other.batch.filter((op) =>
@@ -266,11 +281,7 @@ export function replayedEntry(entry: HistoryEntry, kind: ReplayKind,
     // One not recorded goes with the block that it is under.
     } else if (op.op !== "delete" || at >= 0) ops.push([op, read.inverse[i]]);
   });
-  const next = halfWith(other, ops);
-  const [undo, redo] = kind === "undo" ? [did, next] : [next, did];
-  return { ...entry, inverse: undo.batch, ops: redo.batch,
-           anchors: { inverse: undo.anchors, ops: redo.anchors },
-           focusBefore: undo.focus, focusAfter: redo.focus };
+  return withHalves(did, halfWith(other, ops));
 }
 
 function anchoredOp(tree: BlockNode[], pageTitle: CanonicalTitle, op: BlockOp,

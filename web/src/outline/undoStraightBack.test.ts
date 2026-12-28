@@ -4,7 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
-import { block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf, uidOf,
+import type { DeliveryOutcome } from "../sync/opQueue";
+import { block, canonicalTitleOf, clientIdOf, defer, makeSync, orderIdxOf, uidOf,
          type SyncFake } from "../test-helpers";
 import { planCommand } from "./command";
 import { backspaceAtStart, splitBlock, type EditResult,
@@ -145,6 +146,26 @@ describe("undo and redo with nothing between them", () => {
       expect(notices).toEqual([]);
     });
 
+  it("give back a paste whose second line another device deleted", () => {
+    open("list ");
+    edit(text(A, "list oat milk"), create(N, "rye bread"));
+    elsewhere(text(A, "list oat milk today"), { op: "delete", uid: N });
+    performUndo(sync);
+    expect(shown()).toEqual(["list  today"]);
+    performRedo(sync);
+    expect(shown()).toEqual(["list oat milk today", "rye bread"]);
+    performUndo(sync);
+    expect(shown()).toEqual(["list  today"]);
+    expect(notices).toEqual([]);
+  });
+
+  it("give back one of two texts when the other's block is gone", () => {
+    open("buy", "eat");
+    edit(text(A, "buy oat"), text(A, "buy oat milk"), text(B, "eat bread"));
+    elsewhere(text(A, "buy oat milk today"), { op: "delete", uid: B });
+    backAndForth(["buy today"]);
+  });
+
   it("put the caret at the same words", () => {
     open("buy");
     step((b) => {
@@ -194,4 +215,30 @@ it("an undo that the server refused is not redone, and can be tried again",
     performRedo(sync);
     expect(shown()).toEqual(["buy milk today"]);
     expect(notices).toEqual([]);
+  });
+
+it.each([["in order", [0, 1]], ["the redo first", [1, 0]]])(
+  "an undo and its redo that were both refused can be made again: %s",
+  async (_, order) => {
+    open("one");
+    edit(text(A, "one two"));
+    edit(text(A, "one two three"));
+    const { enqueue } = sync;
+    const outs = [0, 1].map(() => defer<DeliveryOutcome>());
+    let sent = 0;
+    sync.enqueue = (ops, scope) => ({ ...enqueue(ops, scope),
+                                      delivered: outs[sent++].promise });
+    performUndo(sync);
+    performRedo(sync);
+    for (const i of order) {
+      outs[i].resolve({ status: "failed", error: "refused" });
+      await outs[i].promise;
+      await Promise.resolve();
+    }
+    sync.enqueue = enqueue;
+    expect(shown()).toEqual(["one two three"]);
+    performUndo(sync);
+    expect(shown()).toEqual(["one two"]);
+    performRedo(sync);
+    expect(shown()).toEqual(["one two three"]);
   });

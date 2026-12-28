@@ -224,7 +224,8 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   a phone it sits below the hamburger, which is fixed in the same corner.
   It lies over the page, so while it is up `useRoomForNotice` gives what
   scrolls a `scroll-padding-top` of its height: the browser would otherwise
-  leave the line that the caret moves to behind it.
+  leave the line that the caret moves to behind it. The days of the Journal
+  scroll together, so one day's notice must not take away another's room.
 - **Floating toc.** `.toc-float` is `position: sticky` against the document's
   scroll, so no ancestor between it and the document may set `overflow`.
   The column and gap widths of `.outline-with-toc` are counted in

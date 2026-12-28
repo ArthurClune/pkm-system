@@ -406,3 +406,71 @@ test("and redo go back and forth between the same two texts",
     await waitForServerText(page, ownPage.title, `${mine} buy milk today`);
     expect(await conflictCopies(page, ownPage.title)).toEqual([]);
   });
+
+test("and redo give back a paste whose second line another device deleted",
+  async ({ page, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    const editor = page.locator("textarea.block-input");
+    const line = page.locator(".block-text", { hasText: mine });
+    const added = page.locator(".block-text", { hasText: "rye bread" });
+    await elsewhere(page, mine, [{ op: "create", uid: uidOf(`${mine}a`),
+      page_title: ownPage.title, parent_uid: null, order_idx: 0,
+      text: `${mine} list ` }]);
+    await line.click();
+    await page.keyboard.press("End");
+    await editor.evaluate((el, text) => {
+      // Pastes as an outline. The real key would paste the clipboard too.
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "v",
+        metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
+      el.dispatchEvent(new ClipboardEvent("paste", {
+        clipboardData: data, bubbles: true, cancelable: true }));
+    }, "oat milk\nrye bread");
+    await waitForServerText(page, ownPage.title, "rye bread");
+    await page.keyboard.press("Escape");
+    const [first, second] = await blocksOf(page, ownPage.title);
+    expect(first.text).toBe(`${mine} list oat milk`);
+    await elsewhere(page, `${mine}-1`, [
+      { op: "delete", uid: second.uid },
+      { op: "update_text", uid: first.uid, text: `${first.text} today` }]);
+    await expect(line).toHaveText(`${mine} list oat milk today`);
+    await expect(added).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+z");
+    await waitForServerText(page, ownPage.title, `${mine} list  today`);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await waitForServerText(page, ownPage.title,
+                            `${mine} list oat milk today`);
+    await waitForServerText(page, ownPage.title, "rye bread");
+    await expect(page.locator(".edit-notice")).toHaveCount(0);
+  });
+
+test("can be made again when the server refused it and its redo",
+  async ({ page, ownPage }) => {
+    const mine = `ut${Date.now()}`;
+    const editor = page.locator("textarea.block-input");
+    await elsewhere(page, mine, [{ op: "create", uid: uidOf(`${mine}a`),
+      page_title: ownPage.title, parent_uid: null, order_idx: 0,
+      text: `${mine} one` }]);
+    await rewrite(page, mine, `${mine} one two`);
+    await waitForServerText(page, ownPage.title, `${mine} one two`);
+    const held: (() => void)[] = [];
+    let refused = 0;
+    await page.route("**/api/ops", async (route) => {
+      if (refused === 2) return route.continue();
+      refused += 1;
+      if (refused === 1) await new Promise<void>((go) => { held.push(go); });
+      return route.fulfill({ status: 400, json: { detail: "refused" } });
+    });
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(editor).toHaveValue(`${mine} one`);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect(editor).toHaveValue(`${mine} one two`);
+    await expect.poll(() => held.length).toBe(1);
+    held[0]();
+    await expect.poll(() => refused).toBe(2);
+    await expect(page.getByText("Local state repaired")).toBeVisible();
+    await expect(editor).toHaveValue(`${mine} one two`);
+    await page.keyboard.press("ControlOrMeta+z");
+    await waitForServerText(page, ownPage.title, `${mine} one`);
+  });

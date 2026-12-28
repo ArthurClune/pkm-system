@@ -343,6 +343,7 @@ it got there. A press takes the entry that came last to its stack.
 | The same for a redo | back on redo, since when it was there before; on neither if a change was made after the press | keep their places |
 | Either of these when a later press has taken the entry | stays where that press put it | |
 | A replay's turn comes, or it has read its page, and its change is as it would leave it, since the replay before it sent nothing or was refused by the server | stays where it is; the replay does not run | |
+| The server refuses an undo and the redo that was pressed after it, in either order | stays where it is, and counts as made, so it can be undone again | |
 | A list change's replay finds nothing left to undo or redo | on neither | keep their places |
 | An outline edit's replay finds one of its words changed again since | on neither | keep their places, those on redo made after it too: each is judged when it is replayed |
 | The server refuses a list's change, or all its parts | on neither | |
@@ -357,7 +358,9 @@ change, `made` in `useTodoWrites`), and so what the next one of it goes by:
 | A block that it put back | taken out by the next one, with all that is under it by then |
 | A block that it moved | as recorded: it goes by the block it is in front of |
 | The caret | at the same words of the text that it is for |
-| All of it, when the page could not be read or lacked a block that the replay changes | as it was before that replay |
+| A text, when the page lacked another block that the replay changes | the same as when it had every one |
+| The rest, when the page lacked a block that the replay changes | as it was before that replay |
+| All of it, when the page could not be read, or the server refused the replay | as it was before that replay |
 | A list's change | those of its todos that the replay changed, each between the two texts. One that it left alone is not in it any more |
 
 A replay starts once the one before it is over, in the order of the presses.
@@ -399,6 +402,8 @@ splits them:
 | A word is there twice, and it is in doubt which of the two an edit's words go beside | the same |
 | Two words would touch where neither text had either of them touch a word on that side | the same. A mark may still touch a word that it touched in one of them |
 | One text of a step with several is `CHANGED_SINCE` | none of the step is sent |
+| A step edits one text twice | each edit is judged on the text that the one before it leaves, which the block may never have had. So the step may be `CHANGED_SINCE` where the block already reads as it would leave it |
+| A block of a step is gone from the page, and others of it are not | the others are judged and changed as if it were not in the step |
 | The page cannot be read | the recorded text, hashed on the text that the edit or its last replay left. If the block has another by then, the server keeps a copy of it |
 | The block is gone from the page, moved by another device to another one | the same. The copy names the page that the block is on |
 | The block is gone from the server | the same. The server puts the recorded text, unless it is blank, [on the daily note](write-path.md#conflicts), naming the page that was undone |

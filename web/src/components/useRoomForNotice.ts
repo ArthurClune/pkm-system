@@ -7,6 +7,10 @@ import { caretLineBox } from "../outline/caretDisplayLine";
 /** Under the notice. */
 const GAP = 4;
 
+/** What makes room for each notice that is up: the days of the Journal scroll
+ * together, and one can have a notice when another's goes. */
+const rooms = new Set<() => void>();
+
 /** Scrolls no further than it takes to have the caret's line in sight. */
 function showCaretLine(el: HTMLTextAreaElement) {
   const line = caretLineBox(el, el.selectionEnd);
@@ -29,11 +33,21 @@ export function useRoomForNotice(
     if (text === null || !notice) return;
     const { style } = notice.closest<HTMLElement>(".sidebar")
       ?? document.documentElement;
-    const top = parseFloat(getComputedStyle(notice).top) || 0;
-    style.scrollPaddingTop = `${top + notice.offsetHeight + GAP}px`;
+    const makeRoom = () => {
+      const top = parseFloat(getComputedStyle(notice).top) || 0;
+      style.scrollPaddingTop = `${top + notice.offsetHeight + GAP}px`;
+    };
+    makeRoom();
+    rooms.add(makeRoom);
+    window.addEventListener("resize", makeRoom);
     const input = outline.current?.querySelector<HTMLTextAreaElement>(
       "textarea.block-input");
     if (input) showCaretLine(input);
-    return () => { style.scrollPaddingTop = ""; };
+    return () => {
+      window.removeEventListener("resize", makeRoom);
+      rooms.delete(makeRoom);
+      style.scrollPaddingTop = "";
+      rooms.forEach((again) => again());
+    };
   }, [outline, text]);
 }

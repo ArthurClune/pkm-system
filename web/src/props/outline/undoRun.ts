@@ -25,7 +25,7 @@ import { block, defer, jsonResponse, makeSync,
          pagePayload } from "../../test-helpers";
 import { canonicalTitleOf, orderIdxOf, ticketIdOf,
          uidOf } from "../../test-mint";
-import { asReplayed, copyOf, copyOfText, editWords, hasGone, here, keyFor,
+import { asReplayed, copyOf, copyOfText, editWords, here, isOn, keyFor,
          orderOf, orderWith, putsBack, repeatsIn, subtreeOf, takesOut, textOf,
          verdictOn, withAway, withBlock, withPlace, withText, withoutSubtree,
          wordsOf, wrongText, type AnyEdit, type How, type Kind,
@@ -58,6 +58,8 @@ export type Step =
   | { readonly t: "unwrite"; readonly stored: boolean }
   /** Another device moves a block that a step made to another page. */
   | { readonly t: "away"; readonly block: number }
+  /** Another device deletes one, with all that is under it. */
+  | { readonly t: "gone"; readonly block: number }
   | { readonly t: Kind }
   /** The server takes the first waiting write, and has not said so yet. */
   | { readonly t: "take" }
@@ -110,7 +112,7 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 1, arbitrary: fc.record({
     t: fc.constant("unwrite" as const), stored }) },
   { weight: 1, arbitrary: fc.record({
-    t: fc.constant("away" as const), block: anyBlock }) },
+    t: fc.constantFrom("away" as const, "gone" as const), block: anyBlock }) },
   { weight: 7, arbitrary: only("undo") },
   { weight: 3, arbitrary: only("redo") },
   { weight: 3, arbitrary: only("take") },
@@ -178,6 +180,28 @@ const awayScene: fc.Arbitrary<Step[]> = fc.record({
   ...(edit ? [edit] : []), ...DELIVERED,
   { t: "away", block: under ? 1 : 0 }, ...others,
   ...replayed("undo"), ...replayed(again)]);
+/** A step that changes two blocks, of which another device deletes one and
+ * writes in the other. */
+const goneScene: fc.Arbitrary<Step[]> = fc.record({
+  edit: fc.record({ t: fc.constant("edit" as const), ...aim,
+                    block: fc.constant(0), stored,
+                    with: fc.record({ ...aim, block: fc.constant(1) }) }),
+  other: fc.record({ t: fc.constant("other" as const), ...aim,
+                     block: fc.constant(1) }),
+  more: fc.boolean() }).map(({ edit, other, more }) => [
+  { t: "make", block: 0, stored: true }, ...DELIVERED, edit, ...DELIVERED,
+  other, { t: "gone", block: 0 }, ...replayed("undo"), ...replayed("redo"),
+  ...(more ? replayed("undo") : [])]);
+/** An undo and its redo that the server both refuses. */
+const refusedScene: fc.Arbitrary<Step[]> = fc.record({
+  edit: fc.record({ t: fc.constant("edit" as const), ...aim, stored,
+                    with: fc.constant(null) }),
+  last: fc.constantFrom<Kind>("undo", "undo", "redo"),
+}).map(({ edit, last }) => {
+  const read: Step[] = [{ t: "limit" }, { t: "answer", late: true }];
+  return [edit, ...DELIVERED, { t: "undo" }, ...read, { t: "redo" }, ...read,
+          { t: "refuse" }, { t: "refuse" }, ...replayed(last)];
+});
 /** An edit undone beside another device's change, and redone and perhaps
  * undone once more, straight away or beside one more change. */
 const backScene: fc.Arbitrary<Step[]> = fc.record({
@@ -196,9 +220,11 @@ export const exampleArb: fc.Arbitrary<Example> = fc.record({
     { weight: 72, arbitrary: stepArb.map((step) => [step]) },
     { weight: 3, arbitrary: scene },
     { weight: 1, arbitrary: cutScene },
-    { weight: 1, arbitrary: backScene },
+    { weight: 3, arbitrary: backScene },
     { weight: 1, arbitrary: unwriteScene },
-    { weight: 1, arbitrary: awayScene }), { maxLength: 24, size: "max" })
+    { weight: 1, arbitrary: awayScene },
+    { weight: 1, arbitrary: goneScene },
+    { weight: 1, arbitrary: refusedScene }), { maxLength: 24, size: "max" })
     .map((steps) => steps.flat()),
 });
 
@@ -221,7 +247,7 @@ interface Write {
   readonly stored: boolean;
   readonly out: ReturnType<typeof defer<DeliveryOutcome>>;
   /** For a replay that is refused. */
-  undone?: () => void;
+  onRefused?: () => void;
   state: "waiting" | "taken" | "delivered" | "refused";
 }
 
@@ -241,8 +267,8 @@ interface Edit {
   made: boolean;
   /** One of its replays was made on texts that had changed since. */
   beside: boolean;
-  /** Its last replay. */
-  last?: Write;
+  /** Its replays, by what each is to make of it. */
+  replays: { readonly write: Write; readonly makes: boolean }[];
 }
 interface Pressed { readonly edit: Edit; readonly kind: Kind }
 
@@ -475,7 +501,6 @@ export async function runUndo(
     if (sent.wrong !== null) return sent.wrong;
     if ("parts" in edit) {
       if (sent.places) return "order: a text's replay placed a block";
-      if (hasGone(edit, page)) return null;
       const wrong = verdictOn(edit, kind, page, repeated) === "stops"
         ? `${kind} was sent over a word changed again since`
         : wrongText(edit, kind, page, repeated, sent.now);
@@ -609,8 +634,13 @@ export async function runUndo(
       reached.add(`${kind} puts back another device's words with a block`);
     }
     if (!("parts" in edit)) return;
-    const parts = edit.parts;
+    const parts = edit.parts.filter((p) => isOn(page, p.block));
     const was = kind === "undo" ? edit.after : edit.before;
+    if (parts.length < edit.parts.length && parts.length > 0) {
+      reached.add(`the ${kind} of a step with one of its blocks gone`);
+      if (of.beside) reached.add("and that after one beside another change");
+    }
+    if (parts.length === 0) return;
     if (of.beside && parts.every((p) =>
       textOf(page, p.block) === textOf(was, p.block))) {
       reached.add(`${kind} straight after one beside another change`);
@@ -653,13 +683,18 @@ export async function runUndo(
                           : copies(first, on, ops));
     const { edit, kind } = first;
     edit.is = asReplayed(edit.is, kind, on.page, sent.now);
-    edit.made = kind === "redo";
     const write = writes.at(-1)!;
-    edit.last = write;
-    write.undone = () => {
-      if (edit.last !== write) return;
-      edit.made = !edit.made;
+    edit.replays.push({ write, makes: kind === "redo" });
+    edit.made = kind === "redo";
+    write.onRefused = () => {
       reached.add(`the ${kind} of an edit is refused`);
+      const taken = edit.replays.filter((r) => r.write.state !== "refused");
+      // As the last that was not refused left it.
+      edit.made = taken.at(-1)?.makes ?? true;
+      if (edit.replays.slice(-2).every((r) => !taken.includes(r))
+        && edit.replays.length > 1) {
+        reached.add("an undo and its redo are both refused");
+      }
     };
     next();
     return ticket;
@@ -758,7 +793,8 @@ export async function runUndo(
   };
   const record = (entry: ReturnType<typeof command>, edit: AnyEdit) => {
     recordHistory(entry);
-    stacks.undo.push({ is: edit, made: true, beside: false });
+    stacks.undo.push({ is: edit, made: true, beside: false,
+                       replays: [] });
     stacks.redo = [];
   };
 
@@ -808,7 +844,7 @@ export async function runUndo(
         noteRepeats(mine());
         break;
       }
-      case "away": {
+      case "away": case "gone": {
         const id = aimed(here(server), s.block);
         // The blocks at the top stay, for the moves.
         if (id < BLOCKS) break;
@@ -820,7 +856,8 @@ export async function runUndo(
           strays.add(up);
           strays.add(id);
         }
-        server = withAway(server, id);
+        server = s.t === "away" ? withAway(server, id)
+          : withoutSubtree(server, id);
         break;
       }
       case "move": {
@@ -914,7 +951,7 @@ export async function runUndo(
         if (s.t === "refuse") {
           refusals += 1;
           first.state = "refused";
-          first.undone?.();
+          first.onRefused?.();
           first.out.resolve({ status: "failed", error: "no" });
           break;
         }
@@ -946,7 +983,7 @@ export async function runUndo(
     registerOutlineHistory(PAGE, {
       flushPending: () => true, applyFocus: () => undefined,
       showNotice: (text) => { notice = text; },
-    clearNotice: () => undefined,
+      clearNotice: () => undefined,
     })();
     if (notice !== said) {
       problems.push(`notice: ${notice ?? "none"}, not ${said ?? "none"}`);

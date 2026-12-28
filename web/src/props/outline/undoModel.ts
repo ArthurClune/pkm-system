@@ -307,17 +307,17 @@ function answersFor(edit: TextEdit, kind: Kind, block: number, live: string,
 const blocksIn = (edit: TextEdit): number[] =>
   [...new Set(edit.parts.map((p) => p.block))];
 
-export const hasGone = (edit: TextEdit, page: Page): boolean =>
-  blocksIn(edit).some((id) => !page.some((row) => row.id === id));
+export const isOn = (page: Page, id: number): boolean =>
+  page.some((row) => row.id === id);
 
 /** Whether the replay must send, must tell that there is nothing to undo, or
  * may do either. */
 export function verdictOn(edit: AnyEdit, kind: Kind, page: Page,
                           repeated: Repeated): "sends" | "stops" | "either" {
   if (!("parts" in edit)) return "sends";
-  // The recorded text goes to a block that is gone, whatever it was.
-  if (hasGone(edit, page)) return "either";
-  const answers = blocksIn(edit).map((b) =>
+  // The recorded text goes to a block that is gone, whatever it was, and has
+  // no say in the others.
+  const answers = blocksIn(edit).filter((b) => isOn(page, b)).map((b) =>
     answersFor(edit, kind, b, textOf(page, b), repeated));
   if (answers.some((a) => a.texts?.length === 0)) return "stops";
   return answers.some((a) => a.mayStop) ? "either" : "sends";
@@ -403,12 +403,12 @@ export function asReplayed(edit: AnyEdit, kind: Kind, page: Page,
     if (rows.length === 0) return edit;
     return "makes" in edit ? { makes: rows } : { removes: rows };
   }
-  // The recorded texts went to a page that lacks one of the blocks.
-  if (!("parts" in edit) || hasGone(edit, page)) return edit;
+  if (!("parts" in edit)) return edit;
   const [now, then] = kind === "undo" ? [edit.after, edit.before]
     : [edit.before, edit.after];
   const unclear = new Set(edit.unclear);
   const parts = edit.parts.map((part) => {
+    if (!isOn(page, part.block)) return part;
     const [on, left] = [page, result].map((p) => textOf(p, part.block));
     if (on === textOf(now, part.block) && left === textOf(then, part.block)) {
       return part;
@@ -419,7 +419,12 @@ export function asReplayed(edit: AnyEdit, kind: Kind, page: Page,
     if (next === null) unclear.add(part.block);
     return next ?? part;
   });
+  // A block that the page lacks is as it was before this replay.
+  const withGone = (rows: Page, was: Page): Page =>
+    [...rows, ...was.filter((row) => !isOn(page, row.id))];
   return kind === "undo"
-    ? { parts, before: result, after: page, unclear }
-    : { parts, before: page, after: result, unclear };
+    ? { parts, before: withGone(result, edit.before),
+        after: withGone(page, edit.after), unclear }
+    : { parts, before: withGone(page, edit.before),
+        after: withGone(result, edit.after), unclear };
 }

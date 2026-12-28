@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2026-12-24T10:19:23Z
-updated_at: 2026-12-27T22:55:15Z
+updated_at: 2026-12-28T00:39:08Z
 parent: pkm-1aqj
 ---
 
@@ -49,3 +49,17 @@ changed again.
 **Its notice.** It stayed until the next edit in the same outline, could turn up on another page after an undo that had worked, and lay over the caret's line. It now goes with the next change, or with a press more than a second later, and `useRoomForNotice` keeps the caret's line clear of it.
 
 **An upload's undo that was refused** took everything off redo. What it took goes back.
+
+
+**A paste that could not be redone.** Paste two lines at the end of a line;
+another device deletes the second and adds a word to the first. Cmd-Z worked,
+and Shift-Cmd-Z said "Nothing to redo: it has changed since." and dropped the
+step, so the pasted words were gone. `replayedEntry` left the whole entry as
+recorded when the page lacked one of its blocks. It now records the texts of
+the blocks that are there.
+
+**An undo and its redo that were both refused** left a step that Cmd-Z did
+nothing to. Each refusal turned over only what its own replay had done. A
+refused replay now counts for nothing, so the change is as the one before it
+left it. Rules for both: docs/architecture/frontend-editor.md, The undo
+history, and its contract.

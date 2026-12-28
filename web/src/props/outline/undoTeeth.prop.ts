@@ -22,7 +22,7 @@ captureFaultWarnings("undo teeth");
 const { writesWaitingOn } = { ...sessions };
 const { carryEdit } = { ...carrying };
 const { noteOwnOps } = { ...owning };
-const { resolveAnchors } = { ...history };
+const { replayedEntry, resolveAnchors } = { ...history };
 type Waiting = sessions.WaitingWrite;
 
 /** The replays go by what `see` makes of the writes that are waiting. */
@@ -97,6 +97,12 @@ const MUTANTS: Record<string, MutantCase> = {
   "the reverse of a replay is as it was recorded": historyMutant(() => {
     vi.spyOn(history, "replayedEntry").mockImplementation((entry) => entry);
   }, "text", "order", "block"),
+  "and is when the page lacks one of the step's blocks": historyMutant(() => {
+    vi.spyOn(history, "replayedEntry").mockImplementation(
+      (entry, kind, live, resolved) => (resolved.some((op) =>
+        op.op === "update_text" && findNode(live, op.uid) === null)
+        ? entry : replayedEntry(entry, kind, live, resolved)));
+  }, "text", "order"),
   "words are left when the one beside them changed": carryMutant(
     (from, to, live) => (besideChanged(from, to, live) ? null
       : carryEdit(from, to, live)?.text ?? null), "order"),

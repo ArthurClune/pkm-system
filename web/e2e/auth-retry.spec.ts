@@ -72,8 +72,9 @@ async ({ page, context }) => {
     page.on("dialog", (dialog) => { void dialog.accept(); });
     blockOps = false;
 
-    // apiFetch's onUnauthorized redirects unconditionally on 401
-    await page.waitForURL("**/login", { timeout: 20_000 });
+    // apiFetch's onUnauthorized redirects on every 401, and a second redirect
+    // cancels the first, which waitForURL reports as an error
+    await expect(page).toHaveURL(/\/login$/, { timeout: 20_000 });
     await page.fill("#pw", PASSWORD);
     await page.click("text=log in");
     await page.waitForURL("**/");

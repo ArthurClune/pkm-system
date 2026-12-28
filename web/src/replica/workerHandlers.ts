@@ -25,11 +25,10 @@ import { pendingSetStillCovered } from "./pendingGuard";
 import { allBatches, deleteBatch, type DurablePendingRow, enqueueBatch,
          importPendingRows, markPoisoned, nextBatch, pendingCount,
          poisonedBatches, readPendingRows } from "./queue";
-import { createRecoveryGate, INVALID_TOKEN } from "./recoveryGate";
+import { createRecoveryLease } from "./recoveryLease";
 import type { RpcHandlers } from "./rpc";
 
-/** A renewal, commit or abort for a lease that expired before it arrived. */
-export const LEASE_EXPIRED = "the download paused too long to finish the repair";
+export { LEASE_EXPIRED } from "./recoveryLease";
 
 type DiscardFile = () => Promise<void> | void;
 
@@ -397,65 +396,16 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     return covered;
   };
   const nowMs = deps.nowMs ?? (() => Date.now());
-  const clockMs = deps.clockMs ?? wallClock.now;
-  const after = deps.after ?? wallClock.after;
   const newBatchId = deps.newBatchId ?? freshBatchId;
   const applySnapshotToDb = deps.applySnapshot ?? applySnapshot;
-  const gate = createRecoveryGate(
-    deps.newRecoveryToken ?? (() => crypto.randomUUID()));
-  /** The recovery lease the gate holds. The worker frees the gate once
-   * clockMs() reaches `deadline` (null: never) unless a commit has begun;
-   * every timer is cleared when the lease changes hands, so the one that
-   * fires is always this lease's. */
-  interface HeldLease {
-    token: string;
-    fingerprint: string;
-    deadline: number | null;
-    stopTimer: (() => void) | null;
-    committing: boolean;
-  }
-  let preparedRows: HeldLease | null = null;
-  // Remembered so a late renewal, commit or abort can say why it is refused.
-  let expiredToken: string | null = null;
+  const gate = createRecoveryLease<{
+    batches: PendingBatch[]; fingerprint: string;
+  }>({
+    clockMs: deps.clockMs ?? wallClock.now, after: deps.after ?? wallClock.after,
+    newToken: deps.newRecoveryToken ?? (() => crypto.randomUUID()),
+  });
   const fingerprint = (rows: readonly DurablePendingRow[]): string =>
     JSON.stringify(rows);
-  const stopExpiry = (held: HeldLease): void => {
-    held.stopTimer?.();
-    held.stopTimer = null;
-  };
-  const clearPrepared = (token: string): void => {
-    if (preparedRows?.token !== token) return;
-    stopExpiry(preparedRows);
-    preparedRows = null;
-  };
-  const expire = (held: HeldLease): void => {
-    clearPrepared(held.token);
-    expiredToken = held.token;
-    void gate.abort(held.token).catch(() => undefined);
-  };
-  const armExpiry = (held: HeldLease): void => {
-    if (held.deadline === null) return;
-    held.stopTimer = after(Math.max(0, held.deadline - clockMs()), () => {
-      held.stopTimer = null;
-      // A timer can fire before the deadline the clock reads.
-      if (held.deadline !== null && clockMs() < held.deadline) armExpiry(held);
-      else expire(held);
-    });
-  };
-  /** The lease `token` names while no commit has begun, or null. A lease
-   * whose deadline has passed is expired here first, so no call can revive
-   * it in the moment before its timer runs. */
-  const liveLease = (token: string): HeldLease | null => {
-    const held = preparedRows;
-    if (held !== null && !held.committing && held.deadline !== null
-        && clockMs() >= held.deadline) {
-      expire(held);
-    }
-    return preparedRows?.token === token && !preparedRows.committing
-      ? preparedRows : null;
-  };
-  const refusal = (token: string): Error =>
-    new Error(token === expiredToken ? LEASE_EXPIRED : INVALID_TOKEN);
   const rebuildSchema = (d: ReplicaDb, snapshot?: Snapshot): void => {
     // SQLite DDL is transactional. Keeping the active connection and doing the
     // logical rebuild in one transaction means schema or snapshot failure rolls
@@ -647,71 +597,37 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     },
     async prepareRecovery(payload) {
       const expiresAtMs = Number(payload?.expiresAtMs);
-      const hasDeadline = Number.isFinite(expiresAtMs);
-      const prepared = await gate.prepare(async () => {
-        const { batches, durableRows } = await withQueue((d) => ({
-          batches: readPendingBatches(d), durableRows: readDurablePendingRows(d),
-        }));
-        if (hasDeadline && clockMs() >= expiresAtMs) {
-          throw new Error("recovery preparation expired");
-        }
-        return { batches, fingerprint: fingerprint(durableRows) };
-      });
-      if (hasDeadline && clockMs() >= expiresAtMs) {
-        await gate.abort(prepared.token);
-        throw new Error("recovery preparation expired");
-      }
-      preparedRows = {
-        token: prepared.token,
-        fingerprint: prepared.value.fingerprint,
-        deadline: hasDeadline ? expiresAtMs : null,
-        stopTimer: null,
-        committing: false,
-      };
-      armExpiry(preparedRows);
-      return { token: prepared.token, batches: prepared.value.batches };
+      const { token, value } = await gate.prepare(
+        Number.isFinite(expiresAtMs) ? expiresAtMs : null,
+        () => withQueue((d) => ({
+          batches: readPendingBatches(d),
+          fingerprint: fingerprint(readDurablePendingRows(d)),
+        })));
+      return { token, batches: value.batches };
     },
     async renewRecovery({ token, expiresAtMs }) {
       if (!Number.isFinite(expiresAtMs)) {
         throw new Error("invalid lease deadline");
       }
-      const held = liveLease(token);
-      if (held === null) throw refusal(token);
-      // The later deadline wins: a renewal delivered late never shortens it.
-      if (held.deadline !== null && expiresAtMs > held.deadline) {
-        held.deadline = expiresAtMs;
-        stopExpiry(held);
-        armExpiry(held);
-      }
+      gate.renew(token, expiresAtMs);
       return null;
     },
     async commitRecovery({ token, input }) {
-      const held = liveLease(token);
-      if (held === null) throw refusal(token);
-      // The commit is not under the lease: once it begins, nothing expires it.
-      held.committing = true;
-      stopExpiry(held);
-      try {
-        await gate.commit(token, async () => {
-          const current = readDurablePendingRows(await queueDb());
-          if (fingerprint(current) !== held.fingerprint) {
-            throw new Error("pending rows changed during recovery");
-          }
-          if (input.kind === "reset") {
-            await rebuildOrReplaceFile(input.snapshot);
-          } else {
-            await rebaseOrReplaceFile(input.snapshot, current, input.acked);
-          }
-        });
-        return null;
-      } finally {
-        clearPrepared(token);
-      }
+      await gate.commit(token, async (prepared) => {
+        const current = readDurablePendingRows(await queueDb());
+        if (fingerprint(current) !== prepared.fingerprint) {
+          throw new Error("pending rows changed during recovery");
+        }
+        if (input.kind === "reset") {
+          await rebuildOrReplaceFile(input.snapshot);
+        } else {
+          await rebaseOrReplaceFile(input.snapshot, current, input.acked);
+        }
+      });
+      return null;
     },
     async abortRecovery(token) {
-      if (liveLease(token) === null) throw refusal(token);
-      clearPrepared(token);
-      await gate.abort(token);
+      gate.abort(token);
       return null;
     },
     async diagnostics() {

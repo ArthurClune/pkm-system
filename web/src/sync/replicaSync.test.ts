@@ -4,9 +4,10 @@ import type { BatchId } from "../api/brands";
 import type { ApplyResult, Changes, Snapshot } from "../replica/apply";
 import type { BlockOp } from "../api/ops";
 import type { OpBatch, OpsAck, SkippedOp } from "../api/payloads";
+import { wallClock } from "../clock";
 import type { DroppedBatch, PendingBatch, Replica, ReplicaInit, SnapshotApplyResult } from "../replica/client";
 import { RECOVERY_LEASE_MS } from "../replica/client";
-import { createRecoveryGate } from "../replica/recoveryGate";
+import { createRecoveryLease } from "../replica/recoveryLease";
 import { LEASE_EXPIRED } from "../replica/workerHandlers";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError } from "../replica/errors";
 import {
@@ -466,7 +467,9 @@ describe("a pull that a page read asks for", () => {
 
   test("waits out a rebuild, then pulls from where that left off", async () => {
     let n = 0;
-    const gate = createRecoveryGate(() => `lease-${n++}`);
+    const gate = createRecoveryLease<null>({
+      clockMs: wallClock.now, after: wallClock.after, newToken: () => `lease-${n++}`,
+    });
     const snapshot = defer<Snapshot>();
     const asked: string[] = [];
     const applied: unknown[] = [];
@@ -479,7 +482,7 @@ describe("a pull that a page read asks for", () => {
           return { status: "applied", cursor: f.next_since };
         }),
         prepareRecovery: async () =>
-          ({ token: (await gate.prepare(() => null)).token, batches: [] }),
+          ({ token: (await gate.prepare(null, () => null)).token, batches: [] }),
         commitRecovery: (token) => gate.commit(token, () => {
           applied.push("snapshot");
         }),

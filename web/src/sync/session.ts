@@ -27,8 +27,8 @@ import { createReplicaSync, ResetBlockedError, type ReplicaState,
          type ReplicaSync, type ReplicaSyncDeps } from "./replicaSync";
 import { planRetry } from "./retryPolicy";
 import type { WsBatch, WsSeq } from "./socket";
-import { heldForPoison, transitionSync, type SyncEvent, type SyncProblem,
-         type SyncState, type SyncStatus } from "./syncState";
+import { heldForPoison, shownProblem, transitionSync, type SyncEvent,
+         type SyncProblem, type SyncState, type SyncStatus } from "./syncState";
 
 /** One write of this tab's: as `enqueue` was given it, or, a `leftover`, as an
  * earlier page load left it in the queue. */
@@ -185,7 +185,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
 
   let status: SyncStatus = "connecting";
   let replicaState: ReplicaState = { mode: "starting" };
-  let syncState: SyncState = { problem: undefined };
+  let syncState: SyncState = {};
   const subscribers = new Set<(batch: WsBatch) => void>();
   const local = listeners<LocalBatch>();
   const otherWrites = listeners<void>();
@@ -198,11 +198,12 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   // report, so a fold that a report itself triggers sees it.
   const fold = (event: SyncEvent): void => {
     if (!live()) return;
-    const prev = syncState.problem;
+    const prev = shownProblem(syncState);
     const transition = transitionSync(syncState, event);
     syncState = transition.state;
     report.event?.(event);
-    if (transition.state.problem !== prev) report.problem(transition.state.problem);
+    const problem = shownProblem(transition.state);
+    if (problem !== prev) report.problem(problem);
     for (const effect of transition.effects) {
       if (effect.type === "bump-resync") report.resync();
     }
@@ -416,7 +417,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       // its execution belongs to the runtime, except the outline
       // repair. With no runtime, startup never ran, so its gate still counts
       // as up.
-      const plan = planRetry(syncState.problem, {
+      const plan = planRetry(shownProblem(syncState), {
         startupDiscoveringPoison: runtime?.discoveringPoison() ?? true,
       });
       if (plan.kind === "outline-repair") {
@@ -425,13 +426,13 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       return runtime?.runRetry(plan) ?? Promise.resolve();
     },
     discardProblem: () => {
-      const current = syncState.problem;
+      const current = shownProblem(syncState);
       if (current?.kind !== "rejected-batch" ||
           current.repair !== "mark-failed") return Promise.resolve();
       return runtime?.discardPoisonIntents() ?? Promise.resolve();
     },
     dismissProblem: () => {
-      const current = syncState.problem;
+      const current = shownProblem(syncState);
       if (current?.kind === "outline-rejected" && current.repair === "repaired") {
         outlineRepair.clear();
       } else if (current?.kind === "rejected-batch" &&
@@ -499,7 +500,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     },
     status: () => status,
     replicaState: () => replicaState,
-    problem: () => syncState.problem,
+    problem: () => shownProblem(syncState),
     keepsUp,
     dispose: () => {
       if (disposed) return;

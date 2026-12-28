@@ -12,8 +12,8 @@ import { feedEntries, initialFeed, stepFeed, type FeedEvent,
          type FeedState } from "../../todos/feed";
 import type { TodoEntry } from "../../todos/sections";
 import type { Example, Mark, OpDraw, Step } from "./arbitraries";
-import { applied, isTodoText, loadLanded, loadStarted, made, refused, reported,
-         showing, todosOf, told, under, type Edit, type Queued,
+import { applied, isTodoText, loadLanded, loadStarted, made, neverKept, refused,
+         reported, showing, todosOf, told, under, type Edit, type Queued,
          type Server } from "./model";
 
 export type Reducer = (state: FeedState, event: FeedEvent) => FeedState;
@@ -220,8 +220,13 @@ export function runExample(
         && batch.ops.some((mine) => isText(mine) && mine.uid === op.uid)))) {
       reached.add("newer text reported before older");
     }
+    if (neverKept(batch.ops) && earlier.some((q) => q.ops.some((op) =>
+      (isText(op) || op.op === "delete")
+        && batch.ops.some((mine) => isText(mine) && mine.uid === op.uid)))) {
+      reached.add("unkept create reported before older edits");
+    }
     queue = queue.filter((q) => q !== batch);
-    edits = reported(edits, batch.id);
+    edits = reported(edits, batch);
     const before = state;
     const lines = sectionLines();
     send({ type: "delivered", id: batch.id });

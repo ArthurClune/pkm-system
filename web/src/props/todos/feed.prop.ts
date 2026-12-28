@@ -49,18 +49,19 @@ test("todo feed property", async () => {
 const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 30 unseeded gate runs, 2026-12-23; the
-  // section lines' over 32, and the leftover's over 30, on 2026-12-24.
+  // section lines' over 32, and the leftover's over 30, on 2026-12-24; the
+  // remade block's and the two late reports' over 32 on 2026-12-28.
   floors: {
     "another device's todo under a plain local edit": 0.05,
     "answer already holds a pending edit": 0.045,
     "batch dropped": 0.101,
-    "deleted block made again": 0.048,
+    "deleted block made again": 0.076,
     "leftover told under a newer edit": 0.024,
     "listed block made again": 0.002,
     "listed todo deleted": 0.048,
     "load fails": 0.07,
     "load superseded": 0.291,
-    "newer text reported before older": 0.002,
+    "newer text reported before older": 0.006,
     "remote batch during a load": 0.21,
     "section line of a listed todo edited elsewhere": 0.042,
     "section line of a listed todo edited here": 0.044,
@@ -68,6 +69,7 @@ const REACH: Reach = {
     "stale load lands over a pending edit": 0.143,
     "superseded load answers": 0.14,
     "typing delivered during a load": 0.047,
+    "unkept create reported before older edits": 0.001,
     "unrelated batch": 0.12,
   },
 };

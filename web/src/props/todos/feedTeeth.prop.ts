@@ -32,6 +32,13 @@ function withPending(
   return { ...next, wanted: state.wanted };
 }
 
+/** By batch of the running example: the blocks it creates, and the batches
+ * then waiting that the server takes before it. A batch is always told of
+ * before its delivery, so a new example never reads an old one's. */
+const told = new Map<string, {
+  creates: ReadonlySet<string>; before: ReadonlySet<string | null>;
+}>();
+
 // A mutant that forgets a batch may be seen first at its delivery, which then
 // wants no load ("section-load").
 const MUTANTS: Record<string, Mutant> = {
@@ -116,6 +123,30 @@ const MUTANTS: Record<string, Mutant> = {
       if (event.type !== "delivered" || next === state) return next;
       return withPending(next, next.pending.map((b) => b.settled ? b
         : state.pending.find((old) => old.id === b.id) ?? b), state.entries);
+    },
+  },
+  // Another device's news of the block then shows over them, and a stripped
+  // edit of a section line wants no load at its own delivery.
+  "a report on a batch never kept takes off older edits": {
+    catches: ["local-text", "section-load"],
+    reduce: (state, event) => {
+      const next = REAL(state, event);
+      if (event.type === "local") {
+        told.set(event.id, {
+          creates: new Set(event.ops.flatMap((op) =>
+            op.op === "create" ? [op.uid] : [])),
+          before: new Set(state.pending.filter((b) =>
+            !b.settled && (b.leftover || !event.leftover)).map((b) => b.id)),
+        });
+      }
+      const batch = event.type === "delivered" && next === state
+        ? told.get(event.id) : undefined;
+      const stripped = state.pending.map((b) =>
+        b.settled || !batch?.before.has(b.id) ? b
+          : { ...b, edits: b.edits.filter((e) => !batch.creates.has(e.uid)) });
+      return stripped.every((b, i) =>
+        b.edits.length === state.pending[i].edits.length)
+        ? next : withPending(next, stripped, state.entries);
     },
   },
   "a create of a listed block does nothing": {

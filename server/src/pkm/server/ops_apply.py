@@ -500,12 +500,12 @@ class BatchReplay:
     def _read(self, db: Db, uid: BlockUid, history: RewriteHistory,
               base_hash: Sha256Hex) -> None:
         """Read the rows from `base_hash`, charged (`_rewrites_within`).
-        Past what is left the hash is marked unread and the read spends the
-        rest, as a replay step past the budget does."""
+        Past what is left the hash is marked too costly and the read spends
+        the rest, as a replay step past the budget does."""
         read = _rewrites_within(db, uid, base_hash, self.allowance)
         if read is None:
             self._spend(self.allowance)
-            history.add_unread(base_hash)
+            history.add_too_costly(base_hash)
             return
         rows, cost = read
         self._spend(cost)
@@ -522,35 +522,16 @@ class BatchReplay:
 
     def recorded(self, db: Db, uid: BlockUid,
                  rows: Sequence[BlockRewrite]) -> tuple[BlockRewrite, ...]:
-        """Of rows the batch would write for `uid`, those not stored
-        already, kept in the block's history as written. The same stale
-        edit posted again records the same rows, which would otherwise
-        multiply a hash's rows without bound. A stored row counts only
-        while its step is the newest from its hash: a walk takes the newest,
-        so behind a later rewrite of the same text the row is written
-        again, or the client's next edit would follow that rewrite
-        instead. Each hash's stored rows are read to compare, charged; one
-        too costly to read is not compared, and its rows are all written,
-        since a row the client's next edit needs must never be dropped."""
+        """Of rows the batch would write for `uid`, those to write
+        (`RewriteHistory.not_stored`), kept in the block's history as
+        written. Each hash's stored rows are read to compare, charged."""
         history = self.history(uid)
-        # a chain can pass one text twice: its last step from there is the
-        # one the next walk takes
-        last = {row.base_hash: row.after_hash for row in rows}
-        fresh: list[BlockRewrite] = []
         for row in rows:
-            base = row.base_hash
-            if not history.is_read(base) and not history.is_unread(base):
-                self._read(db, uid, history, base)
-            newest = history.newest(base, frozenset())
-            hidden = (row.after_hash == last[base] and newest is not None
-                      and newest.after_hash != row.after_hash)
-            if (history.is_read(base) and not hidden
-                    and (row.after_hash, row.kind, row.old_text, row.new_text)
-                    in history.stored(base)):
-                continue
-            fresh.append(row)
+            if history.needs_read(row.base_hash):
+                self._read(db, uid, history, row.base_hash)
+        fresh = history.not_stored(rows)
         history.record(fresh)
-        return tuple(fresh)
+        return fresh
 
 
 def _owned(db: Db, sent: SentText, walk: Walk, current_text: str,

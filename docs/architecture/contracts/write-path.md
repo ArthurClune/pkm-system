@@ -125,7 +125,7 @@ as a `block_rewrites` chain (`RecordRewrite`), built by
 | a replayed step's pass | the step whole: every title and copy it holds, not only what the sent text moved | a ref or link the next edit adds back must still get its copy or lose its link |
 | the same, the step's row for [a merge's target the block linked already](backend.md#database) | recorded only when the text before the pass links the title | the row says the text had a link of its own, and the sender may have taken it out |
 | the chain does not replay from `text_hash(sent)` to the written text | none | the rows a later edit replays must make the text the server wrote |
-| a row already stored, its step the newest from its hash | not written again (`ops_apply.BatchReplay.recorded`) | the same edit sent again would multiply the rows |
+| a row already stored, its step the newest from its hash | not written again (`replay_core.RewriteHistory.not_stored`) | the same edit sent again would multiply the rows |
 | a row already stored, behind a newer step from the same hash that leads elsewhere | written again, so its step is the newest | the walk takes the newest step, and the client's next edit must follow this one |
 | the same, but the chain passes that hash again later | not written again: only the chain's last row from a hash has to be the newest | the same edit sent again would multiply the rows |
 | a row whose hash's stored rows were too costly to read | written | a row the client's next edit needs must never be dropped |

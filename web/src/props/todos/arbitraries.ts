@@ -97,6 +97,24 @@ export const stepArb: fc.Arbitrary<Step> = fc.oneof(
                  { weight: 1, arbitrary: fc.constant(false) }) }) },
 );
 
+const stepsArb = (maxLength: number) =>
+  fc.array(stepArb, { maxLength, size: "max" });
+
+/** A block typed over, deleted and made again here, the last batch reported
+ * first. Single steps almost never line up to give this. */
+const lateReportArb: fc.Arbitrary<readonly Step[]> = fc.record({
+  pick, typed: markArb, made: markArb, ack: fc.nat({ max: 3 }),
+}).map(({ pick: at, typed, made, ack }): readonly Step[] => [
+  { t: "local", titled: true,
+    ops: [{ t: "text", pick: at, mark: typed, titled: true }] },
+  { t: "local", titled: true, ops: [{ t: "delete", pick: at }] },
+  { t: "local", titled: true, ops: [{ t: "again", pick: 0, mark: made }] },
+  { t: "arrive" }, { t: "arrive" }, { t: "arrive" }, { t: "ack", pick: ack },
+]);
+
 export const exampleArb: fc.Arbitrary<Example> = fc.record({
-  steps: fc.array(stepArb, { maxLength: 40, size: "max" }),
+  steps: fc.oneof(
+    { weight: 19, arbitrary: stepsArb(40) },
+    { weight: 1, arbitrary: fc.tuple(stepsArb(16), lateReportArb, stepsArb(16))
+      .map((parts) => parts.flat()) }),
 });

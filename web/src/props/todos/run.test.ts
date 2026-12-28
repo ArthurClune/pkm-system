@@ -62,6 +62,7 @@ describe("the todo feed property's runner", () => {
   it("lets no report on a batch the feed never kept pass an older edit", () => {
     const run = runExample({ steps: lateReports(edit(3, null), again) });
     expect(run.problems).toEqual([]);
+    expect(run.reached).toContain("unkept create reported before older edits");
   });
 
   it("sees the older edits go at a report on a batch never kept", () => {

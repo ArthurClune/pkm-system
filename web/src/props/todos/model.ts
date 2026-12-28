@@ -132,7 +132,7 @@ export function made(
 
 /** A local batch the feed does not keep, so that no report on it changes
  * anything: besides other ops it only creates plain blocks. */
-const neverKept = (ops: readonly BlockOp[]): boolean =>
+export const neverKept = (ops: readonly BlockOp[]): boolean =>
   ops.every((op) => op.op === "create" ? !isTodoText(op.text)
     : op.op !== "update_text" && op.op !== "delete" && op.op !== "move");
 

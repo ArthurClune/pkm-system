@@ -18,8 +18,9 @@ web/src/outline/
 ├── draft.ts                 Core   PendingDraft, openDraft, pendingTextOps
 ├── command.ts               Core   planCommand, planReplay: what useOutline.run and
 │                                   the undo dispatch compose, and the property runner too
+├── editRefusal.ts,          Core   The batches the server would refuse;
+│   depthCap.ts                     MAX_OUTLINE_DEPTH
 ├── droppedDrafts.ts         Shell  Refused drafts kept for the app-level notice
-├── depthCap.ts              Core   MAX_OUTLINE_DEPTH and findDepthViolation
 ├── parentReadElection.ts,   Shell  Who starts a title's next parent read; the
 │   repairEpochs.ts                 post-settlement repair pass
 ├── useOutlinePageLoad.ts    Shell  The read lifecycle for PageView and sidebar panels
@@ -32,7 +33,11 @@ web/src/outline/
 ├── autocomplete.ts,         Core   Completion contexts and commands; useAutocomplete.ts
 │   slashCommands.ts                holds the popup state
 ├── history.ts               Core   Undo entries, invertOps, resolveAnchors
+├── carryEdit.ts             Core   A text edit made again on a later text
 ├── undoManager.ts           Shell  Undo/redo dispatch, re-keyed and re-stamped at replay
+├── readOwnWrites.ts         Shell  A page read that holds this tab's waiting writes
+├── queueAndShow.ts          Shell  Queues a write made outside an outline and shows
+│                                   it in an open one
 ├── baseTextHash.ts          Core   Base hashes on update_text and delete ops
 └── the rest                 Core   blockSelection, blockStamps, paste, dnd, fileDrop,
                                     keyboardBar, localFiles, goodlinks …
@@ -46,138 +51,12 @@ ref-counted session, sharing a flushed tree and a monotonic revision. One view
 holds the **editor lease** and the others render read-only, so the same page in
 the main pane and the sidebar cannot double-edit.
 
-A fetched payload carries a `ReadToken`, and only the newest request can be
-adopted. While an outline keeps the tree up to date, a read also waits until
-the revision is unchanged and no write to the page waits. The pure
-reducer is `outlineState.ts::transitionOutline`. `repairEpochs.ts` runs the
-post-settlement repair
+The pure reducer is `outlineState.ts::transitionOutline`. A fetched payload
+carries a `ReadToken`, and only the newest request can be adopted. While an
+outline keeps the tree up to date, a read is adopted only if no write to the
+page waits and the revision has not moved since it was sent. `repairEpochs.ts`
+runs the post-settlement repair
 ([sync-recovery.md](sync-recovery.md#a-local-write-fails)).
-
-### Reading a page while a write to it waits
-
-Only a tree that a mounted outline keeps up to date is newer than a read.
-`OutlineState.tree` says whether the session has one:
-
-| `tree` | When |
-|---|---|
-| `unread` | a view acquired the session, and nothing has read the page |
-| `behind` | the last outline went while a write was unsettled, which keeps the session but stops it hearing other devices |
-| `current` | an outline keeps it up to date, or is about to mount on it |
-
-A page whose tree is not `current` has to be read while its writes wait.
-**Never work out from a tree which writes it holds.** The server may have
-committed any of them before its ack arrives, and another device's edits can
-make a tree that holds none look like one that holds them all. The replica can
-answer: it stores a write before the write is sent, and applies every stored
-one on top of the server's rows. So such a page is read from the replica, even
-while connected (`readSource`,
-[frontend.md](frontend.md#how-reads-and-writes-flow)), and shown as it came.
-The read that follows settlement goes to the server as usual
-([contract](contracts/frontend-editor.md#per-title-outline-sessions)).
-
-Writes that an earlier page load left in the queue count too. The queue does
-not record which pages a batch is on, and a delete names only its block, so a
-session finds its own (`noteLeftovers`): by the page an op names, by the blocks
-of the tree or of an answer, and by the blocks of the leftovers already found.
-The blocks deleted here or dragged to another page since the page was opened
-count too, since a leftover may have moved one first. Sessions are told of the
-leftovers only once the replica can answer
-(`trackLeftoverWrite`). Told earlier, a page would have no source and show as
-loading until they were delivered. Until then the page shows without them, and
-an edit made to such a block starts from its old text. If the replica is lost
-for the session, they are forgotten and every page is the server's again,
-since only a later page load can deliver them.
-
-The replica pulls before it answers, but the page waits only
-`REFRESH_WAIT_MS` for that, because a pull can hang for as long as its
-requests may. After that, or when the pull fails, the replica answers as it is
-and the answer is marked as behind. Its blocks are shown and can be edited.
-An empty page is not: the replica may not have heard of the blocks yet, and the
-page would look empty. `OutlineState.mayLack` marks such a tree,
-and the page is read again when a pull succeeds or the last write settles.
-That later answer never replaces an edit made since it was asked for.
-
-A server read can also fail while the socket still counts as connected, and
-the replica answers it then too (`apiFetch`). That answer counts as an offline
-one.
-
-**A page already on screen keeps its tree when a replica that is behind or
-offline answers.** The tree has every batch its outline heard, and the replica
-may not, so its page could take away a line that someone is typing in. What the
-tree lacks comes with the next read in full. The exception is a write that an
-earlier page load left, which only the replica has. Its page is taken for one
-of those, unless it lacks a block that none of them took off the page
-(`outlasts`).
-
-A repair takes the replica's page all the same, because the tree shows the
-write that was refused. The page has every write that was stored when the read
-was sent, so those are not applied to it again. It is refused if one was stored
-since, because it does not say whether it has that one. If that page has no blocks, and this tab knows of one
-while a write waits, the tree stays and can be edited. The refused write then
-stays on it until a read brings the page.
-
-A page on screen that may lack something is read again until a read brings it
-in full, with growing waits and a limit (`RETRY_DELAYS_MS`). Without that, a
-read that failed would leave another device's edit off the page until the next
-write or reconnect.
-
-Once the socket is known to be down there is nothing to wait for, so the reads
-that were put off are sent again (`retryPutOffReads`) and the replica has the
-last word, an empty page included. A read that was waiting for a pull asks the
-replica again then. The pull may have finished after the replica's page was
-read, and nothing would read it later. The exception is a page this tab knows to
-have had a block that the replica may lack (`lacksKnown`), while a write to it
-waits. It stays loading, because the page would look empty while its blocks are
-there. The settling of that write reads it again. The rule is
-on the safe side: a page this tab emptied while another device wrote to it can
-stay loading until the reconnect.
-
-`sync/session.ts` tells the outlines of other devices' batches
-(`hearOutlineBatch`), so a view need not subscribe for the page it shows. A page
-hears them from when a view opens it, before any outline is mounted, and while a
-request that reads it is out. A read that was out when a batch came may
-lack it. The page shows that read and asks for another at once. Refusing it
-would keep the page loading for as long as another device writes to it.
-
-Only a batch that concerns the page counts (`concerns`), because every device
-hears the batches for all pages. The test needs the answer's blocks, since an
-op may name a block and no page. The repair epoch follows the same rule, and
-delivery waits for it, so batches send a page round once at most.
-
-A batch does not say whether a read has it, and one applied twice can put
-older text back. So one that comes before an outline has mounted on the read
-is not applied: the page is read again. Once an outline is mounted every batch
-is applied, also between a read's answer and its drawing. One that its read
-already had shows older text until the next read.
-
-The replica leaves a batch the server refused off every page it answers with
-(`takeOffRefused`). It does not wait for the poison repair, because a repair
-that fails is tried again only on a reconnect, Retry or a reload. Nor does it
-withhold only the pages the batch names: a later batch can have moved a refused
-block to a page that the refused one does not name. While connected, a replica
-gives no answer until the batch is marked as refused, since only then can it
-tell.
-
-A write that is in memory only, or a replica that cannot answer, leaves no
-source for the page. A page with no source shows as loading until the writes
-settle, which offline means until reconnect. A journal day left `behind` shows
-its old blocks read-only meanwhile. A repair holds the replica while it runs
-and can outlast a read, so its end sends the unanswered reads again
-(`retryPutOffReads`).
-
-Nothing may edit a tree that is not the page's, so the editor lease is granted
-only while it is `current`. An outline on screen keeps the lease until it goes:
-taking the text box away and giving it back would lose the caret, or take the
-focus from another field. So no answer may move `current` to `behind` under an
-outline. `peekOutlineSession` answers null for an `unread`
-page, as for one that is not open, but still answers a `behind` one. That tree
-holds this tab's unsettled writes, and an undo hashed against a server copy
-that lacks them would come back as a conflict.
-
-A write that is not made in an outline (a list, a query cell, Link in the
-unlinked references, an undo or redo) goes through `queueAndShow`. One that is
-only queued leaves an open outline on the old text until it is delivered, which
-offline means until reconnect.
 
 ### Driving a session from a view
 
@@ -193,7 +72,7 @@ surfaces, `PageView` and `EditableSidebarPanel`. Both wrap their content in
 `reload()`; the sidebar does not. A view that shows nothing yet must
 hear of every read of its page, not only its own, or it can say "Loading…"
 for good. For the same reason a view whose read failed stays registered with
-its session, which tells it when to read again (`putOff`).
+its session (`putOff`), which tells it when to read again.
 
 The hook keys its session by the page's canonical title, which the main
 thread cannot compute. A first read that reports a different
@@ -255,6 +134,109 @@ to the input, and only a changed batch advances `transitionOutline`'s
 the batch's earlier ops leave, so a batch that moves a block off the page and
 back reloads.
 
+### Reading a page while a write to it waits
+
+A page on screen takes a read only when nothing waits and nothing has changed
+since the read was sent. This section is about the rest: a page opened while
+this tab's writes to it are unsettled, and a replica that is behind. The
+[contract](contracts/frontend-editor.md#per-title-outline-sessions) has every
+case.
+
+Only a tree that a mounted outline keeps up to date is newer than a read.
+`OutlineState.tree` says whether the session has one:
+
+| `tree` | When |
+|---|---|
+| `unread` | a view acquired the session, and nothing has read the page |
+| `behind` | no outline keeps it up to date: the last one went while a write was unsettled, which keeps the session, or a read came with none mounted |
+| `current` | an outline keeps it up to date, or is about to mount on it |
+
+**Never work out from a tree which writes it holds.** The server may have
+committed any of them before its ack arrives, and another device's edits can
+make a tree that holds none look like one that holds them all. The replica can
+answer: it stores a write before the write is sent, and applies every stored
+one on top of the server's rows. So while writes wait, a page whose tree is not
+`current`, or may lack something, is read from the replica, even while connected
+(`readSource`, [frontend.md](frontend.md#how-reads-and-writes-flow)). A write
+that is in memory only, or a replica that cannot answer, leaves the page no
+source. A page opened then shows as loading until the writes settle.
+
+Writes that an earlier page load left in the queue count too. The queue does
+not record which pages a batch is on, so a session finds its own by the pages
+and blocks their ops name (`noteLeftovers`). Sessions are told of them only once
+the replica can answer (`trackLeftoverWrite`). Told earlier, a page would have
+no source until they were delivered. Until then the page shows without them, and
+an edit to such a block starts from its old text.
+
+The replica leaves a batch the server refused off every page it answers with
+(`takeOffRefused`). It does not wait for the poison repair, because a repair
+that fails is tried again only on a reconnect, Retry or a reload. Nor does it
+withhold only the pages the batch names: a later batch can have moved a refused
+block to a page that the refused one does not name.
+
+#### When the replica is behind
+
+The replica pulls before it answers, but a page waits only `REFRESH_WAIT_MS`
+for that, because a pull can hang. An answer without the pull is marked as
+behind. Its blocks are shown and can be edited, and `OutlineState.mayLack` has
+the page read again. That later answer never replaces an edit made since it was
+asked for. An answer with no blocks is not shown: the replica may not have
+heard of them yet, and the page would look empty.
+
+**A page already on screen keeps its tree when a replica that is behind or
+offline answers.** The tree has every batch its outline heard, and the replica
+may not, so its page could take away a line that someone is typing in. Two
+answers are taken all the same:
+
+- one that holds a write an earlier page load left, which only the replica has,
+  unless it lacks a block that no such write took off the page (`outlasts`);
+- a repair's, because the tree shows the write that was refused.
+
+A page that may lack something is read again after growing waits, up to a limit
+(`RETRY_DELAYS_MS`). Otherwise a read that failed would leave another device's
+edit off the page until the next write or reconnect.
+
+Once the socket is known to be down the replica has the last word, an empty
+page included. The exception is a page this tab knows to have had a block that
+the replica may lack (`lacksKnown`). It stays loading while a write to it
+waits. That errs on the safe side: a page this tab emptied while another device
+wrote to it can stay loading until the reconnect.
+
+#### Batches from other devices
+
+`sync/session.ts` tells the sessions of other devices' batches
+(`hearOutlineBatch`), so a view need not subscribe for the page it shows. A page
+hears them from when a view opens it, and while a request that reads it is out.
+
+A batch does not say whether a read has it, and one applied twice can put older
+text back. So a batch that comes before an outline has mounted on the read is
+not applied, and the page is read again. Once an outline is mounted every batch
+is applied. One that its read already had shows older text until the next read.
+
+A read that was out when a batch came may lack it. The page shows that read and
+asks for another at once: refusing it would keep the page loading for as long
+as another device writes to it. A repair, which delivery waits for, goes round
+again once at most. Only a batch that concerns the page counts (`concerns`),
+because every device hears the batches for all pages.
+
+#### What may change a tree
+
+The editor lease is granted only while the tree is `current`, since nothing may
+edit a tree that is not the page's. An outline on screen keeps the lease until
+it goes: taking the text box away and giving it back would lose the caret, or
+take the focus from another field. So no answer may move `current` to `behind`
+under an outline.
+
+`peekOutlineSession` answers null for an `unread` page, as for one that is not
+open, but still answers a `behind` one. That tree holds this tab's unsettled
+writes, and an undo hashed against a server copy that lacks them would come back
+as a conflict.
+
+A write that is not made in an outline (a list, a query cell, Link in the
+unlinked references, an undo or redo) goes through `queueAndShow`. One that is
+only queued leaves an open outline on the old text until it is delivered, which
+offline means until reconnect.
+
 ## The editor
 
 Only the focused block is editable. It is an auto-growing `<textarea>`
@@ -300,7 +282,7 @@ A surface rendered inside a block writes to it through these handlers:
 | Handler | Writes | Used by |
 |---|---|---|
 | `onSetText(uid, text)` | the block's whole text | a query's Save |
-| `onEditInBlock(uid, plan)` | the ops `plan` makes from the block as the tree holds it now | a plain table's cell writes, "+ New row" and Save |
+| `onEditInBlock(uid, plan)` | the ops `plan` makes from the block as the tree holds it now | a plain table's cell writes, "+ New row" and Save; a due chip's pick (`BlockEditApi.setDue`) |
 
 Each is one undo step, leaves focus alone, and returns false when nothing
 was written. A caller marks a view saved only on true, so a refused write
@@ -337,7 +319,7 @@ cannot emit the batch, so its hidden target stays hidden.
 | Authoritative text lands on the tree even for the focused block, while the textarea keeps its draft | the flush overwrites the remote text with no conflict copy ([below](#drafts-and-commit-points)) |
 | `/upload` blurs the block (`onBlurBlock`) before clicking the tree-owned file input | the blur would depend on the native dialog, and the asset would not render at once |
 | `preventDefault` and `dropEffect` stay synchronous and unconditional in every `dragover` handler (`allowedDepths` never returns empty) | the browser ignores them later, refusing the drop |
-| A history replay re-keys creates and moves, and makes text edits again, against the live tree (`resolveAnchors`), or a fresh read when no session exists. `undoManager` runs replays in keypress order and stamps hashes at dispatch; entries hold ops unstamped (`withoutStamps`) | a recorded `order_idx` names a different slot after any intervening edit, and an entry-time hash lands a spurious conflict. The headers of `history.ts` and `undoManager.ts` walk the cases |
+| A history replay re-keys creates and moves against the live tree (`resolveAnchors`), or a fresh read when no session exists. Hashes are stamped at dispatch; entries hold ops unstamped (`withoutStamps`) | a recorded `order_idx` names a different slot after any intervening edit, and an entry-time hash lands a spurious conflict |
 | Undo of an upload clears redo (`takeUndo`); after delivery `undoManager` releases its `freshAssets` (`sync/assetRelease.ts`, `if_unreferenced=true`) | a delete before delivery gets a 409; a redo would name a deleted file |
 | `setHeading`, `setViewType` and `setCollapsed` emit nothing for the current value | a no-op gesture sends ops; a repeated heading or view type re-dates the block and adds an empty undo step |
 | A restored focus lands on a visible block with a clamped caret (`validateOutlineFocus`). One rule, `hidesChildren`, decides what hides, for it, `visibleUids` and the renderer ([contract](contracts/frontend-editor.md#rules-an-edit-must-not-break)) | focus on a block the user cannot see, or thrown out of a table cell the user can; arrows skip visible cell rows |
@@ -347,7 +329,7 @@ cannot emit the batch, so its hidden target stays hidden.
 | An edit never places a block under a collapsed row; indent, outdent and cross-parent moves expand it first, and `allowedDepths` offers no depth under one | the block vanishes into a closed subtree |
 | An offset transform, and a caret the editor places, snaps with `snapCaret` (`keyEdits.ts`) | a slice between surrogate halves stores two U+FFFD |
 | `set_collapsed` does not stamp (`opBumpsUpdatedAt`, which `replica/localOps.test.ts` pins for the replica) | collapsing re-dates the block |
-| No command queues a batch the server would refuse. Every path that queues (`run()`, `undoManager`'s dispatch, a cross-page drop) asks `editRefusal` (below), and a refusal stops the whole command | the server refuses the batch whole, and the offline queue's [rebase](sync-recovery.md#a-batch-the-server-rejects) drops its other ops with it |
+| `run()`, `undoManager`'s dispatch, a cross-page drop and a todo list's change queue no batch the server would refuse: each asks `editRefusal` (below), and a refusal stops the whole command | the server refuses the batch whole, and the offline queue's [rebase](sync-recovery.md#a-batch-the-server-rejects) drops its other ops with it |
 
 `editRefusal` (`outline/editRefusal.ts`) refuses a batch that would:
 
@@ -357,6 +339,9 @@ cannot emit the batch, so its hidden target stays hidden.
 - hold a ref (link, tag or attribute) to a
   [refused title](titles-and-refs.md#refused-titles);
 - exceed `MAX_OPS_PER_BATCH` or the body cap (`findBatchSizeViolation`).
+
+A query cell's write (`useCellWrites`) and Link in the unlinked references
+check only the text limit.
 
 `useBlockDraft.admit` also judges a draft's text limit and refs as it is typed
 or pasted, and `run()` judges a saved draft's refs again (`draftRefusal`).
@@ -369,98 +354,91 @@ says what clears it), which stays in view on a long page
 the caret where the refused insertion began (`refusedEditCaret`). The draft
 still ships, unless its own titles are refused
 ([refused drafts](#refused-drafts)). A refused undo or redo keeps its entry
-for a retry (`restoreEntry`). An undo for an unmounted page whose read fails,
-and a cross-page drop, reach `editRefusal` with no tree, so the server judges
-their depth.
+for a retry (`restoreEntry`). A cross-page drop, a todo list's change, and an
+undo for an unmounted page whose read fails reach `editRefusal` with no tree, so
+the server judges their depth.
 
 ### The undo history
 
 One history per tab holds the outline edits and the changes made from a list
 of todos, so Cmd-Z undoes what was done last, wherever that was. An outline
 edit is a batch and its inverse (`HistoryEntry`). A list's change replays
-itself (`ListEntry`). A query cell's edit is not in it ([Tables](#tables)).
+itself (`ListEntry`). A query cell's edit is not in it ([Tables](#tables)). The
+[contract](contracts/frontend-editor.md#the-undo-history) has the cases.
 
 **Undoing an edit takes back what that edit changed, not what came after it.**
-A list, a query cell or another device may have written to the block since, and
-its recorded text would undo that too. So a text edit is made again on the text
-the block has by then (`carryEdit`), as a list's change is. It goes by whole
-words, with a link as one word: by letters, two changes to one word would make
-a word that nobody wrote. Text written without spaces, as Japanese is, is one
-word up to the next space. Two words that both texts had apart may not run
-together either: a step that would join them is refused.
+A list, a query cell or another device may have written to the block since. So
+a text edit is made again on the text the block has by then, by whole words
+(`carryEdit`). Text written without spaces, as Japanese is, is one word up to
+the next space.
 
-**An undo and its redo go back and forth between the same two texts.** What the
+Where the edit's own words were changed again since, the later text stays and
+the user is told (`CHANGED_SINCE`). No part of such a step is made: half an
+undone split would leave its words twice or not at all. The entry leaves the
+history, or it would stand before every older one.
+
+An undo and its redo go back and forth between the same two texts. What the
 edit changed says nothing of a word that another device put in at the same
 place, so a redo made from that alone would have to guess. Each replay
 therefore records in the entry what it found and what it left
-(`replayedEntry`), and the next one is made from those. It does so for the
-texts that are there even when another block of the step is not: one deleted
-line of a paste must not cost the user the redo of the others. A replay that
-the server refused is not one to reverse, so the press after it does nothing.
+(`replayedEntry`), and the next one is made from those.
 
-Where the edit's own words were changed again since, the later text stays and
-the user is told that there is nothing to undo. No part of such a step is made:
-half an undone split would leave its words twice or not at all. The entry leaves
-the history, since trying again would do no better and it would stand before
-every older one.
+An entry changes stacks at the keypress, not when its replay ends, so the next
+press takes the next entry. Replays run one at a time, in keypress order.
 
-Undoing a new line, or redoing a deletion, removes a whole block, and another
-device may have written in it or put blocks under it. **Such a delete never takes
-another device's words without a copy.** The user asked for the block to go, so
-it goes, and the server puts the copy on the daily note. The tab does not judge
-that. The page it can read may be out of date, and what it sent may not have
+#### Undoing a new line, or redoing a deletion
+
+Either removes a whole block, and another device may have written in it or put
+blocks under it. The user asked for the block to go, so it goes. **Such a delete
+never takes another device's words without a copy.** The tab does not judge
+that: the page it can read may be out of date, and what it sent may not have
 arrived. It only says which kind of delete it is (`copy_unless`), and the server
-knows who wrote what ([Block authors](write-path.md#block-authors)). Such a
-delete carries no `base_subtree_hash`: neither `stampBaseTextHashes` nor the
-replica's worker adds one.
+knows who wrote what and puts the copy on the daily note
+([Block authors](write-path.md#block-authors)). Such a delete carries no
+`base_subtree_hash`: neither `stampBaseTextHashes` nor the replica's worker adds
+one.
 
-Another device can also move a block to another page and write in it there. The
-page read shows only that the block is not on it, so its text is sent hashed on
-what the edit left, as when the page cannot be read.
+#### What a replay is planned on
 
-Replays run one at a time in keypress order, and some must first read a page
-or a block. **Such a read must hold this tab's own writes that are still on
-their way** (`readOwnWrites`). A hash of older text would come back as a
-conflict with the user's own change. The replica has the writes, so it is asked
-while there are any. A second tab has no replica, so there they are put on the
-server's answer. A replay does not wait for a changed text to be delivered, or
-Cmd-Z would seem dead on a slow link.
+A replay for a page that no session holds first reads the page, and a list's
+change reads its blocks. **Such a read must hold this tab's own writes that are
+still on their way** (`readOwnWrites`). A hash of older text would come back as
+a conflict with the user's own change. The replica has the writes, so it is
+asked while there are any. A second tab has no replica, so there they are put on
+the server's answer. A replay does not wait for a changed text to be delivered,
+or Cmd-Z would seem dead on a slow link.
 
-**A write that creates, moves or deletes a block is waited for.** An answer
-does not say which writes it has. A text put on it twice is the same text, but
-a block placed twice moves the ones after it along twice, and the next undo
-would then put its block in front of the wrong one. The wait has a limit
-(`REFRESH_WAIT_MS`), since the write may be waiting for a connection.
+A write that creates, moves or deletes a block is waited for, up to
+`REFRESH_WAIT_MS`. An answer does not say which writes it has. A text put on it
+twice is the same text, but a block placed twice moves the ones after it along
+twice, and the next undo would put its block in front of the wrong one.
 
-A block that a late replica lacks may only not have reached it, so the server
-is asked for it too. Offline such a block counts as gone, since nothing knows
-better.
-
-An entry changes stacks at the keypress, not when its replay ends,
-so the next press takes the next entry. The
-[contract](contracts/frontend-editor.md#the-undo-history) has the cases.
+A block that the read lacks may be on another page, or may not have reached a
+late replica. An outline edit then sends its text hashed on what the edit left,
+as when the page cannot be read, and the server keeps a copy if the block has
+another by then. A list's change asks the server for the block, and offline
+counts it as gone.
 
 ### Drafts and commit points
 
-Plain typing debounces into a draft, which every commit point flushes
-([contract](contracts/frontend-editor.md#drafts-and-commit-points)). A draft
-is held inside a half-typed `[[ref` or `#tag`, so autosave cannot create a
-page from a partial title.
+Plain typing debounces into a draft, which every commit point flushes. A draft
+is held inside a half-typed `[[ref` or `#tag`, so autosave cannot create a page
+from a partial title. When a draft opens, flushes and yields to the tree's text,
+and what its flush sends, are in the contract
+([commit points](contracts/frontend-editor.md#drafts-and-commit-points),
+[flushes](contracts/frontend-editor.md#when-a-draft-flushes)).
 
 **A draft's `base` is the text the textarea showed, and a flush hashes `base`,
-never the tree.** A `PendingDraft` (`outline/draft.ts`) is
-`{ uid, text, base }`. A remote batch can reach the tree before the textarea
-adopts it, and a dirty textarea never adopts it. Hashing `base` lets the
-server keep both texts when another device edited from the same base.
+never the tree.** A remote batch can reach the tree before the textarea adopts
+it, and a dirty textarea never adopts it. Hashing `base` lets the server keep
+both texts when another device edited from the same base.
 
-The pending draft is the only record of a dirty textarea. `useBlockDraft`
-asks `handlers.pendingDraft(uid)` and keeps no flag of its own, so a draft a
-command flushed cannot leave the textarea dirty over the text the command
-spliced in. When it adopts the tree's text is a row in the
-[contract](contracts/frontend-editor.md#drafts-and-commit-points).
-`handlers.subscribeDraftEnd` tells it when a draft ends, because a flush
-that sends nothing leaves the tree's text unchanged and gives it no other
-cue.
+The pending draft (`PendingDraft`, `outline/draft.ts`) is the only record of a
+dirty textarea. `useBlockDraft` asks `handlers.pendingDraft(uid)` and keeps no
+flag of its own, so a draft a command flushed cannot leave the textarea dirty
+over the text the command spliced in. `handlers.subscribeDraftEnd` tells it when
+a draft ends, because a flush that sends nothing leaves the tree's text
+unchanged and gives it no other cue.
 
 #### Refused drafts
 
@@ -489,20 +467,15 @@ before a reload; iPad Safari does not.
 
 #### When a draft flushes
 
-When a draft opens, flushes and yields to the tree's text, and what
-`pendingTextOps` sends for it, are rows in the
-[contract](contracts/frontend-editor.md#when-a-draft-flushes).
-
 A held draft has no armed timer, and React delivers no blur for a node it
 removes. So `useOutline` flushes on unmount, for navigation the editor never
 sees (the `Ctrl-Shift-D` chord, back/forward). That flush is a layout cleanup
-declared before the session effect's. So another surface of the page (a
+declared before the session effect's, so another surface of the page (a
 sidebar panel) takes the editor lease already showing the last edit.
 `ensureRefPageThenOpen` (`Ctrl-O` over a `[[ref]]`) flushes before
-`POST /api/pages`. The `visibilitychange` flush covers tab hide. A reload
-flushes at `beforeunload`, while there is still time to send the draft to the
-replica. If something is in its way, the browser asks instead
-([contract](contracts/frontend-editor.md#drafts-and-commit-points)).
+`POST /api/pages`. A reload flushes at `beforeunload`, while there is still time
+to send the draft to the replica; if something is in its way, the browser asks
+instead.
 
 ### Keyboard policy
 
@@ -519,11 +492,11 @@ New shortcuts go into one of the two functions, and Cmd-letter wraps into
 `META_WRAP_EDITS`, never into ad-hoc handlers. [keyboard.md](../keyboard.md)
 owns the list, and a new key must not collide with an app-global chord.
 
-A keydown the IME owns decides `none`, whatever the key, so committing a
-conversion with Enter never splits. `useBlockDraft.imeOwns` answers for it
-([contract](contracts/frontend-editor.md#keyboard-policy)).
-`useBlockDraft.ts` says why keyCode 229 alone is not enough, and why the
-window is read on `imeClock`, never an event's `timeStamp`.
+A keydown the IME owns decides `none`, so committing a conversion with Enter
+never splits (`useBlockDraft.imeOwns`,
+[contract](contracts/frontend-editor.md#keyboard-policy)). `useBlockDraft.ts`
+says why keyCode 229 alone is not enough, and why the window is read on
+`imeClock`, never an event's `timeStamp`.
 
 `KeyboardBar` feeds each key to `decideEditorKey` as the key it names. When the
 policy answers `none` for a character, `insertTypedChar` types it, since no
@@ -578,7 +551,7 @@ unmounts `BlockInput` and the picker with it.
 | Opened by | `/date`, `/todo` | a todo's due chip, or "Set date" on the Todos page (`RowDate.tsx`) |
 | Focus | stays in the textarea: a press acts on `mousedown` and cancels it (`press="keep-focus"`) | moves into the popover, so Tab and Enter work (`press="focusable"`) |
 | Escape | `decideEditorKey` closes it | the popover's own handler ([frontend.md](frontend.md#popovers-and-menus) says why) |
-| A pick writes to | the draft | the block's text at that moment (`BlockEditApi.text`), so another device's edit made while it was open survives |
+| A pick writes to | the draft | the block's text at the pick (`BlockEditApi.setDue`), so another device's edit made while it was open survives. `BlockEditApi.text` can be older |
 
 `/todo` writes today's date before its picker opens. On a block that is
 already a todo it writes nothing (`newTodo`). Typing on or Escape closes the
@@ -659,8 +632,8 @@ creating the template only if the page is empty and has one. It then calls
 `onSeedTemplateHandled`. A mount waiting for another mount's editor lease
 (`isOutlineEditorActive`) drops the marker unused: seeding when the
 lease passes to it would rewrite a template the reader undid in the other.
-`PageView` replaces the history entry without its state, and `App` clears the entry's `seed`, so a reload or a re-shown
-sidebar panel does not seed again. Only a title with a template gets a
+`PageView` replaces the history entry without its state, and `App` clears the
+entry's `seed`, so a reload or a re-shown sidebar panel does not seed again. Only a title with a template gets a
 marker, so other navigations carry no state.
 
 An empty page that may lack blocks is refused its template, because the blocks
@@ -701,8 +674,9 @@ the files.
 
 `allowedDepths` offers no depth past `MAX_OUTLINE_DEPTH`, so a drag needs no
 depth notice. A legacy subtree too tall for any depth gets the shallowest, and
-`run()` or the server refuses it. The subtree's height travels in `BlockDragSource.height`, so a
-drop on another page is judged without a source tree. `DndProvider` plans a
+`run()` or the server refuses it. The subtree's height travels in
+`BlockDragSource.height`, so a drop on another page is judged without a source
+tree. `DndProvider` plans a
 cross-page drop with `planCrossPageDrop`, judges it with `editRefusal`, and
 does not record it in history.
 
@@ -768,54 +742,45 @@ padding cell creates the chain down to it (`planTableCellWrite`). The
 `stepView` (`tables/viewState.ts`) holds two views, each a filter, a sort,
 a view and columns. The saved one is what the macro's
 [options](frontend-rendering.md#macro-options) say, and the live one is what
-the reader sees. Its cases are in the
-[contract](contracts/frontend-editor.md#the-table-view).
+the reader sees. The [contract](contracts/frontend-editor.md#the-table-view)
+has what each event does to them.
 
 The live view belongs to the mounted block, never to a cache. It survives a
-refetch and is lost on unmount. Reset and Save show only while Save would
-write different macro text, so a filter that differs only in padding
-offers no Save. A live view nobody changed follows a new saved one, so a
-Save on another device does not leave this one offering Reset. After a
-cell edit the rows on screen are held (`frozen`) until the reader changes
-the view, resets it, or a Refresh's records land, so an edited row neither
-moves nor vanishes. A resync keeps them. A refetch that no longer returns
-a held row keeps showing its last record, stale (`holdRecords`). Otherwise
-an edit that took a row out of the query would drop it, and commit any
-draft open in it, on the next resync.
-A cell edit never refetches. Refresh asks for its records only once the
-block's cell writes are delivered (`settled` in `useCellWrites`), including
-writes made while it waits. The click's own mousedown commits an open cell,
-and records requested before that write reaches the server would show the
-cell's old value. The wait ends after `REFRESH_WAIT_MS` regardless: a
-delivery can stay out while connected, as when POSTs retry on backoff, and
-a possibly stale answer beats a Refresh that does nothing. The contract's
-rows say when an edit cancels a pending Refresh.
-A query block also holds what the first edit saw (`stepQueryView`): a view
-or column list the macro leaves to the data's defaults stays as it was
-then (`showQuery`). A refetch can move those defaults: records that no
-longer hold a key drop its column, and records with no `::` line make
-blocks the default. Either would take a column or the whole table, with
-any draft open there, from the reader. While held, a column the current key
-stats no longer name finds its key in the first edit's, so a held row's
-cell reads and writes its own line. What the macro sets shows as it is. A
-column change from the menu of a held table starts from the columns on
-screen, so held columns the reader keeps become their own.
-
-The snapshot is taken in the step that freezes the rows, from the last
-committed render (`shownNow` in `QueryResults`), not from a load or from
-the closure of the cell write. DataTable's unmount commit runs the
-`onWrite` of the render before the change that unmounted it, which would
-freeze what is gone. It sits in the query block's state
-(`QueryBlockState`, `tables/queryBlock.ts`) beside `stepView`, not in it:
-held in `live`, the columns would make the view dirty, and Save would pin
-them as `columns:`. A records load lands in one reducer step, which holds
-records under the rows frozen in the state it steps and then steps the
-view. Splitting the two across renders would let a load hold records under
-a frozen list an edit has since changed.
+refetch and is lost on unmount. Reset and Save show only while a field of it
+differs from the saved view's (`isDirty`).
 
 Save writes only the fields that differ from the data's defaults
 (`optionsFromView`). A block with no `view:` or `columns:` keeps following
 its data as the default changes; writing them every time would pin it.
+
+#### Rows held after a cell edit
+
+**After a cell edit the rows on screen are held (`frozen`), so an edited row
+neither moves nor vanishes.** They are held until the reader changes the view,
+resets it, or a Refresh's records land. Without that, an edit that took a row
+out of the query would drop it on the next resync, and commit any draft open in
+it. A row the query no longer returns shows its last record, stale
+(`holdRecords`).
+
+A query block also holds the columns and the view that the first edit saw, where
+the macro leaves them to the data's defaults (`showQuery`). A refetch can move
+those defaults, and take a column or the whole table, with any draft open there,
+from the reader. A column change from the menu of a held table starts from the
+columns on screen, so held columns the reader keeps become their own.
+
+What the first edit saw is taken from the last committed render (`shownNow` in
+`QueryResults`), in the step that freezes the rows. The closure of the cell
+write can be a render behind ([the cell editor](#the-cell-editor)). It sits in
+`QueryBlockState` (`tables/queryBlock.ts`) beside `stepView`: held in `live`,
+the columns would make the view dirty, and Save would pin them as `columns:`. A
+records load lands in one reducer step. Split across renders, a load could hold
+records under a frozen list that an edit has since changed.
+
+A cell edit never refetches. Refresh asks for its records only once the block's
+cell writes are delivered (`settled` in `useCellWrites`), or they would show the
+old values. The wait ends after `REFRESH_WAIT_MS` regardless: a delivery can
+stay out while connected, as when POSTs retry on backoff, and a possibly stale
+answer beats a Refresh that does nothing.
 
 ### The cell editor
 
@@ -832,23 +797,22 @@ cell closed by a key (Enter, Escape, Tab off either end) takes focus back,
 so the reader keeps their place. One closed by a click elsewhere does not,
 or it would pull focus from what was clicked.
 
-`stepEditor` (`tables/cellEditor.ts`) is the editor, and its cases are in
-the [contract](contracts/frontend-editor.md#the-cell-editor).
-`decideCellKey` (`cellKeys.ts`) decides its keys, as `decideEditorKey` does
-the outline's. Tab moves between cells even while a suggestion list is
-open, unlike the outline's popup, where Tab picks.
+`stepEditor` (`tables/cellEditor.ts`) is the editor
+([cases](contracts/frontend-editor.md#the-cell-editor)). `decideCellKey`
+(`cellKeys.ts`) decides its keys, as `decideEditorKey` does the outline's. Tab
+moves between cells even while a suggestion list is open, unlike the outline's
+popup, where Tab picks.
 
 `DataTable` commits an open draft on every way out: Enter, Tab, a mousedown
 outside (in the capture phase, so a surface that stops propagation still
 commits), a keyboard blur, the cell's row or column ceasing to render, and
 its own unmount. The unmount commit runs after the host's effect cleanups,
 in the same commit. So a host's `onWrite` must not depend on anything its
-cleanup tears down; `PlainTable`'s reads only its props. That `onWrite` is
-also the one from the render before the change that unmounted the table.
-A host that freezes what is on screen reads the last commit instead
-(`QueryResults`' `shownNow`). `PlainTable` freezes its rows from the
-closure, which holds because its table unmounts only with the block,
-whose view state goes with it.
+cleanup tears down. That `onWrite` is also the one from the render before the
+change that unmounted the table, so a host that freezes what is on screen reads
+the last commit instead (`shownNow`). `PlainTable` freezes its rows from the
+closure, which holds because its table unmounts only with the block, whose view
+state goes with it.
 
 `canEdit` gates opening a cell, never an open one. Losing it in a
 connection blip must not write a half-typed draft or close the cell. A

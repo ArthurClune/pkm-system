@@ -69,7 +69,7 @@ class BlankTitleError(ValueError):
     fields lets that through untouched). This function never commits a
     blank-titled page itself; every caller must pick an explicit policy:
     reject before mutation (the plain HTTP routes do), or -- on the ops
-    path, where a rejection wedges an offline client's replay queue
+    path, where a rejection costs an offline client the whole batch
     -- substitute a fixed fallback title (see ops_apply.py)."""
 
 
@@ -94,8 +94,8 @@ def get_or_create_page(
 
     Blankness remains a separate policy: a title that is all whitespace is
     refused with BlankTitleError. Interactive routes translate that to 422;
-    offline-replayed ops substitute their fixed fallback rather than wedging
-    the durable queue.
+    offline-replayed ops substitute their fixed fallback rather than have
+    the client drop the batch.
 
     `canonical` is the caller's `title_reader`, for a caller that resolves
     many titles; None reads the flag here."""

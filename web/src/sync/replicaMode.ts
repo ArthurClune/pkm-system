@@ -43,7 +43,7 @@ export function createReplicaMode(retryBase = RETRY_BASE_MS): ReplicaModeState {
 }
 
 export type ReplicaModeEvent =
-  /** A start succeeded, or a reset committed. */
+  /** A start succeeded, or Reset local data did. */
   | { type: "started" }
   | { type: "pass-succeeded" }
   /** A pull or a start failed. `counts`: towards the stall. */

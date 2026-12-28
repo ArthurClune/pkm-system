@@ -214,7 +214,7 @@ Each suite states its invariants in its module docstring or file header.
 
 | Suite | Checks against |
 |---|---|
-| `test_ops_state.py` | `props/model.py`, through `POST /api/ops` ([contracts/write-path.md](contracts/write-path.md), [contracts/backend.md](contracts/backend.md)) |
+| `test_ops_state.py` | `props/model.py`, through `POST /api/ops` ([contracts/write-path.md](contracts/write-path.md), [contracts/backend.md](contracts/backend.md)); and `props/page_links.py`, stated without the model: a stale edit's link opens the page it meant |
 | `test_planner_props.py` | sibling order from `positions_after` ([contracts/cli-and-mcp.md](contracts/cli-and-mcp.md)); for batches of marks and deletes, the texts and hashes from `props/model.py` ([cli-and-mcp.md § Pure planners](cli-and-mcp.md#pure-planners)) |
 | `test_unlink_props.py` | the page-delete rewriter's anti-goals; a second pass is inert |
 | `test_assistant_turn_props.py` | [the turn phase](contracts/assistant.md#the-turn-phase), on a virtual clock (`props/virtual_loop.py`) |
@@ -261,11 +261,12 @@ Rules a change to the gate must keep:
   `*Teeth.prop.ts` such as `tables/cellTeeth.prop.ts`) each break a rule
   (a mutant, a broken transport mode, a `/__proptest/*/teeth` route) through
   `expectMutantsCaught` (`props/gate.ts`), which must see a problem line
-  naming one of the mutant's `catches`. A clean run must pass. An example only
-  other invariants saw does not count, and the web run goes on past it: one
-  bug can show as different invariants in different examples. So `catches`
-  names the invariants the teeth are there to prove. Sweep a few
-  `PROPTEST_SEED` values before trusting a teeth test.
+  naming one of the mutant's `catches`. A clean run must pass. The web run goes on
+  past an example that only other invariants saw, so `catches` names the
+  invariants the teeth are there to prove. On the server the first failure ends
+  the run and the seed decides which it is, so `expect_caught` names every
+  invariant the bug breaks. Sweep a few `PROPTEST_SEED` values before trusting
+  a teeth test.
 - A property that must keep reaching a case asserts it with a floor: a share
   of an example count that a label must exceed. Without one, a property that
   stopped drawing a case stays green on the cases it still draws. On the
@@ -284,14 +285,13 @@ Rules a change to the gate must keep:
   if a fault is meant to provoke it.
 - A web example that depends on timing may not replay from its seed. It is
   still a finding: pin it as a fixed scenario, as `sync.prop.ts` does.
-- The sync harness judges time by its own clock (`props/sync/suiteClock.ts`),
-  which stands still while the test server owes an answer or the process gets
-  no turn. The recovery lease, shortened to `HARNESS_LEASE_MS`, the replica's
-  backoff retry, the paced answers and every "not within" limit read it. So a
-  `lease held` or "not retried" failure is not a load question. Every request
-  to the test server goes through `serverFetch`, or the clock runs while it is
-  out. The property's own budget is real time, so a run on a very busy machine
-  can still end as a budget problem.
+- The sync harness judges time by its own clock, which stands still while the
+  test server owes an answer or the process gets no turn. The header of
+  `props/sync/suiteClock.ts` says what reads it. So a `lease held` or "not
+  retried" failure is not a load question. Every request to the test server
+  goes through `serverFetch`, or the clock runs while it is out. The property's
+  own budget is real time, so a very busy machine can still end a run as a
+  budget problem.
 - A web suite that judges a run's outcome itself reads it through
   `runDetails` (`props/runDetails.ts`), and judges `failed` before
   `interrupted`. fast-check sets both when the time limit cuts shrinking

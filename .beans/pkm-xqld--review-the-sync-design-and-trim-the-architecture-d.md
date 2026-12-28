@@ -1,7 +1,7 @@
 ---
 # pkm-xqld
 title: Review the sync design and trim the architecture docs after the bug-fix round
-status: in-progress
+status: completed
 type: task
 priority: normal
 created_at: 2026-12-27T21:20:01Z
@@ -38,17 +38,17 @@ Leads, not findings:
 
 - [x] Write up the findings by value, each with what it costs today, the simpler shape, its risk, and what the tests already hold. Include what is sound and should be left alone.
 - [x] Arthur picks what to do. 2026-12-28: all of it, in the order that suits. Not what is under Later or Not recommended.
-- [ ] Each accepted change gets its own branch, and changes no behaviour. The property suites stay green, and a new state machine follows the property-test rule in AGENTS.md. Changes too large for this bean get their own.
+- [x] Each accepted change gets its own branch, and changes no behaviour. The property suites stay green, and a new state machine follows the property-test rule in AGENTS.md. Changes too large for this bean get their own.
 
 ## Part 2: the architecture docs
 
 After the refactors, so that the docs describe the result. Use the `check-arch-docs` and `architecture-docs` skills.
 
-- [ ] Check each claim against the code, in every doc and contract table the fixes touched.
-- [ ] Cut length. The editor, write-path and recovery docs and their contracts grew most. Look for a rule stated in both a doc and its contract, prose that a table already says, cases that a test names better, and the story of a bug instead of the rule it left.
-- [ ] Keep every rule that nothing enforces, with its reason. A shorter doc that lost one is worse.
-- [ ] Check that a newcomer can find the main path (type, queue, store, send, replay, read back) without reading the edge cases first.
-- [ ] Report what was corrected, what was cut, and what moved.
+- [x] Check each claim against the code, in every doc and contract table the fixes touched.
+- [x] Cut length. The editor, write-path and recovery docs and their contracts grew most. Look for a rule stated in both a doc and its contract, prose that a table already says, cases that a test names better, and the story of a bug instead of the rule it left.
+- [x] Keep every rule that nothing enforces, with its reason. A shorter doc that lost one is worse.
+- [x] Check that a newcomer can find the main path (type, queue, store, send, replay, read back) without reading the edge cases first.
+- [x] Report what was corrected, what was cut, and what moved.
 
 ## Findings, 2026-12-28
 
@@ -100,13 +100,28 @@ Read as of e9c1416e. The design is sound: judge, plan and execute on the server;
 
 ## Progress
 
-- [ ] pkm-eca8, block authors
-- [ ] pkm-x25p
-- [ ] pkm-fahf
-- [ ] R1 with pkm-hyzr
-- [ ] R2 and R3
-- [ ] R4 and R5
-- [ ] R6
-- [ ] R7 with pkm-rn4q and pkm-lpn9
-- [ ] R8 with pkm-1eg6
-- [ ] R9, each part in the branch that has its files
+- [x] pkm-eca8, block authors
+- [x] pkm-x25p
+- [x] pkm-fahf
+- [x] R1 with pkm-hyzr
+- [x] R2 and R3
+- [x] R4 and R5
+- [x] R6
+- [x] R7 with pkm-rn4q and pkm-lpn9
+- [x] R8 with pkm-1eg6
+- [x] R9, each part in the branch that has its files
+
+## Summary of Changes
+
+Part 1: the review's fixes and clean-ups R1 to R9 are done, each in its own branch and checked together. Not done: the server review's F4, and what stands under "Later" and "Not recommended".
+
+Part 2, the docs:
+
+- **Corrected**, the ones most likely to mislead: a batch the server refuses is dropped and delivery goes on, where the docs said that it wedges the queue; an ordinary pull refetches no view, the open ones apply the WebSocket echo; only a todo list asks the server for a block that a late replica lacks, undo does not; `made_by` is lost also when another client puts the block back; file replacement can lose rows past the damage of an unreadable queue. The commits name the rest.
+- **Cut**: cases that a doc told and its contract has as rows, reasons that a code header gives, and the walks through single failures.
+- **Moved**: Post-commit nudges follows Planning. Block authors follows Concurrent structure edits. Reading a page while a write to it waits follows Applying ops, and starts with the common case.
+- The contracts did not get shorter, since each row is a case that a model needs.
+
+Left as it is: `author_effects` counts a block as nobody's after any replayed step that copied a deleted block's text, also when the edit had no such ref. In doubt a copy is kept.
+
+Found and filed: pkm-soko, pkm-dq2a.

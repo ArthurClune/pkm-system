@@ -22,7 +22,7 @@ before and after the rewrite: one pair for all the rows one rewrite writes.
 | a page delete whose unlink changed the block's text, after its copies were inlined | one `unlink` row: `old_title` the page's stored title, `new_title` `''` | a stale edit replays it, so it cannot re-create the page |
 | a page delete, the block holding a `((uid))` to a page block | one `inline` row per uid: `old_title` the uid, `new_title` the copied text | a stale edit's `((uid))` to the gone block gets the same copy |
 | a page delete, the block doing both | both, under one hash pair | |
-| an ops batch's stale unlink or replay | the chain of [contracts/write-path.md § Conflicts](write-path.md#conflicts): an `unlink` row per stale title, then each replayed step's rows | |
+| an ops batch's stale unlink or replay | the chain of [contracts/write-path.md § Conflicts](write-path.md#conflicts): an `unlink` row per title the stale unlink made plain, then each replayed step's rows | |
 
 | `DELETE /api/page/{title}` | `page_deletions` | Reason |
 |---|---|---|

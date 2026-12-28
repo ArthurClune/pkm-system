@@ -132,12 +132,12 @@ Offline, only `ready` may edit or serve reads from the replica.
 | `starting` | the provider mounts | `start()` succeeds (`ready`); a failed start is retried on the backoff and may stall |
 | `ready` | `start()` succeeds, or a pull or reset succeeds after a report | a report below |
 | `stalled` | `STALL_AFTER_FAILURES` counted failures of a pull or a start | a later pull or start succeeds, or Reset local data |
-| `recovery-failed` | a `runRecovery` that reports (`reportReplicaFailure`) throws, unless the error is session-fatal (that is `no-replica`) | as `stalled` |
+| `recovery-failed` | a `runRecovery` that reports (`reportReplicaFailure`) throws, unless the error is session-fatal (that is `no-replica`), a poison repair owns the recovery (`poison` is held), or it is a rebase about to be retried as a reset (`wouldEscalateCorruption`) | as `stalled` |
 | `no-replica` | `replicaSync.noteUnavailable(error)`, on a session-fatal error at any replica call or the queue's `onUnavailable` latch; or the session's own report when `runtime === null` | never: only a reload brings a new worker |
 
 | Mode | Reported |
 |---|---|
-| `ready` | by each start that succeeds and each reset that commits, `ready` already or not; by a pull that succeeds only after `stalled` or `recovery-failed` |
+| `ready` | by each start that succeeds and each Reset local data that commits (`forceReadyOnSuccess`), `ready` already or not; by a pull that succeeds only after `stalled` or `recovery-failed` |
 | `stalled` | by the counted failure that makes `STALL_AFTER_FAILURES` since the last success, and by each counted one after it |
 | `recovery-failed` | by each recovery that reports one |
 | `no-replica` | once |
@@ -150,7 +150,7 @@ One backoff serves pulls and starts:
 | one fails with a retry armed | the armed one stands, and the delay with it |
 | one fails offline | none is armed; an armed one stands |
 | the same, but not counted towards the stall | as if it counted |
-| a pull, a start or a reset succeeds | cancelled; the delay and the count of failures start again |
+| a pull, a start or Reset local data succeeds | cancelled; the delay and the count of failures start again |
 | a recovery reports its failure | as it was; the pull or start it ran in fails too, if there was one |
 | the session is torn down (`stop`) | cancelled, and none is armed again |
 
@@ -163,13 +163,10 @@ One backoff serves pulls and starts:
 
 ## The recovery barrier
 
-The queue delivers nothing while its barrier has a holder, and each owner
-releases only its own claim.
-
 | Owner | Claimed by | Released by |
 |---|---|---|
-| `startup` | `clientRuntime.startup()` | `continueStartup`, once discovery answers; on poisoned rows, after `repair()` has claimed `poison` |
-| `poison` | before any durable row is marked poisoned, and while retained mark intents or rows startup found await a repair (`rejectDurableBatch`, `deliverLeased`, `markRetainedPoison`, `runRepair`) | a repair that succeeds (`runRepair`), or nothing left to repair, with no repair running (`continueStartup`, `discardPoisonIntents`) |
+| `startup` | `clientRuntime.startup()` | `continueStartup`, once discovery answers or finds the replica `unusable`; on poisoned rows, after `repair()` has claimed `poison` |
+| `poison` | before any durable row is marked poisoned, and while retained mark intents or rows startup found await a repair (`claimRejectedBatch`, for `rejectDurableBatch` and `deliverLeased`; `markRetainedPoison`; `runRepair`; the queue's construction, from retained intents) | a repair that succeeds (`runRepair`); nothing left to repair, with no repair running (`continueStartup`, `discardPoisonIntents`, `onPoisonMarkUnmatched`); or a discovery that finds the replica `unusable` (`continueStartup`) |
 | `recovery` | `runRecovery`, before its lease | the end of that run, whatever its outcome |
 | `lane` | a lane entry's terminal rejection (`deliverLaneHead`, `deliverLaneAhead`) | the first outline repair to become stable after it (`laneOwed` in `outlineRepair.ts`) |
 
@@ -182,7 +179,7 @@ releases only its own claim.
 |---|---|
 | the ordinary drain, durable rows and lane entries alike | any owner, and a socket that is down |
 | the same, when an owner claims or the socket drops while its `nextBatch()` is out | the same, whether the read answers or throws, a worker that dies included |
-| a recovery's leased flush (`OpQueue.deliverLeased`, lane entries ahead of the batch included) | `poison` only; it posts while `lane` holds, and a lane entry ahead that the server rejects is discarded as the drain discards one, and the flush goes on |
+| a recovery's leased flush (`OpQueue.deliverLeased`, lane entries ahead of the batch included) | `poison` only, and only a preemptible flush asks: the blocking one of Reset local data stops at the rejected batch itself, and a reset replays nothing. It posts while `lane` holds, and a lane entry ahead that the server rejects is discarded as the drain discards one, and the flush goes on |
 
 ## A batch the server rejects
 
@@ -201,6 +198,7 @@ POST (`deliverLeased`, lane entries ahead of its batch included):
 | `markPoisoned` succeeds | fires `onPoison`, which starts the repair |
 | a recovery's leased batch is rejected | `deliverLeased` claims `poison`, starts the mark without awaiting it (the run's own lease holds the worker gate the mark passes, so it lands once the run aborts), and throws: the row's ack never reaches `heldAcks`. A preemptible recovery reports no failure; a blocking reset refuses as "rejected-batch repair in progress", never `ResetBlockedError` |
 | the mark RPC fails | the `poison` claim stays, because the row is still unmarked |
+| the mark finds no row (`onPoisonMarkUnmatched`) | the claim is released at once; during discovery `continueStartup` releases it, and a running repair keeps it until it succeeds |
 | two `markRetainedPoison` calls overlap (a leased rejection's unawaited mark, Retry beside the drain's) | each removes only the intents it took, by `id` and `batch_id` (`withoutIntents`): an intent added while it awaited is unmarked, and Retry needs it |
 | `retryPoisonMarks()` fails | the barrier stays, with Retry and "Discard rejected change" (`Sync.discardProblem()`) |
 | a pull pass needs a recovery while the claim is held | it leaves the recovery to the repair, and one more pull is owed for the claim's release (`owePoisonPull` in `replicaSync.ts`) |
@@ -222,12 +220,12 @@ of a failed run carry into the next, merged by `orderedPoisonEvents`
 | Trigger | Detected by | Kind |
 |---|---|---|
 | A deploy changed the client schema | `SCHEMA_VERSION` (sha256 of base and client DDL) differs from the stored value | `reset` |
-| The server DB was rebuilt (import) or restored (`pkm.backup.restore`), or activation rotated the generation | `generation` mismatch in any payload | `rebase` |
+| The server DB was rebuilt (import) or restored (`pkm.backup.restore`), or activation rotated the generation | `generation` mismatch in a changes payload (`applyChanges`) | `rebase` |
 | Cursor ahead of the journal | `reset: true` from the feed | `rebase` |
 | The deferred FK check fails at COMMIT | `applyChanges` returns `needs-bootstrap` | `rebase` |
 | A title stays parked after the upserts | `assertNoParkedTitles` throws `StaleTitleHolderError`, then `needs-bootstrap` | `rebase` |
-| Corruption (`SQLITE_CORRUPT`, `SQLITE_CORRUPT_VTAB`) applying a window or snapshot | `isCorruptionError`, once per session, after posting `replica.diagnostics()` to `POST /api/client/diagnostics` | `reset` |
-| One cursor fails `WINDOW_STRIKES` times with one message | `isWindowFailure`, which counts only a `ReplicaError` that is neither corruption nor availability; posted as `window-unappliable` | `rebase`, which keeps the queue |
+| Corruption (`SQLITE_CORRUPT`, `SQLITE_CORRUPT_VTAB`) applying a window, or a `rebase`'s snapshot | `isCorruptionError`, once per session, after posting `replica.diagnostics()` to `POST /api/client/diagnostics` | `reset` |
+| One cursor fails `WINDOW_STRIKES` times with one message | `isWindowFailure`, which counts only a `ReplicaError` that is neither corruption nor availability; once per session (`rebasedForUnappliableWindow`); posted as `window-unappliable` | `rebase`, which keeps the queue |
 
 ## The recovery lease
 
@@ -253,7 +251,7 @@ The lease bounds the worker gate span in
 | a `reset`'s rebuild fails | none needed: `rebuildSchema` rebuilds the tables in one transaction, so the old database stays whole |
 | a `reset` meets a corruption error | `rebuildOrReplaceFile` (`replica/workerHandlers.ts`) unlinks the file (`discardDbFile`) and rebuilds on a fresh one |
 | a `rebase`'s snapshot deletes rows from a damaged file | `rebaseOrReplaceFile` replaces the file and keeps the queue, through the carry |
-| a handler's corruption error, when a plain read of `pending_ops` fails too (`withQueue`) | the rows that can still be read are carried (`salvagePendingRows`: the prefix before the damage, merged with any carry), the file is replaced, and the handler runs again |
+| a handler's corruption error, when a plain read of `pending_ops` fails too (`withQueue`) | the rows that can still be read are carried (`salvagePendingRows`: the prefix before the damage, merged with any carry), the file is replaced, and the handler runs again. The rows past the damage are lost |
 | corruption elsewhere, such as the FTS index | the queue stays readable and the damage keeps its own repair |
 
 The delivery of a row that a committed `reset` dropped
@@ -276,4 +274,4 @@ The carry, `/pkm-replica-carry.sqlite3` (`carryStore.ts`):
 | that import commits | the carry is discarded, before the snapshot applies |
 | a queue handler | reaches the database through `queueDb`, which adopts a leftover carry first, then gives a new file its schema and an older one the client tables it lacks |
 | `rebuildOrReplaceFile`, `rebaseOrReplaceFile`, `replaceUnreadableQueue`, `diagnostics` | use `db()`, never `queueDb` |
-| both files damaged at once | the only case in which a row is lost |
+| both files damaged at once | rows neither file can still be read for are lost. No other damage to the carry loses a row |

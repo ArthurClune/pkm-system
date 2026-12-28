@@ -163,12 +163,12 @@ the host.
 
 KaTeX, beautiful-mermaid, stock mermaid, pdf.js, highlight.js, the
 `/link-local-file` picker, the tables chunk, the Todos page, the due strip's
-rows and the assistant panel each load behind a cached module-level `import()` promise, so Vite emits
-each as its own chunk. A
-rejected promise is cleared, so one failed fetch cannot wedge every later
-render. For a component, `lazyLoader` (`components/lazyComponent.ts`) is
-that cache and `useLazy` renders from it. Its `peek()` gives a mount after
-the load the component on its first render, not a placeholder for a frame.
+rows and the assistant panel each load behind a cached module-level `import()`
+promise, so Vite emits each as its own chunk. A rejected promise is cleared, so
+one failed fetch cannot wedge every later render. For a component, `lazyLoader`
+(`components/lazyComponent.ts`) is that cache and `useLazy` renders from it. Its
+`peek()` gives a mount after the load the component on its first render, not a
+placeholder for a frame.
 
 **A chunk that fails to load never reloads the page by itself.** A reload
 loses what only this tab holds, such as an unsent assistant message, and no

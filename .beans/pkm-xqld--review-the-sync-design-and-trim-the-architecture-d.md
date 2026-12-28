@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-27T21:20:01Z
-updated_at: 2026-12-28T15:07:08Z
+updated_at: 2026-12-28T15:23:25Z
 blocked_by:
     - pkm-1etf
     - pkm-kf3d
@@ -36,7 +36,7 @@ Leads, not findings:
 - A redo can still delete a line that another device has just moved, with no copy (pkm-eca8), because a delete does not say which page it was planned on. Arthur agreed on 2026-12-28 to ship the undo fixes with this open and to settle it here. Until then the undo property can fail on it, about once in 40 million examples. Weigh the three ways in that bean together with who-wrote-what above: both come from the server not being told enough.
 - Undo merges text in the browser (`carryEdit`) and the server replays renames over text. Check that the split is deliberate and stated.
 
-- [ ] Write up the findings by value, each with what it costs today, the simpler shape, its risk, and what the tests already hold. Include what is sound and should be left alone.
+- [x] Write up the findings by value, each with what it costs today, the simpler shape, its risk, and what the tests already hold. Include what is sound and should be left alone.
 - [ ] Arthur picks what to do.
 - [ ] Each accepted change gets its own branch, and changes no behaviour. The property suites stay green, and a new state machine follows the property-test rule in AGENTS.md. Changes too large for this bean get their own.
 
@@ -49,3 +49,51 @@ After the refactors, so that the docs describe the result. Use the `check-arch-d
 - [ ] Keep every rule that nothing enforces, with its reason. A shorter doc that lost one is worse.
 - [ ] Check that a newcomer can find the main path (type, queue, store, send, replay, read back) without reading the edge cases first.
 - [ ] Report what was corrected, what was cut, and what moved.
+
+## Findings, 2026-12-28
+
+Read as of e9c1416e. The design is sound: judge, plan and execute on the server; one queue, one barrier and one order in the tab; the replica takes pending effects off, lands the server's rows and replays. What has grown is the wiring around it. Prototypes were run against unit tests only, never the property, browser or perf gates.
+
+### Changes in behaviour, each with its own bean
+
+| Bean | What |
+|---|---|
+| pkm-eca8 | The server records which tab made a block, in place of the tab's own guess. Closes most of pkm-ppws. Design in docs/superpowers/specs/2026-12-28-block-authors-design.md |
+| pkm-x25p | Another device's edit can go from an open page just after a reconnect |
+| pkm-fahf | The echo of an edit carries its text before the replay |
+| pkm-1eg6 | Link does not show in a page open in the sidebar |
+| pkm-rn4q, pkm-lpn9, pkm-hyzr | Three rare faults in the queue and the banner |
+
+### Refactors, by value
+
+| # | Area | Today | Simpler | Risk | Held by |
+|---|---|---|---|---|---|
+| R1 | sync/syncState.ts | the banner keeps the winning problem and four notes of what it hid, with about eleven helpers | one slot per source and one ranking; about 250 lines to 130. A prototype agreed over 26,284 transitions, except in pkm-hyzr's case | low to medium | syncState, session and banner model tests |
+| R2 | replica/workerHandlers.ts | "save the queue, replace the file, import it" written three times; the schema asked for in about eight places | one replaceFile, moveQueue and ensureSchema; prototype +65 -113 | low to medium, it is the data-loss path | about 35 carry tests, queueUnreadable props |
+| R3 | replica/recoveryGate.ts, workerHandlers.ts | one lease held in two objects | one module: idle, held, committing | low | recoveryLease props |
+| R4 | outline/outlineState.ts, outlineSessions.ts | a page's waiting writes in five collections that must agree | one map; prototyped | low to medium | page-read property and teeth, whose field names change |
+| R5 | outline, session.ts | each view passes other devices' batches to its session; forgotten once (pkm-n4lk) | session.ts tells the outlines; prototype +24 -46 | low to medium | the same, and a new test for a view that does not subscribe |
+| R6 | server ops_apply, replay_core, ops_core | a hashed edit in a stale batch is decided in six places, over three walks | one Walk, one pure "whose link is this"; about -110 +70 | medium | ops props and teeth, exact charge tests; patch points move |
+| R7 | sync/replicaSync.ts | the replica's mode and its retry implied by seven variables | a pure replicaMode.ts like queueState.ts | medium | about 115 tests; a property suite may follow |
+| R8 | outline callers | "queue it, then show it" written four times | one helper, with pkm-1eg6, after pkm-eca8 | low | each caller's tests |
+| R9 | several | small: recoverInPass in pullLoop; one op at a time in applyLocalOps; the split of stale_page; RewriteHistory's three states; idle snapshot steps; dead functions and untrue comments; small outline clean-ups | as in each | low | unit tests |
+
+### Later, or only with something else
+
+- A session's own read as an explicit machine, and the write record in its own file: after R4 and R5.
+- store.py in three: just before the record of page renames (pkm-tjfz). R6 comes before that record too, which would then replace one function.
+- The path for no replica at all, and the drain's run state: worth little alone.
+- A queued write's pages kept with it: changes the replica's tables and some behaviour. Its own bean if wanted.
+
+### Not recommended
+
+- Taking out the foreign-key guard in replayPending. 60,000 random replays with valid data never needed it, but it is the only net under a future bug in the local apply, and without it the replica could be stuck at every window. Its property, "valid ops never dangle", is worth adding.
+- One helper for "read, then read again": four different rules.
+- One form of "is it safe to go?": three questions and a count.
+- Fewer cases in the stale unlink now: each has a contract row and a test.
+
+### Leads answered
+
+- Writes on their way: the queue, the replica and the outline answer different questions. The waste is inside the outline (R4).
+- Undo merges text in the browser and the server replays renames: deliberate. The overlap was retitled in ownText.ts, which pkm-eca8 takes out.
+- A hash per block in the delete works with the present walk, but does not close pkm-eca8.

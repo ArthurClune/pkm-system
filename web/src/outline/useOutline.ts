@@ -411,16 +411,6 @@ export function useOutline(
       .catch(() => undefined); // next resync will repair
   }, [pageTitle]);
 
-  // Remote batches: the same applyOps as local edits. Text updates always
-  // land on the block tree, even for the focused block — focus does not imply
-  // an unflushed local draft. While a draft is pending the focused textarea
-  // keeps showing it (useBlockDraft asks pendingDraft), and its flush carries
-  // the hash of the draft's base, not of the remote text now in the tree. The
-  // server therefore keeps the other text as a conflict copy, whichever edit
-  // arrives first.
-  useEffect(() => sync.subscribe(
-    (batch) => sessionRef.current?.applyRemote(batch)), [sync]);
-
   // A draft on another block is flushed before this block's focus or draft
   // takes over. Its textarea may have unmounted with no blur (a remote batch
   // removed the block), and replacing the draft would drop its text.

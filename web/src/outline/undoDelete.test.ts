@@ -12,7 +12,7 @@ import { planCommand } from "./command";
 import { openDraft } from "./draft";
 import { backspaceAtStart, splitBlock, type EditResult } from "./edits";
 import { acquireOutlineSession, trackActiveOutlineWrite,
-         type OutlineSessionHandle } from "./outlineSessions";
+         hearOutlineBatch, type OutlineSessionHandle } from "./outlineSessions";
 import { noteRetitledHere } from "./ownWrites";
 import { applyOps, findNode } from "./tree";
 import { historyIdle, performRedo, performUndo, recordHistory,
@@ -75,7 +75,7 @@ function aside(...ops: BlockOp[]): void {
   handle!.applyLocal(sync.enqueue(ops, ["page", PAGE]), ops);
 }
 const elsewhere = (...ops: BlockOp[]) =>
-  handle!.applyRemote({ client_id: clientIdOf("other"), ts: 1, ops });
+  hearOutlineBatch({ client_id: clientIdOf("other"), ts: 1, ops });
 
 /** The delete that `press` sends, with the blocks it takes on the server. */
 function deleteBy(press: typeof performUndo, uid = N) {

@@ -132,8 +132,10 @@ there. The settling of that write reads it again. The rule is
 on the safe side: a page this tab emptied while another device wrote to it can
 stay loading until the reconnect.
 
-Every view passes other devices' batches to its sessions from when it opens
-them, before any outline is mounted. A read that was out when a batch came may
+`sync/session.ts` tells the outlines of other devices' batches
+(`hearOutlineBatch`), so a view need not subscribe for the page it shows. A page
+hears them from when a view opens it, before any outline is mounted, and while a
+request that reads it is out. A read that was out when a batch came may
 lack it. The page shows that read and asks for another at once. Refusing it
 would keep the page loading for as long as another device writes to it.
 

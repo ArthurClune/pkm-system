@@ -11,7 +11,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState,
 import { apiFetch } from "../api/client";
 import { setOfflineGateway } from "../api/offlineGateway";
 import { attachActiveOutlineWriteReplay, forgetLeftoverWrites,
-         repairActiveOutlineSessions, trackActiveOutlineWrite,
+         hearOutlineBatch, repairActiveOutlineSessions, trackActiveOutlineWrite,
          retryPutOffReads, trackLeftoverWrite }
   from "../outline/outlineSessions";
 import { createReplica, type Replica } from "../replica/client";
@@ -192,6 +192,7 @@ export function SyncProvider({ children, replica }: {
       track: trackActiveOutlineWrite,
       trackLeftover: trackLeftoverWrite,
       forgetLeftovers: forgetLeftoverWrites,
+      hear: hearOutlineBatch,
       attachReplay: attachActiveOutlineWriteReplay,
       repairSessions: repairActiveOutlineSessions,
       retryPutOffReads,

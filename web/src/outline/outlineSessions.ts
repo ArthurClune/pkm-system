@@ -145,10 +145,6 @@ export interface OutlineSessionHandle {
   ): () => void;
   applyLocal(ticket: WriteTicket, ops: readonly BlockOp[]): void;
   applyOptimistic(blocks: BlockNode[]): void;
-  /** Hears another device's batch. Every view that holds a session passes
-   * them on from when it opens it, so a page hears them before its outline
-   * is mounted; a batch counts once however many do. */
-  applyRemote(batch: WsBatch): void;
   /** Reads the page again, through `load` or the elected loader. */
   requestAuthoritative(load?: OutlineLoader): Promise<void>;
   release(): void;
@@ -162,8 +158,6 @@ export interface CapturedOutlineReads {
   receive(title: RawTitle, blocks: BlockNode[],
           open: () => OutlineSessionHandle, load: OutlineLoader,
           behindUntil?: BehindUntil): void;
-  /** A batch from another device that came while the request was out. */
-  hear(batch: WsBatch): void;
   release(): void;
 }
 
@@ -230,7 +224,6 @@ interface Session {
   listeners: Set<() => void>;
   editor: LeaseRecord | null;
   waiters: LeaseRecord[];
-  seenRemote: WeakSet<WsBatch>;
   authoritativeRead: Promise<void> | null;
   authoritativeAgain: boolean;
   reservations: number;
@@ -792,7 +785,6 @@ function createSession(
     listeners: new Set(),
     editor: null,
     waiters: [],
-    seenRemote: new WeakSet(),
     authoritativeRead: null,
     authoritativeAgain: false,
     reservations: 0,
@@ -1015,9 +1007,6 @@ export function acquireOutlineSession(
         type: "local-tree", blocks,
       }));
     },
-    applyRemote: (batch) => {
-      if (!released) hearRemote(session, batch);
-    },
     requestAuthoritative: (load) => requestAuthoritative(session, load),
     release: () => {
       if (released) return;
@@ -1056,14 +1045,26 @@ export function isOutlineEditorActive(title: RawTitle): boolean {
 }
 
 function hearRemote(session: Session, batch: WsBatch): void {
-  if (session.seenRemote.has(batch)) return;
-  session.seenRemote.add(batch);
   const prior = session.state;
   applyTransition(session, transitionOutline(prior, {
     type: "remote-ops", ops: batch.ops, nowMs: Date.now(),
     unmounted: !hasOutline(session),
   }));
   keepRepaired(session.repairTarget, prior, session.state);
+}
+
+/** What each request for several pages has heard since it was sent. */
+const heardByRequest = new Set<WsBatch[]>();
+
+/** Another device's batch. A page hears it from when a view opens it, before
+ * its outline is mounted, and one with no view while a request that reads it
+ * is out. One kept only by its writes is `behind`, and stays so. */
+export function hearOutlineBatch(batch: WsBatch): void {
+  for (const heard of heardByRequest) heard.push(batch);
+  for (const session of [...sessions.values()]) {
+    const requested = session.reservations > session.manualReads.size;
+    if (session.handles > 0 || requested) hearRemote(session, batch);
+  }
 }
 
 /** Runs every read that had no answer: the replica may have one now. A page
@@ -1240,6 +1241,7 @@ export function attachActiveOutlineWriteReplay(
 export function captureActiveOutlineReads(): CapturedOutlineReads {
   const sent = settlements;
   const heard: WsBatch[] = [];
+  heardByRequest.add(heard);
   const lacks = new Set(leftovers);
   capturedLeftovers.add(lacks);
   const captures = new Map<string, CapturedOutlineRead>();
@@ -1290,19 +1292,13 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
         void handle.requestAuthoritative(load).catch(() => undefined);
       } else {
         const token = handle.beginAuthoritativeRead();
-        for (const batch of heard) handle.applyRemote(batch);
+        const session = sessions.get(title)!;
+        for (const batch of heard) hearRemote(session, batch);
         handle.receiveAuthoritative(token, blocks, behindUntil);
       }
     },
-    hear: (batch) => {
-      heard.push(batch);
-      // One may have no view to tell it, kept only by a read still out.
-      for (const title of captures.keys()) {
-        const session = sessions.get(title);
-        if (session) hearRemote(session, batch);
-      }
-    },
     release: () => {
+      heardByRequest.delete(heard);
       capturedLeftovers.delete(lacks);
       for (const read of captures.values()) read.release();
     },

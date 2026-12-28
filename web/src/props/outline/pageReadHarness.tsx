@@ -761,16 +761,11 @@ class PageReads {
       }
       return day;
     };
-    const unsubscribe = this.sync.subscribe((batch) => {
-      day?.applyRemote(batch);
-      if (open && day === null) reads.hear(batch);
-    });
     this.refetchRef.current = () => {
       if (open) void day?.requestAuthoritative().catch(() => undefined);
     };
     this.view = { day: true, close: () => {
       open = false;
-      unsubscribe();
       reads.release();
       unmount();
       day?.release();

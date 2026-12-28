@@ -109,6 +109,9 @@ export interface OutlineHooks {
   track(ticket: WriteTicket, ops: readonly BlockOp[]): void;
   /** A batch an earlier page load left undelivered. */
   trackLeftover(ticket: WriteTicket, ops: readonly BlockOp[]): void;
+  /** Another device's batch. Every open page hears it here, so a view need
+   * not subscribe for the page it shows. */
+  hear(batch: WsBatch): void;
   /** The replica is gone for the session, and no leftover will be delivered. */
   forgetLeftovers(): void;
   attachReplay(ticket: WriteTicket, title: RawTitle,
@@ -490,6 +493,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     onBatch: (batch) => {
       afterBatch = true;
       if (batch.client_id === clientId) return; // our own echo
+      outlines.hear(batch);
       subscribers.forEach((fn) => fn(batch));
     },
     onSeq: (frame) => {

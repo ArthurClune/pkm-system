@@ -5,7 +5,7 @@ import type { RawTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { block, orderIdxOf, uidOf, ticketIdOf, clientIdOf, typeProbe, rawTitleOf } from "../test-helpers";
 import { acquireOutlineSession, attachActiveOutlineWriteReplay,
-         captureActiveOutlineReads, forgetLeftoverWrites,
+         captureActiveOutlineReads, hearOutlineBatch, forgetLeftoverWrites,
          isOutlineEditorActive, isOutlineSessionActive,
          peekOutlineSession,
          repairActiveOutlineSessions,
@@ -549,9 +549,9 @@ it("asks for authority when a remote batch moves a block off the page and back",
     const batch = (...titles: RawTitle[]) => ({
       client_id: clientIdOf("remote"), ts: 1, ops: titles.map(move),
     });
-    session.applyRemote(batch(title));
+    hearOutlineBatch(batch(title));
     expect(load).not.toHaveBeenCalled();
-    session.applyRemote(batch(rawTitleOf("Elsewhere"), title));
+    hearOutlineBatch(batch(rawTitleOf("Elsewhere"), title));
     expect(load).toHaveBeenCalledTimes(1);
   } finally {
     session.release();
@@ -583,7 +583,7 @@ it("keeps repair pending when a remote revision advances during its GET", async 
   const repairing = repairActiveOutlineSessions();
   try {
     await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
-    session.applyRemote({
+    hearOutlineBatch({
       client_id: clientIdOf("remote"), ts: 1, ops: [update("remote advance")],
     });
 
@@ -624,7 +624,7 @@ it("does not read a repaired page again for a batch heard while the repair "
   const repairing = repairActiveOutlineSessions();
   await vi.waitFor(() =>
     expect(first.getSnapshot().blocks[0].text).toBe("repaired"));
-  first.applyRemote({
+  hearOutlineBatch({
     client_id: clientIdOf("remote"), ts: 1, ops: [update("theirs")] });
   slow.resolve([block("tuid-u2", "repaired")]);
   await repairing;
@@ -1119,7 +1119,7 @@ it("tries a page again that a repair found no blocks of before it was shown",
      const made: BlockOp = { op: "create", uid: uidOf("tuid-u1"),
        page_title: title, parent_uid: null, order_idx: orderIdxOf(0),
        text: "from elsewhere" };
-     outline.applyRemote({
+     hearOutlineBatch({
        client_id: clientIdOf("elsewhere"), ts: 1, ops: [made] });
      outline.applyLocal({
        id: ticketIdOf("unread-out-of-reach"), scope: ["page", title],
@@ -1172,7 +1172,7 @@ it("reads a page again when a batch came during a request that read it, "
   left.release();
 
   const reads = captureActiveOutlineReads();
-  reads.hear({ client_id: clientIdOf("other"), ts: 1, ops: [{
+  hearOutlineBatch({ client_id: clientIdOf("other"), ts: 1, ops: [{
     op: "update_text", uid: uidOf("tuid-u1"), text: "new",
   }] });
   const day = acquireOutlineSession(title, null);
@@ -1192,7 +1192,7 @@ it("keeps a page current for the outline about to mount when a read of its "
   const view = acquireOutlineSession(rawTitleOf("Read again at once"), null);
   view.setAuthoritativeLoader("page", async () => [block("tuid-u1", "new")]);
   const token = view.beginAuthoritativeRead();
-  view.applyRemote({ client_id: clientIdOf("other"), ts: 1, ops: [{
+  hearOutlineBatch({ client_id: clientIdOf("other"), ts: 1, ops: [{
     op: "update_text", uid: uidOf("tuid-u1"), text: "new",
   }] });
   view.receiveAuthoritative(token, [block("tuid-u1", "old")]);
@@ -1569,4 +1569,44 @@ describe("a write an earlier page load left", () => {
     expect(load).toHaveBeenCalledTimes(1);
     handle.release();
   });
+});
+
+it("tells a page of another device's batch while a view or a request holds it, "
+   + "and not while only its write does", async () => {
+  const title = rawTitleOf("Who hears");
+  const theirs = (text: string) => hearOutlineBatch({
+    client_id: clientIdOf("other"), ts: 1,
+    ops: [{ op: "update_text", uid: uidOf("tuid-u1"), text }] });
+  const shown = () => {
+    const page = acquireOutlineSession(title, null);
+    const [{ text }] = page.getSnapshot().blocks;
+    page.release();
+    return text;
+  };
+  let deliver!: () => void;
+  const view = acquireOutlineSession(title, [block("tuid-u1", "old")]);
+  view.setAuthoritativeLoader("editable", async () => []);
+  theirs("viewed");
+  expect(shown()).toBe("viewed");
+
+  view.applyLocal({
+    id: ticketIdOf("who-hears"), scope: ["page", title],
+    settled: Promise.resolve({ status: "persisted", pending: 1 }),
+    delivered: new Promise((resolve) => {
+      deliver = () => { resolve({ status: "delivered" }); };
+    }),
+  }, []);
+  view.release();
+  theirs("nobody looks");
+  expect(shown()).toBe("viewed");
+
+  const reads = captureActiveOutlineReads();
+  theirs("requested");
+  expect(shown()).toBe("requested");
+  reads.release();
+  theirs("nobody looks");
+  expect(shown()).toBe("requested");
+
+  deliver();
+  await vi.waitFor(() => { expect(isOutlineSessionActive(title)).toBe(false); });
 });

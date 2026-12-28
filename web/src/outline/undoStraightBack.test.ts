@@ -11,7 +11,7 @@ import { planCommand } from "./command";
 import { backspaceAtStart, splitBlock, type EditResult,
          type FocusTarget } from "./edits";
 import { acquireOutlineSession, trackActiveOutlineWrite,
-         type OutlineSessionHandle } from "./outlineSessions";
+         hearOutlineBatch, type OutlineSessionHandle } from "./outlineSessions";
 import { applyOps } from "./tree";
 import { performRedo, performUndo, recordHistory, registerOutlineHistory,
          resetHistory } from "./undoManager";
@@ -74,7 +74,7 @@ function aside(...ops: BlockOp[]): void {
   handle.applyLocal(sync.enqueue(ops, ["page", PAGE]), ops);
 }
 const elsewhere = (...ops: BlockOp[]) =>
-  handle.applyRemote({ client_id: clientIdOf("other"), ts: 1, ops });
+  hearOutlineBatch({ client_id: clientIdOf("other"), ts: 1, ops });
 
 /** Undone and redone twice: the same two pages each time. */
 function backAndForth(undone: unknown[]): void {

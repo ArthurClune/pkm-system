@@ -64,7 +64,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PagePayload } from "../api/payloads";
 import { loadOutlineBlocks, readPage, statusOf } from "./loadOutlineBlocks";
 import type { MissingPagePolicy } from "./missingPage";
-import { useSyncActions } from "../sync/SyncProvider";
 import {
   acquireOutlineSession,
   type BehindUntil,
@@ -254,10 +253,6 @@ export function useOutlinePageLoad(
       handle.release();
     };
   }, [load, key]);
-
-  const sync = useSyncActions();
-  useEffect(() => sync.subscribe(
-    (batch) => sessionRef.current?.applyRemote(batch)), [sync]);
 
   const payload = payloadState?.title === title ? payloadState.payload : null;
   const loadedRef = useRef(false);

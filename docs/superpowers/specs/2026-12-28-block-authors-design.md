@@ -1,8 +1,7 @@
 # The server knows whose words a block holds
 
-Direction agreed by Arthur on 2026-12-28; the details below are for his
-approval. Fixes pkm-eca8 and most of pkm-ppws. Came out of the sync design
-review (pkm-xqld).
+Approved by Arthur on 2026-12-28. Fixes pkm-eca8 and most of pkm-ppws. Came out
+of the sync design review (pkm-xqld).
 
 ## Intent
 

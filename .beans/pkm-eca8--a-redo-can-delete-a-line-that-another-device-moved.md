@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: high
 created_at: 2026-12-28T02:11:41Z
-updated_at: 2026-12-28T15:11:58Z
+updated_at: 2026-12-28T15:27:44Z
 parent: pkm-1aqj
 ---
 
@@ -83,7 +83,7 @@ refused whole. Its text goes to the daily note. Main puts N back.
 
 The first is for the sync design review (pkm-xqld).
 
-- [ ] Decide which way
+- [x] Decide which way
 - [ ] A failing test for the steps above, at the server or in
       web/src/outline/undoDelete.test.ts
 - [ ] A scene in the undo property that reaches it in a normal run, with a floor
@@ -93,4 +93,4 @@ The first is for the sync design review (pkm-xqld).
 
 ## Decided
 
-Arthur, 2026-12-28: none of the four. The server records which client made each block and whether another has written in it since, and an undo's or redo's delete asks it to keep a copy unless all of that is this tab's. The delete then need not name its page, and the tab's own record (ownText.ts) goes. Design: docs/superpowers/specs/2026-12-28-block-authors-design.md, whose details he has still to approve.
+Arthur, 2026-12-28: none of the four. The server records which client made each block and whether another has written in it since, and an undo's or redo's delete asks it to keep a copy unless all of that is this tab's. The delete then need not name its page, and the tab's own record (ownText.ts) goes. Design: docs/superpowers/specs/2026-12-28-block-authors-design.md, approved the same day.

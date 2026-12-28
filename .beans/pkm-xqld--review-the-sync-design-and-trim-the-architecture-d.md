@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-27T21:20:01Z
-updated_at: 2026-12-28T15:23:25Z
+updated_at: 2026-12-28T15:27:44Z
 blocked_by:
     - pkm-1etf
     - pkm-kf3d
@@ -37,7 +37,7 @@ Leads, not findings:
 - Undo merges text in the browser (`carryEdit`) and the server replays renames over text. Check that the split is deliberate and stated.
 
 - [x] Write up the findings by value, each with what it costs today, the simpler shape, its risk, and what the tests already hold. Include what is sound and should be left alone.
-- [ ] Arthur picks what to do.
+- [x] Arthur picks what to do. 2026-12-28: all of it, in the order that suits. Not what is under Later or Not recommended.
 - [ ] Each accepted change gets its own branch, and changes no behaviour. The property suites stay green, and a new state machine follows the property-test rule in AGENTS.md. Changes too large for this bean get their own.
 
 ## Part 2: the architecture docs
@@ -97,3 +97,16 @@ Read as of e9c1416e. The design is sound: judge, plan and execute on the server;
 - Writes on their way: the queue, the replica and the outline answer different questions. The waste is inside the outline (R4).
 - Undo merges text in the browser and the server replays renames: deliberate. The overlap was retitled in ownText.ts, which pkm-eca8 takes out.
 - A hash per block in the delete works with the present walk, but does not close pkm-eca8.
+
+## Progress
+
+- [ ] pkm-eca8, block authors
+- [ ] pkm-x25p
+- [ ] pkm-fahf
+- [ ] R1 with pkm-hyzr
+- [ ] R2 and R3
+- [ ] R4 and R5
+- [ ] R6
+- [ ] R7 with pkm-rn4q and pkm-lpn9
+- [ ] R8 with pkm-1eg6
+- [ ] R9, each part in the branch that has its files

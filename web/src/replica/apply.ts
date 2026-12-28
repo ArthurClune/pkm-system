@@ -45,7 +45,7 @@ import { parseTombstoneId, tombstoneIdOfWire, type TombstoneId } from "../sync/w
 import { allBatches, deleteBatch } from "./queue";
 import { dropStrandedLocalPages, reconcileActivationPageTitles,
          reconcilePage } from "./reconcile";
-import { clearReplayLog, dropWindowRecords, enqueuedAt, pruneReplayBatches,
+import { clearReplayLog, dropWindowRecords, enqueuedAt,
          recordEnqueue } from "./replayLog";
 import { type FreedPages, rewind } from "./rewind";
 
@@ -65,7 +65,6 @@ export type ApplyResult =
   | { status: "pending-changed" };
 
 const upsertPage = (db: ReplicaDb, p: SyncPage): void => {
-  reconcilePage(db, p); // offline-created page? remap its rows first
   db.exec(
     "INSERT INTO pages(id, title, created_at, updated_at) VALUES (?,?,?,?)" +
     " ON CONFLICT(id) DO UPDATE SET title = excluded.title," +
@@ -126,6 +125,8 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
     db.exec("DELETE FROM refs");
     db.exec("DELETE FROM block_refs");
     db.exec("DELETE FROM blocks");
+    // every local (negative-id) page goes too, so the snapshot's pages meet
+    // none to reconcile
     db.exec("DELETE FROM pages");
     db.exec("DELETE FROM sidebar_entries");
     // the snapshot is every row's base; the replay below records afresh
@@ -141,9 +142,7 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
     deleteMeta(db, DEFERRED_BLOCK_TOMBSTONES); // the snapshot is the whole state
     setPlainSpaceTitleCanonicalization(
       db, snap.plain_space_title_canonicalization);
-    reconcileActivationPageTitles(db);
     const dropped = dropAppliedPending(db, snap.applied_batches);
-    pruneReplayBatches(db);
     replayPending(db, nowMs, new Map());
     return dropped;
   });
@@ -605,13 +604,15 @@ function applyWindow(db: ReplicaDb, feed: Changes, nowMs: number,
       tombs.flatMap((tm) => tm.kind === "block" ? [tm.id] : []));
     const atHead = feed.next_since >= feed.latest_seq;
     const dropped = dropAppliedPending(db, feed.applied_batches, droppable);
-    pruneReplayBatches(db);
     const freed = rewind(db, "pending");
     for (const tomb of tombs) {
       if (tomb.kind !== "block") applyTombstone(db, tomb);
     }
     const parkedPages = parkTakenTitles(db, "pages", feed.pages);
-    for (const p of feed.pages) upsertPage(db, p);
+    for (const p of feed.pages) {
+      reconcilePage(db, p); // offline-created page? remap its rows first
+      upsertPage(db, p);
+    }
     assertNoParkedTitles(db, "pages", parkedPages);
     for (const b of feed.blocks) upsertBlock(db, b);
     dropWindowRecords(db, { uids: [...feed.blocks.map((b) => b.uid), ...owed],

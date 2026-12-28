@@ -165,7 +165,7 @@ rows, and replays each batch as if it were enqueued again.
 
 | Step | Why it sits there |
 |---|---|
-| 1. `dropAppliedPending`, `pruneReplayBatches` | A batch the payload already holds stops being pending ([below](#a-payload-that-already-holds-a-pending-batch)) |
+| 1. `dropAppliedPending` | A batch the payload already holds stops being pending ([below](#a-payload-that-already-holds-a-pending-batch)) |
 | 2. `rewind("pending")` | Pending effects come off, so step 9 is a first apply. Poisoned batches are rewound and not replayed |
 | 3. Page and sidebar tombstones | Titles are UNIQUE, so a row that gave a title up goes before the row that took it |
 | 4. Page upserts | `reconcilePage` remaps local page ids, replay-log keys included. `parkTakenTitles` parks a swapped title until its own upsert |
@@ -236,8 +236,8 @@ names nothing; its commit deletes acked rows itself
 write to it, and `rewind` (`replica/rewind.ts`) puts every recorded row back.
 The headers of `replica/replayLog.ts` and `rewind.ts` give the record shapes,
 a batch's states and the restore order. `replay_batches` holds each batch's
-`enqueued_ms`, reused as the stamp of every replay; a page keeps the later of
-its `updated_at` and the stamp.
+`enqueued_ms`, reused as the stamp of every replay, and goes with the batch's
+`pending_ops` row. A page keeps the later of its `updated_at` and the stamp.
 
 `rewind` undoes the shifts of every skipped or re-placed create and move,
 so the replica does not depend on the server journalling a skipped op's

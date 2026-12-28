@@ -22,7 +22,7 @@ import type { ReplicaDb } from "./db";
 import { LocalOpError, tryLocalOp } from "./localOps";
 import { getMeta } from "./meta";
 import { parsePendingOps } from "./pendingOps";
-import { recordEnqueue } from "./replayLog";
+import { forgetEnqueue, recordEnqueue } from "./replayLog";
 import { sha256Hex } from "./sha256";
 import { subtreeHash } from "./subtreeHash";
 import { describeOpTitleViolation, findOpTitleViolation } from "./titles";
@@ -208,6 +208,7 @@ export function deleteBatch(db: ReplicaDb, id: PendingRowId, batchId: BatchId): 
   db.transaction(() => {
     db.exec("DELETE FROM pending_ops WHERE id = ? AND batch_id = ?", [id, batchId]);
     db.exec("DELETE FROM pending_seen WHERE batch_id = ?", [batchId]);
+    forgetEnqueue(db, batchId);
   });
   return true;
 }

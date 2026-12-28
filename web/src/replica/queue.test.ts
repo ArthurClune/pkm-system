@@ -424,6 +424,15 @@ describe("seen_seq", () => {
     expect(nextBatch(t.db)?.seen_seq).toBeUndefined();
   });
 
+  test("deleteBatch removes the batch's first apply time, and no other's", () => {
+    enqueueBatch(t.db, [{ op: "update_text", uid: uidOf("uid_q1"), text: "a" }], 7, bid("batch-gone"));
+    enqueueBatch(t.db, [{ op: "update_text", uid: uidOf("uid_q1"), text: "b" }], 8, bid("batch-kept"));
+    const batch = nextBatch(t.db)!;
+    expect(deleteBatch(t.db, batch.id, batch.batch_id)).toBe(true);
+    expect(t.db.select("SELECT batch_id, enqueued_ms FROM replay_batches", ["batch_id", "enqueued_ms"]))
+      .toEqual([{ batch_id: "batch-kept", enqueued_ms: 8 }]);
+  });
+
   test("deleteBatch removes the seen row with the batch", () => {
     setMeta(t.db, "generation", "g");
     enqueueBatch(t.db, [op], 1, bid("b1"));

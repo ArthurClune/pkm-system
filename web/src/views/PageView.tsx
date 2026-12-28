@@ -40,8 +40,7 @@ export function PageView() {
   const onLinked = useCallback(() => {
     setLinkedRefreshGeneration((generation) => generation + 1);
   }, []);
-  const resync = useCallback(() => reload("resync"), [reload]);
-  useResync(resync); // rejected batch or reconnect: guarded authoritative read
+  useResync(reload); // rejected batch or reconnect: guarded authoritative read
   useEffect(() => { document.title = `${title} — pkm`; }, [title]);
 
   // A block ref navigated here with the target uid as the hash:

@@ -45,6 +45,16 @@ export type TreeStanding = "unread" | "behind" | "current";
  * one handed an empty page. */
 export const NO_TREE: BlockNode[] = [];
 
+/** A write to the page that is not settled yet. */
+export interface Waiting {
+  replay: readonly OutlineReplayAction[];
+  /** The replica holds it. */
+  stored: boolean;
+  /** Its place among those an earlier page load made, which come first; null
+   * for one of this page load's. */
+  left: number | null;
+}
+
 export interface OutlineState {
   title: RawTitle;
   tree: TreeStanding;
@@ -52,13 +62,8 @@ export interface OutlineState {
   revision: Revision;
   nextRequestId: RequestId;
   latestRequestId: RequestId;
-  relevantWrites: ReadonlySet<TicketId>;
-  relevantWriteReplays: ReadonlyMap<TicketId, readonly OutlineReplayAction[]>;
-  /** The relevant writes the replica holds. */
-  storedWrites: ReadonlySet<TicketId>;
-  /** The relevant writes an earlier page load made, with their place in the
-   * queue. They come first in `relevantWrites`, as the server takes them. */
-  leftWrites: ReadonlyMap<TicketId, number>;
+  /** In the order the server will take them. */
+  waiting: ReadonlyMap<TicketId, Waiting>;
   /** Counts the writes made and refused: a read sent before one may have it
    * wrong. */
   changes: number;
@@ -146,10 +151,7 @@ export function createOutlineState(
     revision: 0 as Revision,
     nextRequestId: 1 as RequestId,
     latestRequestId: 0 as RequestId,
-    relevantWrites: new Set(),
-    relevantWriteReplays: new Map(),
-    storedWrites: new Set(),
-    leftWrites: new Map(),
+    waiting: new Map(),
     changes: 0,
     settled: 0,
     heard: [],
@@ -173,14 +175,20 @@ const keepsItself = (state: OutlineState): boolean =>
   state.tree === "current" && !state.mayLack;
 
 const allStored = (state: OutlineState): boolean =>
-  [...state.relevantWrites].every((id) => state.storedWrites.has(id));
+  [...state.waiting.values()].every(({ stored }) => stored);
+
+const leftOnes = (state: OutlineState): Waiting[] =>
+  [...state.waiting.values()].filter(({ left }) => left !== null);
+
+/** This page load's writes keep their order after those. */
+const placeOf = ({ left }: Waiting): number => left ?? Number.MAX_SAFE_INTEGER;
 
 /** Where to read the page from now, or null while no source can be told to
  * hold the writes that wait. For a tree that does not keep itself, the server
  * has an unknown few of them, so only the replica will do, once it holds them
  * all. */
 export function readSource(state: OutlineState): ReadSource | null {
-  if (keepsItself(state) || state.relevantWrites.size === 0) return "server";
+  if (keepsItself(state) || state.waiting.size === 0) return "server";
   return allStored(state) ? "replica" : null;
 }
 
@@ -200,7 +208,7 @@ export type Behind = false | "late" | "offline";
 export const saysNothing = (
   state: OutlineState, blocks: BlockNode[], behind: Behind,
 ): boolean => blocks.length === 0 && (behind === "late" ||
-  (behind === "offline" && state.relevantWrites.size > 0 &&
+  (behind === "offline" && state.waiting.size > 0 &&
    (state.lacksKnown || state.blocks.length > 0)));
 
 /** What to do with the newest read's answer for a view that has no page yet:
@@ -238,7 +246,7 @@ export function reserveAuthoritativeRead(
   const token = {
     requestId: state.nextRequestId,
     sent: state,
-    holdsWrites: state.relevantWrites.size === 0 ||
+    holdsWrites: state.waiting.size === 0 ||
       (source === "replica" && allStored(state)),
   };
   return {
@@ -344,10 +352,10 @@ const lacksBatch = (state: OutlineState, token: ReadToken,
  * those, unless it lacks a block that none of them took off the page. */
 function outlasts(state: OutlineState, blocks: BlockNode[]): boolean {
   if (state.tree !== "current") return false;
-  if (state.leftWrites.size === 0) return true;
-  const left = [...state.leftWrites.keys()].flatMap(
-    (id) => state.relevantWriteReplays.get(id) ?? []);
-  const stay = replayActions(state.blocks, left, state.title);
+  const left = leftOnes(state);
+  if (left.length === 0) return true;
+  const stay = replayActions(
+    state.blocks, left.flatMap(({ replay }) => replay), state.title);
   const loses = (known: BlockNode[]): boolean =>
     known.some(({ uid, children }) => loses(children) ||
       (findNode(blocks, uid) === null && findNode(stay, uid) !== null));
@@ -361,7 +369,7 @@ function adoptRead(
   { token, blocks, behind, madeHere }:
     Extract<OutlineEvent, { type: "authoritative" }>,
 ): OutlineTransition {
-  const next = behind === "late" && state.relevantWrites.size === 0
+  const next = behind === "late" && state.waiting.size === 0
     ? readAgain("may-lack") : [];
   if (behind !== false && outlasts(state, blocks)) {
     return {
@@ -445,12 +453,13 @@ function stampBumped(blocks: BlockNode[], ops: readonly BlockOp[],
   return walk(blocks);
 }
 
-/** The relevant writes, with `replay` as what `ticketId` reapplies. */
-const withReplay = (state: OutlineState, ticketId: TicketId,
-                    replay: readonly OutlineReplayAction[]) => ({
-  relevantWrites: new Set(state.relevantWrites).add(ticketId),
-  relevantWriteReplays:
-    new Map(state.relevantWriteReplays).set(ticketId, [...replay]),
+/** The waiting writes, with `change` made to `ticketId`'s. */
+const withWrite = (state: OutlineState, ticketId: TicketId,
+                   change: Partial<Waiting>) => ({
+  waiting: new Map(state.waiting).set(ticketId, {
+    replay: [], stored: false, left: null,
+    ...state.waiting.get(ticketId), ...change,
+  }),
 });
 
 /** Every event is handled by its own `case` so that adding a variant is a
@@ -464,10 +473,9 @@ export function transitionOutline(
       const applied = applyBatch(state, event.ops, event.nowMs);
       return only({
         ...withBlocks(state, applied.blocks, applied.changed),
-        ...withReplay(state, event.ticketId, [{
-          type: "ops", ops: [...event.ops],
-        }]),
-        changes: state.relevantWrites.has(event.ticketId)
+        ...withWrite(state, event.ticketId, {
+          replay: [{ type: "ops", ops: [...event.ops] }] }),
+        changes: state.waiting.has(event.ticketId)
           ? state.changes : state.changes + 1,
       });
     }
@@ -517,41 +525,36 @@ export function transitionOutline(
       // delivery registry then announces the same ticket with whatever it
       // holds. Re-recording would lose the newer of the two.
       if (!scopeContainsTitle(event.scope, state.title) ||
-          state.relevantWrites.has(event.ticketId)) {
+          state.waiting.has(event.ticketId)) {
         return only(state);
       }
       return only({
         ...state,
-        ...withReplay(state, event.ticketId, event.replay),
+        ...withWrite(state, event.ticketId, { replay: event.replay }),
         changes: state.changes + 1,
       });
     }
     case "write-stored": {
-      if (!state.relevantWrites.has(event.ticketId)) {
+      if (!state.waiting.has(event.ticketId)) {
         return only(state);
       }
-      return {
-        state: {
-          ...state,
-          storedWrites: new Set(state.storedWrites).add(event.ticketId),
-        },
-        effects: [],
-      };
+      return only({
+        ...state, ...withWrite(state, event.ticketId, { stored: true }),
+      });
     }
     case "write-left": {
-      if (state.relevantWrites.has(event.ticketId)) return only(state);
-      const left = new Map([...state.leftWrites,
-                            [event.ticketId, event.order] as const]
-        .sort(([, a], [, b]) => a - b));
+      if (state.waiting.has(event.ticketId)) return only(state);
+      const write: Waiting = {
+        replay: [{ type: "ops", ops: [...event.ops] }], stored: true,
+        left: event.order };
+      const waiting = new Map([...state.waiting,
+                               [event.ticketId, write] as const]
+        .sort(([, a], [, b]) => placeOf(a) - placeOf(b)));
       const shown = state.tree === "current";
       return {
         state: {
           ...state,
-          ...withReplay(state, event.ticketId,
-                        [{ type: "ops", ops: [...event.ops] }]),
-          relevantWrites: new Set([...left.keys(), ...state.relevantWrites]),
-          leftWrites: left,
-          storedWrites: new Set(state.storedWrites).add(event.ticketId),
+          waiting,
           changes: state.changes + 1,
           mayLack: state.mayLack || shown,
         },
@@ -559,11 +562,12 @@ export function transitionOutline(
       };
     }
     case "write-replay": {
-      if (!state.relevantWrites.has(event.ticketId)) {
+      if (!state.waiting.has(event.ticketId)) {
         return only(state);
       }
       return only({
-        ...state, ...withReplay(state, event.ticketId, event.replay),
+        ...state,
+        ...withWrite(state, event.ticketId, { replay: event.replay }),
       });
     }
     case "authoritative":
@@ -586,29 +590,26 @@ export function transitionOutline(
         // The replica may be asked long after the read is sent, as when the
         // server's request has to give up first, and its answer does not say
         // whether it has a write stored in between.
-        if (event.behind !== false && [...state.relevantWrites].some((id) =>
-          !state.leftWrites.has(id) && state.storedWrites.has(id) &&
-          !event.token.sent.storedWrites.has(id))) return only(state);
+        if (event.behind !== false && [...state.waiting].some(([id, w]) =>
+          w.left === null && w.stored &&
+          !event.token.sent.waiting.get(id)?.stored)) return only(state);
         let rebased = event.blocks;
         // A leftover that moves a block here from another page has no content
         // to replay: only the replica does, and it is read afterwards.
         let unknown = false;
         let held = event.behind !== false;
-        for (const ticketId of state.relevantWrites) {
+        for (const [ticketId, { replay, left }] of state.waiting) {
           // The replica gave the stored ones with its answer, and so every
           // leftover: applied again, one could bring back a block that a later
           // one took with its parent. One after a write it lacks may not have
           // applied there.
-          held &&= event.token.sent.storedWrites.has(ticketId) ||
-            state.leftWrites.has(ticketId);
+          held &&= event.token.sent.waiting.get(ticketId)?.stored === true ||
+            left !== null;
           if (held) continue;
-          const replay = state.relevantWriteReplays.get(ticketId);
-          unknown ||= state.leftWrites.has(ticketId) && !!replay?.some((r) =>
+          unknown ||= left !== null && replay.some((r) =>
             r.type === "ops" &&
             needsAuthoritativeReload(rebased, r.ops, state.title));
-          if (replay && replay.length > 0) {
-            rebased = replayActions(rebased, replay, state.title);
-          }
+          rebased = replayActions(rebased, replay, state.title);
         }
         // It ends the repair. A page on screen stays, with the refused write
         // on it, until it is read in full.
@@ -627,31 +628,24 @@ export function transitionOutline(
           : { state, effects: readAgain("unfit-read") };
       }
       // The last write to settle asks for the next read.
-      if (state.relevantWrites.size > 0) return only(state);
+      if (state.waiting.size > 0) return only(state);
       return unmoved ? adoptRead(state, event)
         : { state, effects: readAgain("revision-advanced") };
     }
     case "write-settled": {
-      if (!state.relevantWrites.has(event.ticketId)) {
+      if (!state.waiting.has(event.ticketId)) {
         return only(state);
       }
-      const relevantWrites = new Set(state.relevantWrites);
-      relevantWrites.delete(event.ticketId);
-      const relevantWriteReplays = new Map(state.relevantWriteReplays);
-      relevantWriteReplays.delete(event.ticketId);
-      const storedWrites = new Set(state.storedWrites);
-      storedWrites.delete(event.ticketId);
-      const leftWrites = new Map(state.leftWrites);
-      leftWrites.delete(event.ticketId);
+      const waiting = new Map(state.waiting);
+      waiting.delete(event.ticketId);
       const settled = {
-        ...state, relevantWrites, relevantWriteReplays, storedWrites,
-        leftWrites, settled: state.settled + 1,
+        ...state, waiting, settled: state.settled + 1,
         ...event.refused
           ? { changes: state.changes + 1, showsRefused: true } : {},
       };
       return {
         state: settled,
-        effects: relevantWrites.size > 0 ? [] : readAgain("write-settled"),
+        effects: waiting.size > 0 ? [] : readAgain("write-settled"),
       };
     }
     case "caught-up":

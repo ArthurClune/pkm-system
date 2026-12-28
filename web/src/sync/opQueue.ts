@@ -74,7 +74,7 @@ export class WriteDiscardedError extends Error {
 
 // A write ticket's id, distinct from a page title so a map keyed by one can
 // never be confused with a map keyed by the other (outlineSessions.ts keeps
-// both: trackedWrites/unresolvedWrites by ticket, capturedByTitle by title).
+// both: waiting/unresolvedWrites by ticket, capturedByTitle by title).
 // Minted only here, off the plain nextTicket counter.
 export type TicketId = string & { readonly __brand: "TicketId" };
 

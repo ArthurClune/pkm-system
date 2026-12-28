@@ -14,7 +14,7 @@ import { acquireOutlineSession,
          type CapturedOutlineReads,
          type OutlineLoader,
          type OutlineSessionHandle } from "../outline/outlineSessions";
-import { useResync, useSyncActions } from "../sync/SyncProvider";
+import { useResync } from "../sync/SyncProvider";
 import { DueStrip } from "../todos/DueStrip";
 import { useTodoFeedRefresh } from "../todos/TodoFeedProvider";
 import { EditablePage } from "./EditablePage";
@@ -57,14 +57,6 @@ export function Journal() {
     }
     return session;
   }, []);
-
-  const sync = useSyncActions();
-  useEffect(() => sync.subscribe((batch) => {
-    for (const session of sessionsRef.current.values()) {
-      session.applyRemote(batch);
-    }
-    for (const reads of activeReadsRef.current) reads.hear(batch);
-  }), [sync]);
 
   const releaseReads = useCallback((reads: CapturedOutlineReads) => {
     if (activeReadsRef.current.delete(reads)) reads.release();

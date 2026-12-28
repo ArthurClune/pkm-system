@@ -11,7 +11,7 @@ import { openDraft } from "./draft";
 import { backspaceAtStart, splitBlock, type EditResult,
          type FocusTarget } from "./edits";
 import { acquireOutlineSession,
-         type OutlineSessionHandle } from "./outlineSessions";
+         hearOutlineBatch, type OutlineSessionHandle } from "./outlineSessions";
 import { historyIdle, performRedo, performUndo, recordHistory,
          registerOutlineHistory, resetHistory, setHistoryNavigator,
          setHistoryPageLoader }
@@ -72,7 +72,7 @@ function open(...texts: string[]): Open {
                         plan.wireOps);
       recordHistory(plan.entry!);
     },
-    elsewhere: (text, uid = A) => handle.applyRemote({
+    elsewhere: (text, uid = A) => hearOutlineBatch({
       client_id: clientIdOf("other"), ts: 1,
       ops: [{ op: "update_text", uid, text }],
     }),

@@ -13,8 +13,9 @@
 // the replica had with every waiting write on it, keys included, `edit` one
 // more edit made there is stored where the editor shows it, and `empty` a
 // replica that is behind never shows an empty one, nor an offline one if this
-// tab knows of a block on it. `editable` only such a page can be edited, and
-// one on screen can be until it is left,
+// tab knows of a block on it. `heard` a batch that comes to the page on screen
+// stays on it, also before the outline is drawn with a read. `editable` only
+// such a page can be edited, and one on screen can be until it is left,
 // `read` it is on screen as soon as the replica holds every write, and offline
 // an empty one too unless this tab may know of a block, `complete` it has what
 // other devices did, and nothing that is gone, once their batches and the pull
@@ -46,8 +47,10 @@ const PROPERTY_LIMIT_MS = 120_000;
 const tally: Tally = new Map();
 const REACH: Reach = {
   per: EXAMPLES,
-  // Floors: half the lowest share over 164 unseeded gate runs, 2026-12-27.
+  // Floors: half the lowest share over 164 unseeded gate runs, 2026-12-27;
+  // of the drawing and of the refetch over 32, 2026-12-28.
   floors: {
+    "a batch between a read and its drawing": 0.014,
     "a batch between a read and its outline": 0.045,
     "a batch heard before the page is shown": 0.238,
     "a page made here shown offline": 0.089,
@@ -60,7 +63,7 @@ const REACH: Reach = {
     "a page that may lack blocks on screen": 0.180,
     "a read shown with a write waiting": 0.325,
     "a read shown with a write waiting, changed elsewhere": 0.219,
-    "a refetch before the page is shown": 0.026,
+    "a refetch before the page is shown": 0.052,
     "a refused write that is not marked": 0.012,
     "a repair": 0.188,
     "a repair finds nothing of a page on screen": 0.006,

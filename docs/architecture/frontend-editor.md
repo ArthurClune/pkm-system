@@ -48,7 +48,7 @@ the main pane and the sidebar cannot double-edit.
 
 A fetched payload carries a `ReadToken`, and only the newest request can be
 adopted. While an outline keeps the tree up to date, a read also waits until
-the revision is unchanged and no relevant write ticket is unsettled. The pure
+the revision is unchanged and no write to the page waits. The pure
 reducer is `outlineState.ts::transitionOutline`. `repairEpochs.ts` runs the
 post-settlement repair
 ([sync-recovery.md](sync-recovery.md#a-local-write-fails)).
@@ -132,8 +132,10 @@ there. The settling of that write reads it again. The rule is
 on the safe side: a page this tab emptied while another device wrote to it can
 stay loading until the reconnect.
 
-Every view passes other devices' batches to its sessions from when it opens
-them, before any outline is mounted. A read that was out when a batch came may
+`sync/session.ts` tells the outlines of other devices' batches
+(`hearOutlineBatch`), so a view need not subscribe for the page it shows. A page
+hears them from when a view opens it, before any outline is mounted, and while a
+request that reads it is out. A read that was out when a batch came may
 lack it. The page shows that read and asks for another at once. Refusing it
 would keep the page loading for as long as another device writes to it.
 
@@ -145,8 +147,8 @@ delivery waits for it, so batches send a page round once at most.
 A batch does not say whether a read has it, and one applied twice can put
 older text back. So one that comes before an outline has mounted on the read
 is not applied: the page is read again. Once an outline is mounted every batch
-is applied, and one that its read already had shows older text until the next
-read.
+is applied, also between a read's answer and its drawing. One that its read
+already had shows older text until the next read.
 
 The replica leaves a batch the server refused off every page it answers with
 (`takeOffRefused`). It does not wait for the poison repair, because a repair
@@ -174,14 +176,19 @@ that lacks them would come back as a conflict.
 
 ### Driving a session from a view
 
+**A tree goes from the session to the outline, never back.** A view puts what it
+read into the session and hands `useOutline` the session's blocks as `initial`,
+which only the first mount uses. By the time a view is drawn with a tree, the
+session may have a later one, with another device's batch on it.
+
 `outline/useOutlinePageLoad.ts` is the read lifecycle for both single-page
 surfaces, `PageView` and `EditableSidebarPanel`. Both wrap their content in
 `BlockRefProvider`, which fetches refs typed after load, not the bare
 `BlockRefContext.Provider`. `PageView` answers a `resyncGeneration` bump with
-`reload("resync")`; the sidebar does not. A view that shows nothing yet must
+`reload()`; the sidebar does not. A view that shows nothing yet must
 hear of every read of its page, not only its own, or it can say "Loading…"
 for good. For the same reason a view whose read failed stays registered with
-its session, which tells it when to read again (`whenToldAgain`).
+its session, which tells it when to read again (`putOff`).
 
 The hook keys its session by the page's canonical title, which the main
 thread cannot compute. A first read that reports a different

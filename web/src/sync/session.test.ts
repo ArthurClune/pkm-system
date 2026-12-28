@@ -150,6 +150,7 @@ function rig(options: RigOptions = {}) {
   const outlines = {
     track: vi.fn<OutlineHooks["track"]>(),
     trackLeftover: vi.fn<OutlineHooks["trackLeftover"]>(),
+    hear: vi.fn<OutlineHooks["hear"]>(),
     forgetLeftovers: vi.fn<OutlineHooks["forgetLeftovers"]>(),
     attachReplay: vi.fn<OutlineHooks["attachReplay"]>(),
     retryPutOffReads: vi.fn<OutlineHooks["retryPutOffReads"]>(),
@@ -903,8 +904,8 @@ describe("skipped ops", () => {
 });
 
 describe("the actions", () => {
-  test("an own echo reaches no subscriber", () => {
-    const { session } = rig();
+  test("an own echo reaches no subscriber and no outline", () => {
+    const { session, outlines } = rig();
     const seen: WsBatch[] = [];
     const off = session.actions.subscribe((batch) => { seen.push(batch); });
     const other = clientIdOf("other-tab");
@@ -915,6 +916,7 @@ describe("the actions", () => {
     session.onBatch({ client_id: other, ts: 3, ops: [] });
 
     expect(seen.map((batch) => batch.ts)).toEqual([2]);
+    expect(outlines.hear.mock.calls.map(([batch]) => batch.ts)).toEqual([2, 3]);
   });
 
   test("enqueue tracks the write with the open outlines and replays attach to them",

@@ -9,6 +9,7 @@ import { vi } from "vitest";
 import type * as OutlineStates from "../../outline/outlineState";
 import type { RawTitle } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
+import type { TicketId } from "../../sync/opQueue";
 import { orderIdxOf, uidOf } from "../../test-helpers";
 import { captureActiveOutlineReads, forgetLeftoverWrites,
          isOutlineSessionActive } from "../../outline/outlineSessions";
@@ -84,17 +85,29 @@ const takenOver = (
     ? real.transitionOutline(state, event) : taken;
 };
 
-/** The event, met by a session that knows only `storedWrites` as stored. */
+type Waits = OutlineStates.OutlineState["waiting"];
+
+/** `waiting`, each write stored if `holds` says so. */
+const storedAs = (waiting: Waits, holds: (id: TicketId) => boolean): Waits =>
+  new Map([...waiting].map(([id, write]) =>
+    [id, { ...write, stored: holds(id) }] as const));
+
+/** The event, met by a session that knows only the writes `holds` names as
+ * stored. */
 const holding = (
   real: States, state: OutlineStates.OutlineState,
-  storedWrites: OutlineStates.OutlineState["storedWrites"],
+  holds: (id: TicketId) => boolean,
   event: Parameters<States["transitionOutline"]>[1],
 ): ReturnType<States["transitionOutline"]> => {
-  const met = { ...state, storedWrites };
+  const met = { ...state, waiting: storedAs(state.waiting, holds) };
   const { state: next, effects } = real.transitionOutline(met, event);
-  return { state: next === met ? state
-    : { ...next, storedWrites: state.storedWrites }, effects };
+  return { state: next === met ? state : { ...next, waiting: storedAs(
+    next.waiting, (id) => state.waiting.get(id)?.stored === true) }, effects };
 };
+
+/** Whether a write that an earlier page load left waits. */
+const hasLeft = ({ waiting }: OutlineStates.OutlineState): boolean =>
+  [...waiting.values()].some(({ left }) => left !== null);
 
 /** Every read is taken to hold the writes that waited when it was sent. */
 const trusting = (real: States): Swapped => {
@@ -131,6 +144,13 @@ const takesLostDays = (): PageReadSeam => {
 };
 
 const MUTANTS: Record<string, Mutant> = {
+  "a view gives the session the page it is drawn with": {
+    catches: ["heard"],
+    seam: { ...REAL_SEAM, drawn: (session, page) => {
+      if (session.getSnapshot().blocks === page) return;
+      session.receiveAuthoritative(session.beginAuthoritativeRead(), page);
+    } },
+  },
   // Nothing brings a write that was left, if the page is never the replica's.
   "a server read is shown while a write waits": swap([
     "shown", "read", "complete"], (real) => ({
@@ -141,7 +161,7 @@ const MUTANTS: Record<string, Mutant> = {
     swap(["shown", "empty"], (real) => ({
       ...trusting(real),
       readSource: (state) =>
-        state.relevantWrites.size > 0 ? "replica" : "server",
+        state.waiting.size > 0 ? "replica" : "server",
     })),
   "a read sent before a change is shown": swap(["shown"], (real) => ({
     transitionOutline: (state, event) => real.transitionOutline(
@@ -258,7 +278,7 @@ const MUTANTS: Record<string, Mutant> = {
     swap(["kept"], (real) => ({
       transitionOutline: (state, event) =>
         event.type === "authoritative" && event.behind === "late" &&
-          state.tree === "current" && state.leftWrites.size === 0
+          state.tree === "current" && !hasLeft(state)
           ? takenOver(real, state, event)
           : real.transitionOutline(state, event),
     })),
@@ -266,7 +286,7 @@ const MUTANTS: Record<string, Mutant> = {
     swap(["kept"], (real) => ({
       transitionOutline: (state, event) =>
         event.type === "authoritative" && event.behind !== false &&
-          state.tree === "current" && state.leftWrites.size > 0
+          state.tree === "current" && hasLeft(state)
           ? takenOver(real, state, event)
           : real.transitionOutline(state, event),
     })),
@@ -292,16 +312,17 @@ const MUTANTS: Record<string, Mutant> = {
       transitionOutline: (state, event) =>
         event.type !== "authoritative-repair"
           ? real.transitionOutline(state, event)
-          : holding(real, state, new Set(), { ...event, token: {
-            ...event.token, sent: {
-              ...event.token.sent, storedWrites: new Set() } } }),
+          : holding(real, state, () => false, { ...event, token: {
+            ...event.token, sent: { ...event.token.sent, waiting: storedAs(
+              event.token.sent.waiting, () => false) } } }),
     })),
   "an offline repair takes an answer that may have a write stored since":
     swap(["shown"], (real) => ({
       transitionOutline: (state, event) =>
         event.type !== "authoritative-repair"
           ? real.transitionOutline(state, event)
-          : holding(real, state, event.token.sent.storedWrites, event),
+          : holding(real, state, (id) =>
+            event.token.sent.waiting.get(id)?.stored === true, event),
     })),
   "a day keeps a write that went with the replica": {
     catches: ["shown"], seam: takesLostDays(),
@@ -356,10 +377,11 @@ const MUTANTS: Record<string, Mutant> = {
       transitionOutline: (state, event) => {
         const { state: next, effects } = real.transitionOutline(state, event);
         if (event.type !== "write-left") return { state: next, effects };
-        const relevantWrites = new Set(next.relevantWrites);
-        relevantWrites.delete(event.ticketId);
-        relevantWrites.add(event.ticketId);
-        return { state: { ...next, relevantWrites }, effects };
+        const waiting = new Map(next.waiting);
+        const write = waiting.get(event.ticketId)!;
+        waiting.delete(event.ticketId);
+        waiting.set(event.ticketId, write);
+        return { state: { ...next, waiting }, effects };
       },
     })),
   "what a refused write left on the page is forgotten":

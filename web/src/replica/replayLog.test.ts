@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, test } from "vitest";
 import type { BatchId, BlockUid, PageId } from "../api/brands";
 import {
   type BlockPreImage, clearReplayLog, dropWindowRecords, enqueuedAt,
-  pruneReplayBatches, recordBlocks, recordEnqueue, recordPage,
-  recordSiblingsFrom, remapLogPage,
+  forgetEnqueue, recordBlocks, recordEnqueue, recordPage, recordSiblingsFrom,
+  remapLogPage,
 } from "./replayLog";
 import { openTestDb, type TestDb } from "./testDb";
 import { batchIdOf, orderIdxOf, pageIdOf, uidOf } from "../test-helpers";
@@ -135,12 +135,13 @@ describe("drops", () => {
     expect(t.db.select("SELECT 1 AS n FROM replay_log_refs", ["n"])).toEqual([]);
   });
 
-  test("pruneReplayBatches keeps only batches still queued", () => {
+  test("forgetEnqueue drops a batch's first apply time unless a row of it is still queued", () => {
     recordEnqueue(t.db, b1, 1000);
     recordEnqueue(t.db, b2, 2000);
     recordEnqueue(t.db, b2, 3000);
     pend("b2");
-    pruneReplayBatches(t.db);
+    forgetEnqueue(t.db, b1);
+    forgetEnqueue(t.db, b2);
     expect(enqueuedAt(t.db, b1)).toBeNull();
     expect(enqueuedAt(t.db, b2)).toBe(2000);
   });

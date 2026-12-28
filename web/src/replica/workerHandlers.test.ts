@@ -659,15 +659,26 @@ async () => {
 
   // close() is the reset — and the only one.
   await expect(handlers.close(undefined)).resolves.toBeNull();
-  // init() is what a real client calls on re-arm; it installs schema on the
-  // fresh (schemaless) db from openRawTestDb, the way it would on a genuinely
-  // new profile. Without it, pendingCount would query a table that does not
-  // exist yet — and SyncProvider does hit that path on a fresh profile: it
-  // calls pendingCount() from a mount effect with no dependency on init()
-  // completing first.
+  // init() is what a real client calls on re-arm.
   await expect(handlers.init(undefined)).resolves.toMatchObject({ empty: true });
   await expect(handlers.pendingCount(undefined)).resolves.toBe(0);
   expect(opens).toBe(2);
+});
+
+test("a queue read that beats init on a new file answers empty", async () => {
+  // Startup asks for the count from a mount effect, before the socket
+  // connect that triggers init().
+  for (const [call, empty] of [
+    ["pendingCount", 0], ["nextBatch", null], ["pendingBatches", []],
+    ["poisonedBatches", []],
+  ] as const) {
+    const t = await openRawTestDb();
+    const handlers = buildHandlers({ openDb: async () => t.db });
+    await expect(handlers[call](undefined), call).resolves.toEqual(empty);
+    await expect(handlers.init(undefined), call).resolves.toMatchObject({
+      empty: true, schemaMismatch: false, pendingBatches: [],
+    });
+  }
 });
 
 test("init rejects with the latched error instead of reporting ok:false", async () => {
@@ -946,7 +957,10 @@ test("a carry write failure leaves the damaged file and its rows in place", asyn
       }),
     });
   await expect(commit()).rejects.toThrow(/SQLITE_FULL/);
-  expect(warn).not.toHaveBeenCalled();
+  // the cause is logged, since only the write's own error is thrown
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("the file stays"),
+    expect.objectContaining({ message: expect.stringContaining("SQLITE_CORRUPT") as string }));
   expect(discardDbFile).not.toHaveBeenCalled();
   expect(durable(damaged.db)).toEqual(rowsBefore);
 });

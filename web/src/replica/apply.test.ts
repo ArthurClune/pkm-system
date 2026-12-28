@@ -5,7 +5,7 @@ import type { Changes, Snapshot, SyncBlock, SyncTombstone } from "./apply";
 import { applyChanges, applySnapshot, assertNoParkedTitles,
          parkTakenTitles } from "./apply";
 import type { BlockOp } from "../api/ops";
-import { applyLocalOps } from "./localOps";
+import { applyLocalOp } from "./localOps";
 import { getMeta, setMeta } from "./meta";
 import { allBatches, deleteBatch, enqueueBatch, markPoisoned, nextBatch } from "./queue";
 import { openTestDb, type TestDb } from "./testDb";
@@ -1412,8 +1412,8 @@ describe("applyChanges: a window that names a pending batch as applied drops it 
   const serverAfter = async (batch: BlockOp[], later: BlockOp[] = []): Promise<TestDb> => {
     const s = await openTestDb();
     applySnapshot(s.db, SIX, 1);
-    applyLocalOps(s.db, batch, 2, { batchId: bid("t") });
-    if (later.length > 0) applyLocalOps(s.db, later, 3, { batchId: bid("t") });
+    for (const op of batch) applyLocalOp(s.db, op, 2, { batchId: bid("t") });
+    for (const op of later) applyLocalOp(s.db, op, 3, { batchId: bid("t") });
     return s;
   };
 
@@ -1840,7 +1840,7 @@ describe("applyChanges: the replay log", () => {
     const batch = [moveTop("tuid-r", 0), moveTop("tuid-r", 1)];
     const srv = await openTestDb();
     applySnapshot(srv.db, LOG_SNAP, 1);
-    applyLocalOps(srv.db, batch, 2, { batchId: bid("srv") });
+    for (const op of batch) applyLocalOp(srv.db, op, 2, { batchId: bid("srv") });
     const serverRows = (db: ReplicaDb) => db.select(
       "SELECT uid, page_id, parent_uid, order_idx FROM blocks ORDER BY uid",
         ["uid", "page_id", "parent_uid", "order_idx"]);

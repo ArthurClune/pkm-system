@@ -18,11 +18,11 @@ import type { BlockOp } from "../api/ops";
 import { describeTextLimit, findOpTextLimitViolation } from "../grammar/textLimits";
 import type { Columns } from "./columns.gen";
 import type { PendingBatch, PendingRowId, PoisonedBatch } from "./client";
-import { type ReplicaDb, rollbackToSavepoint } from "./db";
-import { applyLocalOps, LocalOpError } from "./localOps";
+import type { ReplicaDb } from "./db";
+import { LocalOpError, tryLocalOp } from "./localOps";
 import { getMeta } from "./meta";
 import { parsePendingOps } from "./pendingOps";
-import { recordEnqueue } from "./replayLog";
+import { forgetEnqueue, recordEnqueue } from "./replayLog";
 import { sha256Hex } from "./sha256";
 import { subtreeHash } from "./subtreeHash";
 import { describeOpTitleViolation, findOpTitleViolation } from "./titles";
@@ -117,16 +117,9 @@ export function enqueueBatch(db: ReplicaDb, sent: BlockOp[], nowMs: number,
         // Optimistic apply is a best-effort CACHE update; persistence must
         // never depend on it. During the bootstrap window ops legitimately
         // reference blocks the replica has not hydrated yet — skip the
-        // local effect (savepoint) and keep the op on the wire; the feed's
+        // local effect and keep the op on the wire; the feed's
         // replay applies it once the rows exist.
-        db.exec("SAVEPOINT optimistic_op");
-        try {
-          applyLocalOps(db, [wireOp], nowMs, { batchId });
-          db.exec("RELEASE optimistic_op");
-        } catch (error: unknown) {
-          rollbackToSavepoint(db, "optimistic_op", error);
-          db.exec("RELEASE optimistic_op");
-        }
+        tryLocalOp(db, wireOp, nowMs, { batchId });
       }
       db.exec("INSERT INTO pending_ops(batch_id, ops_json) VALUES (?, ?)",
               [batchId, JSON.stringify(augmented)]);
@@ -215,6 +208,7 @@ export function deleteBatch(db: ReplicaDb, id: PendingRowId, batchId: BatchId): 
   db.transaction(() => {
     db.exec("DELETE FROM pending_ops WHERE id = ? AND batch_id = ?", [id, batchId]);
     db.exec("DELETE FROM pending_seen WHERE batch_id = ?", [batchId]);
+    forgetEnqueue(db, batchId);
   });
   return true;
 }

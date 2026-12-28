@@ -120,6 +120,13 @@ export function recordEnqueue(db: ReplicaDb, batchId: BatchId,
           [batchId, enqueuedMs]);
 }
 
+/** Call once a batch's pending_ops row is deleted: with no other row of it
+ * queued, nothing replays it. */
+export function forgetEnqueue(db: ReplicaDb, batchId: BatchId): void {
+  db.exec(`DELETE FROM replay_batches WHERE batch_id = ? AND NOT ${PENDING_BATCH}`,
+          [batchId]);
+}
+
 export function enqueuedAt(db: ReplicaDb, batchId: BatchId): number | null {
   const rows = db.select(
     "SELECT enqueued_ms FROM replay_batches WHERE batch_id = ?", ["enqueued_ms"], [batchId]);
@@ -146,10 +153,6 @@ export function dropWindowRecords(
 export function clearReplayLog(db: ReplicaDb): void {
   db.exec("DELETE FROM replay_log_refs");
   db.exec("DELETE FROM replay_log");
-}
-
-export function pruneReplayBatches(db: ReplicaDb): void {
-  db.exec(`DELETE FROM replay_batches WHERE NOT ${PENDING_BATCH}`);
 }
 
 /** A local (negative) page id was reconciled to the server's page. A record

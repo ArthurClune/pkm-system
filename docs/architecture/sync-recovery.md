@@ -312,7 +312,7 @@ These guards keep a recovery from destroying an edit enqueued while it runs:
 
 | Guard | Where |
 |---|---|
-| A worker-owned FIFO recovery gate that every database-mutating RPC passes, so no enqueue lands mid-rebuild. A lease that expires frees the gate, and its commit is refused | `recoveryGate.ts`, `workerHandlers.ts` |
+| A worker-owned FIFO recovery gate that every database-mutating RPC passes, so no enqueue lands mid-rebuild. A lease that expires frees the gate, and its commit is refused | `recoveryLease.ts` |
 | `prepareRecovery` fingerprints the durable pending rows; `commitRecovery` re-reads them before the destructive step and aborts if they changed | `workerHandlers.ts` |
 
 A pull in flight must finish before the database is torn down, or its stale
@@ -332,7 +332,8 @@ after a reload the rows replay once and the stored ack deletes them.
 ### The recovery lease
 
 The lease bounds the gate span in the diagram above
-([contract](contracts/sync-recovery.md#the-recovery-lease)).
+([contract](contracts/sync-recovery.md#the-recovery-lease)). The header of
+`replica/recoveryLease.ts` draws its states.
 
 **The lease is renewed on progress, never on a timer.** A flush POST that
 hangs is never aborted, so a heartbeat would hold the gate for as long as the
@@ -359,8 +360,9 @@ same escape but keeps the queue. Each damage and its escape is a row in the
 row's id and `poisoned` mark, because the runtime deletes the poisoned row
 by id afterwards. It is discarded as soon as the new file has imported its
 rows, because a carry kept past a failed snapshot would later bring back
-batches acked since. `rebaseOrReplaceFile`'s docstring walks where the rows
-are at each step.
+batches acked since. Every replacement that keeps the queue goes through
+`moveQueue` (`replica/workerHandlers.ts`), and `queueMove.test.ts` stops it at
+each step.
 
 Adoption of a leftover carry comes first in every queue handler, because
 otherwise an edit reaching a restarted worker would take the carried ids, and

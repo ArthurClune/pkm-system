@@ -1022,6 +1022,19 @@ def test_classify_skip_matches_shared_fixture(case):
 MISSING_TARGETS = json.loads(MISSING_TARGETS_FIXTURE.read_text())
 PLACEMENT_STATE = MISSING_TARGETS["placement_state"]
 PLACEMENT_CASES = MISSING_TARGETS["placement_cases"]
+STAMP_CASES = MISSING_TARGETS["stamp_cases"]
+
+
+def _seed_placement_state(db):
+    page_ids = {p["title"]: p["id"] for p in PLACEMENT_STATE["pages"]}
+    db.executemany("INSERT INTO pages(id, title) VALUES (?, ?)",
+                   [(i, t) for t, i in page_ids.items()])
+    db.executemany(
+        "INSERT INTO blocks(uid, page_id, parent_uid, order_idx, text)"
+        " VALUES (?,?,?,?,?)",
+        [(b["uid"], page_ids[b["page"]], b["parent_uid"], b["order_idx"],
+          b["uid"]) for b in PLACEMENT_STATE["blocks"]])
+    db.commit()
 
 
 @pytest.mark.parametrize("case", PLACEMENT_CASES,
@@ -1034,15 +1047,7 @@ def test_placement_matches_shared_fixture(case, tmp_path):
     init_db(db_path)
     db = open_db(db_path)
     try:
-        page_ids = {p["title"]: p["id"] for p in PLACEMENT_STATE["pages"]}
-        db.executemany("INSERT INTO pages(id, title) VALUES (?, ?)",
-                       [(i, t) for t, i in page_ids.items()])
-        db.executemany(
-            "INSERT INTO blocks(uid, page_id, parent_uid, order_idx, text)"
-            " VALUES (?,?,?,?,?)",
-            [(b["uid"], page_ids[b["page"]], b["parent_uid"], b["order_idx"],
-              b["uid"]) for b in PLACEMENT_STATE["blocks"]])
-        db.commit()
+        _seed_placement_state(db)
         # The shared fixture is decoded JSON: each op is validated as wire
         # input, then the batch is built from the checked ops.
         ops = [_BLOCK_OP_ADAPTER.validate_python(op) for op in case["ops"]]
@@ -1061,6 +1066,31 @@ def test_placement_matches_shared_fixture(case, tmp_path):
         for title in case["pages_absent"]:
             assert read(db, "SELECT 1 FROM pages WHERE title = ?",
                               (title,)).fetchone() is None
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("case", STAMP_CASES,
+                        ids=[c["name"] for c in STAMP_CASES])
+def test_stamps_match_shared_fixture(case, tmp_path):
+    # Nothing in the seed has an updated_at, so whatever has one was stamped.
+    db_path = tmp_path / "stamps.sqlite3"
+    init_db(db_path)
+    db = open_db(db_path)
+    try:
+        _seed_placement_state(db)
+        op = _BLOCK_OP_ADAPTER.validate_python(case["op"])
+        batch = OpBatch(client_id=client_id_of("fixture"),
+                        batch_id=batch_id_of("stamps_case"), ops=[op])
+        apply_batch(db, judge_batch(batch), 1_800_000_000_000)
+        db.commit()
+        blocks = [r["uid"] for r in db.select(
+            "SELECT uid FROM blocks WHERE updated_at IS NOT NULL"
+            " ORDER BY uid")]
+        pages = [r["title"] for r in db.select(
+            "SELECT title FROM pages WHERE updated_at IS NOT NULL"
+            " ORDER BY title")]
+        assert (blocks, pages) == (case["blocks"], case["pages"])
     finally:
         db.close()
 

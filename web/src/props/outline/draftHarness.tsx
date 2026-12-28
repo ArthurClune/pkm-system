@@ -21,8 +21,8 @@ import { block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf,
          uidOf, confirmYes } from "../../test-helpers";
 import { afterEdit, afterFlush, afterLanded, displayed, flushOpMatches,
          flushSend, imeOwns, initialModel, serverApply, shown,
-         type DraftCommand, type DraftExample,
-         type DraftModel } from "./draftModel";
+         undoProblem, type DraftCommand, type DraftExample,
+         type DraftModel, type Made } from "./draftModel";
 
 const UID = uidOf("tuid-draft");
 const FILE = { path: "Papers/notes.zip", href: "/api/local/Papers/notes.zip" };
@@ -148,8 +148,8 @@ interface Step {
   /** What else the step sends after the flush. A split ends the example:
    * the model is of one block. */
   then: "nothing" | "splice" | "undo" | "split";
-  /** For an undo: the text the undone batch's block had before it. */
-  undoneTo: string | null;
+  /** For an undo: the batch it takes back. */
+  undone: Made | null;
   /** A keydown the IME owns: it must send and split nothing. */
   imeOwned?: boolean;
   /** What an unload got wrong about asking. */
@@ -159,14 +159,14 @@ interface Step {
 }
 
 function flushStep(model: DraftModel, labels: string[], then: Step["then"],
-                   undoneTo: string | null = null): Step {
+                   undone: Made | null = null): Step {
   const send = flushSend(model);
   if (model.pending !== null && send === null) labels.push("flush-sends-nothing");
   if (model.pending !== null && model.pending.text === model.pending.base) {
     labels.push("erase-to-base");
   }
   return { model: afterFlush(model), flush: send,
-           conflictAllowed: model.landedUnderDraft, then, undoneTo };
+           conflictAllowed: model.landedUnderDraft, then, undone };
 }
 
 async function apply(command: DraftCommand, model: DraftModel,
@@ -176,7 +176,7 @@ async function apply(command: DraftCommand, model: DraftModel,
                      labels: string[],
                      storage: { behind: boolean }): Promise<Step> {
   const idle: Step = { model, flush: null, conflictAllowed: false,
-                       then: "nothing", undoneTo: null };
+                       then: "nothing", undone: null };
   const ta = textarea();
   // Only a keydown consumes the composition just ended.
   const keydown = (): DraftModel => ({ ...model, endedAt: null });
@@ -255,9 +255,12 @@ async function apply(command: DraftCommand, model: DraftModel,
       act(() => { keyDown(ta, { key: "z", metaKey: true }); });
       const step = flushStep(keydown(), labels, "undo");
       const undo = [...step.model.undo];
-      if (step.flush !== null) undo.push(model.server);
-      const undoneTo = undo.pop() ?? null;
-      return { ...step, model: { ...step.model, undo }, undoneTo };
+      if (step.flush !== null) {
+        undo.push({ before: model.server, between: step.flush.text,
+                    after: step.flush.text });
+      }
+      const undone = undo.pop() ?? null;
+      return { ...step, model: { ...step.model, undo }, undone };
     }
     case "blur": {
       if (ta === null) {
@@ -367,9 +370,11 @@ function check(step: Step, sent: BlockOp[][], outline: Outline,
     }
     return { model, problems };
   }
-  if (step.imeOwned && (count !== 1 || ops.length > 0)) {
-    problems.push(`ime: a keydown the IME owns left ${count} block(s) and `
-      + `sent ${JSON.stringify(ops)}`);
+  const tookDraft = model.pending !== null
+    && outline.handlers.pendingDraft(UID) === null;
+  if (step.imeOwned && (count !== 1 || ops.length > 0 || tookDraft)) {
+    problems.push(`ime: a keydown the IME owns left ${count} block(s)${
+      tookDraft ? ", took the draft" : ""} and sent ${JSON.stringify(ops)}`);
     return { model, problems };
   }
   if (count !== 1) {
@@ -394,6 +399,8 @@ function check(step: Step, sent: BlockOp[][], outline: Outline,
     if (wrong !== null) problems.push(wrong);
     else toServer(op!, step.conflictAllowed);
   }
+  const made = (): Made => ({ before, after: model.server,
+                              between: step.flush?.text ?? model.server });
   if (step.then === "splice") {
     const op = take();
     if (op?.op !== "update_text" || !op.text.includes(ATTRIBUTE)) {
@@ -401,18 +408,19 @@ function check(step: Step, sent: BlockOp[][], outline: Outline,
         + `got ${JSON.stringify(op ?? null)}`);
     } else {
       toServer(op, false);
-      model = { ...model, undo: [...model.undo, before] };
+      model = { ...model, undo: [...model.undo, made()] };
     }
   } else if (step.then === "nothing" && step.flush !== null) {
-    model = { ...model, undo: [...model.undo, before] };
-  } else if (step.then === "undo" && step.undoneTo !== null) {
+    model = { ...model, undo: [...model.undo, made()] };
+  } else if (step.then === "undo" && step.undone !== null) {
     labels.push("undo-applied");
-    while (next < ops.length) toServer(take()!, false);
-    if (model.server !== step.undoneTo) {
-      problems.push(`undo: expected the block back at `
-        + `${JSON.stringify(step.undoneTo)}, the server holds `
-        + `${JSON.stringify(model.server)}`);
+    const live = model.server;
+    if (live !== step.undone.after && live !== step.undone.before) {
+      labels.push("undo-over-later-text");
     }
+    while (next < ops.length) toServer(take()!, false);
+    const wrong = undoProblem(step.undone, live, model.server);
+    if (wrong !== null) problems.push(wrong);
   }
   if (next < ops.length) {
     problems.push(`unexpected sends: ${JSON.stringify(ops.slice(next))}`);

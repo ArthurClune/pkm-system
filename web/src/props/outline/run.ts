@@ -26,6 +26,8 @@ import { backspaceAtStart, deleteSelection, indentBlock, indentSelection,
 import { emptyHistory, invertOps, recordEntry, takeRedo, takeUndo,
          type HistoryEntry, type HistoryState } from "../../outline/history";
 import { openDraft, type PendingDraft } from "../../outline/draft";
+import { noteOwnOps,
+         type OwnBlocks } from "../../outline/ownText";
 import { isOutlinePaste, planOutlinePaste,
          type PastedNode } from "../../outline/paste";
 import { applyOps, findNode, visibleUids } from "../../outline/tree";
@@ -60,6 +62,8 @@ export interface Step {
    * folded draft too, so applyOps(after, inverse) gives that tree, not `base`.
    * null = not invertible. */
   inverse: BlockOp[] | null;
+  /** For undo/redo, the batch as sent. */
+  sent?: BlockOp[];
   /** For undo/redo: the rows the entry should restore. */
   undo?: { expectedRows: Row[] };
   /** For a command the editor refused: its notice. */
@@ -103,6 +107,8 @@ export interface Run {
   /** The tree after the final draft flush. */
   end: BlockNode[];
   history: HistoryState;
+  /** What the editor knows by then of the blocks it made. */
+  own: OwnBlocks;
   /** The rows after the newest recorded entry (the start's when none was),
    * taken when it was recorded: what redoing every entry should restore.
    * Undo and redo only move entries between the stacks, so it stays the
@@ -135,14 +141,15 @@ function countNodes(forest: readonly PastedNode[]): number {
  * `tree`; every replay goes through here. `blocks` is the tree it leaves,
  * `ops` the batch as applied after re-keying, `wireOps` as sent. */
 export function replayEntry(tree: BlockNode[], entry: HistoryEntry,
-                            direction: "undo" | "redo"):
-    { blocks: BlockNode[]; ops: BlockOp[]; wireOps: BlockOp[] } {
-  const undoing = direction === "undo";
-  const plan = planReplay(tree, undoing ? entry.inverse : entry.ops,
-                          undoing ? entry.anchors.inverse : entry.anchors.ops, PAGE_TITLE);
-  if (plan.refusal !== null) throw new Error(`runner: replay refused (${plan.refusal})`);
+                            direction: "undo" | "redo", blocks: OwnBlocks):
+    { blocks: BlockNode[]; ops: BlockOp[]; wireOps: BlockOp[];
+      recorded: BlockOp[] } {
+  const plan = planReplay(tree, entry, direction, blocks);
+  if (plan.refusal !== null) throw new Error(`runner: replay refused (${String(plan.refusal)})`);
   if (plan.next === null) throw new Error("runner: a replay onto a tree left none");
-  return { blocks: plan.next, ops: plan.resolved, wireOps: plan.wireOps };
+  Object.assign(entry, plan.entry);
+  return { blocks: plan.next, ops: plan.resolved, wireOps: plan.wireOps,
+           recorded: plan.recorded };
 }
 
 /** The batches a client without the editor's guard would send: the
@@ -170,6 +177,7 @@ export function runSequence(start: BlockNode[], commands: readonly Command[],
   let history = emptyHistory();
   let focus: FocusTarget | null = null;
   let minted = 0;
+  const own: OwnBlocks = new Map();
   // Entries are the same objects through takeUndo/takeRedo, so the rows each
   // entry should restore ride alongside without a second stack to keep in step.
   const entryRows = new Map<HistoryEntry, EntryRows>();
@@ -198,6 +206,7 @@ export function runSequence(start: BlockNode[], commands: readonly Command[],
     if (plan.wireOps.length > 0) {
       tree = plan.next;
       batches.push({ pre, ops: plan.wireOps, after: plan.next });
+      noteOwnOps(own, plan.wireOps, null);
     }
     if (plan.entry) {
       history = recordEntry(history, plan.entry);
@@ -224,14 +233,15 @@ export function runSequence(start: BlockNode[], commands: readonly Command[],
                undo: { expectedRows: readingRows(base) } };
     }
     const undoing = command.kind === "undo";
-    const replayed = replayEntry(base, entry, command.kind);
+    const replayed = replayEntry(base, entry, command.kind, own);
     tree = replayed.blocks;
     batches.push({ pre: base, ops: replayed.wireOps, after: tree });
+    noteOwnOps(own, replayed.wireOps, replayed.recorded);
     // useOutline's applyFocus: the entry's focus, validated as useOutline does.
     focus = validateOutlineFocus(undoing ? entry.focusBefore : entry.focusAfter, tree);
     const rows = entryRows.get(entry);
     if (!rows) throw new Error("runner: history entry without recorded rows");
-    return { command, resolved: null, base, after: tree, ops: replayed.ops, focus,
+    return { command, resolved: null, base, after: tree, ops: replayed.ops, sent: replayed.wireOps, focus,
              inverse: undoing ? entry.ops : entry.inverse,
              undo: { expectedRows: undoing ? rows.before : rows.after } };
   };
@@ -401,5 +411,5 @@ export function runSequence(start: BlockNode[], commands: readonly Command[],
   }
 
   flushNow();
-  return { steps, batches, end: tree, history, newest };
+  return { steps, batches, end: tree, history, own, newest };
 }

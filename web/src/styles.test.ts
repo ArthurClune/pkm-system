@@ -1001,7 +1001,7 @@ describe("the z-index scale", () => {
   // Bottom to top. A token whose value breaks this order puts one layer
   // over another that is meant to cover it.
   test("the layers stack in this order", () => {
-    const layers = ["--z-drop-indicator", "--z-sidebar-overlay",
+    const layers = ["--z-drop-indicator", "--z-notice", "--z-sidebar-overlay",
       "--z-dropdown", "--z-phone-nav", "--z-hamburger", "--z-keyboard-bar",
       "--z-editor-popup", "--z-popover", "--z-assistant", "--z-find-bar",
       "--z-modal"];

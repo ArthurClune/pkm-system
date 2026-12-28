@@ -35,11 +35,13 @@
 //
 // Ownership is unchanged: the worker still defers to a supplied hash or
 // page_title, so this is additive.
-import type { CanonicalTitle } from "../api/brands";
+import type { BlockUid, CanonicalTitle } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
 import type { BlockOp, DeleteOp, UpdateTextOp } from "../api/ops";
 import { sha256Hex } from "../replica/sha256";
 import { subtreeHash } from "../replica/subtreeHash";
+import { noteOwnOps, ownSubtreeHash, knownSubtree, type OwnBlocks,
+         type OwnTextOf } from "./ownText";
 import { applyOpInPlace, cloneTree, findNode } from "./tree";
 
 // A type predicate, not a boolean: `create_page` carries no `uid`, so without
@@ -51,8 +53,8 @@ const needsStamp = (op: BlockOp): op is UpdateTextOp | DeleteOp =>
 
 /** The (uid, text) pair of `node` and of every descendant, the input
  * subtreeHash takes. */
-export function nodeSubtreePairs(node: BlockNode): [string, string][] {
-  const pairs: [string, string][] = [];
+export function nodeSubtreePairs(node: BlockNode): [BlockUid, string][] {
+  const pairs: [BlockUid, string][] = [];
   const walk = (n: BlockNode): void => {
     pairs.push([n.uid, n.text]);
     for (const child of n.children) walk(child);
@@ -106,6 +108,32 @@ export function stampBaseTextHashes(
     }
   }
   return stamped;
+}
+
+/** The deletes of a replay hashed on what this tab put in their blocks, not on
+ * what is there: anything else is what the server is to keep a copy of.
+ * `live` is null for a page that cannot be read, and `recorded` is the batch
+ * that `ops` replays. */
+export function stampOwnDeletes(
+  live: BlockNode[] | null, pageTitle: CanonicalTitle,
+  ops: readonly BlockOp[], recorded: readonly BlockOp[], blocks: OwnBlocks,
+  textOf: OwnTextOf,
+): BlockOp[] {
+  if (!ops.some((op) => op.op === "delete")) return [...ops];
+  // Both as the ops before each delete leave them.
+  const tree = live && cloneTree(live);
+  const own: OwnBlocks = new Map(blocks);
+  return ops.map((op, i) => {
+    let stamped = op;
+    if (op.op === "delete") {
+      const node = tree && findNode(tree, op.uid);
+      stamped = { ...op, base_subtree_hash: ownSubtreeHash(own, textOf,
+        node ? nodeSubtreePairs(node) : knownSubtree(own, op.uid)) };
+    }
+    noteOwnOps(own, [stamped], [recorded[i]]);
+    if (tree) applyOpInPlace(tree, stamped, pageTitle);
+    return stamped;
+  });
 }
 
 /** The op without its stamps. Undo history records ops unstamped, so a replay

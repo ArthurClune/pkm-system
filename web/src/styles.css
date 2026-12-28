@@ -93,6 +93,7 @@
 
   /* the stacking order, bottom to top */
   --z-drop-indicator: 5;
+  --z-notice: 6;            /* an outline's notice, over its blocks */
   --z-sidebar-overlay: 10;  /* the right sidebar under 900px */
   --z-dropdown: 21;         /* top-bar menu, search results */
   --z-phone-nav: 25;
@@ -473,6 +474,14 @@ button { font: inherit; }
 .copy-notice { white-space: pre-wrap; }
 .editor-notice { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px;
   color: var(--color-text-secondary); font-size: 14px; }
+/* Stays in view, since the block it is about may be far down the page. */
+.edit-notice { position: sticky; top: calc(var(--app-banner-height) + 8px);
+  z-index: var(--z-notice); padding: 6px 12px;
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-input);
+  border-radius: var(--radius-panel);
+  box-shadow: 0 4px 14px rgba(var(--shadow-rgb), 0.15); }
+.edit-notice button { flex: none; }
 .error-screen, .not-found { padding: 32px; }
 
 /* == Top bar == */
@@ -1685,6 +1694,8 @@ button.file-badge.status-failed:hover { color: var(--color-error); }
 /* phone (<600px): nav behind a hamburger; view-only by construction */
 @media (max-width: 600px) {
   .hamburger { display: block; }
+  /* clear of the hamburger */
+  .edit-notice { top: calc(var(--app-banner-height) + 52px); }
   /* Closed, the drawer is only translated off-screen, which leaves every link
    * and button in it tabbable -- and they are the page's first tab stops.
    * visibility:hidden removes the whole subtree from the focus

@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { REFRESH_WAIT_MS } from "../api/client";
 import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { canonicalTitleOf, defer, ticketIdOf } from "../test-helpers";
 import { trackActiveOutlineWrite, trackLeftoverWrite } from "./outlineSessions";
@@ -27,7 +26,7 @@ const read = (replica: string | null, title = PAGE) =>
   readOwnWrites([title], async (source) => {
     asked.push(source);
     return source === "replica" ? replica : "server's";
-  });
+  }, (answer) => `${answer} + own`);
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -62,12 +61,18 @@ it("asks this device's copy while a write to the page is on its way",
   });
 
 it.each([["has no answer", true], ["did not take the write", false]])(
-  "waits for the write when the copy %s", async (_, stored) => {
+  "puts the write on the server's answer when the copy %s, without waiting "
+    + "for it to be delivered", async (_, stored) => {
     write(stored);
+    expect(await read(null)).toBe("server's + own");
+    expect(asked.at(-1)).toBe("server");
+  });
+
+it("leaves out a write that was refused by the time the server answers",
+  async () => {
+    write(false);
     const answer = read(null);
-    await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS - 1);
-    expect(asked).not.toContain("server");
-    out.resolve({ status: "delivered" });
+    out.resolve({ status: "failed", error: "no" });
     expect(await answer).toBe("server's");
   });
 
@@ -77,13 +82,6 @@ it("reads again when the page is written to meanwhile", async () => {
     asked.push(source);
     if (answers.length === 2) write();
     return answers.shift() ?? null;
-  })).toBe("after");
+  }, (answer) => answer)).toBe("after");
   expect(asked).toEqual(["server", "replica"]);
-});
-
-it("does not wait for ever", async () => {
-  write(false);
-  const answer = read("own");
-  await vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS);
-  expect(await answer).toBe("server's");
 });

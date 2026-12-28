@@ -272,12 +272,13 @@ const replay = (tree: BlockNode[], e: HistoryEntry,
                 direction: "undo" | "redo"): BlockNode[] => {
   const batch = direction === "undo" ? e.inverse : e.ops;
   const anchors = direction === "undo" ? e.anchors.inverse : e.anchors.ops;
-  return applyOps(tree, resolveAnchors(tree, PAGE, batch, anchors), PAGE);
+  return applyOps(tree, resolveAnchors(tree, PAGE, batch, anchors)!.ops, PAGE);
 };
 const moveTo = (u: string, slot: number): BlockOp[] =>
   [{ op: "move", uid: uidOf(u), parent_uid: null, order_idx: orderIdxOf(slot) }];
 
-it("anchors each placement on the sibling it lands in front of", () => {
+it("anchors each placement on the sibling it lands in front of, and each "
+  + "text on the one it was made on", () => {
   const before = flat("tuid-b0", "tuid-b1", "tuid-b2");
   const ops: BlockOp[] = [
     { op: "update_text", uid: uidOf("tuid-b0"), text: "x" },
@@ -285,8 +286,25 @@ it("anchors each placement on the sibling it lands in front of", () => {
   ];
   const anchors = historyAnchors(before, PAGE, ops, invertOps(before, PAGE, ops)!);
   // forward: b2 lands in front of b0; undo: b2 goes back last
-  expect(anchors.ops).toEqual([null, { before: "tuid-b0" }]);
-  expect(anchors.inverse).toEqual([{ before: null }, null]);
+  expect(anchors.ops).toEqual([{ was: "tuid-b0" }, { before: "tuid-b0" }]);
+  expect(anchors.inverse).toEqual([{ before: null }, { was: "x" }]);
+});
+
+it("anchors texts alike whether or not the batch places a block", () => {
+  const texts: BlockOp[] = [
+    { op: "update_text", uid: uidOf("tuid-b0"), text: "x" },
+    { op: "update_text", uid: uidOf("tuid-b0"), text: "y" },
+    { op: "update_text", uid: uidOf("tuid-gone"), text: "z" },
+  ];
+  const before = flat("tuid-b0", "tuid-b1");
+  const undo = [...texts.slice(0, 1), texts[1]];
+  const alone = historyAnchors(before, PAGE, texts, undo);
+  const placed = historyAnchors(before, PAGE,
+                                [...texts, ...moveTo("tuid-b1", 0)], undo);
+  expect(alone.ops).toEqual([{ was: "tuid-b0" }, { was: "x" }, null]);
+  expect(placed.ops.slice(0, 3)).toEqual(alone.ops);
+  expect(alone.inverse).toEqual([{ was: "y" }, { was: "x" }]);
+  expect(placed.inverse).toEqual(alone.inverse);
 });
 
 it("undoes two moves up in a row though the first undo shifted keys", () => {
@@ -357,9 +375,9 @@ it("keeps the recorded key when the anchor has left the parent", () => {
                 block("tuid-m", "m", { order_idx: orderIdxOf(2) })];
   // anchored in front of c, which another device moved under p
   const ops = moveTo("tuid-m", 1);
-  expect(resolveAnchors(live, PAGE, ops, [{ before: uidOf("tuid-c") }])).toEqual(ops);
+  expect(resolveAnchors(live, PAGE, ops, [{ before: uidOf("tuid-c") }])?.ops).toEqual(ops);
   // and in front of a block that no longer exists
-  expect(resolveAnchors(live, PAGE, ops, [{ before: uidOf("tuid-gone") }])).toEqual(ops);
+  expect(resolveAnchors(live, PAGE, ops, [{ before: uidOf("tuid-gone") }])?.ops).toEqual(ops);
 });
 
 it("keeps the recorded key when it already lands at the anchor", () => {
@@ -367,16 +385,16 @@ it("keeps the recorded key when it already lands at the anchor", () => {
                 block("tuid-c", "c", { order_idx: orderIdxOf(4) }),
                 block("tuid-m", "m", { order_idx: orderIdxOf(9) })];
   const ops = moveTo("tuid-m", 2);
-  expect(resolveAnchors(live, PAGE, ops, [{ before: uidOf("tuid-c") }])).toEqual(ops);
+  expect(resolveAnchors(live, PAGE, ops, [{ before: uidOf("tuid-c") }])?.ops).toEqual(ops);
 });
 
 it("re-keys a placement whose recorded key no longer lands at its anchor", () => {
   const live = [block("tuid-a", "a", { order_idx: orderIdxOf(3) }),
                 block("tuid-c", "c", { order_idx: orderIdxOf(4) }),
                 block("tuid-m", "m", { order_idx: orderIdxOf(9) })];
-  expect(resolveAnchors(live, PAGE, moveTo("tuid-m", 1), [{ before: uidOf("tuid-c") }]))
+  expect(resolveAnchors(live, PAGE, moveTo("tuid-m", 1), [{ before: uidOf("tuid-c") }])?.ops)
     .toEqual(moveTo("tuid-m", 4));
-  expect(resolveAnchors(live, PAGE, moveTo("tuid-a", 0), [{ before: null }]))
+  expect(resolveAnchors(live, PAGE, moveTo("tuid-a", 0), [{ before: null }])?.ops)
     .toEqual(moveTo("tuid-a", 10));
 });
 

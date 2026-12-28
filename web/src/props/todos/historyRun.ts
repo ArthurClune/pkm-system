@@ -7,14 +7,14 @@
 // as what it made of the first three.
 import * as fc from "fast-check";
 import { dropHistory, performRedo, performUndo, recordHistory,
-         resetHistory, setHistoryPageLoader, undoChange, type ListEntry,
+         resetHistory, setAssetReleaser, setHistoryPageLoader, undoChange, type ListEntry,
          type ListReplay } from "../../outline/undoManager";
 import type { IsoDate } from "../../api/brands";
 import type { HistoryEntry } from "../../outline/history";
 import type { BlockNode } from "../../api/payloads";
 import { MAX_OUTLINE_DEPTH } from "../../outline/depthCap";
 import { block, makeSync } from "../../test-helpers";
-import { canonicalTitleOf, isoDateOf, orderIdxOf,
+import { canonicalTitleOf, isoDateOf, orderIdxOf, shaOf,
          uidOf } from "../../test-mint";
 import { planChange, planUndo, reversed, type TodoChange,
          type TodoEdit } from "../../todos/todoWrites";
@@ -28,7 +28,8 @@ export type Step =
   /** Another device edits a todo; null is its words. */
   | { readonly t: "edit"; readonly todo: number;
       readonly asked: TodoChange | null }
-  | { readonly t: "outline" }
+  /** `uploads`: undoing it deletes a file. */
+  | { readonly t: "outline"; readonly uploads: boolean }
   | { readonly t: Kind }
   /** The Undo on the notice of one of the list's changes. */
   | { readonly t: "button"; readonly pick: number }
@@ -73,7 +74,8 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 5, arbitrary: fc.record(
     { t: fc.constant("list" as const), atOnce: fc.boolean(), todo,
       asked: askedArb }) },
-  { weight: 2, arbitrary: fc.constant({ t: "outline" } as const) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant("outline" as const),
+    uploads: fc.boolean() }) },
   { weight: 5, arbitrary: fc.constant({ t: "undo" } as const) },
   { weight: 3, arbitrary: fc.constant({ t: "redo" } as const) },
   { weight: 2, arbitrary: fc.record({ t: fc.constant("button" as const), pick }) },
@@ -85,8 +87,21 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
     t: fc.constant("edit" as const), todo,
     asked: fc.option(askedArb, { freq: 2 }) }) },
 );
+/** An upload's undo pressed while that of the change after it is out: neither
+ * may end up on two stacks, or come back once it is dropped. */
+const uploadScene: fc.Arbitrary<Step[]> = fc.record({
+  todo, first: fc.constantFrom<ListReplay[]>("sent", "kept", "gone"),
+  last: fc.constantFrom<ListReplay[]>("kept", "kept", "sent"),
+}).map(({ todo: n, first, last }) => [
+  { t: "outline", uploads: true },
+  { t: "list", atOnce: false, todo: n, asked: { kind: "toggle" } },
+  { t: "undo" }, { t: "undo" }, { t: "end", as: first },
+  { t: "end", as: last }]);
 export const exampleArb: fc.Arbitrary<Example> = fc.record({
-  steps: fc.array(stepArb, { maxLength: 28, size: "max" }),
+  steps: fc.array(fc.oneof(
+    { weight: 60, arbitrary: stepArb.map((step) => [step]) },
+    { weight: 1, arbitrary: uploadScene }), { maxLength: 28, size: "max" })
+    .map((steps) => steps.flat()),
   last: fc.constantFrom<Kind>("undo", "redo"),
 });
 
@@ -103,6 +118,10 @@ interface Change {
   since: number;
   /** Whether it is made now, by what was sent. */
   made: boolean;
+  /** Its undo deletes a file, so it can't be redone. */
+  readonly uploads: boolean;
+  /** The server refused it, or nothing of it was left to replay. */
+  dropped: boolean;
 }
 
 interface Replay {
@@ -110,6 +129,8 @@ interface Replay {
   readonly kind: Kind;
   readonly was: number;
   readonly at: number;
+  /** What could be redone until this press, and since when. */
+  readonly cleared: readonly { readonly c: Change; readonly since: number }[];
 }
 
 const written = ({ state, due, topic, words }: Todo): string =>
@@ -166,6 +187,7 @@ export async function runHistory(
 
   const sync = makeSync();
   resetHistory();
+  setAssetReleaser({ release: () => Promise.resolve() });
   const unload = setHistoryPageLoader((title) => new Promise((resolve) => {
     // An outline's replay is known by its page until it is sent.
     const id = title.slice("Page ".length);
@@ -213,23 +235,25 @@ export async function runHistory(
       });
     },
   });
-  const outlineEntry = (id: number): HistoryEntry => {
+  const outlineEntry = (id: number, uploads: boolean): HistoryEntry => {
     const op = (kind: Kind) => ({ op: "move", uid: uidOf(`tuid-${id}`),
       parent_uid: uidOf(PARENT), order_idx: ORDER[kind] }) as const;
     return {
       pageTitle: canonicalTitleOf(`Page ${id}`),
       ops: [op("redo")], inverse: [op("undo")],
-      anchors: { ops: [null], inverse: [null] }, freshAssets: [],
+      anchors: { ops: [null], inverse: [null] },
+      freshAssets: uploads ? [shaOf("1".repeat(64))] : [],
       focusBefore: null, focusAfter: null,
     };
   };
   const record = (entry: HistoryEntry | ListEntry,
-                  list: Change["list"] = null) => {
+                  list: Change["list"] = null, uploads = false) => {
     recordHistory(entry);
     recordedAt = ++clock;
     for (const c of changes) if (c.on === "redo") c.on = null;
     changes.push({ id: changes.length, list,
-                   on: "undo", since: recordedAt, made: true });
+                   on: "undo", since: recordedAt, made: true, uploads,
+                   dropped: false });
     if (out.length > 0) reached.add("made while a replay is out");
   };
   const makeFromList = ({ todo: n, asked, atOnce }:
@@ -280,8 +304,12 @@ export async function runHistory(
       reached.add("an Undo that is not the newest");
     }
     wanted.push(`${kind} ${change.id}`);
-    out.push({ change, kind, was: change.since, at: ++clock });
-    change.on = kind === "undo" ? "redo" : "undo";
+    const cleared = change.uploads ? changes.filter((c) => c.on === "redo")
+      .map((c) => ({ c, since: c.since })) : [];
+    for (const { c } of cleared) c.on = null;
+    out.push({ change, kind, was: change.since, at: ++clock, cleared });
+    change.dropped = false;
+    change.on = kind === "redo" ? "undo" : change.uploads ? null : "redo";
     change.since = clock;
   };
   /** The first replay out is over. */
@@ -291,16 +319,28 @@ export async function runHistory(
       problems.push("order: a replay ran that nothing asked for");
       return;
     }
-    const { change, kind, was, at } = replay;
+    const { change, kind, was, at, cleared } = replay;
     const as = asked === "sent" && change.list
       && !reverse(change.list.made, kind) ? "gone" : asked;
     ended += 1;
-    if (as === "gone") change.on = null;
+    if (as === "gone") {
+      change.on = null;
+      change.dropped = true;
+    }
     if (as === "sent") change.made = kind === "redo";
     if (as === "kept") {
       reached.add(change.list ? `a kept ${kind}` : `an outline's kept ${kind}`);
       if (out.some((r) => r.change !== change)) {
         reached.add("kept with another out");
+      }
+      if (recordedAt < at) {
+        for (const { c, since } of cleared) {
+          if (c.dropped) reached.add("one dropped while it was cleared");
+          // Else it was put back or pressed for since, and may be cleared by
+          // another.
+          else if (c.since === since) c.on = "redo";
+        }
+        if (cleared.length > 0) reached.add("an upload's kept undo");
       }
       // Else a later press has it.
       if (change.since === at) {
@@ -344,7 +384,9 @@ export async function runHistory(
         texts[s.todo] = written(todos[s.todo]);
         break;
       }
-      case "outline": record(outlineEntry(changes.length)); break;
+      case "outline":
+        record(outlineEntry(changes.length, s.uploads), null, s.uploads);
+        break;
       case "undo": case "redo": press(s.t); break;
       case "end": await finish(s.as); break;
       case "button": case "refuse": {
@@ -357,6 +399,7 @@ export async function runHistory(
           if (out.some((r) => r.change === change)) break;
           reached.add("a refused change");
           change.on = null;
+          change.dropped = true;
           dropHistory(entry);
           // The todo reads as before, unless more was written to it since.
           if (same(todos[made.todo], made.after)) {

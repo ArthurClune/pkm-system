@@ -25,9 +25,18 @@
 //   where that device put them, relative to their own neighbours. When
 //   another device moved the anchor elsewhere among the same siblings, the
 //   replayed block follows the anchor there.
+//
+// A text is not trusted either. An update_text records the text that it was
+// made on, and replay makes the same edit on the text the block has by then
+// (carryEdit.ts), so what something else changed since stays.
+//
+// A replay then records what it did as the entry's other half (replayedEntry):
+// the edit's own texts are not those that it found and left.
 import type { BlockUid, OrderIdx, Sha256Hex, CanonicalTitle } from "../api/brands";
 import type { BlockNode } from "../api/payloads";
 import type { BlockOp, CreateOp, MoveOp } from "../api/ops";
+import { sha256Hex } from "../replica/sha256";
+import { carryEdit, type CarriedEdit } from "./carryEdit";
 import type { FocusTarget } from "./edits";
 import { orderIdxAfter, orderIdxAfterLast } from "./orderIdx";
 import { applyOpInPlace, cloneTree, locate, findNode,
@@ -37,9 +46,16 @@ import { applyOpInPlace, cloneTree, locate, findNode,
  * directly in front of the sibling `before`, or after every sibling (null). */
 export interface PlacementAnchor { before: BlockUid | null }
 
-/** One slot per op of a batch. A null or missing slot is not a placement on
- * this page, and replays as recorded. */
-export type BatchAnchors = readonly (PlacementAnchor | null)[];
+/** The text that an update_text replaced. */
+export interface TextAnchor { was: string }
+
+export type OpAnchor = PlacementAnchor | TextAnchor;
+
+/** One slot per op of a batch. An op whose slot is null or missing replays as
+ * recorded. */
+export type BatchAnchors = readonly (OpAnchor | null)[];
+
+export type ReplayKind = "undo" | "redo";
 
 export interface HistoryEntry {
   pageTitle: CanonicalTitle;
@@ -76,10 +92,13 @@ const isPlacement = (op: BlockOp): op is CreateOp | MoveOp =>
 /** Anchors `ops` while applying them to `tree`, which this mutates. A
  * placement lands in front of the first sibling at or past its key. */
 function anchorBatch(tree: BlockNode[], pageTitle: CanonicalTitle,
-                     ops: readonly BlockOp[]): (PlacementAnchor | null)[] {
+                     ops: readonly BlockOp[]): (OpAnchor | null)[] {
   return ops.map((op) => {
-    let anchor: PlacementAnchor | null = null;
-    if (isPlacement(op)) {
+    let anchor: OpAnchor | null = null;
+    if (op.op === "update_text") {
+      const node = findNode(tree, op.uid);
+      if (node) anchor = { was: node.text };
+    } else if (isPlacement(op)) {
       const siblings = placementSiblings(tree, pageTitle, op);
       if (siblings) {
         anchor = { before: siblings.find((s) => s.order_idx >= op.order_idx)?.uid ?? null };
@@ -90,40 +109,190 @@ function anchorBatch(tree: BlockNode[], pageTitle: CanonicalTitle,
   });
 }
 
+/** anchorBatch for a batch and its inverse that place nothing, as typing
+ * does: only texts change, so no tree need be cloned. */
+function anchorTexts(pre: BlockNode[], batches: readonly (readonly BlockOp[])[],
+): (OpAnchor | null)[][] {
+  const texts = new Map<BlockUid, string>();
+  return batches.map((ops) => ops.map((op) => {
+    if (op.op !== "update_text") return null;
+    const was = texts.get(op.uid) ?? findNode(pre, op.uid)?.text;
+    texts.set(op.uid, op.text);
+    return was === undefined ? null : { was };
+  }));
+}
+
 /** The anchors a history entry records: `ops` read off `pre`, `inverse` off
- * the tree `ops` leave. A batch with no placement (typing, a heading) clones
- * nothing. */
+ * the tree `ops` leave. */
 export function historyAnchors(pre: BlockNode[], pageTitle: CanonicalTitle,
                                ops: readonly BlockOp[],
                                inverse: readonly BlockOp[]): HistoryEntry["anchors"] {
   if (!ops.some(isPlacement) && !inverse.some(isPlacement)) {
-    return { ops: ops.map(() => null), inverse: inverse.map(() => null) };
+    const [forward, back] = anchorTexts(pre, [ops, inverse]);
+    return { ops: forward, inverse: back };
   }
   const tree = cloneTree(pre);
   const forward = anchorBatch(tree, pageTitle, ops);
   return { ops: forward, inverse: anchorBatch(tree, pageTitle, inverse) };
 }
 
-/** `batch` re-keyed to replay onto `live`: each anchored placement lands in
- * front of its anchor (or last), keeping its recorded key when that already
- * does, and keeping it too when the anchor is no longer among the target
- * parent's children. Ops are re-keyed in sequence, each against the tree the
- * ones before it leave. */
-export function resolveAnchors(live: BlockNode[], pageTitle: CanonicalTitle,
+/** A batch as it replays onto a page. */
+export interface ResolvedBatch {
+  ops: BlockOp[];
+  /** For each block whose text it puts back, how its caret moves. */
+  carets: ReadonlyMap<BlockUid, CarriedEdit["at"]>;
+}
+
+/** `batch` made to replay onto `live`, or onto a page that could not be read
+ * when that is null. Each anchored placement lands in front of its anchor (or
+ * last), keeping its recorded key when that already does, and keeping it too
+ * when the anchor is no longer among the target parent's children. Each text
+ * edit is made on the text the block has. Ops are resolved in sequence, each
+ * against the tree the ones before it leave. Null when one of the texts was
+ * changed again where the edit changed it: the later words stay, and a step
+ * is made whole or not at all. */
+export function resolveAnchors(live: BlockNode[] | null,
+                               pageTitle: CanonicalTitle,
                                batch: readonly BlockOp[],
-                               anchors: BatchAnchors): BlockOp[] {
-  if (!anchors.some((a) => a)) return [...batch];
-  const tree = cloneTree(live);
-  return batch.map((op, i) => {
-    const resolved = anchoredOp(tree, pageTitle, op, anchors[i] ?? null);
-    applyOpInPlace(tree, resolved, pageTitle);
-    return resolved;
+                               anchors: BatchAnchors): ResolvedBatch | null {
+  const carets = new Map<BlockUid, CarriedEdit["at"]>();
+  if (!anchors.some((a) => a)) return { ops: [...batch], carets };
+  const tree = live && cloneTree(live);
+  const isBack = new Set(batch.map((op) => op.op === "update_text"
+    && findNode(live ?? [], op.uid)?.text === textLeft(batch, op.uid)
+    ? op.uid : null));
+  const ops: BlockOp[] = [];
+  for (const [i, op] of batch.entries()) {
+    const anchor = anchors[i] ?? null;
+    let resolved = op;
+    if (op.op === "update_text") {
+      const node = tree && findNode(tree, op.uid);
+      if (anchor && "was" in anchor) {
+        if (node) {
+          // The last of the batch's texts may be there already, as when the
+          // server refused the step: its parts would each be made again.
+          const last = isBack.has(op.uid) ? node.text : op.text;
+          const carried = carryEdit(anchor.was, last, node.text);
+          if (!carried) return null;
+          resolved = { ...op, text: carried.text };
+          carets.set(op.uid, carried.at);
+        } else {
+          // Not read, or not on this page: another device may have moved it
+          // to one where it was changed. The server keeps a copy of a text
+          // that this hash is not of.
+          resolved = { ...op, base_text_hash: sha256Hex(anchor.was),
+                       page_title: pageTitle };
+        }
+      }
+    } else if (tree && anchor && "before" in anchor) {
+      resolved = anchoredOp(tree, pageTitle, op, anchor);
+    }
+    if (tree) applyOpInPlace(tree, resolved, pageTitle);
+    ops.push(resolved);
+  }
+  return { ops, carets };
+}
+
+/** What a replay of one kind makes, and where it leaves the caret. */
+interface Half {
+  batch: BlockOp[];
+  anchors: BatchAnchors;
+  focus: FocusTarget | null;
+}
+
+export function halfOf(entry: HistoryEntry, kind: ReplayKind): Half {
+  return kind === "undo"
+    ? { batch: entry.inverse, anchors: entry.anchors.inverse,
+        focus: entry.focusBefore }
+    : { batch: entry.ops, anchors: entry.anchors.ops, focus: entry.focusAfter };
+}
+
+/** The text that `ops` leave the block with. */
+function textLeft(ops: readonly BlockOp[],
+                  uid: BlockUid | undefined): string | undefined {
+  const op = ops.filter((o) => (o.op === "update_text" || o.op === "create")
+    && o.uid === uid).at(-1);
+  return op && "text" in op ? op.text : undefined;
+}
+
+/** `half` made of these ops, with its caret at the same words. */
+function halfWith(half: Half, ops: readonly [BlockOp, OpAnchor | null][]): Half {
+  const batch = ops.map(([op]) => op);
+  const { focus } = half;
+  const [was, is] = [half.batch, batch].map((b) => textLeft(b, focus?.uid));
+  return { batch, anchors: ops.map(([, anchor]) => anchor),
+           focus: focus && was !== undefined && is !== undefined
+             ? { ...focus, cursor: carryEdit(was, was, is)?.at(focus.cursor)
+                 ?? is.length }
+             : focus };
+}
+
+type TextAt = (uid: BlockUid) => string | undefined;
+
+/** `half` as it takes each text from `was` to `is`, where both have one. */
+function halfBetween(half: Half, was: TextAt, is: TextAt): Half {
+  const done = new Set<BlockUid>();
+  return halfWith(half, half.batch.map((op, i) => {
+    const [from, to] = op.op === "update_text"
+      ? [was(op.uid), is(op.uid)] : [];
+    if (op.op !== "update_text" || from === undefined || to === undefined) {
+      return [op, half.anchors[i]];
+    }
+    const anchor = { was: done.has(op.uid) ? to : from };
+    done.add(op.uid);
+    return [{ ...op, text: to }, anchor];
+  }));
+}
+
+/** `entry` once a replay of `kind` was made on `live` as `resolved`: its texts
+ * are those that this found and left, and the other half gives back what it
+ * found. Moves stay as recorded, since they go by the block they are in front
+ * of. When `resolved` has a part that did nothing to this page, all does but
+ * the texts of the blocks that are there. */
+export function replayedEntry(entry: HistoryEntry, kind: ReplayKind,
+                              live: BlockNode[],
+                              resolved: readonly BlockOp[]): HistoryEntry {
+  const { pageTitle } = entry;
+  const back = invertOps(live, pageTitle, resolved);
+  const done = halfOf(entry, kind);
+  const other = halfOf(entry, kind === "undo" ? "redo" : "undo");
+  const withHalves = (did: Half, next: Half): HistoryEntry => {
+    const [undo, redo] = kind === "undo" ? [did, next] : [next, did];
+    return { ...entry, inverse: undo.batch, ops: redo.batch,
+             anchors: { inverse: undo.anchors, ops: redo.anchors },
+             focusBefore: undo.focus, focusAfter: redo.focus };
+  };
+  if (back === null) {
+    const found: TextAt = (uid) => findNode(live, uid)?.text;
+    const left: TextAt = (uid) => textLeft(resolved, uid);
+    return withHalves(halfBetween(done, found, left),
+                      halfBetween(other, left, found));
+  }
+  const read = historyAnchors(live, pageTitle, resolved, back);
+  const did = halfWith(done, done.batch.map((op, i) =>
+    op.op === "update_text" ? [resolved[i], read.ops[i]]
+      : [op, done.anchors[i]]));
+
+  const recreated = new Set(back.map((op) => op.op === "create" && op.uid));
+  // invertOps leaves these out, and a redo may need them.
+  const ops: [BlockOp, OpAnchor | null][] = other.batch.filter((op) =>
+    op.op === "create_page" || (op.op === "set_collapsed"
+      && !recreated.has(op.uid) && findNode(live, op.uid)))
+    .map((op) => [op, null]);
+  back.forEach((op, i) => {
+    const at = other.batch.findIndex((o) =>
+      o.op === op.op && "uid" in o && "uid" in op && o.uid === op.uid);
+    if (op.op === "move" && at >= 0) {
+      ops.push([other.batch[at], other.anchors[at]]);
+    // One not recorded goes with the block that it is under.
+    } else if (op.op !== "delete" || at >= 0) ops.push([op, read.inverse[i]]);
   });
+  return withHalves(did, halfWith(other, ops));
 }
 
 function anchoredOp(tree: BlockNode[], pageTitle: CanonicalTitle, op: BlockOp,
-                    anchor: PlacementAnchor | null): BlockOp {
-  if (anchor === null || !isPlacement(op)) return op;
+                    anchor: PlacementAnchor): BlockOp {
+  if (!isPlacement(op)) return op;
   const siblings = placementSiblings(tree, pageTitle, op);
   if (siblings === null) return op;
   const at = anchor.before === null
@@ -303,6 +472,14 @@ export function takeUndo<E extends Undoable>(state: HistoryState<E>):
   // restore it. Redo entries from earlier undos go with it.
   const redo = entry.freshAssets.length > 0 ? [] : [...state.redo, entry];
   return { state: { undo: state.undo.slice(0, -1), redo }, entry };
+}
+
+/** What an upload's undo took off redo, back there since it sent nothing:
+ * below what was undone after it. */
+export function restoreCleared<E extends Undoable>(
+  state: HistoryState<E>, cleared: readonly E[],
+): HistoryState<E> {
+  return { ...state, redo: [...cleared, ...state.redo] };
 }
 
 export function takeRedo<E extends Undoable>(state: HistoryState<E>):

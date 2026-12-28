@@ -325,7 +325,7 @@ cannot emit the batch, so its hidden target stays hidden.
 | Authoritative text lands on the tree even for the focused block, while the textarea keeps its draft | the flush overwrites the remote text with no conflict copy ([below](#drafts-and-commit-points)) |
 | `/upload` blurs the block (`onBlurBlock`) before clicking the tree-owned file input | the blur would depend on the native dialog, and the asset would not render at once |
 | `preventDefault` and `dropEffect` stay synchronous and unconditional in every `dragover` handler (`allowedDepths` never returns empty) | the browser ignores them later, refusing the drop |
-| A history replay re-keys creates and moves against the live tree (`resolveAnchors`), or a fresh read when no session exists. `undoManager` runs replays in keypress order and stamps hashes at dispatch; entries hold ops unstamped (`withoutStamps`) | a recorded `order_idx` names a different slot after any intervening edit, and an entry-time hash lands a spurious conflict. The headers of `history.ts` and `undoManager.ts` walk the cases |
+| A history replay re-keys creates and moves, and makes text edits again, against the live tree (`resolveAnchors`), or a fresh read when no session exists. `undoManager` runs replays in keypress order and stamps hashes at dispatch; entries hold ops unstamped (`withoutStamps`) | a recorded `order_idx` names a different slot after any intervening edit, and an entry-time hash lands a spurious conflict. The headers of `history.ts` and `undoManager.ts` walk the cases |
 | Undo of an upload clears redo (`takeUndo`); after delivery `undoManager` releases its `freshAssets` (`sync/assetRelease.ts`, `if_unreferenced=true`) | a delete before delivery gets a 409; a redo would name a deleted file |
 | `setHeading`, `setViewType` and `setCollapsed` emit nothing for the current value | a no-op gesture sends ops; a repeated heading or view type re-dates the block and adds an empty undo step |
 | A restored focus lands on a visible block with a clamped caret (`validateOutlineFocus`). One rule, `hidesChildren`, decides what hides, for it, `visibleUids` and the renderer ([contract](contracts/frontend-editor.md#rules-an-edit-must-not-break)) | focus on a block the user cannot see, or thrown out of a table cell the user can; arrows skip visible cell rows |
@@ -352,7 +352,8 @@ Every ref a text holds is judged, so a block already holding a refused one
 refuses edits that keep it.
 
 A refusal shows in the outline's one `edit` notice (`outline/notices.ts`
-says what clears it). A refused keystroke leaves the textarea as it was, with
+says what clears it), which stays in view on a long page
+([styling.md](styling.md#layout-invariants)). A refused keystroke leaves the textarea as it was, with
 the caret where the refused insertion began (`refusedEditCaret`). The draft
 still ships, unless its own titles are refused
 ([refused drafts](#refused-drafts)). A refused undo or redo keeps its entry
@@ -365,16 +366,68 @@ their depth.
 One history per tab holds the outline edits and the changes made from a list
 of todos, so Cmd-Z undoes what was done last, wherever that was. An outline
 edit is a batch and its inverse (`HistoryEntry`). A list's change replays
-itself (`ListEntry`), because it transforms the text the block has by then.
-A query cell's edit is not in it ([Tables](#tables)).
+itself (`ListEntry`). A query cell's edit is not in it ([Tables](#tables)).
+
+**Undoing an edit takes back what that edit changed, not what came after it.**
+A list, a query cell or another device may have written to the block since, and
+its recorded text would undo that too. So a text edit is made again on the text
+the block has by then (`carryEdit`), as a list's change is. It goes by whole
+words, with a link as one word: by letters, two changes to one word would make
+a word that nobody wrote. Text written without spaces, as Japanese is, is one
+word up to the next space. Two words that both texts had apart may not run
+together either: a step that would join them is refused.
+
+**An undo and its redo go back and forth between the same two texts.** What the
+edit changed says nothing of a word that another device put in at the same
+place, so a redo made from that alone would have to guess. Each replay
+therefore records in the entry what it found and what it left
+(`replayedEntry`), and the next one is made from those. It does so for the
+texts that are there even when another block of the step is not: one deleted
+line of a paste must not cost the user the redo of the others. A replay that
+the server refused is not one to reverse, so the press after it does nothing.
+
+Where the edit's own words were changed again since, the later text stays and
+the user is told that there is nothing to undo. No part of such a step is made:
+half an undone split would leave its words twice or not at all. The entry leaves
+the history, since trying again would do no better and it would stand before
+every older one.
+
+Undoing a new line, or redoing a deletion, removes a whole block, and another
+device may have written in it or put blocks under it. **Such a delete never takes
+another device's words without a copy.** The user asked for the block to go, so
+it goes, and the server puts the copy on the daily note
+([Conflicts](write-path.md#conflicts)). A hash of what the block holds now would
+hide the other device's words. A hash of what the edit left would copy whatever
+the user typed there afterwards. So the tab records the texts that came only
+from its own writes (`ownText.ts`) and hashes the block as holding those. In
+doubt it takes a text for another's, since a copy too many loses nothing.
+
+A write that puts an earlier text back can bring another device's words with it.
+It must say so (`asReplay`), or those words would count as this tab's own from
+then on. A notice's Undo is therefore given with the batch that it sends
+(`NoticeUndo`), not as a bare function.
+
+Another device can also move a block to another page and write in it there. The
+page read shows only that the block is not on it, so its text is sent hashed on
+what the edit left, as when the page cannot be read.
 
 Replays run one at a time in keypress order, and some must first read a page
 or a block. **Such a read must hold this tab's own writes that are still on
-their way** (`readOwnWrites`), so it asks the replica while there are any. A
-hash of older text would come back as a conflict with the user's own change. A
-block that a late replica lacks may only not have reached it, so the server is
-asked once the writes are delivered. Offline such a block counts as gone, since
-nothing knows better.
+their way** (`readOwnWrites`). A hash of older text would come back as a
+conflict with the user's own change. The replica has the writes, so it is asked
+while there are any. A second tab has no replica, so there they are put on the
+server's answer. A replay does not wait for a changed text to be delivered, or
+Cmd-Z would seem dead on a slow link.
+
+**A write that creates, moves or deletes a block is waited for.** An answer
+does not say which writes it has. A text put on it twice is the same text, but
+a block placed twice moves the ones after it along twice, and the next undo
+would then put its block in front of the wrong one. The wait has a limit
+(`REFRESH_WAIT_MS`), since the write may be waiting for a connection.
+
+A block that a late replica lacks may only not have reached it, so the server
+is asked for it too. Offline such a block counts as gone, since nothing knows
+better.
 
 An entry changes stacks at the keypress, not when its replay ends,
 so the next press takes the next entry. The

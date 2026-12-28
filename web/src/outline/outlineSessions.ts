@@ -27,6 +27,7 @@ import {
   judgeAnswer,
   mayTakeTemplate,
   readSource,
+  replayActions,
   reserveAuthoritativeRead,
   saysNothing,
   scopeContainsTitle,
@@ -42,6 +43,7 @@ import {
   type TreeStanding,
 } from "./outlineState";
 import { madeHere } from "./missingPage";
+import { noteOwnWrite } from "./ownWrites";
 import {
   createParentReadElection,
   type ParentReadElection,
@@ -1093,6 +1095,10 @@ export function retryPutOffReads(): void {
  * lack it. */
 let settlements = 0;
 const lastSettlement = new Map<string, number>();
+/** Counts writes as they are made: one may be delivered, and so in no list of
+ * those that wait, before a read that lacks it is answered. */
+let writesMade = 0;
+const lastMade = new Map<string, number>();
 
 /** Retain a page-scoped ticket centrally until delivery and route it to every
  * matching session. A matching session opened later attaches the same ticket
@@ -1106,6 +1112,9 @@ export function trackActiveOutlineWrite(
     unresolvedWrites.set(ticket.id, {
       ticket, ops: [...ops], capturedByTitle: new Map(),
     });
+    writesMade += 1;
+    noteOwnWrite(ops);
+    for (const title of ticket.scope.slice(1)) lastMade.set(title, writesMade);
     void ticket.delivered.finally(() => {
       if (unresolvedWrites.get(ticket.id)?.ticket !== ticket) return;
       unresolvedWrites.delete(ticket.id);
@@ -1179,13 +1188,36 @@ export function forgetLeftoverWrites(): void {
   }
 }
 
+/** Changes when this tab makes a write to one of `titles`, or is told of one
+ * left by an earlier page load, which may be to any. */
+export function writesMadeOn(titles: readonly RawTitle[]): string {
+  const last = titles.map((title) => lastMade.get(title) ?? 0);
+  return `${Math.max(0, ...last)} ${leftoversTold}`;
+}
+
+export interface WaitingWrite {
+  ticket: WriteTicket;
+  ops: readonly BlockOp[];
+  /** The page `title` with the write on it. */
+  putOn(title: RawTitle, blocks: BlockNode[]): BlockNode[];
+}
+
 /** This tab's writes that are not delivered yet and may be to any of
- * `titles`: every leftover may. */
-export function writesWaitingOn(titles: readonly RawTitle[]): WriteTicket[] {
+ * `titles`, in the order the server will take them: every leftover may. */
+export function writesWaitingOn(titles: readonly RawTitle[]): WaitingWrite[] {
   return [
-    ...[...leftovers].map((w) => w.ticket),
-    ...[...unresolvedWrites.values()].map((w) => w.ticket).filter((t) =>
-      titles.some((title) => scopeContainsTitle(t.scope, title))),
+    ...[...leftovers].map(({ ticket, ops }): WaitingWrite => ({
+      ticket, ops,
+      putOn: (title, blocks) =>
+        replayActions(blocks, [{ type: "ops", ops }], title),
+    })),
+    ...[...unresolvedWrites.values()].filter(({ ticket }) =>
+      titles.some((title) => scopeContainsTitle(ticket.scope, title)))
+      .map((write): WaitingWrite => ({
+        ticket: write.ticket, ops: write.ops,
+        putOn: (title, blocks) =>
+          replayActions(blocks, replayFor(write, title), title),
+      })),
   ];
 }
 

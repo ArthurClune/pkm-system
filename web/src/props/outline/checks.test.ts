@@ -196,10 +196,11 @@ describe("sequenceProblems", () => {
 
   it("redo-all that misses the newest entry is reported", () => {
     const start = flat();
-    const run = runSequence(start, [{ kind: "indent", row: 1 }, { kind: "indent", row: 2 }]);
-    const [first, second] = run.history.undo;
+    const run = runSequence(start, [{ kind: "indent", row: 1 }, { kind: "indent", row: 2 },
+                                    { kind: "undo" }]);
+    const [undone] = run.history.redo;
     const doctored: Run = {
-      ...run, history: { ...run.history, undo: [first, { ...second, ops: [] }] },
+      ...run, history: { ...run.history, redo: [{ ...undone, ops: [] }] },
     };
     expect(sequenceProblems(start, doctored)).toEqual(only("redo-all"));
   });

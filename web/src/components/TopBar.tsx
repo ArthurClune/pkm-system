@@ -5,6 +5,7 @@ import { ApiError, OfflineError, apiDownload } from "../api/client";
 import type { RawTitle } from "../api/brands";
 import { apiDelete, apiGet } from "../api/typedClient";
 import { BlockStampsContext, SidebarContext } from "../contexts";
+import { noteRetitledHere } from "../outline/ownWrites";
 import { encodeTitle, titleFromPathname } from "../paths";
 import { PAGE_ROUTE_PREFIX, ROUTES, routeMetaFor } from "../routeMeta";
 import { useDismiss } from "../useDismiss";
@@ -91,6 +92,7 @@ export function TopBar({ sidebarCollapsed, onToggleSidebar }: {
     setMenuError(null);
     try {
       await apiDelete("/api/page/{title}", { path: { title } });
+      noteRetitledHere(title, null);
     } catch (e) {
       if (titleRef.current !== title) return;
       setMenuOpen(false);

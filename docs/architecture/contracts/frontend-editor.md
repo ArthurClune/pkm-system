@@ -17,6 +17,11 @@ a change in behaviour edits the row here and the models together:
   (`draft.prop.ts`) checks the real editor against;
 - `web/src/props/todos/historyRun.ts`, which `history.prop.ts` checks the
   undo history in `outline/undoManager.ts` against;
+- `web/src/props/outline/undoModel.ts`, and `undoRun.ts` for the read that each
+  is planned on, which `undo.prop.ts` checks the replays of outline edits
+  against;
+- `web/src/outline/carryEdit.props.test.ts`, which checks `carryEdit` against
+  every way that small texts with repeated words can be told apart;
 - `web/src/props/tables/model.ts`, which `viewState.prop.ts` checks
   `stepView` against;
 - `web/src/props/tables/queryModel.ts` and `queryFetch.ts`, which
@@ -328,6 +333,7 @@ it got there. A press takes the entry that came last to its stack.
 | A change is made | on undo, since now | all on redo are on neither |
 | Cmd-Z, or Shift-Cmd-Z | to the other stack, since now, at the press | |
 | Cmd-Z on an edit that uploaded files | on neither: undoing it deletes them | all on redo are on neither |
+| That undo sends nothing (`restoreCleared`) | as for any other | those go back on redo, below what was undone after it. Not if a change was made after the press, nor one that was put back, dropped or pressed for meanwhile |
 | The same with nothing on that stack | | nothing happens |
 | The Undo of a list change's notice | as Cmd-Z, however many came after it | |
 | That Undo when `HISTORY_CAP` took the change off undo | to redo, since now; on neither again if the undo is refused, and its notice can still undo it | |
@@ -336,13 +342,128 @@ it got there. A press takes the entry that came last to its stack.
 | An undo is refused, could not read what it needs, or could not be queued | back on undo, since when it was there before | keep their places |
 | The same for a redo | back on redo, since when it was there before; on neither if a change was made after the press | keep their places |
 | Either of these when a later press has taken the entry | stays where that press put it | |
-| A replay's turn comes and its change is as it would leave it, since the replay before it sent nothing | stays where it is; the replay does not run | |
-| A list change's replay finds nothing left to undo or redo | on neither | |
+| A replay's turn comes, or it has read its page, and its change is as it would leave it, since the replay before it sent nothing or was refused by the server | stays where it is; the replay does not run | |
+| The server refuses an undo and the redo that was pressed after it, in either order | stays where it is, and counts as made, so it can be undone again | |
+| A list change's replay finds nothing left to undo or redo | on neither | keep their places |
+| An outline edit's replay finds one of its words changed again since | on neither | keep their places, those on redo made after it too: each is judged when it is replayed |
 | The server refuses a list's change, or all its parts | on neither | |
+
+What an entry holds once a replay of it was sent (`replayedEntry`; for a list's
+change, `made` in `useTodoWrites`), and so what the next one of it goes by:
+
+| Of the entry | Is then |
+|---|---|
+| A text | the one that the replay found and the one that it left, as before and after for an undo's redo, and the other way round for a redo's undo |
+| A block that it took out | put back by the next one as it was found, whoever wrote in it, with the blocks that were under it |
+| A block that it put back | taken out by the next one, with all that is under it by then |
+| A block that it moved | as recorded: it goes by the block it is in front of |
+| The caret | at the same words of the text that it is for |
+| A text, when the page lacked another block that the replay changes | the same as when it had every one |
+| The rest, when the page lacked a block that the replay changes | as it was before that replay |
+| All of it, when the page could not be read | as it was before that replay |
+| All of it, when the server refused the replay | the same as when it took it: the page goes back to the text that the replay found |
+| A list's change | those of its todos that the replay changed, each between the two texts. One that it left alone is not in it any more |
 
 A replay starts once the one before it is over, in the order of the presses.
 The Undo of a notice that says the server refused an undo is not a press: it
 sends that undo again at once and moves no entry.
+
+What an outline edit's replay is planned on and hashed against. "Waiting"
+writes are this tab's, to the page and not yet delivered or refused:
+
+| Case | The page as |
+|---|---|
+| A session holds the page | the session has it |
+| None does, and no write is waiting | the server has it |
+| None does, every waiting write is stored, and the replica can answer | the replica has it |
+| None does, and one is in memory only, or no replica can answer | the server has it, with the waiting writes put on it in their order. The replay does not wait for them to be delivered |
+| The same, and one of them creates, moves or deletes a block | the same, but the server is asked only once every such write is delivered or refused, or `REFRESH_WAIT_MS` after the first wait of this replay began |
+| One is refused before the server answers | the same without that write |
+| One that places nothing is delivered before the server answers | the same with that write, since the answer may be from before it |
+| One that creates, moves or deletes is delivered while the server is asked, after that time | read again |
+| Such a write is still waiting when the server answers | put on the answer. If the server had it and had not said so, blocks after the one it places may be one place off |
+| A write is made while the page is read, or waited for, even if it is delivered by then | read again |
+
+What an outline edit's replay does to a block's text. Words are as `carryEdit`
+splits them:
+
+| Case | Outcome |
+|---|---|
+| The block reads as the edit left it, or as the replay before this one did | the text from before that edit or replay, exactly |
+| Other words were changed since | the edit's words go back, and the others stay as they are |
+| A word is already as the replay would make it | it stays. With another word beside it than there was, it may be told as `CHANGED_SINCE`, which leaves the same text |
+| The words beside a word that the edit changed were changed since, and it was not | it is changed back |
+| A word that the edit changed was changed again since | `CHANGED_SINCE`: nothing is sent, and the block keeps the later text |
+| Words were put in at the gap between two words where the replay would put words in | the same, since nothing says which come first |
+| The words on both sides of where the replay would put words in are gone | the same |
+| Those words are in another order, as when undos beside another change put them back | the words go in beside one that they were beside, or the same |
+| Words went on one side of a word that the edit changed, or of the word beside it, and came on the other, so that another word is where it was | the same where that leaves in doubt which word is which, else the edit's words go back |
+| The word to take out is not where it was, and is there in another place | the same |
+| The word to take out is the only one that is left of the text | the same, since the one space there was may have gone with either |
+| Cuts on both sides of a space left two spaces, or one at an end of the text | as for the words around it, or the same |
+| A word is there twice, and it is in doubt whether the one that the edit changed was changed again | the same |
+| A word is there twice, and it is in doubt which of the two an edit's words go beside | the same |
+| Two words would touch where neither text had either of them touch a word on that side | the same. A mark may still touch a word that it touched in one of them |
+| One text of a step with several is `CHANGED_SINCE` | none of the step is sent |
+| The block already reads as the step would leave it, as when the server refused the step | it stays, however many edits of it the step has |
+| A step edits one text twice | each edit is judged on the text that the one before it leaves. Once a replay has run on a page that lacked another block of the step, the two count as one |
+| A block of a step is gone from the page, and others of it are not | the others are judged and changed as if it were not in the step |
+| The page cannot be read | the recorded text, hashed on the text that the edit or its last replay left. If the block has another by then, the server keeps a copy of it |
+| The block is gone from the page, moved by another device to another one | the same. The copy names the page that the block is on |
+| The block is gone from the server | the same. The server puts the recorded text, unless it is blank, [on the daily note](write-path.md#conflicts), naming the page that was undone |
+| The caret | goes to the words it was at, wherever they are now |
+| A redo | as an undo, with before and after exchanged |
+
+A replay that deletes a block, the undo of its making or the redo of its
+deletion, goes ahead whatever the block holds by then. What its
+`base_subtree_hash` is of decides whether the server
+[keeps a copy](write-path.md#conflicts), for each block that goes:
+
+| Case | Hashed as | A copy |
+|---|---|---|
+| It holds a text of this tab's own | holding that text | no |
+| It holds another text | holding the last own one (`ownSubtreeHash`) | yes, of all that goes |
+| This tab neither made it nor put it back | not there | yes, of all that goes |
+| Another device moved it away or removed it, and the page shows that | not there | no |
+| The page cannot be read, or lacks the block to delete | holding the last own text, with every block this tab knows to be under it (`knownSubtree`) | if the server has anything else. So also when this tab's last write there was refused, or when another device took the block, or one under it, from under one that this tab deleted: a copy that nobody needs |
+
+Which texts of a block are this tab's own (`noteOwnOps`):
+
+| Text | For an undo | For a redo |
+|---|---|---|
+| An edit here created the block with it | own | own, until a replay puts the block back |
+| A replay last put the block back with it | as it was before | own, whoever wrote it |
+| Written here over an own text, from an outline, a list or a query cell | own | own |
+| Written here over a text that is not own | not own | not own |
+| Written by a replay over an own text | own if the text it had recorded is | the same |
+| Put back by the Undo of a cell's notice (`runNoticeUndo`) | as by a replay | the same |
+| Written while the block was gone, and a replay then puts the block back with an own text | own; the text put back is the last own one | the same |
+| Put back by the Undo of a cell's notice or by a text's replay, after a delete of the block was undone, when another device had written or cut words in it | not own | not own, so a copy is kept that nobody needs |
+| Another device's, in a block that it then deleted itself, and a replay puts it back | as it was before | own: that device took it out, so nobody is owed a copy |
+| Another device's, which this tab cut, and the server refused to have it put back; a replay then puts the block back with it | as it was before | own: this tab took it out, so nobody is owed a copy |
+| An own text as a rename, a merge or a page's deletion made here leaves it (`retitled`) | own | own |
+| An own text that the server rewrote for another reason, as when a file is deleted from the Files page | not own, so a copy is kept that nobody needs | the same |
+| Written by another device or another tab | own only if it is the same as an own one | the same |
+| A second waiting replay puts back a block that is there | no change | adds its text; the others stay own |
+
+Where an outline edit's replay puts a block that the edit moved:
+
+| Case | The block goes |
+|---|---|
+| An undo | in front of the block that it was in front of before the move, wherever that is now |
+| A redo | in front of the block that the move put it in front of |
+| It was, or was put, last | last |
+
+Where `CHANGED_SINCE` is told, as "Nothing to undo: it has changed since." or
+"Nothing to redo: it has changed since.":
+
+| Case | The notice |
+|---|---|
+| The page has an outline open | in that outline |
+| It has none | in the page's outline, once the replay has brought the user there |
+| The next replay, pressed before this one was over, leads to another page | there and not here, as "Nothing to undo on "Page": it has changed since." |
+| A change is made, or an undo or redo is pressed while none is out and more than `UNREAD_MS` after it was told | gone, from every outline, with any other reason that an undo or redo was refused for |
+| An undo or redo is pressed while one is out, or sooner | stays, so that the second of two quick presses does not hide what the first one said |
 
 What a list's change does to its todo:
 

@@ -12,6 +12,7 @@ import { UndoRedoKeys } from "../components/UndoRedoKeys";
 import { MAX_BLOCK_TEXT_CHARS, TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
 import { todoOf } from "../grammar/todo";
 import { trackActiveOutlineWrite } from "../outline/outlineSessions";
+import { noteOwnWrite, ownBlocks } from "../outline/ownWrites";
 import { applyOps, findNode } from "../outline/tree";
 import { resetHistory } from "../outline/undoManager";
 import { useOutline } from "../outline/useOutline";
@@ -650,6 +651,31 @@ describe("Undo", () => {
     expect(notice()).toMatch(/^Nothing to undo/);
   });
 
+  it("and its redo leave alone the one that was put back elsewhere",
+    async () => {
+      const { sync, server } = await mount({
+        Alpha: [at("tuid-a", "{{TODO}} milk", 0), at("tuid-b", "{{TODO}} tea", 1)],
+      });
+      act(() => writes.change(entries, dueOn(TODAY)));
+      await wait();
+      remote(server, sync, [{ op: "update_text", uid: B, text: "{{TODO}} tea" }]);
+      server.pages.set("Alpha",
+        [at("tuid-a", "{{TODO | due: 2026-12-23}} milk", 0),
+         at("tuid-b", "{{TODO}} tea", 1)]);
+      sync.sent.length = 0;
+      const back = [update("{{TODO}} milk", "{{TODO | due: 2026-12-23}} milk")];
+      const again = [update("{{TODO | due: 2026-12-23}} milk", "{{TODO}} milk")];
+      undo();
+      await wait();
+      expect(sync.sent).toEqual([back]);
+      fireEvent.keyDown(document.body, { key: "z", metaKey: true, shiftKey: true });
+      await wait();
+      expect(sync.sent).toEqual([back, again]);
+      fireEvent.keyDown(document.body, { key: "z", metaKey: true });
+      await wait();
+      expect(sync.sent).toEqual([back, again, back]);
+    });
+
   it("of several says which part was left alone", async () => {
     const { sync, server } = await mount({
       Alpha: [at("tuid-a", "{{TODO}} milk", 0), at("tuid-b", "{{TODO}} tea", 1)],
@@ -959,6 +985,82 @@ describe("Cmd-Z", () => {
         [update("{{TODO}} green tea", "{{DONE}} green tea", B)],
         [update("{{TODO}} tea", "{{TODO}} green tea", B)]]);
       expect(local).toHaveBeenCalled();
+    });
+
+  it("does not take a date that its undo puts back for this tab's own",
+    async () => {
+      // This tab made the block, and another device gave it the date.
+      noteOwnWrite([{ op: "create", uid: A, page_title: ALPHA,
+        parent_uid: null, order_idx: orderIdxOf(0), text: "{{TODO}} milk" }]);
+      const { sync, server } = await mount({ Alpha: [
+        at("tuid-a", "{{TODO | due: 2026-12-23}} milk", 0)] });
+      deliverAs(sync, server);
+      act(() => writes.change([entries[0]], dueOn(null)));
+      await wait();
+      await press();
+      expect(sync.sent.at(-1)).toMatchObject(
+        [{ text: "{{TODO | due: 2026-12-23}} milk" }]);
+      expect(ownBlocks().get(A)!.made!.last).toBe("{{TODO}} milk");
+    });
+
+  it("finds nothing to undo under a block that a waiting write deletes",
+    async () => {
+      const PARENT = uidOf("tuid-parent");
+      const { sync, server } = await mount({ Alpha: [
+        { ...at("tuid-parent", "shop", 0), children: PAGES.Alpha }] });
+      await tick(0);
+      await wait(1000);
+      const answer = defer<DeliveryOutcome>();
+      deliverAs(sync, server, answer.promise);
+      act(() => {
+        sync.enqueue([{ op: "delete", uid: PARENT }], ["page", ALPHA]);
+      });
+      const { length } = sync.sent;
+      await press();
+      await wait(100);
+      answer.resolve({ status: "delivered" });
+      await wait(100);
+      expect(sync.sent).toHaveLength(length);
+      expect(notice()).toContain("Nothing to undo: it has changed since.");
+    });
+
+  it("goes by its own waiting write, which the server lacks",
+    async () => {
+      const { sync, server } = await mount(PAGES);
+      await tick(0);
+      await wait(1000);
+      deliverAs(sync, server, undelivered());
+      // No todo any more, so the list knows nothing of it.
+      const plain = [update("milk", "{{DONE}} milk")];
+      act(() => {
+        sync.enqueue([{ ...plain[0], op: "update_text" }], ["page", ALPHA]);
+      });
+      const asked = server.asked.length;
+      await press();
+      await wait(2000);
+      expect(server.asked.slice(asked)).toContain("/api/block-refs");
+      expect(sync.sent.at(-1)).toEqual(plain);
+      expect(notice()).toMatch(/^Nothing to undo/);
+    });
+
+  it("knows a todo that its own waiting write made",
+    async () => {
+      const { sync, server } = await mount(PAGES);
+      await tick(0);
+      await wait(1000);
+      server.pages.set(ALPHA, []);
+      deliverAs(sync, server, undelivered(), undelivered());
+      act(() => {
+        sync.enqueue([{ op: "create", uid: A, page_title: ALPHA,
+          parent_uid: null, order_idx: orderIdxOf(0),
+          text: "{{DONE}} oat milk" }], ["page", ALPHA]);
+      });
+      await wait(1000);
+      const asked = server.asked.length;
+      await press();
+      expect(server.asked.slice(asked)).toEqual([]);
+      expect(sync.sent.at(-1)).toEqual(
+        [update("{{TODO}} oat milk", "{{DONE}} oat milk")]);
     });
 
   it("does not take a todo for gone that this device has not heard of",

@@ -6,12 +6,14 @@
 import type { CanonicalTitle, Sha256Hex } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
-import { stampBaseTextHashes, withoutStamps } from "./baseTextHash";
+import { stampBaseTextHashes, stampOwnDeletes,
+         withoutStamps } from "./baseTextHash";
 import { pendingTextOps, type PendingDraft } from "./draft";
 import { editRefusal } from "./editRefusal";
 import type { EditResult, FocusTarget } from "./edits";
-import { historyAnchors, invertOps, resolveAnchors, type BatchAnchors,
-         type HistoryEntry } from "./history";
+import { halfOf, historyAnchors, invertOps, replayedEntry, resolveAnchors,
+         type HistoryEntry, type ReplayKind } from "./history";
+import { forRedo, forUndo, type OwnBlocks } from "./ownText";
 import { applyOps, findNode } from "./tree";
 
 /** `none`: the command planned no ops, so it was not judged, and a notice
@@ -114,41 +116,64 @@ export function planCommand(
            focus: result.focus };
 }
 
+/** Why a replay sends nothing when words that it would change were changed
+ * again since. Unlike a refusal's notice, trying again would do no better. */
+export const CHANGED_SINCE = Symbol("changed since");
+
 export interface PlannedReplay {
-  refusal: string | null;
-  /** Re-keyed against `live`; the batch itself when `live` is null. */
+  /** A notice, for one that can be made once there is room for it. */
+  refusal: string | typeof CHANGED_SINCE | null;
+  /** As it applies to `live` (resolveAnchors). */
   resolved: BlockOp[];
+  /** The focus it was given, at the words it was at. */
+  focus: FocusTarget | null;
   /** The tree `resolved` leaves; null when `live` is null. */
   next: BlockNode[] | null;
-  /** Stamped against `live`, unstamped when `live` is null; [] when
-   * refused. */
+  /** Texts stamped against `live`, or when that is null with what they were
+   * made on, and deletes with what this tab put there. [] when refused. */
   wireOps: BlockOp[];
+  /** The batch that this replays, as the entry had it. */
+  recorded: BlockOp[];
+  /** The entry once this is sent. */
+  entry: HistoryEntry;
 }
 
-/** An undo or redo replay of a recorded batch onto `live`, the page's tree
- * as it is now, or null when it could not be read. */
-export function planReplay(live: BlockNode[] | null, batch: readonly BlockOp[],
-                           anchors: BatchAnchors,
-                           pageTitle: CanonicalTitle): PlannedReplay {
-  if (live === null) {
-    // Without a tree the recorded keys are right only while nothing shifted
-    // the page's keys since recording, and an online-only session never
-    // fills the missing hashes in. The depth is left to the server; the
-    // texts are judged, since that needs no tree.
-    const refusal = editRefusal(null, batch, []);
-    return { refusal, resolved: [...batch], next: null,
-             wireOps: refusal === null ? [...batch] : [] };
+/** An undo or redo of `entry` onto `live`, the page's tree as it is now, or
+ * null when it could not be read. `own` has what this tab put in the blocks
+ * that it deletes. */
+export function planReplay(live: BlockNode[] | null, entry: HistoryEntry,
+                           kind: ReplayKind, own: OwnBlocks): PlannedReplay {
+  const { pageTitle } = entry;
+  const { batch, anchors, focus } = halfOf(entry, kind);
+  const nothing = { recorded: batch, wireOps: [], entry };
+  // Placements and texts are resolved before stamping, so the hashes cover the
+  // ops that actually ship (history.ts states the anchor rules).
+  const batchNow = resolveAnchors(live, pageTitle, batch, anchors);
+  if (batchNow === null) {
+    return { ...nothing, refusal: CHANGED_SINCE, resolved: [], focus,
+             next: live };
   }
+  const { ops: resolved, carets } = batchNow;
+  const moved = focus && carets.get(focus.uid);
+  const focusNow = moved
+    ? { ...focus, cursor: moved(focus.cursor) } : focus;
+  // Without a tree the recorded keys are right only while nothing shifted
+  // the page's keys since recording, and an online-only session never fills
+  // the missing hashes in. The depth is left to the server; the texts are
+  // judged, since that needs no tree.
+  const next = live && applyOps(live, resolved, pageTitle);
+  const refusal = editRefusal(next, resolved, []);
+  const plan = { ...nothing, refusal, resolved, focus: focusNow, next };
+  if (refusal !== null) return plan;
   // The hash must be taken against the tree as it is now, not as it was when
   // the entry was recorded, or a replay after any later edit would carry a
   // stale hash and land a spurious daily-note [[conflict]] header.
-  // Placements are re-keyed against the same tree, before stamping, so the
-  // hashes cover the ops that actually ship (history.ts states the anchor
-  // rule).
-  const resolved = resolveAnchors(live, pageTitle, batch, anchors);
-  const next = applyOps(live, resolved, pageTitle);
-  const refusal = editRefusal(next, resolved, []);
-  return { refusal, resolved, next,
-           wireOps: refusal === null
-             ? stampBaseTextHashes(live, pageTitle, resolved) : [] };
+  const stamped = live ? stampBaseTextHashes(live, pageTitle, resolved)
+    : resolved;
+  return {
+    ...plan,
+    wireOps: stampOwnDeletes(live, pageTitle, stamped, batch, own,
+                             kind === "undo" ? forUndo : forRedo),
+    entry: live ? replayedEntry(entry, kind, live, resolved) : entry,
+  };
 }

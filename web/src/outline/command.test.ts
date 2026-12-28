@@ -7,14 +7,19 @@ import { BATCH_TOO_LARGE_NOTICE,
          MAX_OPS_PER_BATCH } from "../sync/batchLimits";
 import { block, canonicalTitleOf, orderIdxOf, shaOf,
          uidOf } from "../test-helpers";
-import { planCommand, planReplay } from "./command";
+import { CHANGED_SINCE, planCommand, planReplay } from "./command";
 import { DEPTH_NOTICE, MAX_OUTLINE_DEPTH } from "./depthCap";
 import { backspaceAtStart, deleteSelection, indentBlock, setCollapsed,
          setHeading, type EditResult } from "./edits";
-import { historyAnchors, invertOps } from "./history";
+import { historyAnchors, invertOps, type BatchAnchors,
+         type HistoryEntry } from "./history";
 import { applyOps } from "./tree";
 
 const P = canonicalTitleOf("Page");
+/** An entry whose redo is `ops`. */
+const redoing = (ops: BlockOp[], anchors: BatchAnchors): HistoryEntry =>
+  ({ pageTitle: P, ops, inverse: [], anchors: { ops: anchors, inverse: [] },
+     freshAssets: [], focusBefore: null, focusAfter: null });
 const A = uidOf("tuid-a");
 const B = uidOf("tuid-b");
 const C = uidOf("tuid-c");
@@ -183,14 +188,26 @@ describe("planReplay", () => {
     const anchors = historyAnchors(pre, P, recorded, []).ops;
     const live = [block("tuid-a", "old", { order_idx: orderIdxOf(0) }),
                   block("tuid-x", "other", { order_idx: orderIdxOf(1) }),
-                  block("tuid-b", "now", { order_idx: orderIdxOf(5) })];
-    const plan = planReplay(live, recorded, anchors, P);
+                  block("tuid-b", "two now", { order_idx: orderIdxOf(5) })];
+    const plan = planReplay(live, redoing(recorded, anchors), "redo", new Map());
     expect(plan.refusal).toBeNull();
     expect(plan.resolved[0]).toMatchObject({ op: "create", order_idx: 5 });
     expect(plan.next?.map((n) => n.uid)).toEqual([A, uidOf("tuid-x"), uidOf("tuid-new"), B]);
     expect(plan.wireOps[0]).toEqual(plan.resolved[0]);
-    expect(plan.wireOps[1]).toEqual({ op: "update_text", uid: B, text: "edited",
-                                      base_text_hash: sha256Hex("now"), page_title: P });
+    expect(plan.wireOps[1]).toEqual({ op: "update_text", uid: B, text: "edited now",
+                                      base_text_hash: sha256Hex("two now"), page_title: P });
+  });
+
+  it("planReplay sends none of a batch that changes words changed again since", () => {
+    const recorded: BlockOp[] = [
+      { op: "update_text", uid: A, text: "mine" },
+      { op: "update_text", uid: B, text: "edited" },
+    ];
+    const anchors = historyAnchors(abc(), P, recorded, []).ops;
+    const live = applyOps(abc(), [{ op: "update_text", uid: B, text: "theirs" }], P);
+    const plan = planReplay(live, redoing(recorded, anchors), "redo", new Map());
+    expect(plan).toMatchObject({ refusal: CHANGED_SINCE, resolved: [],
+                                 focus: null, next: live, wireOps: [] });
   });
 
   it("planReplay with no tree ships the batch unstamped and judges no depth", () => {
@@ -199,19 +216,20 @@ describe("planReplay", () => {
                                text: "" },
                              { op: "update_text", uid: B, text: "edited" }];
     const anchors = deep.map(() => null);
-    expect(planReplay(chain(MAX_OUTLINE_DEPTH), deep, anchors, P).refusal)
+    expect(planReplay(chain(MAX_OUTLINE_DEPTH), redoing(deep, anchors), "redo", new Map()).refusal)
       .toBe(DEPTH_NOTICE);
-    const plan = planReplay(null, deep, anchors, P);
-    expect(plan).toEqual({ refusal: null, resolved: deep, next: null, wireOps: deep });
+    const plan = planReplay(null, redoing(deep, anchors), "redo", new Map());
+    expect(plan).toMatchObject({ refusal: null, resolved: deep, focus: null,
+                                 next: null, wireOps: deep });
   });
 
   it("a refused replay has no wire ops", () => {
     const tooLong: BlockOp[] = [{ op: "update_text", uid: B,
                                   text: "x".repeat(MAX_BLOCK_TEXT_CHARS + 1) }];
-    const live = planReplay(abc(), tooLong, [null], P);
+    const live = planReplay(abc(), redoing(tooLong, [null]), "redo", new Map());
     expect(live.refusal).not.toBeNull();
     expect(live.wireOps).toEqual([]);
-    const unread = planReplay(null, tooLong, [null], P);
+    const unread = planReplay(null, redoing(tooLong, [null]), "redo", new Map());
     expect(unread.refusal).toBe(live.refusal);
     expect(unread.wireOps).toEqual([]);
   });

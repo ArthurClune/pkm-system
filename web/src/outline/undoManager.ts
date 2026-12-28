@@ -26,22 +26,28 @@
 // refused upload undo keeps the files. A page this tab cannot read is judged
 // without its tree: its depth is left to the server.
 //
+// A replay whose words were changed again since (CHANGED_SINCE) sends nothing
+// either, but its entry leaves the history: another try would do no better.
+//
 // A change made from a list of todos is in the same history, so that Cmd-Z
 // undoes what was done last. It says itself how it is replayed (ListEntry).
 import type { Sha256Hex, CanonicalTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { releaseAssets } from "../sync/assetRelease";
-import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
+import { QueueDisposedError, type DeliveryOutcome,
+         type WriteTicket } from "../sync/opQueue";
 import { pagePath } from "../paths";
-import { planReplay } from "./command";
+import { CHANGED_SINCE, planReplay, type PlannedReplay } from "./command";
 import type { FocusTarget } from "./edits";
-import { dropEntry, emptyHistory, recordEntry, restoreEntry, takeRedo,
-         takeUndo, takeUndoOf, type BatchAnchors, type HistoryEntry,
-         type HistoryState, type Undoable } from "./history";
+import { dropEntry, emptyHistory, recordEntry, restoreCleared, restoreEntry,
+         takeRedo, takeUndo, takeUndoOf, type HistoryEntry, type HistoryState,
+         type ReplayKind as Kind, type Undoable } from "./history";
 import { loadOutlineBlocks } from "./loadOutlineBlocks";
+import { nothingTo } from "./notices";
 import { substituteMissingDaily } from "./missingPage";
 import { peekOutlineSession } from "./outlineSessions";
+import { asReplay, forgetOwnWrites, ownBlocks } from "./ownWrites";
 import { readOwnWrites } from "./readOwnWrites";
 
 export interface HistoryDispatch {
@@ -56,9 +62,9 @@ export interface OutlineHistoryHooks {
   applyFocus(focus: FocusTarget | null): void;
   /** Say why a history batch for this page was refused. */
   showNotice(text: string): void;
+  /** Take back what showNotice last said, if it still shows. */
+  clearNotice(): void;
 }
-
-type Kind = "undo" | "redo";
 
 /** "kept": nothing was sent and it can be tried again. "gone": there is
  * nothing left of it to undo or redo. */
@@ -77,22 +83,31 @@ let state: HistoryState<Entry> = emptyHistory();
 const placed = new WeakMap<Entry, number>();
 let clock = 0;
 let recordedAt = 0;
-// Whether each change is made now, going by what was sent.
-const made = new WeakMap<Entry, boolean>();
+// Whether each change is made now, going by what was sent last and not refused.
+const made = new WeakMap<Entry, () => boolean>();
 // The changes HISTORY_CAP took off the undo stack. Their notice may still be
 // up, and its Undo needs no stack.
 const fallen = new WeakSet<Entry>();
+// Those that left the history, unless pressed for since.
+const dropped = new WeakSet<Entry>();
 const hooks = new Map<CanonicalTitle, Set<OutlineHistoryHooks>>();
 // A refusal's notice for a page no outline showed when it was refused,
 // handed to the next outline that registers for that page.
 const pendingNotices = new Map<string, string>();
+// The page of a replay that found nothing left to do, while others pressed
+// after it are still to run and may lead to another page.
+let toldOn: { title: CanonicalTitle; kind: Kind } | null = null;
+let toldAt = -Infinity;
+/** How long a notice is taken not to have been read yet. */
+const UNREAD_MS = 1000;
 let navigator: ((path: string) => void) | null = null;
 
 type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[] | null>;
 const defaultPageLoader: PageLoader =
   (title) =>
     readOwnWrites([title], (source) => loadOutlineBlocks(
-      title, substituteMissingDaily, source, () => undefined));
+      title, substituteMissingDaily, source, () => undefined),
+      (blocks, write) => write.putOn(title, blocks));
 let loadPage: PageLoader = defaultPageLoader;
 // Dispatches that had to wait for a page read, in keypress order.
 let chain: Promise<void> = Promise.resolve();
@@ -161,10 +176,16 @@ export async function historyIdle(): Promise<void> {
   while (queued > 0) await chain;
 }
 
+/** What an undo or redo said is over with the next change or press. */
+function clearNotices(): void {
+  for (const set of hooks.values()) set.forEach((h) => h.clearNotice());
+}
+
 export function recordHistory(entry: Entry): void {
+  clearNotices();
   recordedAt = ++clock;
   placed.set(entry, recordedAt);
-  made.set(entry, true);
+  made.set(entry, () => true);
   const had = state.undo;
   state = recordEntry(state, entry);
   noteFallen(had);
@@ -175,15 +196,36 @@ function noteFallen(had: readonly Entry[]): void {
   for (const e of had) if (!state.undo.includes(e)) fallen.add(e);
 }
 
+function drop(entry: Entry): void {
+  dropped.add(entry);
+  state = dropEntry(state, entry);
+}
+
+/** Settles the stacks when a replay sent nothing. */
+type PutBack = (isOver?: boolean) => void;
+
 /** Moves `entry` to the other stack, as `taken` has it, and gives what puts
- * it back as though it had not been taken, unless it has been again. */
-function take(entry: Entry, kind: Kind, taken: typeof state): () => void {
+ * it back as though it had not been taken, unless it has been again. One that
+ * `isOver` leaves the history. */
+function take(entry: Entry, kind: Kind, taken: typeof state): PutBack {
+  // Of two quick presses the second must not hide what the first one said.
+  if (queued === 0 && performance.now() - toldAt > UNREAD_MS) clearNotices();
   const was = placed.get(entry) ?? 0;
   const now = ++clock;
   placed.set(entry, now);
+  dropped.delete(entry);
+  // An upload's undo clears these for the file that it deletes.
+  const cleared = (entry.freshAssets.length > 0 ? state.redo : [])
+    .map((e) => ({ e, since: placed.get(e) }));
   state = taken;
-  return () => {
-    if (placed.get(entry) !== now) return;
+  return (isOver) => {
+    if (recordedAt < now) {
+      // One that was put back or dropped meanwhile is where it should be.
+      state = restoreCleared(state, cleared.filter(({ e, since }) =>
+        !dropped.has(e) && placed.get(e) === since).map(({ e }) => e));
+    }
+    if (isOver) drop(entry);
+    if (isOver || placed.get(entry) !== now) return;
     placed.set(entry, was);
     const had = kind === "undo" ? [...state.undo, entry]
       : state.undo.filter((e) => e !== entry);
@@ -195,14 +237,14 @@ function take(entry: Entry, kind: Kind, taken: typeof state): () => void {
 }
 
 /** Whether there is nothing to replay: the replay before this one, which it
- * was to reverse, sent nothing. */
+ * was to reverse, sent nothing or was refused. */
 const standsAs = (entry: Entry, kind: Kind): boolean =>
-  made.get(entry) === (kind === "redo");
+  made.get(entry)?.() === (kind === "redo");
 
 /** For a change that the server refused. */
 export function dropHistory(entry: ListEntry): void {
   fallen.delete(entry);
-  state = dropEntry(state, entry);
+  drop(entry);
 }
 
 /** Undoes this change, however many were made since. Nothing happens when
@@ -216,7 +258,11 @@ export function undoChange(entry: ListEntry): void {
   if (taken) replayList(entry, "undo", take(entry, "undo", taken));
 }
 
-function replayList(entry: ListEntry, kind: Kind, putBack: () => void): void {
+function leaveQueue(): void {
+  if (--queued === 0) toldOn = null;
+}
+
+function replayList(entry: ListEntry, kind: Kind, putBack: PutBack): void {
   const mine = epoch;
   const run = async () => {
     if (mine !== epoch) return;
@@ -224,13 +270,12 @@ function replayList(entry: ListEntry, kind: Kind, putBack: () => void): void {
       if (standsAs(entry, kind)) return;
       const result = await entry.replay(kind);
       if (mine !== epoch) return;
-      if (result === "sent") made.set(entry, kind === "redo");
-      if (result === "kept") putBack();
-      if (result === "gone") state = dropEntry(state, entry);
+      if (result === "sent") made.set(entry, () => kind === "redo");
+      if (result !== "sent") putBack(result === "gone");
     } catch (e: unknown) {
       console.error("undo/redo of a list's change failed", e);
     } finally {
-      if (mine === epoch) queued--;
+      if (mine === epoch) leaveQueue();
     }
   };
   // In keypress order with the outlines' replays, as dispatch() does it.
@@ -291,10 +336,13 @@ export function performRedo(sync: HistoryDispatch,
 
 /** Test seam: history is module state. */
 export function resetHistory(): void {
+  forgetOwnWrites();
   state = emptyHistory();
   loadPage = defaultPageLoader;
   releaser = defaultReleaser;
   pendingNotices.clear();
+  toldOn = null;
+  toldAt = -Infinity;
   epoch++;
   chain = Promise.resolve();
   queued = 0;
@@ -336,40 +384,51 @@ const failed = (error: unknown): Promise<DeliveryOutcome> =>
 type Dispatched = Pick<WriteTicket, "delivered">;
 
 // Nothing refused, sent, noticed or navigated.
-const dropped = (why: string): Dispatched =>
+const nothingDone = (why: string): Dispatched =>
   ({ delivered: failed(new Error(why)) });
 
 // Resolves with the dispatched write's delivery, never rejects: a dispatch
 // that throws, is dropped by a reset or is refused resolves "failed".
-// putBack runs when the depth cap or a text limit refuses the batch.
+// putBack runs when the depth cap or a text limit refuses the batch; one that
+// finds nothing left of its edit to replay leaves the history.
 function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
-                  putBack: () => void): Promise<DeliveryOutcome> {
+                  putBack: PutBack): Promise<DeliveryOutcome> {
   const title = entry.pageTitle;
-  const [batch, anchors, focus] = kind === "undo"
-    ? [entry.inverse, entry.anchors.inverse, entry.focusBefore]
-    : [entry.ops, entry.anchors.ops, entry.focusAfter];
   let refused = false;
-  const onRefused = () => {
+  const onStopped = (refusal: Refusal): string => {
     refused = true;
-    putBack();
+    putBack(refusal === CHANGED_SINCE);
+    if (refusal !== CHANGED_SINCE) return refusal;
+    if (toldOn !== null) pendingNotices.delete(toldOn.title);
+    if (queued > 0) toldOn = { title, kind };
+    return nothingTo(kind);
   };
   const sent = ({ delivered }: Dispatched): Dispatched => {
-    if (!refused) made.set(entry, kind === "redo");
+    if (refused) return { delivered };
+    const was = made.get(entry);
+    let isRefused = false;
+    made.set(entry, () => (isRefused && was ? was() : kind === "redo"));
+    void delivered.then((o) => {
+      isRefused = o.status === "failed"
+        && !(o.error instanceof QueueDisposedError);
+    });
     return { delivered };
   };
   // Dispatches apply in keypress order. With nothing queued and a session for
   // the page, apply synchronously; otherwise join the chain, so a mounted
   // page's undo never overtakes an earlier undo still waiting on a page read.
   if (queued === 0) {
+    if (standsAs(entry, kind)) return nothingDone("nothing to replay").delivered;
     const handle = peekOutlineSession(title);
     if (handle) {
-      return sent(dispatchWithSession(sync, handle, batch, anchors, title,
-                                      focus, onRefused)).delivered;
+      return sent(dispatchWithSession(sync, handle, entry, kind,
+                                      onStopped)).delivered;
     }
   }
   const mine = epoch;
   // a reset meanwhile emptied the stacks; the entry stays dropped
   const stale = () => mine !== epoch;
+  const idle = () => stale() || standsAs(entry, kind);
   queued++;
   // The step resolves once the write is enqueued, not delivered (the chain
   // must not wait on the network), so the delivery rides in a wrapper.
@@ -377,45 +436,45 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
     delivered: Promise<DeliveryOutcome>;
   }> => {
     try {
-      if (stale()) return dropped("history reset");
-      if (standsAs(entry, kind)) return dropped("nothing to replay");
+      if (idle()) return nothingDone("nothing to replay");
       const handle = peekOutlineSession(title);
       const write = handle
-        ? dispatchWithSession(sync, handle, batch, anchors, title, focus,
-                              onRefused)
-        : await dispatchUnmounted(sync, batch, anchors, title, focus,
-                                  onRefused, stale);
-      return stale() ? write : sent(write);
+        ? dispatchWithSession(sync, handle, entry, kind, onStopped)
+        : await dispatchUnmounted(sync, entry, kind, onStopped, idle);
+      return idle() ? write : sent(write);
     } catch (e: unknown) {
       console.error("undo/redo dispatch failed", e);
       if (!stale()) putBack();
       return { delivered: failed(e) };
     } finally {
-      if (mine === epoch) queued--;
+      if (mine === epoch) leaveQueue();
     }
   });
   chain = step.then(() => undefined);
   return step.then((s) => s.delivered);
 }
 
+type Refusal = NonNullable<PlannedReplay["refusal"]>;
+/** Settles the entry of a replay that sent nothing, and gives its notice. */
+type OnStopped = (refusal: Refusal) => string;
 type SessionHandle = NonNullable<ReturnType<typeof peekOutlineSession>>;
 
 function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
-                             batch: BlockOp[], anchors: BatchAnchors,
-                             title: CanonicalTitle, focus: FocusTarget | null,
-                             onRefused: () => void): Dispatched {
+                             entry: HistoryEntry, kind: Kind,
+                             onStopped: OnStopped): Dispatched {
   // The tree is read BEFORE enqueueing: planReplay re-keys and stamps the
   // batch against the tree as it is now.
   //
   // try/finally because the handle is acquired before sync.enqueue, which
   // throws on a disposed queue (opQueue.ts); a leaked refcount pins the
   // session for the rest of the tab's life.
-  // The write, or the notice of the refusal that stopped it.
-  let outcome: WriteTicket | string;
+  // The write, or what stopped it.
+  let outcome: WriteTicket | Refusal;
+  let plan: PlannedReplay;
   try {
-    const plan = planReplay(handle.getSnapshot().blocks, batch, anchors, title);
+    plan = planReplay(handle.getSnapshot().blocks, entry, kind, ownBlocks());
     if (plan.refusal === null) {
-      const write = sync.enqueue(plan.wireOps, ["page", title]);
+      const write = send(sync, entry, plan);
       handle.applyLocal(write, plan.wireOps);
       outcome = write;
     } else {
@@ -424,24 +483,34 @@ function dispatchWithSession(sync: HistoryDispatch, handle: SessionHandle,
   } finally {
     handle.release();
   }
-  if (typeof outcome === "string") {
-    return refuse(title, focus, onRefused, outcome);
+  if (typeof outcome !== "object") {
+    return refuse(entry.pageTitle, plan.focus, onStopped(outcome));
   }
-  settle(title, focus);
+  settle(entry.pageTitle, plan.focus);
   return outcome;
 }
 
+/** Sends the plan, and has the entry hold what it did. */
+function send(sync: HistoryDispatch, entry: HistoryEntry,
+              plan: PlannedReplay): WriteTicket {
+  const write = asReplay(plan.recorded,
+    () => sync.enqueue(plan.wireOps, ["page", entry.pageTitle]));
+  Object.assign(entry, plan.entry);
+  return write;
+}
+
 async function dispatchUnmounted(
-  sync: HistoryDispatch, batch: BlockOp[], anchors: BatchAnchors,
-  title: CanonicalTitle, focus: FocusTarget | null, onRefused: () => void,
-  stale: () => boolean,
+  sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
+  onStopped: OnStopped, idle: () => boolean,
 ): Promise<Dispatched> {
+  const title = entry.pageTitle;
   // No session holds the page's tree, so the page as the normal read returns
-  // it is the tree to re-key and stamp against. If that read fails the
-  // recorded batch ships as it is (planReplay with no tree). A session that
-  // mounted during the read (an earlier step's settle() navigated here) is
+  // it is the tree to plan against. If that read fails the recorded batch
+  // ships, its texts hashed on what they replaced (resolveAnchors). A session
+  // that mounted during the read (an earlier step's settle() navigated here) is
   // newer than the read and must apply the replay, so it wins over both. A
-  // reset during the read drops the dispatch whole.
+  // reset during the read drops the dispatch whole, and so does the server's
+  // refusal of the replay that this one was to reverse.
   let live: BlockNode[] | null;
   let readError: unknown = null;
   try {
@@ -450,39 +519,50 @@ async function dispatchUnmounted(
     live = null;
     readError = e;
   }
-  if (stale()) return dropped("history reset");
+  if (idle()) return nothingDone("nothing to replay");
   const handle = peekOutlineSession(title);
   if (handle) {
-    return dispatchWithSession(sync, handle, batch, anchors, title, focus,
-                               onRefused);
+    return dispatchWithSession(sync, handle, entry, kind, onStopped);
   }
   if (live === null) {
-    console.warn("undo/redo could not read the page; sending unstamped",
+    console.warn("undo/redo could not read the page; sending it as recorded",
                  readError);
   }
-  const plan = planReplay(live, batch, anchors, title);
-  if (plan.refusal !== null) return refuse(title, focus, onRefused, plan.refusal);
-  const write = sync.enqueue(plan.wireOps, ["page", title]);
-  settle(title, focus);
+  const plan = planReplay(live, entry, kind, ownBlocks());
+  if (plan.refusal !== null) {
+    return refuse(title, plan.focus, onStopped(plan.refusal));
+  }
+  const write = send(sync, entry, plan);
+  settle(title, plan.focus);
   return write;
 }
 
 // Nothing applied or sent; the notice goes to the page's outlines, or waits
 // for the next one when none is mounted, and settle brings the user there.
 function refuse(title: CanonicalTitle, focus: FocusTarget | null,
-                onRefused: () => void, notice: string): Dispatched {
-  onRefused();
+                notice: string): Dispatched {
+  tell(title, notice);
+  settle(title, focus);
+  return { delivered: failed(new Error(notice)) };
+}
+
+function tell(title: CanonicalTitle, notice: string): void {
   const registered = hooks.get(title);
+  toldAt = performance.now();
   if (registered) {
     registered.forEach((h) => h.showNotice(notice));
   } else {
     pendingNotices.set(title, notice);
   }
-  settle(title, focus);
-  return { delivered: failed(new Error(notice)) };
 }
 
 function settle(title: CanonicalTitle, focus: FocusTarget | null): void {
+  if (toldOn !== null && toldOn.title !== title) {
+    // The user is taken on from a page before they can have read its notice.
+    pendingNotices.delete(toldOn.title);
+    tell(title, nothingTo(toldOn.kind, toldOn.title));
+    toldOn = null;
+  }
   const registered = hooks.get(title);
   if (registered) {
     registered.forEach((h) => h.applyFocus(focus));

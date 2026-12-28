@@ -15,10 +15,13 @@
 import { useCallback, useEffect } from "react";
 import type { BlockUid, CanonicalTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
-import type { BlockNode } from "../api/payloads";
+import type { BlockNode, PagePayload } from "../api/payloads";
 import { apiGet, replicaGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
-import { peekOutlineSession } from "../outline/outlineSessions";
+import { nothingTo } from "../outline/notices";
+import { asReplay, type NoticeUndo } from "../outline/ownWrites";
+import { peekOutlineSession,
+         type WaitingWrite } from "../outline/outlineSessions";
 import { readOwnWrites } from "../outline/readOwnWrites";
 import { findNode } from "../outline/tree";
 import { dropHistory, flushOutlineDrafts, isOutlineMounted, recordHistory,
@@ -39,11 +42,10 @@ import { leaveEditor } from "./useStripHold";
 type Kind = "undo" | "redo";
 const NAMES = { undo: "Undo", redo: "Redo" } as const;
 
-const nothingTo = (kind: Kind) =>
-  `Nothing to ${kind}: it has changed since.`;
-
 /** Shows a notice, and gives what takes it down. */
-type Show = (message: string, undo?: () => void) => () => void;
+type Show = (message: string, undo?: NoticeUndo) => () => void;
+/** `sendEdits` tells of each batch of a replay. */
+const undoBy = (run: () => void): NoticeUndo => ({ replays: null, run });
 
 /** The lists on the screen, newest last. */
 const lists: Show[] = [];
@@ -59,7 +61,7 @@ interface Told {
   /** Once it knows that it will send, and before it does. */
   done: () => void;
   /** For an Undo that sent nothing. */
-  again: () => void;
+  again: NoticeUndo;
 }
 
 /** Shows a notice on the newest list; with none on the screen, on the next
@@ -94,6 +96,21 @@ function sessionBlocks(title: CanonicalTitle): BlockNode[] {
   }
 }
 
+type BlockTexts = Pick<PagePayload, "block_ref_texts">;
+
+/** The blocks' texts once the server has `write`. A todo that it creates is
+ * not among them, but the feed has that one's text. */
+function withWrite(answer: BlockTexts, { ops }: WaitingWrite): BlockTexts {
+  const texts = { ...answer.block_ref_texts };
+  for (const op of ops) {
+    if (op.op === "delete") delete texts[op.uid];
+    else if (op.op === "update_text" && op.uid in texts) {
+      texts[op.uid] = { ...texts[op.uid], text: op.text };
+    }
+  }
+  return { block_ref_texts: texts };
+}
+
 /** Sets the stored text of each block in `texts`, null for one that is
  * gone. */
 async function readTexts(
@@ -102,7 +119,7 @@ async function readTexts(
 ): Promise<void> {
   for (const some of chunks(blocks, UIDS_PER_READ)) {
     const args = { query: { uids: some.map((b) => b.uid).join(",") } };
-    const found = await readOwnWrites(some.map((b) => b.title),
+    const found = await readOwnWrites<BlockTexts>(some.map((b) => b.title),
       async (source) => {
         if (source === "server") return apiGet("/api/block-refs", args);
         let behind = false;
@@ -113,7 +130,7 @@ async function readTexts(
         // Offline nothing knows better.
         const lacks = some.some((b) => !local?.block_ref_texts[b.uid]);
         return behind && lacks ? null : local;
-      });
+      }, withWrite);
     for (const { uid } of some) {
       texts.set(uid, found?.block_ref_texts[uid]?.text ?? null);
     }
@@ -200,7 +217,7 @@ export function useTodoWrites() {
         });
       },
     };
-    const undo = () => undoChange(entry);
+    const undo = undoBy(() => undoChange(entry));
     const tellLate: Told["tell"] = (...notice) => {
       takeDown = say(...notice);
     };
@@ -217,10 +234,12 @@ export function useTodoWrites() {
         ? inSession ?? inFeed : inFeed ?? inSession;
     }, [textOf]);
 
-  /** `onFailed` gets every edit refused so far, each time a batch is. */
+  /** `onFailed` gets every edit refused so far, each time a batch is.
+   * `undone` has the edit that each of a replay's undoes. */
   const sendEdits = useCallback((
     edits: readonly TodoEdit[],
     onFailed: (failed: readonly TodoEdit[], error: unknown) => void,
+    undone?: ReadonlyMap<TodoEdit, TodoEdit>,
   ): void => {
     const failed: TodoEdit[] = [];
     for (const batch of chunks(edits, MAX_OPS_PER_BATCH)) {
@@ -229,21 +248,26 @@ export function useTodoWrites() {
         onFailed([...failed], error);
       };
       try {
-        send(sync, editOps(batch), titlesOf(batch), fail);
+        const run = () => send(sync, editOps(batch), titlesOf(batch), fail);
+        if (undone) {
+          asReplay(editOps(batch.map((e) => reversed(undone.get(e)!))), run);
+        } else run();
       } catch (e: unknown) {
         fail(e);
       }
     }
   }, [sync]);
 
-  /** Undoes `edits`, which for a redo are the reversed ones. Runs to its end
-   * in the key press's or click's own task unless a block must be read. */
+  /** Undoes `edits`, which for a redo are the reversed ones, and gives
+   * `onSent` what that did. Runs to its end in the key press's or click's own
+   * task unless a block must be read. */
   const undoEdits = useCallback(async function run(
     edits: readonly TodoEdit[], kind: Kind, told: Told,
+    onSent: (did: readonly TodoEdit[]) => void = () => undefined,
   ): Promise<ListReplay> {
     const { tell, tellLate, done, again } = told;
     // A notice has no Redo to offer.
-    const retry = (undo: () => void) => kind === "undo" ? undo : undefined;
+    const retry = (undo: NoticeUndo) => kind === "undo" ? undo : undefined;
     const read = new Map<BlockUid, string | null>();
     // Again after each read: a draft may have been typed during it.
     for (;;) {
@@ -275,10 +299,10 @@ export function useTodoWrites() {
     }
     const onFailed = (failed: readonly TodoEdit[], error: unknown) => {
       const some = failed.flatMap((e) => undone.get(e) ?? []);
-      const more = () => {
+      const more = undoBy(() => {
         void run(some, kind,
                  { tell, tellLate, done: () => undefined, again: more });
-      };
+      });
       tellLate(replayFailureMessage(NAMES[kind], failed, error), retry(more));
     };
     const refusal = refusalOf(inverses);
@@ -290,7 +314,8 @@ export function useTodoWrites() {
       tell(`${inverses.length} of ${edits.length} put back.`
         + " The rest have changed since.");
     } else done();
-    sendEdits(inverses, onFailed);
+    onSent(inverses);
+    sendEdits(inverses, onFailed, undone);
     return "sent";
   }, [liveText, sendEdits]);
 
@@ -316,18 +341,20 @@ export function useTodoWrites() {
       show(refusal);
       return;
     }
-    // What Undo puts back: a part that was refused was never changed.
+    // What Undo puts back: a part that was refused was never changed. After a
+    // replay, what that did, so that the next one gives back what it found.
     let made: readonly TodoEdit[] = edits;
     // Before sending, which can fail at once.
     const { entry, tellLate } = record(
       changeMessage(edits, asked, today), () => undoneMessage(made),
       (kind, told) => undoEdits(
-        kind === "undo" ? made : made.map(reversed), kind, told));
+        kind === "undo" ? made : made.map(reversed), kind, told,
+        (did) => { made = kind === "undo" ? did.map(reversed) : did; }));
     sendEdits(edits, (failed, error) => {
       made = edits.filter((e) => !failed.includes(e));
       if (made.length === 0) dropHistory(entry);
       tellLate(failureMessage(failed, error), made.length > 0
-        ? () => undoChange(entry) : undefined);
+        ? undoBy(() => undoChange(entry)) : undefined);
     });
   }, [liveText, textOf, sendEdits, undoEdits, record, show, today]);
 

@@ -6,7 +6,9 @@
 // - Reading only the event's isComposing, the policy misses WebKit's
 //   committing keydown (keyCode 229 after compositionend) and a keydown
 //   between compositionstart and compositionend that carries no flag: an
-//   Enter the IME owns splits the block (`ime`).
+//   Enter the IME owns splits the block (`ime`). A Cmd-Z it owns takes the
+//   draft, and where the undo then has nothing to send that is all that shows
+//   (`pending`).
 // - Owning every keyCode 229 keydown swallows an Enter that comes with no
 //   composition just ended, as the iPad's keyboard may send it: the block
 //   does not split (`split`), or stays in edit mode (`escape`).
@@ -49,7 +51,8 @@ const policy = (wrong: Mutant, catches: readonly string[]) => ({
 expectMutantsCaught({
   suite: "draft property",
   mutants: {
-    "a policy that reads only isComposing": policy((e) => e.isComposing, ["ime"]),
+    "a policy that reads only isComposing": policy((e) => e.isComposing,
+                                                 ["ime", "pending"]),
     "a policy that owns every keyCode 229":
       policy((e, real) => real || e.keyCode === 229, ["split", "escape"]),
   },

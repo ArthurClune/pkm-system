@@ -17,6 +17,7 @@ export function allowed(from: ModelStatus, to: ModelStatus): boolean {
     case "pending": return from === "none" || isError(from);
     case "queued": return from === "pending";
     case "delivered": return from === "queued";
+    case "none": return from === "queued";
     default: return false;
   }
 }

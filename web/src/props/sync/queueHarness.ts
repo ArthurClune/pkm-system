@@ -17,8 +17,10 @@
 //             its preemptible flush through deliverLeased one row per
 //             command, then a commit that deletes the rows it got acks for
 //             (an abort, after a failed flush, keeps them), the gate and
-//             resume("recovery"); it starts only once startup has let go,
-//             as replicaSync starts after the runtime's startup
+//             resume("recovery"). It may instead end as Reset local data
+//             does, whose commit drops every row. It starts only once
+//             startup has let go, as replicaSync starts after the runtime's
+//             startup
 //   marks     a bad batch's first mark fails, or finds no row (the
 //             stand-in deletes it first, as a reset would have), as drawn;
 //             the banner's Retry and Discard are commands too, offered
@@ -38,11 +40,11 @@ import { ReplicaError, RpcLifecycleError } from "../../replica/errors";
 import { createClientRuntime } from "../../sync/clientRuntime";
 import { createOutlineRepair } from "../../sync/outlineRepair";
 import { memReplica } from "../../sync/memReplica";
-import { createOpQueue, type DeliveryOutcome } from "../../sync/opQueue";
+import { createOpQueue, WriteDiscardedError, type DeliveryOutcome } from "../../sync/opQueue";
 import { batchIdOf, pendingRowIdOf, seqOf, uidOf } from "../../test-helpers";
-import { accepted, claimProblems, deliveryProblems, holders, initialModel, keepsUpProblems, noteApplied,
+import { claimProblems, deliveryProblems, holders, initialModel, keepsUpProblems, noteApplied,
          notePoisonRelease, notePost, noteRepairDelete, noteSafe, releaseProblems,
-         unloadProblems, type BatchInfo, type Mark, type Owner, type Persist,
+         ticketProblem, unloadProblems, type BatchInfo, type Mark, type Owner, type Persist,
          type Refusal } from "./queueModel";
 
 export type Respond = "ack" | "lostAck" | "netFail";
@@ -56,6 +58,7 @@ export type QueueCmd =
   | { t: "resumeStartup" }
   | { t: "recoveryStart" }
   | { t: "recoveryEnd" }
+  | { t: "resetEnd" }
   | { t: "holdGate" }
   | { t: "releaseGate" }
   | { t: "repair"; ok: boolean }
@@ -330,7 +333,8 @@ export async function runQueueExample(
     void outline.run(desync.error, desync);
   });
 
-  const outcomes: { info: BatchInfo; outcome: DeliveryOutcome | null }[] = [];
+  const outcomes: { info: BatchInfo; id: BatchId | null;
+                    outcome: DeliveryOutcome | null }[] = [];
   let online = true;
   let edits = 0;
 
@@ -358,7 +362,10 @@ export async function runQueueExample(
             count("unload: an edit waits for the replica");
           }
         }
-        const entry = { info, outcome: null as DeliveryOutcome | null };
+        const entry = {
+          info, id: c.refusal === "overLimit" ? null : batchIdOf(`q-${edits}`),
+          outcome: null as DeliveryOutcome | null,
+        };
         outcomes.push(entry);
         const ticket = queue.enqueue(ops);
         void ticket.delivered.then((o) => { entry.outcome = o; });
@@ -402,6 +409,7 @@ export async function runQueueExample(
           laneWaiting.delete(p.batchId);
           noteSafe(model, info.idx, c.kind === "ack");
         }
+        if (c.kind === "ack") model.acked.add(p.batchId);
         if (c.kind === "ack") p.resolve({ ok: true, ts: 1, applied: 1, seq: seqOf(1) });
         else p.reject(new TypeError("network error"));
         return true;
@@ -490,6 +498,29 @@ export async function runQueueExample(
         model.recovery = false;
         queue.resume("recovery");
         queue.settleCommitted(committed.map((batch_id) => ({ batch_id, skipped: [] })));
+        return true;
+      }
+      case "resetEnd": {
+        // A reset is refused while poison is held, and one that a poison
+        // claim meets does not commit.
+        if (!model.recovery || model.dead || leasing !== null || flushFailed ||
+            model.poison.size > 0) return false;
+        released("recovery");
+        const dropped = rows.splice(0).map(({ batch_id }) => ({ batch_id }));
+        for (const { batch_id: id } of dropped) {
+          // Its lane copy is not stored, so no reset reaches it.
+          if (model.batches.get(id)!.persist === "lostReply") continue;
+          model.discarded.add(id);
+          if (model.acked.has(id)) count("reset drops a row already acked");
+          else if (inFlight.some((p) => p.batchId === id)) {
+            count("reset drops a row still being sent");
+          } else count("reset discards a stored batch");
+        }
+        queue.settleDiscarded(dropped);
+        recoveryHold = false;
+        pump();
+        model.recovery = false;
+        queue.resume("recovery");
         return true;
       }
       case "retryMarks":
@@ -627,12 +658,12 @@ export async function runQueueExample(
     findings.push(...releaseProblems(model, queue.holds));
     findings.push(...unloadProblems(model, asks));
     findings.push(...deliveryProblems(model, new Set(rows.map((r) => r.batch_id))));
-    for (const { info, outcome } of outcomes) {
+    for (const { info, id, outcome } of outcomes) {
       if (outcome === null) continue;
-      const want = accepted(info) ? "delivered" : "failed";
-      if (outcome.status !== want) {
-        findings.push(`delivery: edit ${info.idx}'s ticket ${outcome.status}, want ${want}`);
-      }
+      const problem = ticketProblem(model, id, info,
+        outcome.status === "delivered" ? "delivered"
+          : outcome.error instanceof WriteDiscardedError ? "discarded" : "failed");
+      if (problem !== null) findings.push(problem);
     }
   } finally {
     queue.dispose();

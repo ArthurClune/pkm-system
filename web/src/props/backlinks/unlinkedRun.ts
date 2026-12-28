@@ -40,7 +40,8 @@ const groups: BlockGroup[] = [0, 1].map((p) => ({
   items: [2 * p, 2 * p + 1].map((i) => ({ uid: uids[i], text: `t${i}` })),
 }));
 
-function status(target: Target): LinkStatus {
+function status(target: Target): LinkStatus | undefined {
+  if (target === "none") return undefined;
   return target === "error a" ? { error: "a" } : target === "error b" ? { error: "b" } : target;
 }
 

@@ -30,6 +30,10 @@
 //             a stored batch with no lane copy waits for a later session,
 //             and so does the lane while a rejected batch, which only the
 //             worker can repair, still holds poison
+//   discard   a reset drops the stored batches. One that the server never
+//             applied is not delivered, and its ticket says that it was
+//             discarded; one whose ack this tab heard is delivered. One that
+//             the server applied with its ack lost may go either way
 //   claim     after every command settles, the queue holds every owner the
 //             model holds; it may hold one longer (it releases poison after
 //             the repair's delete loop, the model at the delete)
@@ -81,6 +85,10 @@ export interface QueueModel {
   batches: Map<BatchId, BatchInfo>;
   /** First applications, in server order. */
   applied: BatchId[];
+  /** Batches whose ack this tab heard. */
+  acked: Set<BatchId>;
+  /** Batches whose stored row a reset dropped, with no lane copy to send. */
+  discarded: Set<BatchId>;
   violations: string[];
 }
 
@@ -88,7 +96,7 @@ export function initialModel(): QueueModel {
   return {
     startup: false, recovery: false, poison: new Set(), releaseWithRepair: false,
     lane: false, offline: false, dead: false, tabOnly: new Set(), untold: new Set(),
-    batches: new Map(), applied: [], violations: [],
+    batches: new Map(), applied: [], acked: new Set(), discarded: new Set(), violations: [],
   };
 }
 
@@ -210,8 +218,30 @@ export function deliveryProblems(m: QueueModel, stored: ReadonlySet<BatchId>): s
     (m.poison.size > 0 || (stored.has(id) && info.persist === "ok"));
   for (const [id, info] of m.batches) {
     const applied = m.applied.includes(id);
-    if (accepted(info) && !applied && !later(id, info)) problems.push(`delivery: ${id} never applied`);
+    const dropped = later(id, info) || m.discarded.has(id);
+    if (accepted(info) && !applied && !dropped) problems.push(`delivery: ${id} never applied`);
     if (!accepted(info) && applied) problems.push(`delivery: refused ${id} applied`);
   }
   return problems;
+}
+
+/** What a settled ticket says of its batch. */
+export type Said = "delivered" | "discarded" | "failed";
+
+/** Whether `said` is wrong of `id`, or null. A batch refused before it was
+ * minted an id has none. */
+export function ticketProblem(m: QueueModel, id: BatchId | null, info: BatchInfo,
+                              said: Said): string | null {
+  const wrong = (want: string): string =>
+    `edit ${info.idx}'s ticket ${said}, want ${want}`;
+  if (id !== null && m.discarded.has(id) && !m.acked.has(id)) {
+    if (!m.applied.includes(id) && said === "delivered") {
+      return `discard: ${wrong("discarded")}`;
+    }
+    // A bad batch may have been rejected before the reset, or after it.
+    return said === "failed" && accepted(info) ? `discard: ${wrong("discarded")}` : null;
+  }
+  const want = accepted(info) ? "delivered" : "failed";
+  return said === want ? null
+    : `${said === "discarded" ? "discard" : "delivery"}: ${wrong(want)}`;
 }

@@ -164,7 +164,8 @@ export interface ReplicaSyncDeps {
    * skipped-op signal is the queue's. `onRelease` of "poison" pays the pull
    * a poison repair left owed. A flush without `deliverLeased` throws. */
   queue?: Pick<OpQueue, "pause" | "resume"> &
-    Partial<Pick<OpQueue, "onRelease" | "deliverLeased" | "settleCommitted">>;
+    Partial<Pick<OpQueue, "onRelease" | "deliverLeased" | "settleCommitted" |
+                          "settleDiscarded">>;
   /** Whether the queue's barrier holds "poison": a poison repair, or a
    * rejected row still waiting for one, owns recovery, so a normal recovery
    * must neither start nor post past it. Defaults to never. */
@@ -635,6 +636,8 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       }
       token = null; // commit released the worker gate
       adoptCursor(snapshot.seq, "snapshot");
+      // The queue knows which of the leased rows the server has.
+      if (kind === "reset") queue.settleDiscarded?.(lease.batches);
       if (options.forceReadyOnSuccess) {
         started = true;
         noteSuccess({ force: true });

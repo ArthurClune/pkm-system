@@ -7,8 +7,9 @@ import { noteOwnWrite, ownBlocks } from "../outline/ownWrites";
 import { forUndo } from "../outline/ownText";
 import { resetHistory } from "../outline/undoManager";
 import { sha256Hex } from "../replica/sha256";
+import { WriteDiscardedError, type DeliveryOutcome } from "../sync/opQueue";
 import { SyncContext } from "../sync/SyncProvider";
-import { canonicalTitleOf, makeSync, orderIdxOf, pageIdOf,
+import { canonicalTitleOf, defer, makeSync, orderIdxOf, pageIdOf,
          uidOf } from "../test-helpers";
 import { useCellWrites } from "./useCellWrites";
 
@@ -58,4 +59,32 @@ it.each(["milk and tea", "goat"])(
 
 it("keeps this tab's own text its own", () => {
   expect(undoCell("oat", ["Note:: oat"])).toBe(true);
+});
+
+it.each([
+  ["the server refused", new Error("no room"),
+   "The write to Cell Writes failed: Error: no room"],
+  ["a reset discarded", new WriteDiscardedError(), undefined],
+])("takes back a write that %s", async (_why, error, said) => {
+  const sync = makeSync();
+  const { enqueue } = sync;
+  const answer = defer<DeliveryOutcome>();
+  sync.enqueue = (ops, scope) =>
+    ({ ...enqueue(ops, scope), delivered: answer.promise });
+  let record = recordOf("oat");
+  const patch: Parameters<typeof useCellWrites>[0] =
+    (_key, fix) => { record = fix(record); };
+  const { result } = renderHook(() => useCellWrites(patch), {
+    wrapper: ({ children }) => (
+      <SyncContext.Provider value={sync}>{children}</SyncContext.Provider>) });
+  act(() => { result.current.write(recordOf("oat"), NOTE, "milk"); });
+  expect(record.cells.note.value).toBe("milk");
+  expect(result.current.notice?.message).toMatch(/milk/);
+
+  await act(async () => {
+    answer.resolve({ status: "failed", error });
+    await result.current.settled();
+  });
+  expect(record.cells.note.value).toBe("oat");
+  expect(result.current.notice?.message).toBe(said);
 });

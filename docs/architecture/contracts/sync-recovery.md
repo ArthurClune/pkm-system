@@ -222,6 +222,15 @@ The lease bounds the worker gate span in
 | a handler's corruption error, when a plain read of `pending_ops` fails too (`withQueue`) | the rows that can still be read are carried (`salvagePendingRows`: the prefix before the damage, merged with any carry), the file is replaced, and the handler runs again |
 | corruption elsewhere, such as the FTS index | the queue stays readable and the damage keeps its own repair |
 
+The delivery of a row that a committed `reset` dropped
+(`OpQueue.settleDiscarded`), its lane copy, if it has one, aside:
+
+| The server | The ticket |
+|---|---|
+| acked the batch, whichever POST that was | delivered |
+| has not answered the drain's POST yet | waits for it: an ack delivers it, a refusal fails it, and any other failure is the next row |
+| was not sent it, or its answer was lost | fails with `WriteDiscardedError` |
+
 The carry, `/pkm-replica-carry.sqlite3` (`carryStore.ts`):
 
 | Step | Rule |

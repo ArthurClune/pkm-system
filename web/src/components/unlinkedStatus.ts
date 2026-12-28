@@ -7,6 +7,8 @@
 //   pending       -> error       queueing throws
 //   queued        -> delivered   the server applied the write
 //   queued        -> error       delivery fails; the block shows again
+//   queued        -> none        a reset of local data discards the write; the
+//                                block shows again, with nothing to say
 //
 // A queued block is hidden, but the server may still list it, so it counts
 // out of the shown total and the next offset. A delivered block has left the
@@ -36,7 +38,10 @@ export function isListed(status: LinkStatus | undefined): boolean {
   return status !== "queued" && status !== "delivered";
 }
 
-function allowed(from: LinkStatus | undefined, to: LinkStatus): boolean {
+function allowed(
+  from: LinkStatus | undefined, to: LinkStatus | undefined,
+): boolean {
+  if (to === undefined) return from === "queued";
   if (isError(to)) return from !== "delivered";
   switch (to) {
     case "pending": return canLink(from);
@@ -45,18 +50,23 @@ function allowed(from: LinkStatus | undefined, to: LinkStatus): boolean {
   }
 }
 
-function same(a: LinkStatus | undefined, b: LinkStatus): boolean {
+function same(
+  a: LinkStatus | undefined, b: LinkStatus | undefined,
+): boolean {
   return a === b || (isError(a) && isError(b) && a.error === b.error);
 }
 
 /** `statuses` with `uid` moved to `status`; the same map when the move is
  * not one the lifecycle allows or changes nothing. */
 export function withStatus(
-  statuses: LinkStatuses, uid: BlockUid, status: LinkStatus,
+  statuses: LinkStatuses, uid: BlockUid, status: LinkStatus | undefined,
 ): LinkStatuses {
   const from = statuses.get(uid);
   if (same(from, status) || !allowed(from, status)) return statuses;
-  return new Map(statuses).set(uid, status);
+  const next = new Map(statuses);
+  if (status === undefined) next.delete(uid);
+  else next.set(uid, status);
+  return next;
 }
 
 export function queuedCount(statuses: LinkStatuses): number {

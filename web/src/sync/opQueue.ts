@@ -63,6 +63,14 @@ export class QueueDisposedError extends Error {
   }
 }
 
+/** A reset of local data dropped the write, as its user asked: whoever waits
+ * on it takes the change back and need not say so. */
+export class WriteDiscardedError extends Error {
+  constructor() {
+    super("discarded by a reset of local data");
+  }
+}
+
 // A write ticket's id, distinct from a page title so a map keyed by one can
 // never be confused with a map keyed by the other (outlineSessions.ts keeps
 // both: trackedWrites/unresolvedWrites by ticket, capturedByTitle by title).
@@ -220,6 +228,11 @@ export interface OpQueue {
   settleCommitted(
     batches: readonly { batch_id: BatchId; skipped: readonly SkippedOp[] }[],
   ): void;
+  /** Durable batches whose rows a committed reset dropped (replicaSync).
+   * Each delivery fails with WriteDiscardedError, unless the server has the
+   * batch: one it acked resolves "delivered", and one whose POST is still out
+   * waits for that answer. */
+  settleDiscarded(batches: readonly { batch_id: BatchId }[]): void;
 }
 
 /** Well over an ordinary write, which takes tens of milliseconds at most. */
@@ -291,6 +304,12 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   const barrier = listeners<void>();
   const unavailable = listeners<SessionFatalError>();
   const deliveries = new Map<BatchId, (outcome: DeliveryOutcome) => void>();
+  // What is known of a batch in `deliveries` whose row is or may be gone: the
+  // server acked it, or a reset dropped it. An ack wins.
+  const acked = new Set<BatchId>();
+  const discarded = new Set<BatchId>();
+  // The durable batch the drain is posting.
+  let posting: BatchId | null = null;
   // The in-memory lane: enqueues whose ops could not be persisted locally (a
   // full disk, OPFS access-handle contention, an exhausted SAH pool),
   // retained in FIFO order and delivered by drain() under the same
@@ -403,15 +422,27 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   };
 
   const finishDelivery = (batchId: BatchId, outcome: DeliveryOutcome): void => {
+    acked.delete(batchId);
+    discarded.delete(batchId);
     const resolve = deliveries.get(batchId);
     if (!resolve) return;
     deliveries.delete(batchId);
     resolve(outcome);
   };
 
-  const finishAllDeliveries = (outcome: DeliveryOutcome): void => {
-    for (const resolve of deliveries.values()) resolve(outcome);
-    deliveries.clear();
+  /** The durable row of `batchId` is gone. Every way it can go but a
+   * discard means that the server has the batch. */
+  const finishGone = (batchId: BatchId): void => {
+    finishDelivery(batchId, discarded.has(batchId) && !acked.has(batchId)
+      ? { status: "failed", error: new WriteDiscardedError() }
+      : { status: "delivered" });
+  };
+
+  /** The durable queue was seen empty. A row can be deleted outside the drain
+   * (a recovery's flush, a rebase settle), which leaves its ticket here. */
+  const finishAllGone = (): void => {
+    for (const batchId of [...deliveries.keys()]) finishGone(batchId);
+    acked.clear();
   };
 
   const runEffects = (effects: readonly QueueEffect[]): void => {
@@ -673,7 +704,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         continue;
       }
       if (batch === null) {
-        finishAllDeliveries({ status: "delivered" });
+        finishAllGone();
         // Nothing durable is left, so no mark this queue holds can still be
         // waiting on a real predecessor: a batch flushed out-of-band (a
         // recovery lease, a rebase settle) never reaches deleteBatch or
@@ -690,6 +721,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         return { status: "drained" };
       }
       let ack: OpsAck;
+      posting = batch.batch_id;
       try {
         ack = await postOps(batch.ops, batch.batch_id, batch.seen_seq);
       } catch (error: unknown) {
@@ -697,7 +729,10 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
           return rejectDurableBatch(batch, error);
         }
         return failed(error);
+      } finally {
+        posting = null;
       }
+      acked.add(batch.batch_id);
       const reading = noteCommitted(ack);
       let result;
       try {
@@ -713,14 +748,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       // This batch is delivered, so its mark (if it had one — see outbox.ts)
       // no longer needs to hold any lane head behind it.
       outbox = forget(outbox, batch.batch_id);
-      if (result.pending === 0) {
-        // A durable row can be deleted outside this drain (a recovery flush
-        // or a rebase settle): its ticket never gets a matching finishDelivery
-        // call here, so it stays in `deliveries` unresolved. Once the durable
-        // queue is observed empty, every remaining ticket must have been
-        // delivered by one of those out-of-band paths — settle them now.
-        finishAllDeliveries({ status: "delivered" });
-      }
+      if (result.pending === 0) finishAllGone();
       setPendingCount(result.pending);
       dispatch({ type: "batch-succeeded" });
     }
@@ -946,7 +974,9 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       if (qstate.disposed) return;
       dispatch({ type: "dispose" });
       const error = new QueueDisposedError();
-      finishAllDeliveries({ status: "failed", error });
+      for (const batchId of [...deliveries.keys()]) {
+        finishDelivery(batchId, { status: "failed", error });
+      }
       // Settle every retained entry, but keep the lane populated: exactly like
       // the durable row a disposed queue still reports, these ops belong in the
       // terminal pending diagnostic. No new drain can start (runDrain
@@ -996,6 +1026,14 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       dispatch({ type: "batch-succeeded" });
       if (!qstate.disposed) kick();
     },
+    settleDiscarded(batches) {
+      for (const { batch_id: batchId } of batches) {
+        outbox = forget(outbox, batchId);
+        if (!deliveries.has(batchId)) continue;
+        discarded.add(batchId);
+        if (batchId !== posting) finishGone(batchId);
+      }
+    },
     async deliverLeased(batch, beforePost) {
       if (qstate.disposed) throw new QueueDisposedError();
       await deliverLaneAhead(batch.batch_id);
@@ -1014,6 +1052,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         }
         throw error;
       }
+      acked.add(batch.batch_id);
       return noteCommitted(ack);
     },
   };

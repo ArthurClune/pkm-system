@@ -37,6 +37,8 @@
 //   guard never lifts    once armed, the unload guard stays (unload)
 //   thrown read unasked  a drain whose read throws goes on without asking
 //                        the barrier again (barrier, offline)
+//   discard as gone      a reset does not say what it discarded, so the
+//                        drain takes the missing rows for delivered (discard)
 //   recovery unheeded    the queue says it keeps up while a recovery holds
 //                        the replica (unload)
 import { afterEach, beforeEach, vi } from "vitest";
@@ -66,6 +68,7 @@ const mutants = vi.hoisted(() => ({
   guardStays: false,
   recoveryUnheeded: false,
   thrownReadUnasked: false,
+  discardUnsaid: false,
   /** The drain's read threw, and its next look at the barrier is due. */
   readThrew: false,
   inLeased: false,
@@ -154,6 +157,9 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         },
         keepsUp: () => queue.keepsUp() ||
           (mutants.recoveryUnheeded && queue.holds("recovery") && !queue.atRisk()),
+        settleDiscarded: (batches: Parameters<typeof queue.settleDiscarded>[0]) => {
+          if (!mutants.discardUnsaid) queue.settleDiscarded(batches);
+        },
         holds: (o: BarrierOwner) => !mutants.holdsNothing && queue.holds(o),
         deliverLeased: async (...[batch, beforePost]: Parameters<typeof queue.deliverLeased>) => {
           mutants.inLeased = true;
@@ -229,6 +235,7 @@ const disarm = (): void => {
   mutants.recoveryUnheeded = false;
   mutants.thrownReadUnasked = false;
   mutants.readThrew = false;
+  mutants.discardUnsaid = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -297,6 +304,10 @@ expectMutantsCaught({
     "a queue that keeps up under a recovery asks nothing about a draft": {
       catches: ["unload"], disarm,
       arm: () => { mutants.recoveryUnheeded = true; },
+    },
+    "a reset that does not say what it discarded breaks the discard": {
+      catches: ["discard"], disarm,
+      arm: () => { mutants.discardUnsaid = true; },
     },
     "a drain that asks no barrier after a read that throws breaks it": {
       catches: ["barrier"], disarm,

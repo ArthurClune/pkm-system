@@ -84,6 +84,7 @@ const recoveryCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
   { weight: 2, arbitrary: simple("resumeStartup") },
   { weight: 3, arbitrary: simple("recoveryStart") },
   { weight: 1, arbitrary: simple("recoveryEnd") },
+  { weight: 1, arbitrary: simple("resetEnd") },
   { weight: 1, arbitrary: simple("holdGate") },
   { weight: 2, arbitrary: simple("releaseGate") },
   { weight: 4, arbitrary: fc.boolean().map((ok): QueueCmd => ({ t: "repair", ok })) },

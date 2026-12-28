@@ -69,6 +69,12 @@ const MUTANTS: Record<string, Mutant> = {
     catches: ["delivered-hidden"],
     ops: { ...REAL_OPS, withoutDelivered: (groups) => [...groups] },
   },
+  "a discarded link stays hidden": {
+    catches: ["lifecycle"],
+    ops: { ...REAL_OPS, withStatus: (statuses, uid, status) =>
+      status === undefined ? statuses
+        : REAL_OPS.withStatus(statuses, uid, status) },
+  },
   "a failed link cannot be retried": {
     catches: ["can-link"],
     ops: { ...REAL_OPS, canLink: (status) => status === undefined },

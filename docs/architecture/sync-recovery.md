@@ -321,6 +321,11 @@ await it, since `pullLoop` calls it from inside that pull; it runs through
 `recover()`, which turns a `rebase` failing on fresh corruption into a
 `reset`.
 
+A reset tells the queue which rows it dropped (`settleDiscarded`), because the
+queue takes any other row that goes missing for one the server has. Whoever
+waits on a discarded write takes the change back without a message: the user
+asked for the discard ([contract](contracts/sync-recovery.md#reset-rebase-and-file-replacement)).
+
 **Within a session, a rebase never replays a batch its flush got an ack for.**
 The server's result can differ from the wire op. The next pull starts at the
 snapshot's seq, so nothing would correct a replay of the wire text.

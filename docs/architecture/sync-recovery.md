@@ -260,6 +260,10 @@ Corruption takes a `reset`, because a rebase would replay through the same
 corrupt FTS index. The poison repair and the user's Reset local data also
 rebootstrap.
 
+Corruption that a first bootstrap meets is not a trigger, and that is intended.
+`doStart` retries on the same file until the session is `stalled`, and then the
+rebuild waits for the user to press Reset local data.
+
 ### runRecovery
 
 `runRecovery` (`sync/replicaSync.ts`) is the single lifecycle behind every

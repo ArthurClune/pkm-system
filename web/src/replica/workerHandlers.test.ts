@@ -957,7 +957,10 @@ test("a carry write failure leaves the damaged file and its rows in place", asyn
       }),
     });
   await expect(commit()).rejects.toThrow(/SQLITE_FULL/);
-  expect(warn).not.toHaveBeenCalled();
+  // the cause is logged, since only the write's own error is thrown
+  expect(warn).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("the file stays"),
+    expect.objectContaining({ message: expect.stringContaining("SQLITE_CORRUPT") as string }));
   expect(discardDbFile).not.toHaveBeenCalled();
   expect(durable(damaged.db)).toEqual(rowsBefore);
 });

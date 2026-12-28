@@ -232,6 +232,8 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     try {
       carry.write(rows);
     } catch (error: unknown) {
+      console.warn(`replica: ${why}; the file stays, since its rows could not be`
+                   + " carried", cause);
       // The old file keeps the rows. A carry this write created would be
       // adopted as a short copy of them, so it goes, best effort; one that
       // was there before may hold rows the old file does not, so it stays.

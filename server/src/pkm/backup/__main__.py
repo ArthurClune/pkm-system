@@ -22,6 +22,7 @@ from pathlib import Path
 from pkm.backup.rotation import backup_name, prune_list
 from pkm.backup.success import record_success
 from pkm.database import Db, connect
+from pkm.db_sidecars import sidecar_paths
 from pkm.export.writer import export_graph
 from pkm.server.config import load_config
 
@@ -31,6 +32,20 @@ GIT_ID = ["-c", "user.name=pkm-backup", "-c", "user.email=pkm-backup@localhost"]
 
 def open_ro(path: Path) -> Db:
     return connect(path, read_only=True)
+
+
+def open_snapshot(path: Path) -> Db:
+    """Open a finished snapshot, which nothing writes to again. Unlike
+    `open_ro`, `immutable` leaves no `-wal` and `-shm` beside it; a restore
+    refuses a snapshot that has them."""
+    return connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+
+
+def remove_snapshot(path: Path) -> None:
+    # The snapshot goes last: rotation finds these files only by its name.
+    for sidecar in sidecar_paths(path):
+        sidecar.unlink(missing_ok=True)
+    path.unlink()
 
 
 def sqlite_backup(live_db: Path, dest: Path) -> None:
@@ -73,9 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     sqlite_backup(config.db_path, dated)
     for name in prune_list(sorted(p.name for p in sqlite_dir.iterdir()),
                            args.keep_daily):
-        (sqlite_dir / name).unlink()
+        remove_snapshot(sqlite_dir / name)
 
-    snapshot = open_ro(dated)
+    snapshot = open_snapshot(dated)
     try:
         counts = export_graph(snapshot, config.assets_dir, backups / "export")
     finally:

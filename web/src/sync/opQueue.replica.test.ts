@@ -1172,6 +1172,50 @@ describe("barrier claims", () => {
     q.dispose();
   });
 
+  describe("onBarrier fires for a claim the queue makes itself:", () => {
+    const heardBy = (q: ReturnType<typeof createOpQueue>): string[] => {
+      const heard: string[] = [];
+      q.onBarrier(() => heard.push(`${q.holds("poison")}/${q.holds("lane")}`));
+      return heard;
+    };
+    const refused = () => jsonResponse({ detail: "bad op" }, 400);
+
+    test("poison, as the server rejects a stored batch", async () => {
+      fetchSeq([refused]);
+      const q = createOpQueue(memReplica());
+      const heard = heardBy(q);
+      q.enqueue([op("tuid-bad")]);
+      await vi.waitFor(() => expect(q.holds("poison")).toBe(true));
+      expect(heard).toEqual(["true/false"]);
+      q.dispose();
+    });
+
+    test("lane, as the server rejects a lane entry", async () => {
+      fetchSeq([refused]);
+      const q = createOpQueue(laneOnlyReplica());
+      const heard = heardBy(q);
+      q.enqueue([op("tuid-bad")]);
+      await vi.waitFor(() => expect(q.holds("lane")).toBe(true));
+      expect(heard).toEqual(["false/true"]);
+      q.dispose();
+    });
+
+    test("poison, as a retained mark is tried again after a release",
+    async () => {
+      fetchSeq([refused]);
+      const q = createOpQueue(memReplica({
+        markPoisoned: async () => { throw new Error("mark failed"); },
+      }));
+      q.enqueue([op("tuid-bad")]);
+      await vi.waitFor(() => expect(q.poisonMarkIntents()).toHaveLength(1));
+      q.resume("poison");
+      const heard = heardBy(q);
+      await expect(q.retryPoisonMarks()).rejects.toThrow("mark failed");
+      expect(heard).toEqual(["true/false"]);
+      q.dispose();
+    });
+  });
+
   test("onRelease runs after the release, so holds() is already false inside it",
   () => {
     const q = createOpQueue(memReplica());
@@ -1577,6 +1621,60 @@ describe("fallback lane ordering against durable batches", () => {
 
     await expect(q.drain()).resolves.toEqual({ status: "drained" });
     expect(bodies).toHaveLength(1);
+    await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
+  });
+
+  /** A lane entry whose drain waits in nextBatch() until `die` ends the
+   * worker. */
+  async function drainWaitingOnTheWorker() {
+    const { bodies } = fetchSeq([() => jsonResponse({ ok: true })]);
+    const asked = deferred<void>();
+    let die!: () => void;
+    const q = createOpQueue(laneOnlyReplica({
+      nextBatch: () => new Promise((_, reject) => {
+        die = () => reject(
+          new RpcLifecycleError("worker-error", "replica worker failed"));
+        asked.resolve();
+      }),
+    }));
+    const ticket = q.enqueue([op("tuid-held")]);
+    await q.settled();
+    const draining = q.drain();
+    await asked.promise;
+    return { q, bodies, ticket, draining, die };
+  }
+
+  test.each(["recovery", "poison"] as const)(
+    "a worker that dies under a drain's read posts no lane entry past %s",
+    async (owner) => {
+      const { q, bodies, ticket, draining, die } =
+        await drainWaitingOnTheWorker();
+      q.pause(owner);
+      die();
+
+      await expect(draining).resolves.toMatchObject({
+        status: "blocked", reason: "recovering", pending: 1,
+      });
+      expect(bodies).toEqual([]);
+
+      q.resume(owner);
+      await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
+      expect(bodies).toHaveLength(1);
+    });
+
+  test("a worker that dies under a drain's read posts no lane entry offline",
+  async () => {
+    const { q, bodies, ticket, draining, die } =
+      await drainWaitingOnTheWorker();
+    q.setOnline(false);
+    die();
+
+    await expect(draining).resolves.toMatchObject({
+      status: "blocked", reason: "offline", pending: 1,
+    });
+    expect(bodies).toEqual([]);
+
+    q.setOnline(true);
     await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
   });
 });

@@ -3,7 +3,8 @@
 What each guard on the web sync path does when a hop fails, case by case.
 `web/src/props/sync/queueModel.ts`, `web/src/props/sync/bannerModel.ts`, the
 sync oracle's order, mode and lease checks (`oracle.ts`, `conflictNoise.ts`,
-`settle.ts`), `web/src/replica/recoveryLease.props.test.ts` and
+`settle.ts`), `web/src/sync/replicaMode.props.test.ts`,
+`web/src/replica/recoveryLease.props.test.ts` and
 `web/src/replica/queueUnreadable.props.test.ts` are written from this file
 and never from the code, so a change in behaviour edits the row here and the
 model together. Each section's principle, and why it holds, is in
@@ -134,9 +135,28 @@ Offline, only `ready` may edit or serve reads from the replica.
 | `recovery-failed` | a `runRecovery` that reports (`reportReplicaFailure`) throws, unless the error is session-fatal (that is `no-replica`) | as `stalled` |
 | `no-replica` | `replicaSync.noteUnavailable(error)`, on a session-fatal error at any replica call or the queue's `onUnavailable` latch; or the session's own report when `runtime === null` | never: only a reload brings a new worker |
 
+| Mode | Reported |
+|---|---|
+| `ready` | by each start that succeeds and each reset that commits, `ready` already or not; by a pull that succeeds only after `stalled` or `recovery-failed` |
+| `stalled` | by the counted failure that makes `STALL_AFTER_FAILURES` since the last success, and by each counted one after it |
+| `recovery-failed` | by each recovery that reports one |
+| `no-replica` | once |
+
+One backoff serves pulls and starts:
+
+| Event | The retry |
+|---|---|
+| a pull or a start fails online, none armed | armed after the current delay, which starts at `RETRY_BASE_MS` and doubles with each one armed, up to `RETRY_MAX_MS` |
+| one fails with a retry armed | the armed one stands, and the delay with it |
+| one fails offline | none is armed; an armed one stands |
+| the same, but not counted towards the stall | as if it counted |
+| a pull, a start or a reset succeeds | cancelled; the delay and the count of failures start again |
+| a recovery reports its failure | as it was; the pull or start it ran in fails too, if there was one |
+| the session is torn down (`stop`) | cancelled, and none is armed again |
+
 | After `noteUnavailable` | Outcome |
 |---|---|
-| retries | none is armed |
+| retries | an armed one is cancelled, and none is armed |
 | a new pass | does not call the replica |
 | `appliedVersion()` | reads null, so every reconnect refetches views |
 | the worker's death | reported at the next replica call, whoever makes it: the queue's latch (`noteReplicaFailure`, emitted as `onUnavailable`), `replicaSync` or `clientRuntime` |
@@ -153,9 +173,15 @@ releases only its own claim.
 | `recovery` | `runRecovery`, before its lease | the end of that run, whatever its outcome |
 | `lane` | a lane entry's terminal rejection (`deliverLaneHead`, `deliverLaneAhead`) | the first outline repair to become stable after it (`laneOwed` in `outlineRepair.ts`) |
 
+| The holders | `onBarrier` |
+|---|---|
+| gain or lose an owner, by `pause`, by `resume` or by a claim the queue makes itself | fires at once, with `holds()` already new, and after `onRelease` |
+| are claimed or released by an owner that already held, or held nothing | does not fire |
+
 | POST | Held back by |
 |---|---|
-| the ordinary drain, durable rows and lane entries alike | any owner |
+| the ordinary drain, durable rows and lane entries alike | any owner, and a socket that is down |
+| the same, when an owner claims or the socket drops while its `nextBatch()` is out | the same, whether the read answers or throws, a worker that dies included |
 | a recovery's leased flush (`OpQueue.deliverLeased`, lane entries ahead of the batch included) | `poison` only; it posts while `lane` holds, and a lane entry ahead that the server rejects is discarded as the drain discards one, and the flush goes on |
 
 ## A batch the server rejects
@@ -229,6 +255,15 @@ The lease bounds the worker gate span in
 | a `rebase`'s snapshot deletes rows from a damaged file | `rebaseOrReplaceFile` replaces the file and keeps the queue, through the carry |
 | a handler's corruption error, when a plain read of `pending_ops` fails too (`withQueue`) | the rows that can still be read are carried (`salvagePendingRows`: the prefix before the damage, merged with any carry), the file is replaced, and the handler runs again |
 | corruption elsewhere, such as the FTS index | the queue stays readable and the damage keeps its own repair |
+
+The delivery of a row that a committed `reset` dropped
+(`OpQueue.settleDiscarded`), its lane copy, if it has one, aside:
+
+| The server | The ticket |
+|---|---|
+| acked the batch, whichever POST that was | delivered |
+| has not answered the drain's POST yet | waits for it: an ack delivers it, a refusal fails it, and any other failure is the next row |
+| was not sent it, or its answer was lost | fails with `WriteDiscardedError` |
 
 The carry, `/pkm-replica-carry.sqlite3` (`carryStore.ts`):
 

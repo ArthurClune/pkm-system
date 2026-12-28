@@ -11,9 +11,10 @@
 // persistChain, delivery waits on a POST). resume emits onRelease
 // synchronously, so its listener acts on the release before any other call
 // can claim the owner again; that also needs a release listener to report
-// nothing synchronously. pause and resume emit onBarrier synchronously, so
-// holds() never disagrees with what its listener last heard; the session's
-// listener folds and reports there, which no queue call re-enters.
+// nothing synchronously. Every claim and release emits onBarrier
+// synchronously, the queue's own claims included, so holds() never disagrees
+// with what its listener last heard; the session's listener folds and
+// reports there, which no queue call re-enters.
 // settleCommitted emits onSkipped synchronously, for a sync payload
 // replicaSync has just applied. All are sound only because the method is
 // reached from effects and async paths, never from a render. enqueue emits
@@ -60,6 +61,14 @@ export type DeliveryOutcome =
 export class QueueDisposedError extends Error {
   constructor() {
     super("op queue disposed");
+  }
+}
+
+/** A reset of local data dropped the write, as its user asked: whoever waits
+ * on it takes the change back and need not say so. */
+export class WriteDiscardedError extends Error {
+  constructor() {
+    super("discarded by a reset of local data");
   }
 }
 
@@ -130,8 +139,8 @@ export interface OpQueue {
    * synchronously inside resume (see the header), and never for an owner
    * that held nothing. */
   onRelease(fn: (owner: BarrierOwner) => void): () => void;
-  /** A pause or resume changed the barrier's holders; holds() already
-   * reads the new set. */
+  /** The barrier's holders changed, by a pause, a resume or a claim the
+   * queue made itself; holds() already reads the new set. */
   onBarrier(fn: () => void): () => void;
   dispose(): void;
   /** The replica refused an op on its merits, an op is past a text limit, or
@@ -220,6 +229,11 @@ export interface OpQueue {
   settleCommitted(
     batches: readonly { batch_id: BatchId; skipped: readonly SkippedOp[] }[],
   ): void;
+  /** Durable batches whose rows a committed reset dropped (replicaSync).
+   * Each delivery fails with WriteDiscardedError, unless the server has the
+   * batch: one it acked resolves "delivered", and one whose POST is still out
+   * waits for that answer. */
+  settleDiscarded(batches: readonly { batch_id: BatchId }[]): void;
 }
 
 /** Well over an ordinary write, which takes tens of milliseconds at most. */
@@ -291,6 +305,12 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   const barrier = listeners<void>();
   const unavailable = listeners<SessionFatalError>();
   const deliveries = new Map<BatchId, (outcome: DeliveryOutcome) => void>();
+  // What is known of a batch in `deliveries` whose row is or may be gone: the
+  // server acked it, or a reset dropped it. An ack wins.
+  const acked = new Set<BatchId>();
+  const discarded = new Set<BatchId>();
+  // The durable batch the drain is posting.
+  let posting: BatchId | null = null;
   // The in-memory lane: enqueues whose ops could not be persisted locally (a
   // full disk, OPFS access-handle contention, an exhausted SAH pool),
   // retained in FIFO order and delivered by drain() under the same
@@ -403,15 +423,27 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   };
 
   const finishDelivery = (batchId: BatchId, outcome: DeliveryOutcome): void => {
+    acked.delete(batchId);
+    discarded.delete(batchId);
     const resolve = deliveries.get(batchId);
     if (!resolve) return;
     deliveries.delete(batchId);
     resolve(outcome);
   };
 
-  const finishAllDeliveries = (outcome: DeliveryOutcome): void => {
-    for (const resolve of deliveries.values()) resolve(outcome);
-    deliveries.clear();
+  /** The durable row of `batchId` is gone. Every way it can go but a
+   * discard means that the server has the batch. */
+  const finishGone = (batchId: BatchId): void => {
+    finishDelivery(batchId, discarded.has(batchId) && !acked.has(batchId)
+      ? { status: "failed", error: new WriteDiscardedError() }
+      : { status: "delivered" });
+  };
+
+  /** The durable queue was seen empty. A row can be deleted outside the drain
+   * (a recovery's flush, a rebase settle), which leaves its ticket here. */
+  const finishAllGone = (): void => {
+    for (const batchId of [...deliveries.keys()]) finishGone(batchId);
+    acked.clear();
   };
 
   const runEffects = (effects: readonly QueueEffect[]): void => {
@@ -432,9 +464,14 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   };
 
   const dispatch = (event: QueueEvent) => {
+    const before = qstate.holders;
     const transition = transitionQueue(qstate, event);
     qstate = transition.state;
     runEffects(transition.effects);
+    if (event.type === "resume" && before.has(event.owner)) {
+      released.emit(event.owner);
+    }
+    if (transition.state.holders.size !== before.size) barrier.emit(undefined);
     return transition;
   };
 
@@ -573,8 +610,6 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     noteCommitted(ack);
     settleLaneHead(head, { status: "delivered" });
     dispatch({ type: "batch-succeeded" });
-    const laneBlock = terminalReason(qstate);
-    if (laneBlock !== null) return blocked(laneBlock);
     return null;
   };
 
@@ -619,46 +654,37 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
 
   const runDrain = async (): Promise<DrainOutcome> => {
     await settleAll();
-    const initialBlock = terminalReason(qstate);
-    if (initialBlock !== null) return blocked(initialBlock);
-
-    /** The durable queue is unreachable in this session, so nothing durable
-     * can be delivered and nothing durable can still stand ahead of a
-     * retained entry FOR THIS SESSION. Returns the outcome to report, or
-     * null to keep looping (there is lane work, or a kick landed mid-drain).
-     *
-     * This does not hold across sessions: a later session with a working
-     * replica replays the deferred durable rows, and by then they are
-     * strictly behind the lane ops this session already delivered. That
-     * ordering is defensible rather than merely accepted, because both
-     * choke points stamp the guards: base_text_hash on update_text and
-     * base_subtree_hash on delete. The durable row's hash was taken against
-     * a tree that is now stale, so the server lands its texts under a
-     * daily-note `[[conflict]]` header instead of silently overwriting or
-     * deleting the newer lane op's work.
-     *
-     * pendingCount is deliberately NOT zeroed: durable rows persisted before
-     * the replica died are genuinely undelivered and belong in the pending
-     * diagnostic. Outstanding delivery promises are deliberately left
-     * unsettled, exactly as they are today — dispose() is what settles them —
-     * because resolving them "delivered" would be a lie and resolving them
-     * "failed" would change what the outline session's replay does. */
-    const deferDurableQueue = (): DrainOutcome | null => {
-      if (outbox.entries.length > 0) return null;
-      if (drainAgain) return null;
-      return { status: "drained" };
-    };
-
     for (;;) {
+      // Every way round this loop awaited something, so the barrier is asked
+      // here for all of them. Before drainAgain is cleared: a kick that landed
+      // meanwhile is drain()'s to answer once this run reports the block.
+      const block = terminalReason(qstate);
+      if (block !== null) return blocked(block);
       drainAgain = false;
+      // The durable queue is unreachable in this session, so nothing durable
+      // can be delivered and nothing durable can still stand ahead of a
+      // retained entry FOR THIS SESSION.
+      //
+      // This does not hold across sessions: a later session with a working
+      // replica replays the deferred durable rows, and by then they are
+      // strictly behind the lane ops this session already delivered. That
+      // ordering is defensible rather than merely accepted, because both
+      // choke points stamp the guards: base_text_hash on update_text and
+      // base_subtree_hash on delete. The durable row's hash was taken against
+      // a tree that is now stale, so the server lands its texts under a
+      // daily-note `[[conflict]]` header instead of silently overwriting or
+      // deleting the newer lane op's work.
+      //
+      // pendingCount is deliberately NOT zeroed: durable rows persisted
+      // before the replica died are genuinely undelivered and belong in the
+      // pending diagnostic. Outstanding delivery promises are deliberately
+      // left unsettled — dispose() is what settles them — because resolving
+      // them "delivered" would be a lie and resolving them "failed" would
+      // change what the outline session's replay does.
       if (availability !== null) {
         const head = laneHead(outbox);
-        if (head !== undefined) {
-          const outcome = await deliverLaneHead(head);
-          if (outcome !== null) return outcome;
-          continue;
-        }
-        const outcome = deferDurableQueue();
+        if (head === undefined) return { status: "drained" };
+        const outcome = await deliverLaneHead(head);
         if (outcome !== null) return outcome;
         continue;
       }
@@ -668,8 +694,6 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       } catch (error: unknown) {
         noteReplicaFailure(error);
         if (availability === null) return failed(error);
-        const outcome = deferDurableQueue();
-        if (outcome !== null) return outcome;
         continue;
       }
       // A barrier owner may have paused while the read waited on the worker
@@ -686,7 +710,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         continue;
       }
       if (batch === null) {
-        finishAllDeliveries({ status: "delivered" });
+        finishAllGone();
         // Nothing durable is left, so no mark this queue holds can still be
         // waiting on a real predecessor: a batch flushed out-of-band (a
         // recovery lease, a rebase settle) never reaches deleteBatch or
@@ -703,6 +727,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         return { status: "drained" };
       }
       let ack: OpsAck;
+      posting = batch.batch_id;
       try {
         ack = await postOps(batch.ops, batch.batch_id, batch.seen_seq);
       } catch (error: unknown) {
@@ -710,7 +735,10 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
           return rejectDurableBatch(batch, error);
         }
         return failed(error);
+      } finally {
+        posting = null;
       }
+      acked.add(batch.batch_id);
       const reading = noteCommitted(ack);
       let result;
       try {
@@ -726,18 +754,9 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       // This batch is delivered, so its mark (if it had one — see outbox.ts)
       // no longer needs to hold any lane head behind it.
       outbox = forget(outbox, batch.batch_id);
-      if (result.pending === 0) {
-        // A durable row can be deleted outside this drain (a recovery flush
-        // or a rebase settle): its ticket never gets a matching finishDelivery
-        // call here, so it stays in `deliveries` unresolved. Once the durable
-        // queue is observed empty, every remaining ticket must have been
-        // delivered by one of those out-of-band paths — settle them now.
-        finishAllDeliveries({ status: "delivered" });
-      }
+      if (result.pending === 0) finishAllGone();
       setPendingCount(result.pending);
       dispatch({ type: "batch-succeeded" });
-      const loopBlock = terminalReason(qstate);
-      if (loopBlock !== null) return blocked(loopBlock);
     }
   };
 
@@ -942,17 +961,10 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       dispatch({ type: "set-online", online: next });
     },
     pause(owner) {
-      const held = qstate.holders.has(owner);
       dispatch({ type: "pause", owner });
-      if (!held && qstate.holders.has(owner)) barrier.emit(undefined);
     },
     resume(owner) {
-      const held = qstate.holders.has(owner);
       dispatch({ type: "resume", owner });
-      if (held) {
-        released.emit(owner);
-        barrier.emit(undefined);
-      }
     },
     holds: (owner) => qstate.holders.has(owner),
     onRelease: released.add,
@@ -961,7 +973,9 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       if (qstate.disposed) return;
       dispatch({ type: "dispose" });
       const error = new QueueDisposedError();
-      finishAllDeliveries({ status: "failed", error });
+      for (const batchId of [...deliveries.keys()]) {
+        finishDelivery(batchId, { status: "failed", error });
+      }
       // Settle every retained entry, but keep the lane populated: exactly like
       // the durable row a disposed queue still reports, these ops belong in the
       // terminal pending diagnostic. No new drain can start (runDrain
@@ -1011,6 +1025,14 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       dispatch({ type: "batch-succeeded" });
       if (!qstate.disposed) kick();
     },
+    settleDiscarded(batches) {
+      for (const { batch_id: batchId } of batches) {
+        outbox = forget(outbox, batchId);
+        if (!deliveries.has(batchId)) continue;
+        discarded.add(batchId);
+        if (batchId !== posting) finishGone(batchId);
+      }
+    },
     async deliverLeased(batch, beforePost) {
       if (qstate.disposed) throw new QueueDisposedError();
       await deliverLaneAhead(batch.batch_id);
@@ -1029,6 +1051,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         }
         throw error;
       }
+      acked.add(batch.batch_id);
       return noteCommitted(ack);
     },
   };

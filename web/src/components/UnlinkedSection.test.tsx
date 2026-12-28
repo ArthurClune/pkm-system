@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BlockGroup } from "../api/payloads";
-import type { DeliveryOutcome, WriteOutcome, WriteTicket } from "../sync/opQueue";
+import { WriteDiscardedError, type DeliveryOutcome, type WriteOutcome,
+         type WriteTicket } from "../sync/opQueue";
 import { SyncContext, type Sync } from "../sync/SyncProvider";
 import {
   canonicalTitleOf, defer, jsonResponse, makeSync, pageIdOf, ticketIdOf,
@@ -164,4 +165,29 @@ it("a link the queue drops shows its error and lists the block again",
   expect(screen.getAllByRole("button", { name: "Link" })[0]).toBeEnabled();
   expect(screen.getByRole("button", { name: /unlinked references \(2\)/i }))
     .toBeInTheDocument();
+});
+
+it("a link that a reset discards lists the block again without an error",
+   async () => {
+  vi.stubGlobal("fetch", vi.fn(() =>
+    Promise.resolve(jsonResponse(listing([1, 2], 2)))));
+  const ticket = controlledSync();
+  renderSection(ticket.sync);
+  const [first] = await screen.findAllByRole("button", { name: "Link" });
+
+  fireEvent.click(first!);
+  await act(async () => {
+    ticket.settled.resolve({ status: "persisted", pending: 1 });
+    await ticket.settled.promise;
+  });
+  expect(screen.queryByText("Acme mention 1")).toBeNull();
+  await act(async () => {
+    ticket.delivered.resolve(
+      { status: "failed", error: new WriteDiscardedError() });
+    await ticket.delivered.promise;
+  });
+
+  expect(screen.getByText("Acme mention 1")).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Link" })[0]).toBeEnabled();
+  expect(document.querySelector(".error")).toBeNull();
 });

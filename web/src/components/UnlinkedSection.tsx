@@ -8,7 +8,7 @@ import { linkUnlinkedReference } from "../grammar/linkReference";
 import { textLimitNotice, textLimitViolation } from "../grammar/textLimits";
 import { tokenizeBlock } from "../grammar/tokenize";
 import { sha256Hex } from "../replica/sha256";
-import type { WriteTicket } from "../sync/opQueue";
+import { WriteDiscardedError, type WriteTicket } from "../sync/opQueue";
 import { useSyncActions, useSyncEditability } from "../sync/SyncProvider";
 import { useReducerRef } from "../useReducerRef";
 import { InlineSegments } from "./InlineSegments";
@@ -22,7 +22,8 @@ import {
 const PAGE_SIZE = 20;
 
 const moveStatus = (statuses: LinkStatuses,
-                    { uid, status }: { uid: BlockUid; status: LinkStatus }) =>
+                    { uid, status }: { uid: BlockUid;
+                                       status: LinkStatus | undefined }) =>
   withStatus(statuses, uid, status);
 const noStatuses = (): LinkStatuses => new Map();
 
@@ -41,7 +42,7 @@ export function UnlinkedSection({ title, onLinked }: {
   // the re-render sees the first one's "pending".
   const { state: statuses, current, dispatch } =
     useReducerRef(moveStatus, noStatuses);
-  const setStatus = (uid: BlockUid, status: LinkStatus) =>
+  const setStatus = (uid: BlockUid, status: LinkStatus | undefined) =>
     dispatch({ uid, status });
 
   const load = async (from: number) => {
@@ -99,7 +100,8 @@ export function UnlinkedSection({ title, onLinked }: {
 
     const delivered = await ticket.delivered;
     if (delivered.status === "failed") {
-      setStatus(item.uid, { error: String(delivered.error) });
+      setStatus(item.uid, delivered.error instanceof WriteDiscardedError
+        ? undefined : { error: String(delivered.error) });
       return;
     }
     // The server's list has lost this block, shifting every later one left

@@ -35,6 +35,10 @@
 //   waiting not counted  only the lane arms the unload guard, so a batch the
 //                        replica has not stored yet does not (unload)
 //   guard never lifts    once armed, the unload guard stays (unload)
+//   thrown read unasked  a drain whose read throws goes on without asking
+//                        the barrier again (barrier, offline)
+//   discard as gone      a reset does not say what it discarded, so the
+//                        drain takes the missing rows for delivered (discard)
 //   recovery unheeded    the queue says it keeps up while a recovery holds
 //                        the replica (unload)
 import { afterEach, beforeEach, vi } from "vitest";
@@ -63,6 +67,11 @@ const mutants = vi.hoisted(() => ({
   waitingNotCounted: false,
   guardStays: false,
   recoveryUnheeded: false,
+  thrownReadUnasked: false,
+  discardUnsaid: false,
+  claimUnsaid: false,
+  /** The drain's read threw, and its next look at the barrier is due. */
+  readThrew: false,
   inLeased: false,
   /** The batch the running leased flush delivers. */
   leasedBatch: null as string | null,
@@ -80,8 +89,14 @@ vi.mock("../../sync/queueState", async (importOriginal) => {
       mutants.resumeClearsAll && event.type === "resume" && state.holders.has(event.owner)
         ? { state: { ...state, holders: new Set() }, effects: [{ type: "kick" }] }
         : real.transitionQueue(state, event),
-    terminalReason: (...[state]: Parameters<typeof real.terminalReason>) =>
-      real.terminalReason(mutants.drainIgnoresHolders ? { ...state, holders: new Set() } : state),
+    terminalReason: (...[state]: Parameters<typeof real.terminalReason>) => {
+      if (mutants.readThrew) {
+        mutants.readThrew = false;
+        return null;
+      }
+      return real.terminalReason(
+        mutants.drainIgnoresHolders ? { ...state, holders: new Set() } : state);
+    },
   };
 });
 
@@ -111,7 +126,14 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
     ...real,
     createOpQueue: (...[replica, deps]: Parameters<typeof real.createOpQueue>) => {
       const post = deps?.post;
-      const queue = real.createOpQueue(replica, post === undefined ? deps : {
+      const read = {
+        ...replica,
+        nextBatch: () => replica.nextBatch().catch((error: unknown) => {
+          mutants.readThrew = mutants.thrownReadUnasked;
+          throw error;
+        }),
+      };
+      const queue = real.createOpQueue(read, post === undefined ? deps : {
         ...deps,
         post: (body) => {
           const sent = post(body);
@@ -127,8 +149,18 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
       let lane = 0;
       queue.onUnsentInMemory((n) => { lane = n; });
       let armed = false;
+      let called = false;
+      const calling = (run: () => void): void => {
+        called = true;
+        try { run(); } finally { called = false; }
+      };
       return {
         ...queue,
+        pause: (o: BarrierOwner) => { calling(() => { queue.pause(o); }); },
+        resume: (o: BarrierOwner) => { calling(() => { queue.resume(o); }); },
+        onBarrier: (fn: () => void) => queue.onBarrier(() => {
+          if (called || !mutants.claimUnsaid) fn();
+        }),
         atRisk: () => {
           armed ||= queue.atRisk();
           if (mutants.guardStays) return armed;
@@ -136,6 +168,9 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         },
         keepsUp: () => queue.keepsUp() ||
           (mutants.recoveryUnheeded && queue.holds("recovery") && !queue.atRisk()),
+        settleDiscarded: (batches: Parameters<typeof queue.settleDiscarded>[0]) => {
+          if (!mutants.discardUnsaid) queue.settleDiscarded(batches);
+        },
         holds: (o: BarrierOwner) => !mutants.holdsNothing && queue.holds(o),
         deliverLeased: async (...[batch, beforePost]: Parameters<typeof queue.deliverLeased>) => {
           mutants.inLeased = true;
@@ -209,6 +244,10 @@ const disarm = (): void => {
   mutants.waitingNotCounted = false;
   mutants.guardStays = false;
   mutants.recoveryUnheeded = false;
+  mutants.thrownReadUnasked = false;
+  mutants.readThrew = false;
+  mutants.discardUnsaid = false;
+  mutants.claimUnsaid = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -233,6 +272,10 @@ expectMutantsCaught({
     "a queue that never reports a claim breaks the claim": {
       catches: ["claim"], disarm,
       arm: () => { mutants.holdsNothing = true; },
+    },
+    "a queue that does not say it claimed is not heard": {
+      catches: ["heard"], disarm,
+      arm: () => { mutants.claimUnsaid = true; },
     },
     "a poison repair that never releases its claim breaks the release": {
       catches: ["release"], disarm,
@@ -277,6 +320,18 @@ expectMutantsCaught({
     "a queue that keeps up under a recovery asks nothing about a draft": {
       catches: ["unload"], disarm,
       arm: () => { mutants.recoveryUnheeded = true; },
+    },
+    "a reset that does not say what it discarded breaks the discard": {
+      catches: ["discard"], disarm,
+      arm: () => { mutants.discardUnsaid = true; },
+    },
+    "a drain that asks no barrier after a read that throws breaks it": {
+      catches: ["barrier"], disarm,
+      arm: () => { mutants.thrownReadUnasked = true; },
+    },
+    "a drain that asks nothing after a read that throws posts offline": {
+      catches: ["offline"], disarm,
+      arm: () => { mutants.thrownReadUnasked = true; },
     },
   },
   arbs: [queueCommands],

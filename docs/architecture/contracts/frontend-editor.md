@@ -1,61 +1,40 @@
 # Contract: the outline editor
 
-What a page shows when it is opened, which blocks the editor shows as rows,
-what one block's draft does, and what a table's view and cell editor do, case
-by case. These models are written from this file and never from the code, so
-a change in behaviour edits the row here and the models together:
+What the outline editor does, case by case. Each section's principle, and why it
+holds, is in [frontend-editor.md](../frontend-editor.md) under the same section
+name; a reason that belongs to one row sits in that row.
 
-- `web/src/props/outline/pageRead.ts` and `pageReadHarness.tsx`, which the
-  page-read property (`pageRead.prop.ts`) checks the sessions, the page loader
-  and `useOutline` against;
-- `web/src/props/outline/visibleTree.ts`, the row model that
-  `web/src/outline/visibleUids.props.test.tsx` checks `visibleUids`,
-  `selectableUids` and `EditableBlockTree` against;
-- `web/src/outline/validateOutlineFocus.props.test.ts`, which checks
-  `validateOutlineFocus` with that row model;
-- `web/src/props/outline/draftModel.ts`, which the draft property
-  (`draft.prop.ts`) checks the real editor against;
-- `web/src/props/todos/historyRun.ts`, which `history.prop.ts` checks the
-  undo history in `outline/undoManager.ts` against;
-- `web/src/props/outline/undoModel.ts`, and `undoRun.ts` for the read that each
-  is planned on, which `undo.prop.ts` checks the replays of outline edits
-  against;
-- `web/src/outline/carryEdit.props.test.ts`, which checks `carryEdit` against
-  every way that small texts with repeated words can be told apart;
-- `web/src/props/tables/model.ts`, which `viewState.prop.ts` checks
-  `stepView` against;
-- `web/src/props/tables/queryModel.ts` and `queryFetch.ts`, which
-  `queryView.prop.ts` checks the query block reducer (`tables/queryBlock.ts`,
-  over `stepQueryView`, `showQuery` and `holdRecords`) and
-  `groupsFetchDue` against;
-- `web/src/props/tables/cellModel.ts`, which `cellEditor.prop.ts` checks
-  `stepEditor` and `neighbourCell` against;
-- `deleteSubtrees` in `web/src/props/outline/model.ts`, which the outline
-  property (`outline.prop.ts`) checks `deleteSelection` against.
+These models are written from this file and never from the code, so a change in
+behaviour edits the row here and the models together:
 
-Each section's principle, and why it holds, is in
-[frontend-editor.md](../frontend-editor.md) under the same section name; a
-reason that belongs to one row sits in that row.
+| Model | Checks |
+|---|---|
+| `web/src/props/outline/pageRead.ts`, `pageReadHarness.tsx` (`pageRead.prop.ts`) | the sessions, the page loader and `useOutline` |
+| `web/src/props/outline/visibleTree.ts`, the row model (`web/src/outline/visibleUids.props.test.tsx`) | `visibleUids`, `selectableUids` and `EditableBlockTree` |
+| `web/src/outline/validateOutlineFocus.props.test.ts`, with that row model | `validateOutlineFocus` |
+| `deleteSubtrees` in `web/src/props/outline/model.ts` (`outline.prop.ts`) | `deleteSelection` |
+| `web/src/props/outline/draftModel.ts` (`draft.prop.ts`) | the real editor's drafts |
+| `web/src/props/todos/historyRun.ts` (`history.prop.ts`) | the undo history in `outline/undoManager.ts` |
+| `web/src/props/outline/undoModel.ts`, and `undoRun.ts` for the read each is planned on (`undo.prop.ts`) | the replays of outline edits |
+| `web/src/outline/carryEdit.props.test.ts` | `carryEdit`, against every way that small texts with repeated words can be told apart |
+| `web/src/props/tables/model.ts` (`viewState.prop.ts`) | `stepView` |
+| `web/src/props/tables/queryModel.ts`, `queryFetch.ts` (`queryView.prop.ts`) | the query block reducer (`tables/queryBlock.ts`, over `stepQueryView`, `showQuery` and `holdRecords`) and `groupsFetchDue` |
+| `web/src/props/tables/cellModel.ts` (`cellEditor.prop.ts`) | `stepEditor` and `neighbourCell` |
 
 ## Per-title outline sessions
 
-"Waiting" writes are the page's tickets not yet settled
-(`OutlineState.waiting`). One is "stored" once its `settled` says `persisted`,
-and "in memory" once it says `failed`. One that
-an earlier page load left counts from when the session finds that it is on the
-page, and goes before the others. It is on the page when an op names the page,
-a block of the tree or of an answer, a block this tab took off the tree, or a
-block of a leftover already found. A block is taken off by a delete
-(`deletedBy`) or by a drag to another page (`draggedOff`), of it or of one above
-it.
-
-A tree is "not current" when `OutlineState.tree` is `unread` or `behind`, and
-"may lack" something while `OutlineState.mayLack` is set. An answer is "late"
-or "offline" as its read's `onBehind` was told, with a promise or with
-`"offline"`, and "behind" when it is either. A tab "knows of a block" while
-`OutlineState.lacksKnown` is set or the tree has blocks. A batch "concerns" a
-page when an op's `page_title` is the page's title, or its `uid` is a block of
-the answer.
+| Word | Means |
+|---|---|
+| "waiting" writes | the page's tickets not yet settled (`OutlineState.waiting`). One that an earlier page load left counts from when the session finds that it is on the page, and goes before the others |
+| "stored" | a write whose `settled` says `persisted` |
+| "in memory" | one whose `settled` says `failed` |
+| "on the page", of a write an earlier page load left | an op names the page, a block of the tree or of an answer, a block this tab took off the tree, or a block of a leftover already found |
+| "took off the tree" | by a delete (`deletedBy`) or by a drag to another page (`draggedOff`), of the block or of one above it |
+| "not current" | `OutlineState.tree` is `unread` or `behind` |
+| "may lack" | `OutlineState.mayLack` is set |
+| "late", "offline", of an answer | its read's `onBehind` was told with a promise, or with `"offline"`. "Behind" is either |
+| "knows of a block", of a tab | `OutlineState.lacksKnown` is set or the tree has blocks |
+| "concerns", of a batch | an op's `page_title` is the page's title, or its `uid` is a block of the answer |
 
 Where a page is read from (`readSource`), judged when the read is sent:
 
@@ -104,7 +83,7 @@ What the session does with the newest read's answer:
 | not current; a server read was sent while a write waited (a journal day) | reads again | the answer may lack the write, or hold it |
 | `current`, lacks nothing, writes waiting | keeps its tree | |
 | `current`, lacks nothing, no write waiting, the revision unchanged | adopts it | |
-| `current`, whether it may lack or not; the answer is late or offline and holds every waiting write, none was made or refused since, the revision is unchanged, and no write an earlier page load left waits | keeps its tree, which now may lack | the tree has every batch its outline heard, and the replica may not: its page could take away a line someone is typing in |
+| `current`, whether it may lack or not; the answer is late or offline and holds every waiting write, none was made or refused since, the revision is unchanged, and no write an earlier page load left waits | keeps its tree, which now may lack | |
 | that, but a write an earlier page load left waits; every block of the tree that the answer lacks is one those writes, applied to the tree, take off it | adopts it, blocks or none, may lack | only the replica has the write |
 | that, but the answer lacks another block of the tree | keeps its tree, which now may lack | the block came after the replica's last pull |
 | any of the three, and the answer is late and no write waits any more | reads again at once as well | the server can now answer |
@@ -124,7 +103,7 @@ What a repair epoch does with the answer to a page's read:
 | a write was delivered or refused since | reads again | the answer may lack it, and nothing replays it now. Only a refusal by the server holds up delivery |
 | the answer is offline, and a waiting write was stored since it was sent, other than one that an earlier page load left | reads again | the replica may be asked long after the read is sent, so its answer may or may not have the write |
 | only such a batch was heard since, and it is the page's first read in this epoch | reads again | |
-| only such a batch was heard since, and the page was read before in this epoch | adopts it, may lack | batches can come faster than reads, and delivery waits for the epoch |
+| only such a batch was heard since, and the page was read before in this epoch | adopts it, may lack | |
 | a write an earlier page load left moves a block here from another page | adopts it, may lack | the write does not carry the block's content |
 | a batch changes a page the epoch has repaired | keeps it as repaired | |
 | the answer is offline | adopts it, may lack, and replays only from the first waiting write that was not stored when it was sent. One that an earlier page load left counts as stored | the replica applied the stored ones before that, and one applied again can bring back a block a later one deleted |
@@ -174,7 +153,7 @@ That is one whose tree is `current` and may lack something, or one that is not
 | the last of `RETRY_DELAYS_MS` has passed | reads no more | |
 | a row of the table above asks for a read, the last waiting write settles, or the socket goes or comes back (`retryPutOffReads`) | starts again from the first delay | |
 | the page is read in full | stops | |
-| the socket is known to be down | stops until it is back | the replica has the last word |
+| the socket is known to be down | stops until it is back | |
 | the last outline goes | stops | the tree is `behind`, and the next view reads it |
 | a repair epoch runs | stops | the epoch's end reads the page |
 | the replica's late answer still waits for its pull, and a write waits | waits for either to end | another read now would find the same |
@@ -204,6 +183,7 @@ What moves `lacksKnown`:
 | a batch that concerns the page is heard while the tree is not `current`, or before an outline has mounted on it | set |
 | a batch moves in a block the `current` tree does not hold | set |
 | an answer is adopted that lacks a batch heard since it was sent | set |
+| a repair's answer is adopted, and a write an earlier page load left moves a block here from another page | set |
 | an answer that is behind is adopted, and lacks a block the tree had | set |
 | an answer that is behind is adopted otherwise | unchanged |
 | any other answer is adopted | cleared |
@@ -310,7 +290,7 @@ by row:
 | Event | The draft |
 |---|---|
 | plain typing | debounces (`TEXT_DEBOUNCE_MS` in `useOutline.ts`) |
-| a structural edit, blur, undo, tab hide, or in-editor navigation (`onFlushDraft`) | flushes first |
+| a structural edit, blur, undo, tab hide (`visibilitychange`), or in-editor navigation (`onFlushDraft`) | flushes first |
 | the caret inside a half-typed `[[ref` or `#tag` | is held |
 | a reload or closing the tab (`beforeunload`), the session keeping up and no batch waiting (`storesAtOnce`) | flushes, held or not, and nothing is asked |
 | the same, `storesAtOnce` false | stays pending, and the browser asks |
@@ -474,8 +454,8 @@ What a list's change does to its todo:
 
 ## Keyboard policy
 
-A keydown the IME owns decides `none`, whatever the key.
-`useBlockDraft.imeOwns` answers for it:
+A keydown the IME owns (`useBlockDraft.imeOwns`) decides `none`, whatever the
+key:
 
 | Keydown | Owned by the IME |
 |---|---|
@@ -493,12 +473,11 @@ open, is decided by `decideEditorKey` (`outline/keyboardPolicy.ts`):
 
 ## The table view
 
-`stepView` (`tables/viewState.ts`) holds a saved and a live view, each a
-filter, a sort, a view and columns, and the rows held after a cell edit.
-The view is dirty when `isDirty` finds a field of the live view that
-differs from the saved view's (`sameView`). It compares the fields, not the
-macro text; a filter is compared as the macro stores it, so padding alone
-is not a change. Reset and Save show only while it is dirty.
+What `stepView` (`tables/viewState.ts`) does. The view is dirty when `isDirty`
+finds a field of the live view that differs from the saved view's (`sameView`).
+It compares the fields, not the macro text; a filter is compared as the macro
+stores it, so padding alone is not a change. Reset and Save show only while it
+is dirty.
 
 | Event | Saved view | Live view | Held rows | Reason |
 |---|---|---|---|---|
@@ -507,14 +486,14 @@ is not a change. Reset and Save show only while it is dirty.
 | a click on the header of the column sorted ascending | unchanged | sorted by it, descending | released | |
 | a click on the header of the column sorted descending | unchanged | unsorted | released | |
 | a view switched, or columns hidden, added or moved | unchanged | that view or those columns | released | |
-| a cell written, no rows held | unchanged | unchanged | the rows on screen, in order | an edited row must neither move nor vanish under the reader |
+| a cell written, no rows held | unchanged | unchanged | the rows on screen, in order | |
 | a cell written, rows held | unchanged | unchanged | unchanged | the first edit's rows stay |
 | Reset | unchanged | the saved view | released | |
 | Refresh's records landed | unchanged | unchanged | released | the reader asked for what the query matches now |
 | Save, written | the live view | unchanged | unchanged | |
 | a refetch, the view dirty | the macro's options | unchanged | unchanged | a refetch must not lose the reader's changes |
 | a refetch, the view clean | the macro's options | the macro's options | unchanged | a Save on another device must not leave this one offering Reset |
-| the block unmounted and mounted again | the macro's options | the saved view | none | the state belongs to the mounted block |
+| the block unmounted and mounted again | the macro's options | the saved view | none | |
 
 What a query block shows (`showQuery`). A field follows the defaults when
 the macro's options leave it out. The first edit is the first cell write
@@ -526,12 +505,12 @@ than the reader's own changes.
 |---|---|---|
 | no rows held | the live view, its columns, and the current records through the live filter and sort, none stale | |
 | no rows held, a column's key | the key the current key stats give it, by label and then as a key; else the label | |
-| rows held, the view following the defaults | the view shown at the first edit | a refetch whose records hold no `::` line makes blocks the default, which would take the table and an open draft from the reader |
+| rows held, the view following the defaults | the view shown at the first edit | a refetch whose records hold no `::` line makes blocks the default |
 | rows held, the view not following the defaults | the live view | a view the macro sets is not a default |
 | rows held, the columns following the defaults | the column labels shown at the first edit, in that order | a refetch whose records no longer hold a key drops its column from the defaults |
 | rows held, the columns not following the defaults | the live view's columns | columns the macro sets are not defaults |
 | rows held, a column's key | the key the current key stats give it, else the one the first edit's stats give it, each by label and then as a key; else the label | a held row's cell must read and write its own line |
-| rows held, the rows | the first edit's rows, in order, each from the current records or else from its last record; one the current records lack is stale | an edited row must neither move nor vanish |
+| rows held, the rows | the first edit's rows, in order, each from the current records or else from its last record; one the current records lack is stale | |
 | a second edit while rows are held | what the first edit saw, unchanged | |
 | Refresh clicked, before records requested since the click land | as before the click | rows move once, onto new records, not against the ones on screen |
 | Refresh clicked, then records requested since the click land | as with no rows held | the reader asked for what the query matches now |

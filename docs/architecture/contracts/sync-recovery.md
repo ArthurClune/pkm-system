@@ -81,15 +81,21 @@ A draft is asked about under the same rows, and also when any batch waits
 |---|---|---|
 | a poison problem without its repair, and an outline problem | the poison problem; the outline problem waits in `outline` | |
 | an outline problem without its repair is shown, and a batch's repair succeeds | the outline problem, never the `repaired` notice | the notice asks for nothing, and the outline problem's Retry must stay in reach |
+| a `repaired` notice of either kind is shown, and a problem of the other kind begins, in any phase | the new problem; the notice is gone. If the new one cannot show (its repair needs a replica that is gone), so is the notice | a notice asks for nothing |
+| an outline repair succeeds behind a poison problem without its repair | the poison problem; the outline's `repaired` notice waits, and goes if the batch's own `repaired` notice comes | one notice at a time |
 | a poison problem in any phase, `repaired` included, and a stalled replica, in either order | the poison problem | the stall report is a background one, made again at each failed retry while online (`noteFailure` in `replicaSync.ts`) |
 | an outline problem and a stalled replica | the outline problem | the same background stall report |
 | a poison problem ends to nothing (a failed mark discarded, a discovery cleared) while the replica is still stalled | `replica-stalled`, idle, with the error in `SyncState.stalled` (`stallBehind`) | the poison problem only outranked the stall, which is still true |
 | a `repaired` notice, poison or outline, dismissed while the replica is still stalled | the same (`dismiss`) | the same |
 | a `blocked` or `failed` reset outcome dismissed | nothing, until the next stall report raises `replica-stalled` idle again | the user has acknowledged the stall itself |
+| a reset `running`, `blocked` or `failed`, and a poison or outline problem begins | that problem; when it ends while the replica is still stalled, `replica-stalled` idle | the user may start another reset |
+| a reset ends `blocked` or `failed` with no poison or outline problem shown | `replica-stalled` with that outcome, even if a ready report or another problem came and went since it started | the user asked for the reset and must learn how it ended |
+| the same with one shown | that problem; the outcome is not kept | it outranks the stall |
+| a ready report while a reset runs | `replica-stalled` running, until the outcome | the same as the reset's end |
 
 `SyncState.stalled` holds the latest stall report's error whichever problem
 shows. A ready or no-replica report and `reset-succeeded` clear it. So the
-stalled banner goes only when the stall ends or the user dismisses a reset's
+idle stalled banner goes only when the stall ends or the user dismisses a reset's
 outcome, never because another problem came and went.
 
 With the replica gone, a banner is kept only while its action still works:

@@ -7,23 +7,27 @@
 //   poison    a rejected batch's latest phase (mark failed, repair running,
 //             failed or repaired) or a discovery that could not answer; a
 //             discard ends a failed mark, a cleared discovery ends itself
-//   ranking   without the replica gone, the poison problem is shown, else a
-//             stalled replica's banner, else none. A stall report beside a
-//             poison problem is kept until a ready report, so the stalled
-//             banner returns when the poison problem ends
-//   gone      once a no-replica report has come, a failed mark and a repaired
-//             batch are kept (their action needs no worker); anything else,
-//             nothing included, shows the online-only banner, so it comes
-//             back when a kept problem ends
+//   outline   an outline repair's latest phase
+//   notice    either's repaired phase: a dismiss ends it, and so does a
+//             problem of the other kind; a batch's never replaces an outline
+//             problem without its repair
+//   stall     the stalled banner, idle or with its reset's phase. A delivery
+//             problem that begins puts it back to idle; a ready report ends
+//             it unless a reset runs; a dismiss ends a reset's outcome
+//   ranking   poison, outline, online-only, stall. What is behind is kept,
+//             so it shows when what outranks it ends
+//   gone      once a no-replica report has come, a poison problem is dropped
+//             unless its action needs no worker (a failed mark, a repaired
+//             batch), and the online-only banner stands behind the rest
 //   paused    the online-only banner carries paused exactly while the queue
 //             holds a poison or startup claim
-// Not modelled: what the docs leave to the code (an outline repair, a
-// reset, a dismiss). A life with any of those is reported unmodelled, with
-// the event, for the tally.
+// Not modelled: whether a stall whose reset outcome was dismissed shows again
+// when a later delivery problem ends, before the next stall report. No
+// contract row says, and nothing depends on it.
 import type { SyncEvent, SyncProblem } from "../../sync/syncState";
 
-/** A problem as the banner rule sees it: its kind, the repair phase of a
- * rejected batch, and the online-only banner's paused flag. */
+/** A problem as the banner rule sees it: its kind, a repair's phase, a
+ * reset's phase unless idle, and the online-only banner's paused flag. */
 export type BannerView = string;
 
 /** The view, and the rules that decided it, for the tally. */
@@ -32,6 +36,10 @@ export type BannerExpectation =
   | { unmodelled: string };
 
 type Poison = "mark-failed" | "running" | "failed" | "repaired" | "discovery";
+type Outline = "running" | "failed" | "repaired";
+/** `dismissed`: a reset's outcome was. `unsaid`: the case not modelled. */
+type Stall = "none" | "idle" | "running" | "blocked" | "failed" | "dismissed"
+  | "unsaid";
 
 const POISON_VIEW: Record<Poison, BannerView> = {
   "mark-failed": "rejected-batch mark-failed",
@@ -49,15 +57,16 @@ export function viewOf(problem: SyncProblem | undefined): BannerView {
     case "replica-unusable":
       return problem.paused === true ? "replica-unusable paused" : "replica-unusable";
     case "replica-stalled":
+      return problem.reset === "idle" ? "replica-stalled"
+        : `replica-stalled ${problem.reset}`;
     case "poison-discovery":
       return problem.kind;
   }
 }
 
-const UNMODELLED = new Set<SyncEvent["type"]>([
-  "outline-repair-started", "outline-repair-succeeded", "outline-repair-failed",
-  "reset-started", "reset-blocked", "reset-failed", "reset-succeeded", "dismiss",
-]);
+/** Whether a poison problem's way out works without the replica. */
+const needsNoWorker = (p: Poison | null): boolean =>
+  p === "mark-failed" || p === "repaired";
 
 /** Whether a poison repair has started among `events` and not yet ended. */
 export function repairRunning(events: readonly SyncEvent[]): boolean {
@@ -69,69 +78,159 @@ export function repairRunning(events: readonly SyncEvent[]): boolean {
   return running;
 }
 
+/** One page load so far; `rules`: the paths it took, for the tally. */
+interface Life {
+  poison: Poison | null;
+  outline: Outline | null;
+  gone: boolean;
+  stalled: boolean;
+  stall: Stall;
+  rules: string[];
+}
+
+function deliveryProblemBegins(s: Life): void {
+  if (!s.stalled) s.stall = "none";
+  else s.stall = s.stall === "dismissed" || s.stall === "unsaid" ? "unsaid" : "idle";
+}
+
+function poisonBegins(s: Life, phase: Poison): void {
+  if (s.poison === null && s.outline === "repaired") {
+    s.outline = null;
+    s.rules.push(`an outline notice gave way to ${phase}`);
+  }
+  deliveryProblemBegins(s);
+  s.poison = phase;
+  if (phase !== "repaired") return;
+  if (s.outline === "repaired") {
+    s.outline = null;
+    s.rules.push("a batch's notice replaced a waiting outline one");
+  } else if (s.outline !== null) {
+    s.poison = null;
+    s.rules.push(`outline ${s.outline} kept over a batch's notice`);
+  }
+}
+
+function outlineBegins(s: Life, phase: Outline): void {
+  if (s.poison === "repaired") {
+    s.poison = null;
+    s.rules.push(`a batch's notice gave way to outline ${phase}`);
+  }
+  deliveryProblemBegins(s);
+  s.outline = phase;
+  if (s.poison !== null) s.rules.push(`outline ${phase} behind ${s.poison}`);
+}
+
+function resetReports(s: Life, phase: "running" | "blocked" | "failed"): void {
+  if (s.poison !== null || s.outline !== null) {
+    s.rules.push(`reset ${phase} behind a delivery problem`);
+  } else if (!s.gone) {
+    if (phase !== "running" && s.stall !== "running") {
+      s.rules.push(`reset ${phase} shown after its banner went`);
+    }
+    s.stall = phase;
+  }
+}
+
 /** What the banner must show after `events`, one page load's in fold
  * order; `held` is whether the queue holds poison or startup right now. */
 export function expectedBanner(events: readonly SyncEvent[],
                                held: boolean): BannerExpectation {
-  let poison: Poison | null = null;
-  let gone = false;
-  let stalled = false;
-  /** The paths this life took, for the tally. */
-  const rules: string[] = [];
+  const s: Life = { poison: null, outline: null, gone: false, stalled: false,
+                    stall: "none", rules: [] };
   for (const e of events) {
-    if (UNMODELLED.has(e.type)) return { unmodelled: e.type };
-    const before: Poison | null = poison;
-    const kept = gone && (poison === "mark-failed" || poison === "repaired");
+    const before: Poison | null = s.poison;
+    const kept = s.gone && needsNoWorker(s.poison);
     switch (e.type) {
       case "replica-state": {
         const mode = e.state.mode;
         if (mode === "no-replica") {
-          if (!gone) {
-            rules.push(poison !== null ? `gone over ${poison}`
-              : stalled ? "gone over stalled" : "gone over none");
+          if (!s.gone) {
+            s.rules.push(s.poison !== null ? `gone over ${s.poison}`
+              : s.stalled ? "gone over stalled" : "gone over none");
           }
-          gone = true;
+          s.gone = true;
+          s.stalled = false;
+          s.stall = "none";
+        } else if (s.gone) {
+          break;
         } else if (mode === "ready") {
-          if (!gone && stalled && poison !== null) {
-            rules.push("stall ended behind a poison problem");
+          if (s.stalled && s.poison !== null) {
+            s.rules.push("stall ended behind a poison problem");
           }
-          stalled = false;
+          s.stalled = false;
+          if (s.stall === "running") s.rules.push("ready while a reset runs");
+          else s.stall = "none";
         } else if (mode === "stalled" ||
                    (mode === "recovery-failed" && e.status === "connected")) {
-          stalled = true;
+          if (s.stall === "dismissed") s.rules.push("a dismissed stall reported again");
+          s.stalled = true;
+          if (s.stall === "none" || s.stall === "dismissed" || s.stall === "unsaid") {
+            s.stall = "idle";
+          }
         }
         break;
       }
-      case "poison-mark-failed": poison = "mark-failed"; break;
-      case "repair-started": poison = "running"; break;
-      case "repair-failed": poison = "failed"; break;
-      case "repair-succeeded": poison = "repaired"; break;
-      case "poison-discovery-failed": poison = "discovery"; break;
+      case "poison-mark-failed": poisonBegins(s, "mark-failed"); break;
+      case "repair-started": poisonBegins(s, "running"); break;
+      case "repair-failed": poisonBegins(s, "failed"); break;
+      case "repair-succeeded": poisonBegins(s, "repaired"); break;
+      case "poison-discovery-failed": poisonBegins(s, "discovery"); break;
       case "poison-intents-discarded":
-        if (poison === "mark-failed") poison = null;
+        if (s.poison === "mark-failed") s.poison = null;
         break;
       case "poison-discovery-cleared":
-        if (poison === "discovery") poison = null;
+        if (s.poison === "discovery") s.poison = null;
         break;
-      default: break;
+      case "outline-repair-started": outlineBegins(s, "running"); break;
+      case "outline-repair-failed": outlineBegins(s, "failed"); break;
+      case "outline-repair-succeeded": outlineBegins(s, "repaired"); break;
+      case "reset-started": resetReports(s, "running"); break;
+      case "reset-blocked": resetReports(s, "blocked"); break;
+      case "reset-failed": resetReports(s, "failed"); break;
+      case "reset-succeeded":
+        s.stalled = false;
+        s.stall = "none";
+        break;
+      case "dismiss":
+        if (s.poison !== null) {
+          if (s.poison === "repaired") s.poison = null;
+        } else if (s.outline !== null) {
+          if (s.outline === "repaired") s.outline = null;
+        } else if (s.stall === "blocked" || s.stall === "failed") {
+          s.stall = s.stalled ? "dismissed" : "none";
+        }
+        break;
+      case "delivery-held":
+      case "ops-skipped":
+        break;
     }
-    if (kept && poison !== "mark-failed" && poison !== "repaired") {
-      rules.push(`gone, a kept problem ended by ${e.type}`);
-    } else if (gone && poison !== null && poison !== before) {
-      rules.push(`gone, then ${poison}`);
-    } else if (!gone && stalled && before !== null && poison === null) {
-      rules.push(`stalled again when ${before} ended`);
+    if (kept && !needsNoWorker(s.poison)) {
+      s.rules.push(`gone, a kept problem ended by ${e.type}`);
+    } else if (s.gone && s.poison !== null && s.poison !== before) {
+      s.rules.push(`gone, then ${s.poison}`);
+    } else if (!s.gone && s.stalled && before !== null && s.poison === null &&
+               s.outline === null) {
+      s.rules.push(`stalled again when ${before} ended`);
+    }
+    if (s.gone && s.poison !== null && !needsNoWorker(s.poison)) {
+      s.poison = null;
+      if (s.outline !== null) s.rules.push(`gone, outline ${s.outline} shown`);
     }
   }
-  if (gone) {
-    if (poison === "mark-failed" || poison === "repaired") {
-      return { view: POISON_VIEW[poison], rules };
-    }
-    return { view: held ? "replica-unusable paused" : "replica-unusable", rules };
+  if (s.poison !== null) {
+    if (s.stalled) s.rules.push(`${s.poison} over stalled`);
+    return { view: POISON_VIEW[s.poison], rules: s.rules };
   }
-  if (poison !== null) {
-    if (stalled) rules.push(`${poison} over stalled`);
-    return { view: POISON_VIEW[poison], rules };
+  if (s.outline !== null) {
+    if (s.stalled) s.rules.push(`outline ${s.outline} over stalled`);
+    return { view: `outline-rejected ${s.outline}`, rules: s.rules };
   }
-  return { view: stalled ? "replica-stalled" : "none", rules };
+  if (s.gone) return { view: held ? "replica-unusable paused" : "replica-unusable", rules: s.rules };
+  switch (s.stall) {
+    case "unsaid": return { unmodelled: "a dismissed stall, then another problem" };
+    case "none":
+    case "dismissed": return { view: "none", rules: s.rules };
+    case "idle": return { view: "replica-stalled", rules: s.rules };
+    default: return { view: `replica-stalled ${s.stall}`, rules: s.rules };
+  }
 }

@@ -141,7 +141,7 @@ BASE_DDL += SIDEBAR_ENTRIES_DDL
 # NULL. A skipped top-level move with no page_title
 # shifted the top level of the block's own page on the client, and once
 # the block is gone this is the server's only record of that page
-# (ops_apply._destination_siblings). A database that predates the column
+# (ops_apply._orphan_move_siblings). A database that predates the column
 # gets it and the re-created trigger from db._ensure_schema_migrations.
 # The lookup scans the journal newest first, with no index: an index would
 # cost every journal insert, and the lookup runs only on that rare skip.

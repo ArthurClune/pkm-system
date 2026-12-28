@@ -86,8 +86,7 @@ def _skip_ctx(op: BlockOp, *, block_exists: bool = False,
     assert skip is not None
     if skip.landing_uid is None:
         return SkipContext(skip, None)
-    if (skip.kind in ("move_parent_missing", "move_cycle")
-            or (skip.kind == "stale_page" and isinstance(op, MoveOp))):
+    if skip.kind in ("move_parent_missing", "move_cycle", "stale_move"):
         return StuckMoveContext(skip, _landing(header), page_title, subtree)
     return LandedSkipContext(
         skip, _landing(header),
@@ -1472,11 +1471,11 @@ def test_unlink_stale_text_keeps_every_field_but_the_text():
 
 def test_classify_skip_stale_page():
     assert classify_skip(_top_create("X", "t"), False, False,
-                         page_stale=True) == Skip("stale_page", uid_of("uid_c0000001"))
+                         page_stale=True) == Skip("stale_create", uid_of("uid_c0000001"))
     assert classify_skip(_top_create("X", "  "), False, False,
-                         page_stale=True) == Skip("stale_page", None)
+                         page_stale=True) == Skip("stale_create", None)
     assert classify_skip(_top_move("X"), True, False,
-                         page_stale=True) == Skip("stale_page", uid_of("uid_m0000001"))
+                         page_stale=True) == Skip("stale_move", uid_of("uid_m0000001"))
     assert classify_skip(_top_create("X", "t"), False, False) is None
     assert classify_skip(_top_move("X"), True, False) is None
     # a missing block's move stays an orphan, stale or not
@@ -1525,21 +1524,23 @@ def test_plan_stale_move_keeps_block_and_notes_it():
 
 def test_plan_stale_context_must_fit_the_op():
     move = _top_move("X")
-    skip = Skip("stale_page", uid_of("uid_m0000001"))
+    skip = Skip("stale_move", uid_of("uid_m0000001"))
     with pytest.raises(AssertionError):
         plan_op(0, move, LandedSkipContext(skip, _landing(), None, (),
                                            None))
     create = _top_create("X", "t")
     with pytest.raises(AssertionError):
         plan_op(0, create, StuckMoveContext(
-            Skip("stale_page", uid_of("uid_c0000001")), _landing(),
+            Skip("stale_create", uid_of("uid_c0000001")), _landing(),
             canonical_title_of("Home"), ()))
 
 
-def test_skip_report_stale_page_reason():
-    op = _top_create("X", "t")
-    assert skip_report(2, op, _skip_ctx(op, page_stale=True)).model_dump() == {
-        "index": 2, "op": "create", "uid": "uid_c0000001",
+@pytest.mark.parametrize("op", [_top_create("X", "t"), _top_move("X")],
+                         ids=["create", "move"])
+def test_skip_report_stale_page_reason(op):
+    ctx = _skip_ctx(op, block_exists=isinstance(op, MoveOp), page_stale=True)
+    assert skip_report(2, op, ctx).model_dump() == {
+        "index": 2, "op": op.op, "uid": op.uid,
         "reason": "page_deleted", "note_page": _DAY}
 
 

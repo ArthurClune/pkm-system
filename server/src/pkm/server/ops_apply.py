@@ -21,6 +21,7 @@ from pkm.contracts.titles import UNTITLED_PAGE_TITLE, RawTitle
 from pkm.refs import CanonicalTitle, canonical_daily_title, is_blank_title
 from pkm.rows import Row
 from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
+                                 STUCK_MOVE_KINDS,
                                  BlockContext, BlockInfo,
                                  ConflictLanding, CreateContext,
                                  DeleteBlocks, DeleteConflictContext,
@@ -365,24 +366,21 @@ def _deleted_block_page(db: Db, uid: BlockUid) -> PageId | None:
     return row["change_page_id"] if row is not None else None
 
 
-def _destination_siblings(db: Db, op: _AddressedOp, skip: Skip,
-                          parent_exists: bool,
+def _orphan_move_siblings(db: Db, op: MoveOp, parent_exists: bool,
                           canonical: _Canonical) -> tuple[BlockUid, ...]:
-    """The live blocks of a skipped create's or move's destination sibling
-    group, where the client's local apply placed the op (placement.ts),
-    when only these journal rows would re-ship them: the orphan move of a
-    gone block. The other skipped creates and moves read nothing. A gone
-    parent (diverted_create, move_parent_missing) has no live children,
-    and a move_cycle's group, the target's children, lies inside the
-    subtree its StuckMoveContext journals.
+    """The live blocks of the destination sibling group of a gone block's
+    move, where the client's local apply placed the block (placement.ts):
+    only these journal rows would re-ship them. The other skipped creates
+    and moves journal no siblings. A gone parent (diverted_create,
+    move_parent_missing) has no live children, and a move_cycle's group,
+    the target's children, lies inside the subtree its StuckMoveContext
+    journals.
 
     The group is the children of a live parent_uid, or the top level of
     the page a top-level move's page_title names. With no page_title the
     move targets the block's own page, the one its tombstone in the
     journal recorded (`_deleted_block_page`). A uid with no page-bearing
     tombstone has none."""
-    if skip.kind != "orphan_structural" or not isinstance(op, MoveOp):
-        return ()
     if op.parent_uid is not None:
         if not parent_exists:
             return ()
@@ -429,33 +427,22 @@ def _skip_context(db: Db, op: _AddressedOp, skip: Skip,
         hint_page, ghost_page = _diverted_create_page(db, op, canonical)
     if skip.landing_uid is None:
         return SkipContext(skip, ghost_page)
-    if isinstance(op, UpdateTextOp):
+    if skip.kind == "orphan_edit":
+        # a stale_create reads no hint: its header names the deleted page as
+        # a code span even when a newer batch has re-created it since
+        assert isinstance(op, UpdateTextOp)
         hint_page = _hint_page(db, op.page_title, canonical)
-    if skip.kind == "stale_page" and isinstance(op, CreateOp):
-        # the header names the deleted page as a code span even when a
-        # newer batch has re-created it since
-        return LandedSkipContext(
-            skip,
-            _conflict_landing(db, skip.landing_uid, now_ms,
-                              canonical=canonical),
-            None,
-            _destination_siblings(db, op, skip, parent_exists, canonical),
-            ghost_page)
-    if skip.kind in ("move_parent_missing", "move_cycle", "stale_page"):
+    landing = _conflict_landing(db, skip.landing_uid, now_ms,
+                                canonical=canonical)
+    if skip.kind in STUCK_MOVE_KINDS:
         assert block is not None  # the block exists; its target does not fit
-        page_title = _require_page_title(db, block.page_id)
-        subtree = _subtree_deepest_first(db, op.uid)
-        return StuckMoveContext(
-            skip,
-            _conflict_landing(db, skip.landing_uid, now_ms,
-                              canonical=canonical),
-            page_title, subtree)
-    return LandedSkipContext(
-        skip,
-        _conflict_landing(db, skip.landing_uid, now_ms, canonical=canonical),
-        hint_page,
-        _destination_siblings(db, op, skip, parent_exists, canonical),
-        ghost_page)
+        return StuckMoveContext(skip, landing,
+                                _require_page_title(db, block.page_id),
+                                _subtree_deepest_first(db, op.uid))
+    siblings: tuple[BlockUid, ...] = ()
+    if skip.kind == "orphan_structural" and isinstance(op, MoveOp):
+        siblings = _orphan_move_siblings(db, op, parent_exists, canonical)
+    return LandedSkipContext(skip, landing, hint_page, siblings, ghost_page)
 
 
 @dataclasses.dataclass

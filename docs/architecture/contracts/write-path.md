@@ -162,7 +162,7 @@ null where nothing landed.
 - A later op in the batch sees a diverted create's block as missing too, and
   a diverted subtree lands flat.
 - A skipped `create` or `move` journals its destination siblings where
-  nothing else re-ships them (`ops_apply._destination_siblings`).
+  nothing else re-ships them (`ops_apply._orphan_move_siblings`).
 
 These are still a 400 for the whole batch:
 
@@ -194,7 +194,8 @@ pruned.
 | Op in a stale batch | Outcome |
 |---|---|
 | `create_page` for a stale title | dropped, not reported; the replica removes its page (`dropStrandedLocalPages`) |
-| top-level `create` / `move` with a stale `page_title` | skipped as `stale_page` (a `SkipKind`), reported `page_deleted` (a `SkipReason`) ([above](#missing-targets)) |
+| top-level `create` with a stale `page_title` | skipped as `stale_create` (a `SkipKind`), reported `page_deleted` (a `SkipReason`) ([above](#missing-targets)) |
+| top-level `move` with a stale `page_title` | skipped as `stale_move`, reported `page_deleted` ([above](#missing-targets)) |
 | a `create`'s or hashless `update_text`'s text linking a stale title | the links become plain text (`replay_core.unlink_stale_text`) |
 | a hashed `update_text`'s text, the same | the links become plain text, but for those [the replay owns](#conflicts) |
 | a hashed `update_text` that lands `over_limit`, or whose block is gone | every link to a stale title becomes plain text |

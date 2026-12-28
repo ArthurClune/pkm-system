@@ -126,9 +126,19 @@ describe("assertMutantCaught", () => {
       .toMatch(/mutant survived \d+ runs \(cut off by the 0\.04s time limit/);
   });
 
-  it("fails a mutant only another rule saw", async () => {
-    expect(await failure(run(() => Promise.resolve(["other: broken"]))))
-      .toContain("mutant caught, but not by rule");
+  it("fails a mutant only another rule saw, showing what that rule said",
+     async () => {
+    const text = await failure(run(() => Promise.resolve(["other: broken"])));
+    expect(text).toContain("mutant caught, but not by rule");
+    expect(text).toContain("survived 50 runs");
+    expect(text).toContain("other: broken");
+  });
+
+  it("goes on past an example only another rule saw, to one the rule sees",
+     async () => {
+    let examples = 0;
+    await run(() => Promise.resolve(++examples < 5 ? ["other: broken"] : ["rule: broken"]));
+    expect(examples).toBe(5);
   });
 
   it("fails a mutant that only crashed", async () => {

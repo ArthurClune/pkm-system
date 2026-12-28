@@ -46,5 +46,25 @@ export const driverActionArb: fc.Arbitrary<DriverAction> = fc.oneof(
                                                           "bound" as const) }) },
 );
 
-export const driverActionsArb = fc.array(driverActionArb, { minLength: 1, maxLength: 40,
-                                                            size: "max" });
+const settle = (pick: number, min: number, max: number): fc.Arbitrary<DriverAction> =>
+  fc.record({ a: fc.constant("settle" as const), pick: fc.constant(pick),
+              outcome: fc.integer({ min, max }) });
+const send = fc.constant<DriverAction>({ a: "send", blank: false });
+
+/** An aborted stream's event arriving during the next turn: a stream opens,
+ * New chat aborts it, another message goes out (and, sometimes, its own
+ * stream opens), then the old stream delivers. Free draws line these up in
+ * too few examples to rely on. The outcome ranges are driverRun.ts's. */
+const lateEventScene: fc.Arbitrary<DriverAction[]> = fc.tuple(
+  send, settle(0, 0, 79), settle(0, 0, 54),
+  fc.constant<DriverAction>({ a: "newChat" }), send,
+  fc.oneof(fc.constant<DriverAction[]>([]), fc.tuple(settle(1, 0, 79), settle(1, 0, 54))),
+  settle(0, 50, 79),
+).map(([a, b, c, d, e, opens, late]) => [a, b, c, d, e, ...opens, late]);
+
+/** Free actions, one list in ten of them played after a scene. */
+export const driverActionsArb: fc.Arbitrary<DriverAction[]> = fc.tuple(
+  fc.oneof({ weight: 9, arbitrary: fc.constant<DriverAction[]>([]) },
+           { weight: 1, arbitrary: lateEventScene }),
+  fc.array(driverActionArb, { minLength: 1, maxLength: 40, size: "max" }),
+).map(([scene, free]) => [...scene, ...free]);

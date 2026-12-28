@@ -293,7 +293,8 @@ replica decides the same way: `skipsOnMissingTarget` (`replica/missingTarget.ts`
 mirrors `ops_core.classify_skip`, and `placementFor` (`replica/placement.ts`)
 mirrors where `ops_apply` lands a create or move.
 `shared/fixtures/missing_targets.json` pins both, in `cases` and
-`placement_cases`.
+`placement_cases`. Its `stamp_cases` pin which blocks and pages each op gives a
+new `updated_at`.
 
 The two must agree because of replay. When the feed removes one op's
 target, `replayPending` skips that op and keeps the rest of the batch.

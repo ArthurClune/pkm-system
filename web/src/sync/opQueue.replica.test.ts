@@ -1579,6 +1579,60 @@ describe("fallback lane ordering against durable batches", () => {
     expect(bodies).toHaveLength(1);
     await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
   });
+
+  /** A lane entry whose drain waits in nextBatch() until `die` ends the
+   * worker. */
+  async function drainWaitingOnTheWorker() {
+    const { bodies } = fetchSeq([() => jsonResponse({ ok: true })]);
+    const asked = deferred<void>();
+    let die!: () => void;
+    const q = createOpQueue(laneOnlyReplica({
+      nextBatch: () => new Promise((_, reject) => {
+        die = () => reject(
+          new RpcLifecycleError("worker-error", "replica worker failed"));
+        asked.resolve();
+      }),
+    }));
+    const ticket = q.enqueue([op("tuid-held")]);
+    await q.settled();
+    const draining = q.drain();
+    await asked.promise;
+    return { q, bodies, ticket, draining, die };
+  }
+
+  test.each(["recovery", "poison"] as const)(
+    "a worker that dies under a drain's read posts no lane entry past %s",
+    async (owner) => {
+      const { q, bodies, ticket, draining, die } =
+        await drainWaitingOnTheWorker();
+      q.pause(owner);
+      die();
+
+      await expect(draining).resolves.toMatchObject({
+        status: "blocked", reason: "recovering", pending: 1,
+      });
+      expect(bodies).toEqual([]);
+
+      q.resume(owner);
+      await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
+      expect(bodies).toHaveLength(1);
+    });
+
+  test("a worker that dies under a drain's read posts no lane entry offline",
+  async () => {
+    const { q, bodies, ticket, draining, die } =
+      await drainWaitingOnTheWorker();
+    q.setOnline(false);
+    die();
+
+    await expect(draining).resolves.toMatchObject({
+      status: "blocked", reason: "offline", pending: 1,
+    });
+    expect(bodies).toEqual([]);
+
+    q.setOnline(true);
+    await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
+  });
 });
 
 const LEASED_CID = clientIdOf("c-leased");

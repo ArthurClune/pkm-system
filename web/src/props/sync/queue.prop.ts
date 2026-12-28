@@ -6,7 +6,8 @@
 // can land inside: a POST and its answer, a repair and its success, an outline
 // read and its stable point, a lost enqueue reply and the write behind a
 // held gate, a recovery and each POST of its leased flush, a failed mark and
-// the Retry or Discard that answers it.
+// the Retry or Discard that answers it, a worker that dies while the drain's
+// read waits on it.
 //
 // The tally after the property prints how often each command ran or was
 // skipped by its precondition, and how often each named interleaving was
@@ -41,7 +42,8 @@ const REACH: Reach = {
   // mark, no repair running" once the mix's failing marks restored it.
   // "lane rejected after an outline repair's onStable" counts leased lane
   // rejections too since 2026-11-12, a few per ten thousand.
-  // The unload labels were measured over 30 runs on 2026-12-27.
+  // The unload labels were measured over 30 runs on 2026-12-27, the dying
+  // worker's over 65 on 2026-12-28.
   // No floor, under ten in some run of those 30: the leased lane copy's
   // answers ("respond ... (leased lane)").
   // Never reached: a mark during a repair, so no unmatched round or failed
@@ -129,6 +131,9 @@ const REACH: Reach = {
     "unload: a held batch leaves the gate": 0.136,
     "unload: an edit waits for the replica": 0.499,
     "unmatched round, no repair": 0.003,
+    "worker dies under the drain's read, the lane waiting: an owner holds": 0.008,
+    "worker dies under the drain's read, the lane waiting: offline": 0.003,
+    "workerDies": 0.014,
   },
 };
 

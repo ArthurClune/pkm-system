@@ -7,7 +7,8 @@
 // is a part of the app's surroundings, never of the code under test:
 //   worker    a FIFO of replica calls behind a gate, as the replica worker's
 //             recovery gate runs them; a held gate keeps every later call
-//             waiting, a timed-out enqueue's write included
+//             waiting, a timed-out enqueue's write included. It can die once,
+//             which fails every waiting call and every later one
 //   server    one POST in flight at a time, answered by a command; a batch
 //             drawn bad is rejected with a 400 whenever it is posted
 //   repairs   the poison repair's snapshot (replicaSync.rebaseAuthoritative)
@@ -65,7 +66,8 @@ export type QueueCmd =
   | { t: "drain" }
   | { t: "retryMarks" }
   | { t: "discard" }
-  | { t: "recoveryFlush" };
+  | { t: "recoveryFlush" }
+  | { t: "workerDies" };
 
 export const showCmd = (c: QueueCmd): string => {
   switch (c.t) {
@@ -119,19 +121,32 @@ export async function runQueueExample(
   lostReplyIds.clear();
   const rows: PendingBatch[] = [];
   let nextRow = 1;
-  const fifo: (() => void)[] = [];
+  const fifo: { run: () => void; die: () => void }[] = [];
+  /** The drain's nextBatch calls the worker has not answered: reach only. */
+  let reading = 0;
   let recoveryHold = false;
   let extraHold = false;
-  const gateHeld = (): boolean => recoveryHold || extraHold;
+  const gateHeld = (): boolean => !model.dead && (recoveryHold || extraHold);
   const pump = (): void => {
-    while (!gateHeld() && fifo.length > 0) fifo.shift()!();
+    while (!gateHeld() && fifo.length > 0) {
+      const call = fifo.shift()!;
+      if (model.dead) call.die();
+      else call.run();
+    }
   };
-  const work = <T>(fn: () => T): Promise<T> => new Promise<T>((resolve, reject) => {
-    fifo.push(() => {
-      try { resolve(fn()); } catch (error: unknown) { reject(error); }
+  const work = <T>(fn: () => T, onDeath?: () => void): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      fifo.push({
+        run: () => {
+          try { resolve(fn()); } catch (error: unknown) { reject(error); }
+        },
+        die: () => {
+          onDeath?.();
+          reject(new RpcLifecycleError("worker-error", "replica worker failed"));
+        },
+      });
+      pump();
     });
-    pump();
-  });
   const live = (): number => rows.filter((r) => !r.poisoned).length;
   /** Edits made while the gate was held: reach only. */
   const heldEdits = new Set<number>();
@@ -152,6 +167,17 @@ export async function runQueueExample(
   let flushFailed = false;
   /** The running leased flush discarded a rejected lane entry ahead. */
   let laneAheadRejected = false;
+
+  const handOut = (): PendingBatch | null => {
+    const row = rows.find((r) => !r.poisoned) ?? null;
+    lastHanded = row?.batch_id ?? null;
+    if (row !== null && model.batches.get(row.batch_id)!.persist === "lostReply" &&
+        [...laneWaiting].some((b) =>
+          model.batches.get(b)!.idx < model.batches.get(row.batch_id)!.idx)) {
+      count("lost reply: its row handed out behind a waiting lane entry");
+    }
+    return row === null ? null : { ...row };
+  };
 
   const replica: Replica = {
     ...memReplica(),
@@ -174,21 +200,25 @@ export async function runQueueExample(
         // A lost reply's lane copy may have been answered first.
         if (!lost || model.tabOnly.has(info.idx)) noteSafe(model, info.idx, !lost);
         return { pending: live(), batchId };
+      }, () => {
+        heldEdits.delete(info.idx);
+        // Nothing refused it here, so it goes to the server, which does.
+        if (info.refusal === "replicaRejected") {
+          info.refusal = "none";
+          info.bad = true;
+        }
       });
       if (!lost) return stored;
       stored.catch(() => undefined);
       return Promise.reject(new RpcLifecycleError("timeout", "replica RPC enqueue timed out"));
     },
-    nextBatch: () => work(() => {
-      const row = rows.find((r) => !r.poisoned) ?? null;
-      lastHanded = row?.batch_id ?? null;
-      if (row !== null && model.batches.get(row.batch_id)!.persist === "lostReply" &&
-          [...laneWaiting].some((b) =>
-            model.batches.get(b)!.idx < model.batches.get(row.batch_id)!.idx)) {
-        count("lost reply: its row handed out behind a waiting lane entry");
-      }
-      return row === null ? null : { ...row };
-    }),
+    nextBatch: () => {
+      reading += 1;
+      return work(() => {
+        reading -= 1;
+        return handOut();
+      }, () => { reading -= 1; });
+    },
     deleteBatch: (id, batchId) => work(() => {
       const at = rows.findIndex((r) => r.id === id && r.batch_id === batchId);
       if (at !== -1) rows.splice(at, 1);
@@ -379,11 +409,13 @@ export async function runQueueExample(
       case "offline":
         if (!online) return false;
         online = false;
+        model.offline = true;
         queue.setOnline(false);
         return true;
       case "online":
         if (online) return false;
         online = true;
+        model.offline = false;
         queue.setOnline(true);
         // reconnectFlow.begin's first step.
         void (async () => {
@@ -403,7 +435,7 @@ export async function runQueueExample(
         queue.resume("startup");
         return true;
       case "recoveryStart":
-        if (model.recovery) return false;
+        if (model.recovery || model.dead) return false;
         if (inFlight.some((p) => p.copy === "lane")) count("recovery started over a lane POST");
         model.recovery = true;
         queue.pause("recovery");
@@ -446,8 +478,8 @@ export async function runQueueExample(
         if (model.lane) count("recovery ended while lane held");
         released("recovery");
         // The commit deletes the rows its flush got acks for; an abort keeps
-        // every row.
-        const committed = flushFailed ? [] : [...leaseAcked];
+        // every row, and so does a dead worker.
+        const committed = flushFailed || model.dead ? [] : [...leaseAcked];
         if (committed.length > 0) count("recovery committed leased acks");
         for (const id of committed) {
           const at = rows.findIndex((r) => r.batch_id === id);
@@ -485,9 +517,9 @@ export async function runQueueExample(
       case "repair": {
         const r = rebases.shift();
         if (r === undefined) return false;
-        count(c.ok ? "poison repair succeeds" : "poison repair fails");
-        repairFailed = !c.ok;
-        if (c.ok) r.resolve();
+        count(c.ok && !model.dead ? "poison repair succeeds" : "poison repair fails");
+        repairFailed = !c.ok || model.dead;
+        if (c.ok && !model.dead) r.resolve();
         else r.reject(new TypeError("snapshot fetch failed"));
         return true;
       }
@@ -520,6 +552,19 @@ export async function runQueueExample(
         if (at === -1) return false;
         const [r] = reads.splice(at, 1);
         r.resolve();
+        return true;
+      }
+      case "workerDies": {
+        if (model.dead) return false;
+        const blocker = holders(model).length > 0 ? "an owner holds"
+          : model.offline ? "offline" : null;
+        if (reading > 0 && blocker !== null && unsent > 0) {
+          count(`worker dies under the drain's read, the lane waiting: ${blocker}`);
+        }
+        model.dead = true;
+        // Whatever was handed out has been posted by now, or never will be.
+        lastHanded = null;
+        pump();
         return true;
       }
       case "retryTimer":
@@ -564,9 +609,14 @@ export async function runQueueExample(
       vi.advanceTimersByTime(10_000);
       void queue.drain();
       await settle();
-      quiet = inFlight.length === 0 && rebases.length === 0 && reads.length === 0 &&
-        rows.length === 0 && unsent === 0 && holders(model).length === 0 &&
-        outcomes.every((o) => o.outcome !== null || o.info.refusal === "overLimit");
+      // With the worker dead no repair succeeds, and poison may stay held.
+      quiet = model.dead
+        ? inFlight.length === 0 && reads.length === 0 &&
+          holders(model).every((o) => o === "poison") &&
+          (unsent === 0 || model.poison.size > 0)
+        : inFlight.length === 0 && rebases.length === 0 && reads.length === 0 &&
+          rows.length === 0 && unsent === 0 && holders(model).length === 0 &&
+          outcomes.every((o) => o.outcome !== null || o.info.refusal === "overLimit");
     }
     if (!quiet) {
       findings.push(`not quiescent after ${QUIESCE_ROUNDS} rounds: ` +
@@ -576,7 +626,7 @@ export async function runQueueExample(
     }
     findings.push(...releaseProblems(model, queue.holds));
     findings.push(...unloadProblems(model, asks));
-    findings.push(...deliveryProblems(model));
+    findings.push(...deliveryProblems(model, new Set(rows.map((r) => r.batch_id))));
     for (const { info, outcome } of outcomes) {
       if (outcome === null) continue;
       const want = accepted(info) ? "delivered" : "failed";

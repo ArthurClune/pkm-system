@@ -573,8 +573,6 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     noteCommitted(ack);
     settleLaneHead(head, { status: "delivered" });
     dispatch({ type: "batch-succeeded" });
-    const laneBlock = terminalReason(qstate);
-    if (laneBlock !== null) return blocked(laneBlock);
     return null;
   };
 
@@ -619,46 +617,37 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
 
   const runDrain = async (): Promise<DrainOutcome> => {
     await settleAll();
-    const initialBlock = terminalReason(qstate);
-    if (initialBlock !== null) return blocked(initialBlock);
-
-    /** The durable queue is unreachable in this session, so nothing durable
-     * can be delivered and nothing durable can still stand ahead of a
-     * retained entry FOR THIS SESSION. Returns the outcome to report, or
-     * null to keep looping (there is lane work, or a kick landed mid-drain).
-     *
-     * This does not hold across sessions: a later session with a working
-     * replica replays the deferred durable rows, and by then they are
-     * strictly behind the lane ops this session already delivered. That
-     * ordering is defensible rather than merely accepted, because both
-     * choke points stamp the guards: base_text_hash on update_text and
-     * base_subtree_hash on delete. The durable row's hash was taken against
-     * a tree that is now stale, so the server lands its texts under a
-     * daily-note `[[conflict]]` header instead of silently overwriting or
-     * deleting the newer lane op's work.
-     *
-     * pendingCount is deliberately NOT zeroed: durable rows persisted before
-     * the replica died are genuinely undelivered and belong in the pending
-     * diagnostic. Outstanding delivery promises are deliberately left
-     * unsettled, exactly as they are today — dispose() is what settles them —
-     * because resolving them "delivered" would be a lie and resolving them
-     * "failed" would change what the outline session's replay does. */
-    const deferDurableQueue = (): DrainOutcome | null => {
-      if (outbox.entries.length > 0) return null;
-      if (drainAgain) return null;
-      return { status: "drained" };
-    };
-
     for (;;) {
+      // Every way round this loop awaited something, so the barrier is asked
+      // here for all of them. Before drainAgain is cleared: a kick that landed
+      // meanwhile is drain()'s to answer once this run reports the block.
+      const block = terminalReason(qstate);
+      if (block !== null) return blocked(block);
       drainAgain = false;
+      // The durable queue is unreachable in this session, so nothing durable
+      // can be delivered and nothing durable can still stand ahead of a
+      // retained entry FOR THIS SESSION.
+      //
+      // This does not hold across sessions: a later session with a working
+      // replica replays the deferred durable rows, and by then they are
+      // strictly behind the lane ops this session already delivered. That
+      // ordering is defensible rather than merely accepted, because both
+      // choke points stamp the guards: base_text_hash on update_text and
+      // base_subtree_hash on delete. The durable row's hash was taken against
+      // a tree that is now stale, so the server lands its texts under a
+      // daily-note `[[conflict]]` header instead of silently overwriting or
+      // deleting the newer lane op's work.
+      //
+      // pendingCount is deliberately NOT zeroed: durable rows persisted
+      // before the replica died are genuinely undelivered and belong in the
+      // pending diagnostic. Outstanding delivery promises are deliberately
+      // left unsettled — dispose() is what settles them — because resolving
+      // them "delivered" would be a lie and resolving them "failed" would
+      // change what the outline session's replay does.
       if (availability !== null) {
         const head = laneHead(outbox);
-        if (head !== undefined) {
-          const outcome = await deliverLaneHead(head);
-          if (outcome !== null) return outcome;
-          continue;
-        }
-        const outcome = deferDurableQueue();
+        if (head === undefined) return { status: "drained" };
+        const outcome = await deliverLaneHead(head);
         if (outcome !== null) return outcome;
         continue;
       }
@@ -668,8 +657,6 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       } catch (error: unknown) {
         noteReplicaFailure(error);
         if (availability === null) return failed(error);
-        const outcome = deferDurableQueue();
-        if (outcome !== null) return outcome;
         continue;
       }
       // A barrier owner may have paused while the read waited on the worker
@@ -736,8 +723,6 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       }
       setPendingCount(result.pending);
       dispatch({ type: "batch-succeeded" });
-      const loopBlock = terminalReason(qstate);
-      if (loopBlock !== null) return blocked(loopBlock);
     }
   };
 

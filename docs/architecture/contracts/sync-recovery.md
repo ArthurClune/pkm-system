@@ -146,7 +146,8 @@ releases only its own claim.
 
 | POST | Held back by |
 |---|---|
-| the ordinary drain, durable rows and lane entries alike | any owner |
+| the ordinary drain, durable rows and lane entries alike | any owner, and a socket that is down |
+| the same, when an owner claims or the socket drops while its `nextBatch()` is out | the same, whether the read answers or throws, a worker that dies included |
 | a recovery's leased flush (`OpQueue.deliverLeased`, lane entries ahead of the batch included) | `poison` only; it posts while `lane` holds, and a lane entry ahead that the server rejects is discarded as the drain discards one, and the flush goes on |
 
 ## A batch the server rejects

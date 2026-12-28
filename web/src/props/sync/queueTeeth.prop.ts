@@ -35,6 +35,8 @@
 //   waiting not counted  only the lane arms the unload guard, so a batch the
 //                        replica has not stored yet does not (unload)
 //   guard never lifts    once armed, the unload guard stays (unload)
+//   thrown read unasked  a drain whose read throws goes on without asking
+//                        the barrier again (barrier, offline)
 //   recovery unheeded    the queue says it keeps up while a recovery holds
 //                        the replica (unload)
 import { afterEach, beforeEach, vi } from "vitest";
@@ -63,6 +65,9 @@ const mutants = vi.hoisted(() => ({
   waitingNotCounted: false,
   guardStays: false,
   recoveryUnheeded: false,
+  thrownReadUnasked: false,
+  /** The drain's read threw, and its next look at the barrier is due. */
+  readThrew: false,
   inLeased: false,
   /** The batch the running leased flush delivers. */
   leasedBatch: null as string | null,
@@ -80,8 +85,14 @@ vi.mock("../../sync/queueState", async (importOriginal) => {
       mutants.resumeClearsAll && event.type === "resume" && state.holders.has(event.owner)
         ? { state: { ...state, holders: new Set() }, effects: [{ type: "kick" }] }
         : real.transitionQueue(state, event),
-    terminalReason: (...[state]: Parameters<typeof real.terminalReason>) =>
-      real.terminalReason(mutants.drainIgnoresHolders ? { ...state, holders: new Set() } : state),
+    terminalReason: (...[state]: Parameters<typeof real.terminalReason>) => {
+      if (mutants.readThrew) {
+        mutants.readThrew = false;
+        return null;
+      }
+      return real.terminalReason(
+        mutants.drainIgnoresHolders ? { ...state, holders: new Set() } : state);
+    },
   };
 });
 
@@ -111,7 +122,14 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
     ...real,
     createOpQueue: (...[replica, deps]: Parameters<typeof real.createOpQueue>) => {
       const post = deps?.post;
-      const queue = real.createOpQueue(replica, post === undefined ? deps : {
+      const read = {
+        ...replica,
+        nextBatch: () => replica.nextBatch().catch((error: unknown) => {
+          mutants.readThrew = mutants.thrownReadUnasked;
+          throw error;
+        }),
+      };
+      const queue = real.createOpQueue(read, post === undefined ? deps : {
         ...deps,
         post: (body) => {
           const sent = post(body);
@@ -209,6 +227,8 @@ const disarm = (): void => {
   mutants.waitingNotCounted = false;
   mutants.guardStays = false;
   mutants.recoveryUnheeded = false;
+  mutants.thrownReadUnasked = false;
+  mutants.readThrew = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -277,6 +297,14 @@ expectMutantsCaught({
     "a queue that keeps up under a recovery asks nothing about a draft": {
       catches: ["unload"], disarm,
       arm: () => { mutants.recoveryUnheeded = true; },
+    },
+    "a drain that asks no barrier after a read that throws breaks it": {
+      catches: ["barrier"], disarm,
+      arm: () => { mutants.thrownReadUnasked = true; },
+    },
+    "a drain that asks nothing after a read that throws posts offline": {
+      catches: ["offline"], disarm,
+      arm: () => { mutants.thrownReadUnasked = true; },
     },
   },
   arbs: [queueCommands],

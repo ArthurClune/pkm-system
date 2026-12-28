@@ -22,10 +22,14 @@
 //             drain's, or a leased flush's, the lane entries ahead of its
 //             batch included (contracts/sync-recovery.md § A batch the
 //             server rejects).
+//   offline   no POST of the drain's starts while the socket is down
 //   order     the server applies this client's batches in enqueue order,
 //             lane and durable copies alike
 //   delivery  once quiescent, every batch the server accepts is applied,
-//             and no other batch is
+//             and no other batch is. Once the replica's worker has died,
+//             a stored batch with no lane copy waits for a later session,
+//             and so does the lane while a rejected batch, which only the
+//             worker can repair, still holds poison
 //   claim     after every command settles, the queue holds every owner the
 //             model holds; it may hold one longer (it releases poison after
 //             the repair's delete loop, the model at the delete)
@@ -67,6 +71,9 @@ export interface QueueModel {
    * goes when that repair (or a later one) deletes its row. */
   releaseWithRepair: boolean;
   lane: boolean;
+  offline: boolean;
+  /** The replica's worker died: no replica call answers again. */
+  dead: boolean;
   /** Edits, by enqueue position, that exist only in this tab. */
   tabOnly: Set<number>;
   /** Edits safe by now that the queue was never told are. */
@@ -80,7 +87,7 @@ export interface QueueModel {
 export function initialModel(): QueueModel {
   return {
     startup: false, recovery: false, poison: new Set(), releaseWithRepair: false,
-    lane: false, tabOnly: new Set(), untold: new Set(),
+    lane: false, offline: false, dead: false, tabOnly: new Set(), untold: new Set(),
     batches: new Map(), applied: [], violations: [],
   };
 }
@@ -102,6 +109,9 @@ export function notePost(m: QueueModel, batchId: BatchId, copy: string,
   if (held.length > 0) {
     m.violations.push(`barrier: ${leased ? "leased " : ""}${copy} ${batchId}` +
                       ` posted while ${held.join(", ")} held`);
+  }
+  if (m.offline && !leased) {
+    m.violations.push(`offline: ${copy} ${batchId} posted`);
   }
 }
 
@@ -192,12 +202,15 @@ export function releaseProblems(m: QueueModel, holds: (o: Owner) => boolean): st
     .map((o) => `release: ${o} still held by the queue`);
 }
 
-/** Once quiescent: what was applied matches what the server accepts. */
-export function deliveryProblems(m: QueueModel): string[] {
+/** Once quiescent: what was applied matches what the server accepts.
+ * `stored`: the batches whose durable row is still there. */
+export function deliveryProblems(m: QueueModel, stored: ReadonlySet<BatchId>): string[] {
   const problems: string[] = [];
+  const later = (id: BatchId, info: BatchInfo): boolean => m.dead &&
+    (m.poison.size > 0 || (stored.has(id) && info.persist === "ok"));
   for (const [id, info] of m.batches) {
     const applied = m.applied.includes(id);
-    if (accepted(info) && !applied) problems.push(`delivery: ${id} never applied`);
+    if (accepted(info) && !applied && !later(id, info)) problems.push(`delivery: ${id} never applied`);
     if (!accepted(info) && applied) problems.push(`delivery: refused ${id} applied`);
   }
   return problems;

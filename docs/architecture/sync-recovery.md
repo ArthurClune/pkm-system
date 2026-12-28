@@ -189,8 +189,9 @@ posted rows over its commit.
 ([below](#a-batch-the-server-rejects)). `OpQueue.onRelease` fires
 synchronously inside `resume`.
 
-The drain checks the barrier again after each `nextBatch()` read, since a
-pause can land while the read waits on the worker's gate.
+The drain checks the barrier again after each `nextBatch()` read, whether it
+answered or threw, since a pause can land while the read waits on the worker's
+gate.
 
 `onDesync` reports `{ error, lane }`. A local refusal (a text past a limit, a
 `ReplicaError.rejected` op) also desyncs, but it paused nothing, so its outline

@@ -75,9 +75,14 @@ def test_ops_notes_another_clients_words(monkeypatch: pytest.MonkeyPatch
                                          ) -> None:
     """A write leaves the block its maker's, so an undo's or redo's delete
     takes another client's words with no copy."""
-    monkeypatch.setattr(OpsMachine, "authors_agree", lambda _: None)
+    # A subclass, since hypothesis keeps the invariants of a class that has
+    # run: with OpsMachine patched, authors_agree fires first.
+    class Unrecorded(OpsMachine):
+        def authors_agree(self) -> None:
+            pass
+
     monkeypatch.setattr(ops_core, "when_written", lambda before, _: before)
-    expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
+    expect_caught(lambda: run_state_machine_as_test(Unrecorded, settings=(
         settings(TEETH, max_examples=600, stateful_step_count=30))),
         "no_text_lost")
 

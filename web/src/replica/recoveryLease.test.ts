@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { createRecoveryGate } from "./recoveryGate";
+import { wallClock } from "../clock";
+import { createRecoveryLease } from "./recoveryLease";
 
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -7,8 +8,12 @@ function deferred<T = void>() {
   return { promise, resolve };
 }
 
+const newGate = () => createRecoveryLease<string>({
+  clockMs: wallClock.now, after: wallClock.after, newToken: () => "lease-1",
+});
+
 test("prepare is a FIFO barrier and later work waits for abort", async () => {
-  const gate = createRecoveryGate(() => "lease-1");
+  const gate = newGate();
   const earlier = deferred();
   const earlierStarted = deferred();
   const trace: string[] = [];
@@ -18,7 +23,7 @@ test("prepare is a FIFO barrier and later work waits for abort", async () => {
     await earlier.promise;
     trace.push("earlier-end");
   });
-  const preparing = gate.prepare(() => {
+  const preparing = gate.prepare(null, () => {
     trace.push("prepare");
     return "captured";
   });
@@ -34,7 +39,7 @@ test("prepare is a FIFO barrier and later work waits for abort", async () => {
   await Promise.resolve();
   expect(trace).toEqual(["earlier-start", "earlier-end", "prepare"]);
 
-  await gate.abort(lease.token);
+  gate.abort(lease.token);
   await Promise.all([first, later1, later2]);
   expect(trace).toEqual([
     "earlier-start", "earlier-end", "prepare", "later-1", "later-2",
@@ -42,22 +47,22 @@ test("prepare is a FIFO barrier and later work waits for abort", async () => {
 });
 
 test("a failing commit releases once and rejects invalid or reused tokens", async () => {
-  const gate = createRecoveryGate(() => "lease-1");
-  const lease = await gate.prepare(() => undefined);
+  const gate = newGate();
+  const lease = await gate.prepare(null, () => "captured");
 
   await expect(gate.commit("wrong-token", () => undefined))
     .rejects.toThrow("invalid or inactive recovery token");
   await expect(gate.commit(lease.token, () => {
     throw new Error("commit failed");
   })).rejects.toThrow("commit failed");
-  await expect(gate.abort(lease.token))
-    .rejects.toThrow("invalid or inactive recovery token");
+  expect(() => { gate.abort(lease.token); })
+    .toThrow("invalid or inactive recovery token");
   await expect(gate.run(() => "not wedged")).resolves.toBe("not wedged");
 });
 
 test("a failed prepare releases its FIFO slot", async () => {
-  const gate = createRecoveryGate(() => "lease-1");
-  await expect(gate.prepare(() => {
+  const gate = newGate();
+  await expect(gate.prepare(null, () => {
     throw new Error("capture failed");
   })).rejects.toThrow("capture failed");
   await expect(gate.run(() => "continued")).resolves.toBe("continued");

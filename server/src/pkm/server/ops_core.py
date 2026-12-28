@@ -14,7 +14,7 @@ from collections.abc import (Callable, Iterator, Mapping,
                              Sequence)
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
-from typing import Literal, Union
+from typing import Final, Literal, Union
 
 from pkm.contracts.ops import (MAX_OUTLINE_DEPTH,
                                BlockOp, BlockUid, ClientId,
@@ -37,9 +37,7 @@ from pkm.server.conflict_notes import (MOVE_CYCLE_NOTE, block_missing_note,
                                        overwritten_header_text,
                                        stale_page_move_note)
 from pkm.server.replay_core import (BlockRewrite, RewriteStep, StepKey,
-                                    TextEditOutcome, rewrite_chain,
-                                    over_limit_landing_text,
-                                    stale_titles_linked)
+                                    TextEditOutcome, rewrite_chain)
 from pkm.text_limits import (TextLimitViolation,
                               describe_text_limit, text_limit_violation)
 
@@ -155,7 +153,7 @@ def judge_batch(batch: OpBatch) -> JudgedBatch:
 
 SkipKind = Literal["noop", "orphan_structural", "orphan_edit",
                    "diverted_create", "move_parent_missing", "move_cycle",
-                   "stale_page"]
+                   "stale_create", "stale_move"]
 
 
 @dataclass(frozen=True)
@@ -177,9 +175,11 @@ class Skip:
     - move_cycle: block and target both exist, but the target is the block
       or one of its descendants (two devices moved blocks under each other
       concurrently); it stays put and a note says why
-    - stale_page: a top-level create / move whose page was deleted before
-      the sending device saw the delete (`page_stale`); a create is not
-      applied and its text lands, a move leaves the block put with a note
+    - stale_create: a top-level create whose page was deleted before the
+      sending device saw the delete (`page_stale`); it is not applied and
+      its text lands
+    - stale_move: a top-level move to such a page; the block stays put and
+      a note says why
 
     `landing_uid` is the uid today's daily-note entry groups under (its
     conflict_headers key), or None when nothing lands.
@@ -188,6 +188,11 @@ class Skip:
     daily page only when an entry lands on it."""
     kind: SkipKind
     landing_uid: BlockUid | None
+
+
+# the skipped moves of a live block, which stays where it is
+STUCK_MOVE_KINDS: Final[frozenset[SkipKind]] = frozenset(
+    {"move_parent_missing", "move_cycle", "stale_move"})
 
 
 def classify_skip(
@@ -209,7 +214,7 @@ def classify_skip(
         if op.parent_uid is None:
             if not page_stale:
                 return None
-            return Skip("stale_page", op.uid if op.text.strip() else None)
+            return Skip("stale_create", op.uid if op.text.strip() else None)
         if parent_exists:
             return None
         # a blank create has lost nothing worth landing
@@ -217,7 +222,7 @@ def classify_skip(
         return Skip("diverted_create", landing)
     if block_exists:
         if isinstance(op, MoveOp) and op.parent_uid is None and page_stale:
-            return Skip("stale_page", op.uid)
+            return Skip("stale_move", op.uid)
         if isinstance(op, MoveOp) and op.parent_uid is not None:
             if not parent_exists:
                 return Skip("move_parent_missing", op.uid)
@@ -462,9 +467,8 @@ class TextConflictContext:
 @dataclass(frozen=True)
 class ReplayOverLimitContext:
     """A hashed update_text on a live block that `classify_text_edit` found
-    `over_limit`: the block keeps its text, and the edit lands under a
-    header naming `page_title`, the block's own page, as
-    `over_limit_landing_text` makes it from the outcome."""
+    `over_limit`: the block keeps its text, and `outcome.text` lands under a
+    header naming `page_title`, the block's own page."""
     block: BlockInfo
     page_title: CanonicalTitle
     landing: ConflictLanding
@@ -490,14 +494,14 @@ class SkipContext:
 
 @dataclass(frozen=True)
 class LandedSkipContext:
-    """An orphan_edit, diverted_create or orphan_structural with an entry
-    to land. `hint_page` is the stored title of the page op.page_title, the
-    client's hint, names now, or None; it picks the header's
-    link-vs-code-span label (`conflict_notes.conflict_label`).
+    """An orphan_edit, diverted_create, stale_create or orphan_structural
+    with an entry to land. `hint_page` is the stored title of the page
+    op.page_title, the client's hint, names now, or None; it picks the
+    header's link-vs-code-span label (`conflict_notes.conflict_label`).
 
     `siblings`: the live blocks of an orphan move's destination sibling
     group, which the client's optimistic apply shifted and the server did
-    not (`ops_apply._destination_siblings`); empty for every other op.
+    not (`ops_apply._orphan_move_siblings`); empty for every other op.
 
     `ghost_page` (here and on SkipContext): for a diverted_create, the page
     the client placed the block on, if the server can tell. Its tombstone
@@ -512,9 +516,9 @@ class LandedSkipContext:
 
 @dataclass(frozen=True)
 class StuckMoveContext:
-    """A move_parent_missing or move_cycle: the live block stays put, its
-    note lands under a header naming `page_title` (the block's own page),
-    and `subtree` (deepest first) is re-journalled."""
+    """One of `STUCK_MOVE_KINDS`: the live block stays put, its note lands
+    under a header naming `page_title` (the block's own page), and
+    `subtree` (deepest first) is re-journalled."""
     skip: Skip
     landing: ConflictLanding
     page_title: CanonicalTitle
@@ -547,7 +551,7 @@ def skip_report(index: int, op: BlockOp,
     kind = ctx.skip.kind
     reason: SkipReason = (
         "cycle" if kind == "move_cycle" else
-        "page_deleted" if kind == "stale_page" else
+        "page_deleted" if kind in ("stale_create", "stale_move") else
         "parent_not_found" if kind in ("diverted_create",
                                        "move_parent_missing")
         else "block_not_found")
@@ -644,10 +648,11 @@ class RecordConflictHeader:
 @dataclass(frozen=True)
 class RecordRewrite:
     """`block_rewrites` rows for a rewrite of uid's text the client has not
-    seen -- a stale unlink, a replayed rename or delete, or both: `rewrites`
-    all share the hashes of the whole rewrite (`base_hash` of the text as the
-    client sent it, `after_hash` of the text written), so the client's next
-    hashed edit replays onto the written text instead of conflicting."""
+    seen -- a stale unlink, a replayed rename or delete, or both. The rows
+    of one pass share its hashes, and the passes chain from the text as the
+    client sent it to the text written (`replay_core.rewrite_chain`), so the
+    client's next hashed edit replays onto the written text instead of
+    conflicting."""
     uid: BlockUid
     rewrites: tuple[BlockRewrite, ...]
 
@@ -739,12 +744,10 @@ def _plan_skip_own(op: BlockOp, ctx: SkippedContext) -> tuple[Effect, ...]:
     # the context type must fit the skip kind, not just the op: planned
     # anyway, a mismatch drops a note or tombstones a live block
     assert isinstance(ctx, SkipContext) == (skip.landing_uid is None)
-    stale_move = skip.kind == "stale_page" and isinstance(op, MoveOp)
     assert isinstance(ctx, StuckMoveContext) == (
-        skip.kind in ("move_parent_missing", "move_cycle") or stale_move)
-    if isinstance(ctx, StuckMoveContext):  # move_parent_missing / move_cycle /
-        assert isinstance(op, MoveOp)      # stale_page
-        assert (op.parent_uid is None) == (skip.kind == "stale_page")
+        skip.kind in STUCK_MOVE_KINDS)
+    if isinstance(ctx, StuckMoveContext):
+        assert isinstance(op, MoveOp)
         # the whole moved subtree, root first. move_parent_missing: a
         # replica that applied the move loses all of it to the parent's
         # tombstone cascade. move_cycle: nothing is gone, and the block's
@@ -755,7 +758,7 @@ def _plan_skip_own(op: BlockOp, ctx: SkippedContext) -> tuple[Effect, ...]:
         # target's children it shifted. Both lie inside this subtree.
         live = tuple(JournalBlock(u, False) for u in reversed(ctx.subtree))
         tombstones: tuple[Effect, ...] = ()
-        if skip.kind == "stale_page":
+        if skip.kind == "stale_move":
             # nothing is gone: the block stays on its page
             assert op.page_title is not None
             lost_text = stale_page_move_note(op.page_title)
@@ -775,9 +778,8 @@ def _plan_skip_own(op: BlockOp, ctx: SkippedContext) -> tuple[Effect, ...]:
         # ghost of it; one that deleted it already dropped its copy
         return ((JournalBlock(op.uid, True),)
                 if isinstance(op, SetCollapsedOp) else ())
-    if isinstance(op, CreateOp) and skip.kind == "stale_page":
+    if skip.kind == "stale_create":
         # a top-level create: no parent to tombstone, no ghost page
-        assert op.parent_uid is None
         tombstones = (JournalBlock(op.uid, True),)
     elif isinstance(op, CreateOp):                   # diverted_create
         assert op.parent_uid is not None
@@ -808,35 +810,22 @@ def _plan_skip_own(op: BlockOp, ctx: SkippedContext) -> tuple[Effect, ...]:
 
 
 def rewrite_effects(
-    original: BlockOp, planned: tuple[Effect, ...],
-    stale: AbstractSet[CanonicalTitle],
-    canonical: Callable[[str], str],
+    uid: BlockUid, sent: str, written: str,
+    unlinked: AbstractSet[CanonicalTitle], canonical: Callable[[str], str],
     replayed: Sequence[RewriteStep] = (),
-    settled: str | None = None,
     known: Mapping[StepKey, str] | None = None,
 ) -> tuple[Effect, ...]:
-    """The rewrite rows for a create / update_text whose written text differs
-    from the text the client sent, because of a stale unlink and / or a
-    replayed rename or delete: `original` is the op as the client sent it,
-    `planned` the effects of the op as applied, `stale` the canonical deleted
-    titles the stale unlink made plain, `replayed` the steps a hashed
-    update_text's replay consumed, `settled` the text a clean or identical
-    edit leaves in the block (an identical one plans no write), and `known`
-    the steps the replay made (`rewrite_chain`). Text that was parked rather
-    than written to the op's uid leaves no rows."""
-    if not isinstance(original, (CreateOp, UpdateTextOp)):
+    """The rewrite rows for a create / update_text that left the text
+    `written` in block `uid`, where the client sent `sent`: `unlinked` the
+    deleted titles whose links in it the stale unlink made plain, `replayed`
+    the steps a hashed update_text's replay took, and `known` what that
+    replay made of them (`rewrite_chain`). Not for text that was parked
+    rather than written, whose block the client's next edit does not
+    replay from."""
+    if not (unlinked or replayed) or written == sent:
         return ()
-    written = next((e.text for e in reversed(planned)
-                    if isinstance(e, (InsertBlock, UpdateText))
-                    and e.uid == original.uid), settled)
-    if written is None:
-        return ()
-    titles = stale_titles_linked(original.text, stale, canonical)
-    if not (titles or replayed) or written == original.text:
-        return ()
-    rows = rewrite_chain(original.text, written, titles, replayed,
-                         canonical, known)
-    return (RecordRewrite(original.uid, rows),) if rows else ()
+    rows = rewrite_chain(sent, written, unlinked, replayed, canonical, known)
+    return (RecordRewrite(uid, rows),) if rows else ()
 
 
 def author_effects(op: BlockOp, ctx: OpContext, planned: tuple[Effect, ...],
@@ -950,11 +939,8 @@ def plan_op(index: int, op: BlockOp, ctx: OpContext) -> tuple[Effect, ...]:
         assert isinstance(op, UpdateTextOp) and op.base_text_hash is not None
         assert ctx.outcome.kind == "over_limit"
         header_text = live_block_header_text(ctx.page_title, op.uid)
-        outcome = ctx.outcome
-        landed = over_limit_landing_text(op.text, outcome.replayed,
-                                         outcome.canonical, outcome.blind)
-        return (*conflict_entry_effects(op.uid, landed, header_text,
-                                        ctx.landing),
+        return (*conflict_entry_effects(op.uid, ctx.outcome.text,
+                                        header_text, ctx.landing),
                 JournalBlock(op.uid, False))
     if isinstance(ctx, MoveContext):
         assert isinstance(op, MoveOp)

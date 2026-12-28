@@ -15,7 +15,7 @@ import { batchIdOf, seqOf, uidOf } from "../test-helpers";
 import { createClientRuntime } from "./clientRuntime";
 import { createOutlineRepair } from "./outlineRepair";
 import { memReplica } from "./memReplica";
-import { createOpQueue } from "./opQueue";
+import { createOpQueue, WriteDiscardedError } from "./opQueue";
 import { createReplicaSync, type ReplicaSyncDeps } from "./replicaSync";
 import type { SyncEvent } from "./syncState";
 
@@ -144,31 +144,117 @@ describe("one owner's resume leaves another's claim standing", () => {
   });
 });
 
-describe("the poison claim under a discard", () => {
-  const SNAPSHOT = { generation: "g1", seq: 5, pages: [], blocks: [], sidebar: [] };
-  const feed = (latest: number) => ({
-    reset: false, generation: "g1", next_since: latest, latest_seq: latest,
-    pages: [], blocks: [], sidebar: [], tombstones: [],
+const SNAPSHOT = { generation: "g1", seq: 5, pages: [], blocks: [], sidebar: [] };
+const feed = (latest: number) => ({
+  reset: false, generation: "g1", next_since: latest, latest_seq: latest,
+  pages: [], blocks: [], sidebar: [], tombstones: [],
+});
+const fetchJson: ReplicaSyncDeps["fetchJson"] = async (path) =>
+  path.startsWith("/api/sync/snapshot") ? SNAPSHOT : feed(5);
+
+/** The queue, the replica sync and the runtime, wired as the session
+ * wires them. */
+function wire(replica: Replica, post: (body: OpBatch) => Promise<OpsAck>) {
+  const queue = createOpQueue(replica, { post });
+  const replicaSync = createReplicaSync({
+    replica, fetchJson, queue, onState: () => undefined,
   });
-  const fetchJson: ReplicaSyncDeps["fetchJson"] = async (path) =>
-    path.startsWith("/api/sync/snapshot") ? SNAPSHOT : feed(5);
+  const runtime = createClientRuntime({
+    queue, replica, replicaSync,
+    onSyncEvent: () => undefined,
+  });
+  return { queue, replicaSync, runtime };
+}
 
-  /** The queue, the replica sync and the runtime, wired as the session
-   * wires them. */
-  function wire(replica: Replica, post: (body: OpBatch) => Promise<OpsAck>) {
-    const queue = createOpQueue(replica, { post });
-    const replicaSync = createReplicaSync({
-      replica, fetchJson, queue,
-      holdsPoison: () => queue.holds("poison"),
-      onState: () => undefined,
+describe("what a reset does with the tickets of what it discards", () => {
+  /** A replica whose reset drops the queue, as the worker's does. */
+  function resettable(over: Partial<Replica> = {}) {
+    const replica = memReplica({
+      commitRecovery: async (_token, input) => {
+        if (input.kind === "reset") replica.rows.length = 0;
+      },
+      ...over,
     });
-    const runtime = createClientRuntime({
-      queue, replica, replicaSync,
-      onSyncEvent: () => undefined,
-    });
-    return { queue, replicaSync, runtime };
+    return replica;
   }
+  const discarded = {
+    status: "failed", error: expect.any(WriteDiscardedError) as unknown,
+  };
 
+  test("stored edits it discards fail as discarded", async () => {
+    const { posted, post } = recordingPost(new Set());
+    const { queue, replicaSync } = wire(resettable(), post);
+    queue.setOnline(false);
+    const a = queue.enqueue([op("tuid-a")]);
+    const b = queue.enqueue([op("tuid-b")]);
+    await queue.settled();
+
+    await replicaSync.resetLocalData({ discardPending: true });
+    queue.setOnline(true);
+    await queue.drain();
+
+    expect(posted).toEqual([]);
+    expect(await a.delivered).toEqual(discarded);
+    expect(await b.delivered).toEqual(discarded);
+  });
+
+  test("an edit its own flush delivered is delivered", async () => {
+    const { posted, post } = recordingPost(new Set());
+    const replica = resettable();
+    const { queue, replicaSync } = wire(replica, post);
+    queue.setOnline(false);
+    const a = queue.enqueue([op("tuid-a")]);
+    await queue.settled();
+
+    await replicaSync.resetLocalData({ discardPending: false });
+    queue.setOnline(true);
+    await queue.drain();
+    expect(posted).toEqual([replica.enqueued[0]]);
+    expect(await a.delivered).toEqual({ status: "delivered" });
+  });
+
+  test("an edit the server took before the reset is delivered, though its " +
+       "row was still there", async () => {
+    const { post } = recordingPost(new Set());
+    const { queue, replicaSync } = wire(resettable({
+      deleteBatch: async () => { throw new Error("SQLITE_BUSY"); },
+    }), post);
+    const a = queue.enqueue([op("tuid-a")]);
+    await queue.settled();
+    await queue.drain();
+
+    await replicaSync.resetLocalData({ discardPending: true });
+    expect(await a.delivered).toEqual({ status: "delivered" });
+  });
+
+  test.each([
+    ["answers", { status: "delivered" }],
+    ["fails", discarded],
+  ] as const)("an edit still being sent is settled by its POST, which %s",
+              async (how, outcome) => {
+    const answer = deferred();
+    const { queue, replicaSync } = wire(resettable(), async () => {
+      await answer.promise;
+      if (how === "fails") throw new TypeError("network error");
+      return { ok: true, ts: 1, applied: 1, seq: seqOf(1) };
+    });
+    const a = queue.enqueue([op("tuid-a")]);
+    await flush();
+    let settled = false;
+    void a.delivered.then(() => { settled = true; });
+
+    await replicaSync.resetLocalData({ discardPending: true });
+    await flush();
+    expect(settled).toBe(false);
+
+    answer.resolve();
+    await flush();
+    await queue.drain();
+    expect(await a.delivered).toEqual(outcome);
+  });
+});
+
+describe("the poison claim under a discard", () => {
   test("a reset and a pass needing recovery wait for a repair whose change " +
        "was discarded", async () => {
     const bad = new Set<BatchId>();

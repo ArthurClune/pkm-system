@@ -23,18 +23,14 @@ import { type Clock, wallClock } from "../clock";
 import { INITIAL_SEQ } from "../ids";
 import { coalesce } from "./coalesce";
 import type { OpQueue } from "./opQueue";
+import { createReplicaMode, isGone, RETRY_BASE_MS, RETRY_MAX_MS,
+         STALL_AFTER_FAILURES, transitionReplicaMode, type ReplicaModeEffect,
+         type ReplicaModeEvent, type ReplicaState } from "./replicaMode";
 import { setPlainSpaceTitleCanonicalization } from "./titleCanonicalization";
 import { changesOfWire, snapshotOfWire } from "./wire";
 import { isFreshCorruption, isStallShaped, isWindowFailure, PullStarvedError } from "./syncFailures";
 
-export type ReplicaState =
-  | { mode: "starting" }
-  /** No database this session can use: a failed open, a worker that died,
-   * or no replica in this environment. Terminal: no other mode follows. */
-  | { mode: "no-replica"; error: string }
-  | { mode: "ready" }
-  | { mode: "recovery-failed"; error: string }
-  | { mode: "stalled"; error: string };
+export { RETRY_BASE_MS, RETRY_MAX_MS, STALL_AFTER_FAILURES, type ReplicaState };
 
 export interface ReplicaSync {
   /** Idempotent: first call initializes (+ bootstrap/recovery as needed);
@@ -114,9 +110,10 @@ export class ResetBlockedError extends Error {
   }
 }
 
+type RecoveryResult = { ok: true } | { ok: false; error: unknown };
+
 const POISON_OWNS_RECOVERY = "rejected-batch repair in progress";
 
-export const STALL_AFTER_FAILURES = 3;
 /** How many times the SAME changes window must fail the SAME way before it is
  * treated as unappliable and rebased away. Equal to STALL_AFTER_FAILURES on
  * purpose, which is the largest value that still acts first: each failed pull
@@ -128,8 +125,6 @@ export const STALL_AFTER_FAILURES = 3;
  * be raised first, which is the wedge this exists to remove. */
 export const WINDOW_STRIKES = STALL_AFTER_FAILURES;
 export const PENDING_CHANGED_CAP = 20;
-export const RETRY_BASE_MS = 1000;
-export const RETRY_MAX_MS = 60000;
 /** How many pending batch ids a pull names to the server, from the head of
  * the queue. Delivery is in queue order, so only a head prefix can be
  * committed while still pending: the drain holds at most its head in doubt,
@@ -162,13 +157,9 @@ export interface ReplicaSyncDeps {
    * The recovery flush posts each leased batch through `deliverLeased`, so
    * it goes out after the lane entries it follows, and every POST and
    * skipped-op signal is the queue's. `onRelease` of "poison" pays the pull
-   * a poison repair left owed. A flush without `deliverLeased` throws. */
-  queue?: Pick<OpQueue, "pause" | "resume"> &
-    Partial<Pick<OpQueue, "onRelease" | "deliverLeased" | "settleCommitted">>;
-  /** Whether the queue's barrier holds "poison": a poison repair, or a
-   * rejected row still waiting for one, owns recovery, so a normal recovery
-   * must neither start nor post past it. Defaults to never. */
-  holdsPoison?: () => boolean;
+   * a poison repair left owed. */
+  queue: Pick<OpQueue, "pause" | "resume" | "holds" | "onRelease" |
+                       "deliverLeased" | "settleCommitted" | "settleDiscarded">;
   /** True while the socket is down (mirrors the offline gateway's own
    * `session.status() === "reconnecting"` predicate). A failed pull's retry
    * is pointless here -- every retry while offline just reproduces the same
@@ -268,19 +259,15 @@ const clientInfo = (): Record<string, unknown> => {
 };
 
 export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
-  const { replica, fetchJson, onState } = deps;
-  const queue = deps.queue ?? {
-    pause: () => undefined,
-    resume: () => undefined,
-  };
+  const { replica, fetchJson, onState, queue } = deps;
   const isOffline = deps.isOffline ?? (() => false);
-  const holdsPoison = deps.holdsPoison ?? (() => false);
+  /** A poison repair, or a rejected row still waiting for one, owns
+   * recovery: a normal recovery must neither start nor post past it. */
+  const holdsPoison = (): boolean => queue.holds("poison");
   let cursor = INITIAL_SEQ;
   // See appliedVersion(): bumped only through adoptCursor, so a new place that
   // moves the replica forward has to state whether views must refetch.
   let appliedVersion = 0;
-  let usable = true;
-  let started = false;
   // The one automatic rebuild a corrupt replica gets per session; see
   // claimCorruptionRebuild.
   let rebuiltForCorruption = false;
@@ -307,46 +294,41 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   // lint's only-throw-error rule accepts -- the identity check is what matters.
   const poisonPreempted = new Error("poison preempted normal recovery");
 
-  // Stall detection + backoff retry: pullLoop errors used to be
-  // swallowed outright, so a wedged replica had zero surfaced symptoms. A run
-  // of consecutive failed pull attempts is now reported and retried with
-  // growing backoff; `reportedNonReady` avoids re-announcing "ready" on every
-  // ordinary successful pull -- only a pull that follows a reported failure
-  // needs to clear it.
-  const retryBase = deps.retryBaseMs ?? RETRY_BASE_MS;
   const timing = deps.recoveryTiming ??
     { renewEveryMs: LEASE_RENEW_EVERY_MS, stallMs: SNAPSHOT_STALL_MS };
   const clock = deps.clock ?? wallClock;
-  let consecutiveFailures = 0;
-  let retryDelay = retryBase;
-  let stopRetry: (() => void) | null = null;
-  let reportedNonReady = false;
-  // Set by stop(): a torn-down instance must not leak a timer past unmount,
-  // so a still-in-flight pull's eventual noteFailure must not reschedule.
-  let stopped = false;
-  const cancelRetry = (): void => {
-    stopRetry?.();
-    stopRetry = null;
-  };
-
-  /** Every report but no-replica's, dropped once the replica is gone: a
-   * stalled or recovery-failed banner over it would offer a Reset that
-   * cannot work. */
-  const setMode = (
-    next: Exclude<ReplicaState, { mode: "no-replica" }>,
-  ): void => {
-    if (usable) onState(next);
-  };
-
-  const noteSuccess = (opts: { force?: boolean } = {}): void => {
-    consecutiveFailures = 0;
-    windowFailure = null;
-    retryDelay = retryBase;
-    cancelRetry();
-    if (reportedNonReady || opts.force) {
-      reportedNonReady = false;
-      setMode({ mode: "ready" });
+  // The mode and its retry are decided in replicaMode.ts; this keeps the
+  // timer it asks for.
+  let mode = createReplicaMode(deps.retryBaseMs);
+  let cancelTimer: (() => void) | null = null;
+  const runEffect = (effect: ReplicaModeEffect): void => {
+    switch (effect.type) {
+      case "clear-timer":
+        cancelTimer?.();
+        cancelTimer = null;
+        return;
+      case "start-timer":
+        cancelTimer = clock.after(effect.delayMs, () => {
+          cancelTimer = null;
+          dispatch({ type: "retry-fired" });
+          if (mode.started) void pull();
+          // start()'s own catch has already noted the failure
+          else void start().catch(() => undefined);
+        });
+        return;
+      case "report":
+        onState(effect.state);
     }
+  };
+  const dispatch = (event: ReplicaModeEvent): void => {
+    const transition = transitionReplicaMode(mode, event);
+    mode = transition.state;
+    transition.effects.forEach(runEffect);
+  };
+
+  const noteSuccess = (event: "started" | "pass-succeeded"): void => {
+    windowFailure = null;
+    dispatch({ type: event });
   };
 
   /** No database this session can use. A worker that died, or that latched
@@ -356,10 +338,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
    * serving reads from the replica, and offline editing ends. No retry is
    * armed, since none could succeed. */
   const noteUnavailable = (error: SessionFatalError): void => {
-    if (!usable) return;
-    usable = false;
-    cancelRetry();
-    onState({ mode: "no-replica", error: errText(error) });
+    dispatch({ type: "gone", error: errText(error) });
   };
 
   /** For a replica call whose error would otherwise be swallowed, or would
@@ -378,29 +357,8 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       noteUnavailable(fatal);
       return;
     }
-    // A pass already under way when the replica went fails for whatever
-    // reason it meets: nothing is left to count or retry.
-    if (!usable) return;
-    if (isStallShaped(error)) {
-      consecutiveFailures += 1;
-      if (consecutiveFailures >= STALL_AFTER_FAILURES) {
-        reportedNonReady = true;
-        setMode({ mode: "stalled", error: errText(error) });
-      }
-    }
-    // No timer while offline: every retry would just reproduce the same
-    // OfflineError, and the reconnect flow's own start() call resumes the
-    // pull the moment the socket reconnects -- an armed timer here
-    // only costs a wakeup roughly once a minute for nothing.
-    if (!stopped && !isOffline() && stopRetry === null) {
-      stopRetry = clock.after(retryDelay, () => {
-        stopRetry = null;
-        if (started) void pull();
-        // start()'s own catch has already noted the failure
-        else void start().catch(() => undefined);
-      });
-      retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
-    }
+    dispatch({ type: "failed", error: errText(error),
+               counts: isStallShaped(error), offline: isOffline() });
   };
 
   /** Local data now reflects `seq`. A `"snapshot"` always replaced the
@@ -451,7 +409,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   const settleApplied = (
     batches: readonly { batch_id: BatchId; skipped: readonly SkippedOp[] }[],
   ): void => {
-    queue.settleCommitted?.(batches);
+    queue.settleCommitted(batches);
   };
 
   /** `pending`: the rows init read, which a database queued into before its
@@ -487,17 +445,13 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     beforePost: () => void,
     afterAck: () => void,
   ): Promise<void> => {
-    const deliverLeased = queue.deliverLeased;
     for (const b of batches) {
       // poisoned batches were already rejected by the server; retrying
       // them forever would wedge recovery
       if (b.poisoned) continue;
       beforePost();
-      if (deliverLeased === undefined) {
-        throw new Error("no queue to deliver a leased batch");
-      }
       // beforePost runs again inside, after the lane ahead.
-      const reading = await deliverLeased(b, beforePost);
+      const reading = await queue.deliverLeased(b, beforePost);
       heldAcks.push({ id: b.id, batch_id: b.batch_id, seq: reading.seq ?? null });
       afterAck();
     }
@@ -635,10 +589,9 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       }
       token = null; // commit released the worker gate
       adoptCursor(snapshot.seq, "snapshot");
-      if (options.forceReadyOnSuccess) {
-        started = true;
-        noteSuccess({ force: true });
-      }
+      // The queue knows which of the leased rows the server has.
+      if (kind === "reset") queue.settleDiscarded(lease.batches);
+      if (options.forceReadyOnSuccess) noteSuccess("started");
     } catch (error: unknown) {
       if (token !== null) {
         // Commit failures release in the worker; abort is still attempted so
@@ -661,13 +614,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       noteIfSessionFatal(error);
       if (options.reportReplicaFailure && !poisonOwnsRecovery &&
           !wouldEscalateCorruption(kind, error) && !isSessionFatal(error)) {
-        // Without this, a recovery-failed report that never crosses the
-        // stall threshold (e.g. the very first failure) leaves
-        // reportedNonReady false, so noteSuccess's later "ready" re-emission
-        // is gated off and the banner (plus the stale replicaState it
-        // reflects) sticks forever despite a healthy replica.
-        reportedNonReady = true;
-        setMode({ mode: "recovery-failed", error: errText(error) });
+        dispatch({ type: "recovery-failed", error: errText(error) });
       }
       throw error;
     } finally {
@@ -683,7 +630,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   // synthetic stand-in that always classifies as network-shaped.
   const recover = async (
     kind: RecoveryCommit["kind"],
-  ): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+  ): Promise<RecoveryResult> => {
     try {
       await runRecovery(kind, {
         flush: "preemptible", reportReplicaFailure: true,
@@ -714,7 +661,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
    * retry the very stall banner this exists to remove. */
   const rebuildForCorruption = async (
     error: unknown,
-  ): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+  ): Promise<RecoveryResult> => {
     console.warn(
       "replica: local database is corrupt, rebuilding it from a snapshot",
       error);
@@ -729,19 +676,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
    * `rebase` rather than `reset` because nothing here suggests the schema or
    * the FTS index is bad: a rebase re-snapshots into the existing schema and
    * keeps the pending queue's rows. */
-  const rebaseForUnappliableWindow = async (
-    error: unknown,
-  ): Promise<{ ok: true } | { ok: false; error: unknown } | "deferred"> => {
-    console.warn(
-      "replica: a changes window will not apply, re-snapshotting past it",
-      error);
-    // Diagnosis before ownership: the report is the only surviving record of a
-    // window nobody has yet explained, and posting it costs nothing if this
-    // run then hands recovery over.
-    await reportReplicaProblem("window-unappliable", error);
-    // Same ownership rule as the corruption branch: a poison repair holds the
-    // recovery lease, so leave the window to the pull that follows it.
-    if (holdsPoison()) return "deferred";
+  const rebaseForUnappliableWindow = async (): Promise<RecoveryResult> => {
     const result = await recover("rebase");
     if (result.ok) {
       rebasedForUnappliableWindow = true;
@@ -793,13 +728,24 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     owedAfterPoison = false;
     void pull();
   };
-  queue.onRelease?.((owner) => { if (owner === "poison") payPoisonPull(); });
+  queue.onRelease((owner) => { if (owner === "poison") payPoisonPull(); });
 
-  /** A failed recovery a poison repair now owns is left to that repair,
-   * unless its error is session-fatal: that is about the database, not the
-   * recovery, so the pass fails with it rather than owing a pull. */
-  const leftToPoison = (error: unknown): boolean =>
-    holdsPoison() && !isSessionFatal(error);
+  /** Runs the recovery a pull pass needs. False when a poison repair owns it,
+   * before the run or by the time it failed: the repair holds the recovery
+   * lease, and a normal recovery would flush later valid rows past the
+   * rejected one. The pass must then end. A session-fatal error is about the
+   * database, not the recovery, so the pass fails with it even then. */
+  const recoverInPass = async (
+    run: () => Promise<RecoveryResult>,
+  ): Promise<boolean> => {
+    if (!holdsPoison()) {
+      const result = await run();
+      if (result.ok) return true;
+      if (!holdsPoison() || isSessionFatal(result.error)) throw result.error;
+    }
+    owePoisonPull();
+    return false;
+  };
 
   /** False when the window it read was left to a poison repair. */
   const pullLoop = async (): Promise<boolean> => {
@@ -830,15 +776,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         // be a `reset`, and its own once-per-session budget gates it. A
         // fetch failure is not a ReplicaError and falls through unchanged.
         if (isFreshCorruption(error, rebuiltForCorruption)) {
-          // Same ownership rule as the needs-bootstrap branch below: a
-          // poison repair holds the recovery lease; leave the corruption
-          // for the pull that follows it.
-          if (holdsPoison()) { owePoisonPull(); break; }
-          const rebuilt = await rebuildForCorruption(error);
-          if (!rebuilt.ok) {
-            if (leftToPoison(rebuilt.error)) { owePoisonPull(); break; }
-            throw rebuilt.error;
-          }
+          if (!await recoverInPass(() => rebuildForCorruption(error))) break;
           // The snapshot moved the cursor to its own seq; one more pull
           // confirms nothing landed since and costs an empty window at most.
           continue;
@@ -858,12 +796,13 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
             rebasedForUnappliableWindow) {
           throw error;
         }
-        const rebased = await rebaseForUnappliableWindow(error);
-        if (rebased === "deferred") { owePoisonPull(); break; }
-        if (!rebased.ok) {
-          if (leftToPoison(rebased.error)) { owePoisonPull(); break; }
-          throw rebased.error;
-        }
+        console.warn(
+          "replica: a changes window will not apply, re-snapshotting past it",
+          error);
+        // Before asking who owns the recovery: the report is the only record
+        // of a window nobody has explained, and a repair may replace it.
+        await reportReplicaProblem("window-unappliable", error);
+        if (!await recoverInPass(rebaseForUnappliableWindow)) break;
         continue;
       }
       if (res.status === "pending-changed") {
@@ -875,21 +814,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         continue;
       }
       if (res.status === "needs-bootstrap") {
-        // A rejected batch owns recovery until the provider has deleted its
-        // durable row and scheduled resync. Normal recovery would flush
-        // later valid rows, breaking poison's stronger ordering.
-        if (holdsPoison()) { owePoisonPull(); break; }
-        const rebased = await recover("rebase");
-        if (!rebased.ok) {
-          // A poison signal that arrived mid-recovery (flush-time
-          // preemption) is already reported/retried by its own owner and
-          // must stay silent here too; any other recovery failure is a
-          // genuine failed pull attempt -- rethrow the real error so
-          // isStallShaped classifies it correctly instead of a
-          // synthetic stand-in that always looked network-shaped.
-          if (leftToPoison(rebased.error)) { owePoisonPull(); break; }
-          throw rebased.error;
-        }
+        if (!await recoverInPass(() => recover("rebase"))) break;
         done = feed.latest_seq <= cursor;
       } else {
         adoptCursor(res.cursor, "window");
@@ -908,7 +833,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   // never starts.
   const awaitingPull = new Set<() => void>();
   const pullRun = coalesce(async () => {
-    if (stopped || !usable) return false;
+    if (mode.stopped || isGone(mode)) return false;
     let served: boolean;
     try {
       served = await pullLoop();
@@ -916,7 +841,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       noteFailure(error);
       throw error;
     }
-    noteSuccess();
+    noteSuccess("pass-succeeded");
     if (served) {
       for (const resolve of awaitingPull) resolve();
       awaitingPull.clear();
@@ -926,7 +851,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
 
   /** True when a pass that could have served this call succeeded. */
   const pull = (): Promise<boolean> => {
-    if (!started || !usable) return Promise.resolve(false);
+    if (!mode.started || isGone(mode)) return Promise.resolve(false);
     return pullRun(undefined).catch(() => false);
   };
 
@@ -958,11 +883,10 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     } else if (init.empty) {
       await bootstrap(init.pendingBatches);
     }
-    started = true;
     // Read by web/tooling/perf/check.ts to time replica readiness.
     performance.mark?.("pkm:replica-ready");
     // Clears the failures and any retry a failed start left behind.
-    noteSuccess({ force: true });
+    noteSuccess("started");
     return pull();
   };
   // single-flight: the mount-time start (cold start offline needs no
@@ -979,8 +903,8 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     }
   }, { merge: () => undefined, joinable: () => true });
   const start = async (): Promise<boolean> => {
-    if (!usable) return false;
-    if (started) return pull();
+    if (isGone(mode)) return false;
+    if (mode.started) return pull();
     return startOnce(undefined);
   };
 
@@ -994,7 +918,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         void pull();
         return;
       }
-      if (!started || (!force && seq <= cursor)) return;
+      if (!mode.started || (!force && seq <= cursor)) return;
       void pull();
     },
     pulled() {
@@ -1004,10 +928,10 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       return pullRun.idle();
     },
     appliedVersion() {
-      return usable ? appliedVersion : null;
+      return isGone(mode) ? null : appliedVersion;
     },
     hasStarted() {
-      return started;
+      return mode.started;
     },
     async rebaseAuthoritative(_reason) {
       // The caller's "poison" claim is what makes a concurrent normal
@@ -1053,8 +977,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     },
     noteUnavailable,
     stop() {
-      stopped = true;
-      cancelRetry();
+      dispatch({ type: "stop" });
     },
   };
 }

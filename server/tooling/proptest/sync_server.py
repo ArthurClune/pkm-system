@@ -236,17 +236,16 @@ def _stale_titles_with_teeth(db: Db,
 _rewrite_teeth = {"drop_replayed": False}
 
 
-def _rewrite_effects_with_teeth(original: BlockOp, planned: tuple[Effect, ...],
-                                stale: AbstractSet[CanonicalTitle],
+def _rewrite_effects_with_teeth(uid: BlockUid, sent: str, written: str,
+                                unlinked: AbstractSet[CanonicalTitle],
                                 canonical: Callable[[str], str],
                                 replayed: Sequence[RewriteStep] = (),
-                                settled: str | None = None,
                                 known: Mapping[StepKey, str] | None = None,
                                 ) -> tuple[Effect, ...]:
     if _rewrite_teeth["drop_replayed"]:
         replayed = ()
-    return rewrite_effects(original, planned, stale, canonical, replayed,
-                           settled, known)
+    return rewrite_effects(uid, sent, written, unlinked, canonical, replayed,
+                           known)
 
 
 # Harness-only teeth for the ops property's "rejection" check. With "off",

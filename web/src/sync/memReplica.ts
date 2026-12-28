@@ -1,8 +1,24 @@
-// Test fake (coverage-excluded like src/test-helpers.ts): an in-memory Replica
-// mirroring queue.ts semantics. Not shipped — imported only by tests.
+// Test fakes (coverage-excluded like src/test-helpers.ts): an in-memory Replica
+// mirroring queue.ts semantics, and the queue replicaSync is given when a test
+// is not about one. Not shipped — imported only by tests.
 import type { BatchId } from "../api/brands";
 import type { PendingBatch, Replica } from "../replica/client";
 import { seqOf, pendingRowIdOf } from "../test-helpers";
+import type { ReplicaSyncDeps } from "./replicaSync";
+
+/** A queue that holds nothing and has nothing to settle, but for `over`. */
+export const idleQueue = (
+  over: Partial<ReplicaSyncDeps["queue"]> = {},
+): ReplicaSyncDeps["queue"] => ({
+  pause: () => undefined,
+  resume: () => undefined,
+  holds: () => false,
+  onRelease: () => () => undefined,
+  deliverLeased: () => Promise.reject(new Error("this test's queue posts nothing")),
+  settleCommitted: () => undefined,
+  settleDiscarded: () => undefined,
+  ...over,
+});
 
 /** In-memory replica queue mirroring queue.ts semantics. `enqueued` records
  * batch ids in enqueue order: the ids are caller-minted now, so assertions

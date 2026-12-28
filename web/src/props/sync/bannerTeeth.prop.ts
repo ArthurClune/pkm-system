@@ -16,7 +16,7 @@
 //                    leaves no banner, not the stalled one
 import * as fc from "fast-check";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
-import type { SyncProblem, SyncState } from "../../sync/syncState";
+import { shownProblem, type SyncState } from "../../sync/syncState";
 import { BadBatch, Discard, Fault, Pull, Reload, RotateGeneration, type SyncCommand,
          WorkerDies, type World } from "./commands";
 import { type HarnessClient, startClient } from "./harnessClient";
@@ -36,32 +36,35 @@ type Mutant = "pausedDropped" | "keptReplaced" | "notBack" | "stallKept" | "runn
 
 const mutants = vi.hoisted(() => ({ armed: null as string | null }));
 
-/** The mutant's bend of one transition's result. */
+/** The mutant's bend of the state one transition leaves. */
 function bend(mutant: string | null, before: SyncState, after: SyncState,
-              eventType: string): SyncProblem | undefined {
-  const p = after.problem;
-  const unusable = p?.kind === "replica-unusable";
+              eventType: string): SyncState {
+  const was = shownProblem(before);
+  const now = shownProblem(after);
+  const { gone, poison } = after;
   switch (mutant) {
     case "pausedDropped":
-      return unusable ? { kind: "replica-unusable", error: p.error } : p;
+      return gone?.paused === true
+        ? { ...after, gone: { kind: "replica-unusable", error: gone.error } } : after;
     case "keptReplaced":
-      return after.replicaGone !== undefined && p?.kind === "rejected-batch" &&
-        p.repair === "mark-failed"
-        ? { kind: "replica-unusable", error: after.replicaGone } : p;
+      return gone !== undefined && poison?.kind === "rejected-batch" &&
+        poison.repair === "mark-failed" ? { ...after, poison: undefined } : after;
     case "notBack":
-      return eventType === "poison-intents-discarded" && unusable ? undefined : p;
+      return eventType === "poison-intents-discarded" && now?.kind === "replica-unusable"
+        ? { ...after, gone: undefined } : after;
     case "stallKept":
-      return unusable && before.problem?.kind === "replica-stalled" ? before.problem : p;
+      return now?.kind === "replica-unusable" && was?.kind === "replica-stalled"
+        ? { ...after, gone: undefined, stall: was } : after;
     case "runningKept":
-      return unusable && before.problem?.kind === "rejected-batch" &&
-        before.problem.repair === "running" ? before.problem : p;
+      return now?.kind === "replica-unusable" && was?.kind === "rejected-batch" &&
+        was.repair === "running" ? { ...after, poison: was } : after;
     case "stallLost":
       return (eventType === "poison-intents-discarded" ||
               eventType === "poison-discovery-cleared") &&
-        p?.kind === "replica-stalled" && before.problem?.kind !== "replica-stalled"
-        ? undefined : p;
+        now?.kind === "replica-stalled" && was?.kind !== "replica-stalled"
+        ? { ...after, stall: undefined } : after;
     default:
-      return p;
+      return after;
   }
 }
 
@@ -71,8 +74,7 @@ vi.mock("../../sync/syncState", async (importOriginal) => {
     ...real,
     transitionSync: (...[state, event]: Parameters<typeof real.transitionSync>) => {
       const t = real.transitionSync(state, event);
-      const problem = bend(mutants.armed, state, t.state, event.type);
-      return problem === t.state.problem ? t : { ...t, state: { ...t.state, problem } };
+      return { ...t, state: bend(mutants.armed, state, t.state, event.type) };
     },
   };
 });

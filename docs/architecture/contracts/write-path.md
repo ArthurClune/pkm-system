@@ -82,7 +82,7 @@ replayed step to name the title says whether the edit's base linked it
 | renames a page to it, or merges one into it, with no such row | had none |
 | none | may have had one |
 
-| The base's link, followed through every step | Owner of the edit's links to the title (`stale_unlink_titles`) | Reason |
+| The base's link, followed through every step | Owner of the edit's links to the title (`replay_core.ownership`) | Reason |
 |---|---|---|
 | none | the stale unlink | the edit added the link, to the page deleted |
 | a step unlinks it | the replay: they go plain | |
@@ -111,8 +111,7 @@ replayed step to name the title says whether the edit's base linked it
 | hashless, to a live block | last-write-wins |
 | to a gone block, hashed or not | the text lands under a conflict header ([Missing targets](#missing-targets)) |
 
-The replay covers renames and, through `unlink.apply_delete_rewrite`, page
-deletes.
+The replay covers renames and page deletes (`replay_core._replay_step`).
 
 `ops_core.rewrite_effects` records what a `create` or `update_text` wrote
 as a `block_rewrites` chain (`RecordRewrite`), built by
@@ -127,7 +126,7 @@ as a `block_rewrites` chain (`RecordRewrite`), built by
 | a replayed step's pass | the step whole: every title and copy it holds, not only what the sent text moved | a ref or link the next edit adds back must still get its copy or lose its link |
 | the same, the step's row for [a merge's target the block linked already](backend.md#database) | recorded only when the text before the pass links the title | the row says the text had a link of its own, and the sender may have taken it out |
 | the chain does not replay from `text_hash(sent)` to the written text | none | the rows a later edit replays must make the text the server wrote |
-| a row already stored, its step the newest from its hash | not written again (`ops_apply.BatchReplay.recorded`) | the same edit sent again would multiply the rows |
+| a row already stored, its step the newest from its hash | not written again (`replay_core.RewriteHistory.not_stored`) | the same edit sent again would multiply the rows |
 | a row already stored, behind a newer step from the same hash that leads elsewhere | written again, so its step is the newest | the walk takes the newest step, and the client's next edit must follow this one |
 | the same, but the chain passes that hash again later | not written again: only the chain's last row from a hash has to be the newest | the same edit sent again would multiply the rows |
 | a row whose hash's stored rows were too costly to read | written | a row the client's next edit needs must never be dropped |
@@ -198,8 +197,8 @@ null where nothing landed.
 - A skipped op resolves no `page_title`.
 - A later op in the batch sees a diverted create's block as missing too, and
   a diverted subtree lands flat.
-- A skipped `create` or `move` journals its destination siblings where
-  nothing else re-ships them (`ops_apply._destination_siblings`).
+- Of the skipped ops, only a gone block's `move` journals its destination
+  siblings (`ops_apply._orphan_move_siblings`).
 
 These are still a 400 for the whole batch:
 
@@ -231,7 +230,8 @@ pruned.
 | Op in a stale batch | Outcome |
 |---|---|
 | `create_page` for a stale title | dropped, not reported; the replica removes its page (`dropStrandedLocalPages`) |
-| top-level `create` / `move` with a stale `page_title` | skipped as `stale_page` (a `SkipKind`), reported `page_deleted` (a `SkipReason`) ([above](#missing-targets)) |
+| top-level `create` with a stale `page_title` | skipped as `stale_create` (a `SkipKind`), reported `page_deleted` (a `SkipReason`) ([above](#missing-targets)) |
+| top-level `move` with a stale `page_title` | skipped as `stale_move`, reported `page_deleted` ([above](#missing-targets)) |
 | a `create`'s or hashless `update_text`'s text linking a stale title | the links become plain text (`replay_core.unlink_stale_text`) |
 | a hashed `update_text`'s text, the same | the links become plain text, but for those [the replay owns](#conflicts) |
 | a hashed `update_text` that lands `over_limit`, or whose block is gone | every link to a stale title becomes plain text |

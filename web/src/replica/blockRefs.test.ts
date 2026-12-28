@@ -10,7 +10,7 @@ import type { BlockOp } from "../api/ops";
 import type { Changes, Snapshot, SyncBlock } from "./apply";
 import { applyChanges, applySnapshot } from "./apply";
 import { reindexBlockRefs } from "./blockRefs";
-import { applyLocalOps } from "./localOps";
+import { applyLocalOp } from "./localOps";
 import { openTestDb, type TestDb } from "./testDb";
 import { batchIdOf, canonicalTitleOf, orderIdxOf, pageIdOf, seqOf, uidOf, rawTitleOf } from "../test-helpers";
 
@@ -67,7 +67,7 @@ const targets = (srcUid: string): string[] =>
 
 const updateText = (rawUid: string, text: string): void => {
   const op: BlockOp = { op: "update_text", uid: uidOf(rawUid), text };
-  applyLocalOps(t.db, [op], 7000, { batchId: batchIdOf("t") });
+  applyLocalOp(t.db, op, 7000, { batchId: batchIdOf("t") });
 };
 
 describe("reindexBlockRefs", () => {
@@ -126,7 +126,7 @@ describe("delegation", () => {
       op: "create", uid: uidOf("uid_new1"), page_title: rawTitleOf("AI"), parent_uid: null,
       order_idx: orderIdxOf(5), text: "fresh ((uid_b1))",
     };
-    applyLocalOps(t.db, [op], 7000, { batchId: batchIdOf("t") });
+    applyLocalOp(t.db, op, 7000, { batchId: batchIdOf("t") });
 
     expect(spy.mock.calls.map((c) => [c[1], c[2]]))
       .toEqual([["uid_new1", "fresh ((uid_b1))"]]);

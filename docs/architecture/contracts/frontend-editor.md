@@ -39,8 +39,9 @@ reason that belongs to one row sits in that row.
 
 ## Per-title outline sessions
 
-"Waiting" writes are the page's tickets not yet settled. One is "stored" once
-its `settled` says `persisted`, and "in memory" once it says `failed`. One that
+"Waiting" writes are the page's tickets not yet settled
+(`OutlineState.waiting`). One is "stored" once its `settled` says `persisted`,
+and "in memory" once it says `failed`. One that
 an earlier page load left counts from when the session finds that it is on the
 page, and goes before the others. It is on the page when an op names the page,
 a block of the tree or of an answer, a block this tab took off the tree, or a
@@ -138,7 +139,7 @@ What a view does on `reload`:
 | it shows the page | takes only the answer to its own read | the session shows any other |
 | it shows no page yet | takes the answer to whichever read of the page is newest | a read the session starts replaces the view's own |
 
-What a view whose own read failed does (`whenToldAgain`), a page and a sidebar
+What a view whose own read failed does (`putOff("told")`), a page and a sidebar
 panel alike:
 
 | Case | The view | Reason |
@@ -462,7 +463,6 @@ What a list's change does to its todo:
 | Undo, redo, or an upload that fills the focused (empty) block | the textarea adopts the tree's new text as [above](#drafts-and-commit-points). When a draft was pending, its end (`subscribeDraftEnd`) re-runs adoption even if the tree's text ends where it started |
 | Focus or a new draft moves to another block | the old draft flushes first. A block a remote batch removes unmounts with no blur, so nothing else would flush it |
 | A remote batch reparents the block or an ancestor | the textarea remounts with no blur. `BlockInput` reads `handlers.pendingDraft(uid)` at mount and resumes it dirty with its base, and restores the selection the old textarea reported (`onInputUnmount`) |
-| A parent passes a new `initial` | the draft flushes first, so the parent tree waits for that write |
 
 `pendingTextOps` decides what the flush sends:
 

@@ -27,9 +27,9 @@
 import * as fc from "fast-check";
 import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { applySnapshot, type Snapshot } from "./apply";
-import { INVALID_TOKEN } from "./recoveryGate";
+import { INVALID_TOKEN, LEASE_EXPIRED } from "./recoveryLease";
 import { openRawTestDb, type TestDb } from "./testDb";
-import { buildHandlers, LEASE_EXPIRED } from "./workerHandlers";
+import { buildHandlers } from "./workerHandlers";
 import { batchIdOf, canonicalTitleOf, orderIdxOf, pageIdOf, seqOf, uidOf } from "../test-helpers";
 
 const LEASE = 100;

@@ -12,8 +12,7 @@ import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import { cloneTree, locate, applyOpsWithChange } from "../../outline/tree";
 import { applyChanges } from "../../replica/apply";
-import { rollbackToSavepoint } from "../../replica/db";
-import { applyLocalOps } from "../../replica/localOps";
+import { tryLocalOp } from "../../replica/localOps";
 import { allBatches, enqueueBatch } from "../../replica/queue";
 import { expectMutantsCaught } from "../gate";
 import { runDetails } from "../runDetails";
@@ -96,14 +95,7 @@ const MUTANTS: Record<string, Mutant> = {
           for (const b of allBatches(db)) {
             if (b.poisoned) continue;
             for (const op of b.ops) {
-              db.exec("SAVEPOINT teeth_op");
-              try {
-                applyLocalOps(db, [op], nowMs, { batchId: b.batch_id });
-              } catch {
-                // A throwing op is skipped alone, as the real replay does.
-                rollbackToSavepoint(db, "teeth_op");
-              }
-              db.exec("RELEASE teeth_op");
+              tryLocalOp(db, op, nowMs, { batchId: b.batch_id });
             }
           }
         });

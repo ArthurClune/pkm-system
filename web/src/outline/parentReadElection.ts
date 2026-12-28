@@ -77,6 +77,13 @@ export interface ParentReadElection {
   expireRecoveryBefore(requestId: RequestId): void;
 }
 
+/** The one read the election may start: `armed` until it does, `electing`
+ * while its controller runs, `reading` while that read is out, and `spent`
+ * once it is not. */
+type Recovery =
+  | { at: "armed" | "electing" | "spent" }
+  | { at: "reading"; requestId: RequestId };
+
 interface ParentWaiter {
   owner: symbol;
   afterRequestId: RequestId;
@@ -92,9 +99,7 @@ export function createParentReadElection(
   const waiters = new Set<ParentWaiter>();
   const controllers = new Map<symbol, () => void>();
   let scheduled = false;
-  let electing = false;
-  let recoveryAttempted = false;
-  let recoveryRequestId: RequestId | null = null;
+  let recovery: Recovery = { at: "armed" };
 
   function rejectWaiters(error: unknown): void {
     for (const waiter of waiters) waiter.reject(error);
@@ -108,27 +113,24 @@ export function createParentReadElection(
         host.manualReadCount() > 0 ||
         host.readPutOff() || host.repairActive()) return;
     const controller = [...controllers.values()].at(-1);
-    if (!controller || recoveryAttempted) {
+    if (!controller || recovery.at !== "armed") {
       rejectWaiters(failure ?? new Error(
         `No parent read controller for active outline ${host.title}`,
       ));
       return;
     }
-    recoveryAttempted = true;
-    electing = true;
+    recovery = { at: "electing" };
     const previousRequestId = host.latestRequestId();
     try {
       controller();
-      const electedRequestId = host.latestRequestId();
-      if (electedRequestId > previousRequestId &&
-          host.hasManualRead(electedRequestId)) {
-        recoveryRequestId = electedRequestId;
-      }
+      const requestId = host.latestRequestId();
+      const reading = requestId > previousRequestId &&
+        host.hasManualRead(requestId);
+      recovery = reading ? { at: "reading", requestId } : { at: "spent" };
     } catch (error) {
+      recovery = { at: "spent" };
       failure = error;
       rejectWaiters(error);
-    } finally {
-      electing = false;
     }
     if (host.manualReadCount() === 0 && !host.readPutOff() &&
         waiters.size > 0) {
@@ -151,8 +153,7 @@ export function createParentReadElection(
       };
       accepted = published;
       failure = null;
-      recoveryAttempted = false;
-      recoveryRequestId = null;
+      recovery = { at: "armed" };
       for (const waiter of [...waiters]) {
         if (waiter.afterRequestId > published.requestId) continue;
         waiters.delete(waiter);
@@ -215,21 +216,21 @@ export function createParentReadElection(
       }
     },
     noteReadBeginning: () => {
-      if (electing) return;
-      recoveryAttempted = false;
-      recoveryRequestId = null;
+      if (recovery.at === "electing") return;
+      recovery = { at: "armed" };
       failure = null;
     },
     noteReadAbandoned: (requestId, error, current) => {
       if (!current) return;
-      if (recoveryRequestId === requestId) recoveryRequestId = null;
+      if (recovery.at === "reading" && recovery.requestId === requestId) {
+        recovery = { at: "spent" };
+      }
       failure = error;
       election.schedule();
     },
     expireRecoveryBefore: (requestId) => {
-      if (recoveryRequestId !== null && recoveryRequestId < requestId) {
-        recoveryRequestId = null;
-        recoveryAttempted = false;
+      if (recovery.at === "reading" && recovery.requestId < requestId) {
+        recovery = { at: "armed" };
       }
     },
   };

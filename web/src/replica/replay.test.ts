@@ -265,6 +265,22 @@ describe("the log across acks, poison and upgrades", () => {
     expect(dump(db)).toEqual(await firstApply(server, [b1, b3]));
   });
 
+  test("a batch from before the title cap shows nothing of an op the server will refuse", async () => {
+    // The page exists, so only the op's own title check stands in the way.
+    const long = "t".repeat(1001);
+    const t = await openTestDb();
+    const server = { pages: [page(1, "Page One"), page(2, long)], blocks: [block("blk_a1")] };
+    applySnapshot(t.db, snapshotOf(server, 1), 1);
+    t.db.exec("INSERT INTO pending_ops(batch_id, ops_json) VALUES ('old', ?)", [JSON.stringify([
+      { ...create("blk_new1", 0), page_title: long },
+      { op: "update_text", uid: "blk_a1", text: "edited" },
+    ])]);
+    expect(applyChanges(t.db, headWindow(server, 2), NOW).status).toBe("applied");
+    expect(dump(t.db).blocks.map((b) => [b.uid, b.text])).toEqual([["blk_a1", "edited"]]);
+    expect(nextBatch(t.db)?.ops).toHaveLength(2);
+    t.close();
+  });
+
   test("a batch with no replay_batches row keeps the stamps of its first replay", async () => {
     const server = { pages: [page(1, "Page One")], blocks: [block("tuid-a")] };
     const db = await replicaOf(server, [batch("b1", create("tuid-x", 0),

@@ -165,7 +165,7 @@ rows, and replays each batch as if it were enqueued again.
 
 | Step | Why it sits there |
 |---|---|
-| 1. `dropAppliedPending`, `pruneReplayBatches` | A batch the payload already holds stops being pending ([below](#a-payload-that-already-holds-a-pending-batch)) |
+| 1. `dropAppliedPending` | A batch the payload already holds stops being pending ([below](#a-payload-that-already-holds-a-pending-batch)) |
 | 2. `rewind("pending")` | Pending effects come off, so step 9 is a first apply. Poisoned batches are rewound and not replayed |
 | 3. Page and sidebar tombstones | Titles are UNIQUE, so a row that gave a title up goes before the row that took it |
 | 4. Page upserts | `reconcilePage` remaps local page ids, replay-log keys included. `parkTakenTitles` parks a swapped title until its own upsert |
@@ -236,8 +236,8 @@ names nothing; its commit deletes acked rows itself
 write to it, and `rewind` (`replica/rewind.ts`) puts every recorded row back.
 The headers of `replica/replayLog.ts` and `rewind.ts` give the record shapes,
 a batch's states and the restore order. `replay_batches` holds each batch's
-`enqueued_ms`, reused as the stamp of every replay; a page keeps the later of
-its `updated_at` and the stamp.
+`enqueued_ms`, reused as the stamp of every replay, and goes with the batch's
+`pending_ops` row. A page keeps the later of its `updated_at` and the stamp.
 
 `rewind` undoes the shifts of every skipped or re-placed create and move,
 so the replica does not depend on the server journalling a skipped op's
@@ -245,16 +245,18 @@ destination siblings.
 
 `replayPending` redoes a batch that trips an FK pre-check op by op, rolling
 back only the ops that add a violation, and nothing leaves `pending_ops` (the
-`apply.ts` header). A queue handler that runs before `init()` installs the
-tables an older file lacks (`ensureClientTables`), so a log insert cannot
-roll an optimistic apply back.
+`apply.ts` header). No valid op over a sound replica adds one
+(`validOps.props.test.ts`). The check stays as the net under a bug in the
+local apply, which would otherwise fail every window's COMMIT. A queue handler that runs before `init()` installs the
+tables its file lacks (`ensureSchema`), so a log insert cannot roll an
+optimistic apply back.
 
 ## Offline editing and reconnect
 
 Offline, reads and search come from the replica through the local API shim,
-and edits enqueue durably. `enqueueBatch` applies each optimistically under its
-own SAVEPOINT; an op that cannot apply locally is skipped, never dropped from
-the queue.
+and edits enqueue durably. `enqueueBatch` and `replayPending` apply each op
+through `tryLocalOp`; an op that cannot apply locally is rolled back alone,
+never dropped from the queue.
 
 `enqueueBatch` first refuses, whole and before anything is stored, a batch
 the server would always refuse: a
@@ -291,7 +293,8 @@ replica decides the same way: `skipsOnMissingTarget` (`replica/missingTarget.ts`
 mirrors `ops_core.classify_skip`, and `placementFor` (`replica/placement.ts`)
 mirrors where `ops_apply` lands a create or move.
 `shared/fixtures/missing_targets.json` pins both, in `cases` and
-`placement_cases`.
+`placement_cases`. Its `stamp_cases` pin which blocks and pages each op gives a
+new `updated_at`.
 
 The two must agree because of replay. When the feed removes one op's
 target, `replayPending` skips that op and keeps the rest of the batch.

@@ -1,5 +1,6 @@
 import asyncio
 import time
+import uuid
 
 import pytest
 from starlette.websockets import WebSocket, WebSocketDisconnect
@@ -7,7 +8,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from pkm.database import connect
 from pkm.server.notify import SeqFrame
 from pkm.test_data.ids import client_id_of, seq_of
-from pkm.contracts.ops import ClientId
+from pkm.contracts.ops import ClientId, text_hash
 
 
 def _frame(n: int) -> SeqFrame:
@@ -252,6 +253,44 @@ def test_an_all_skipped_batch_puts_no_op_on_the_socket(client):
         assert len(r.json()["skipped"]) == 2
         frames = _ops_frames(_frames_until_seq(ws), client_id_of("sender-skip"))
         assert all(f["ops"] == [] for f in frames)
+
+
+def _write(client, ops: list[dict[str, object]], **batch: object) -> None:
+    r = client.post("/api/ops", json={
+        "client_id": "echo-text", "batch_id": f"echo_{uuid.uuid4().hex}",
+        "ops": ops, **batch})
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == []
+
+
+@pytest.mark.parametrize("base, renames, deleted, stored", [
+    ("see [[AI]]", [("AI", "Cognition")], None, "see [[Cognition]] x"),
+    ("see [[AI]] and [[AI2]]", [("AI", "Cognition"), ("AI2", "AI")], "AI",
+     "see [[Cognition]] and AI x"),
+], ids=["a replay", "a stale unlink"])
+def test_the_echo_of_a_stale_edit_has_the_text_stored(
+        client, base, renames, deleted, stored):
+    """An open page shows the echo and does not read the block again, so the
+    text as sent would stay there, and an edit made on it would put the old
+    links back."""
+    _write(client, [{"op": "update_text", "uid": "uid_b1", "text": base}])
+    seen = client.get("/api/sync/changes?since=0&limit=1").json()["latest_seq"]
+    for old, new in renames:
+        r = client.post(f"/api/page/{old}/rename", json={"new_title": new})
+        assert r.status_code == 200, r.text
+    if deleted is not None:
+        assert client.delete(f"/api/page/{deleted}").status_code == 200
+
+    with client.websocket_connect("/api/ws") as ws:
+        _write(client, [{"op": "update_text", "uid": "uid_b1",
+                         "text": base + " x",
+                         "base_text_hash": text_hash(base)}], seen_seq=seen)
+        [frame] = _ops_frames(_frames_until_seq(ws), client_id_of("echo-text"))
+
+    [row] = [b for b in client.get("/api/page/Machine%20Learning").json()[
+        "blocks"] if b["uid"] == "uid_b1"]
+    assert row["text"] == stored
+    assert [op["text"] for op in frame["ops"]] == [stored]
 
 
 def test_broadcast_drops_bad_connections_and_still_delivers(monkeypatch):

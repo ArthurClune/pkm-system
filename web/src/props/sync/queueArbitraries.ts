@@ -31,7 +31,7 @@ const edit: fc.Arbitrary<QueueCmd> = fc.record({
   ),
 }).map(({ persist, refusal, bad, mark }) => ({ t: "edit", persist, refusal, bad, mark }));
 
-const simple = (t: Exclude<QueueCmd["t"], "edit" | "respond" | "repair">) =>
+const simple = (t: Exclude<QueueCmd["t"], "edit" | "respond" | "repair" | "workerDies">) =>
   fc.constant<QueueCmd>({ t } as QueueCmd);
 
 export const queueCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
@@ -84,6 +84,7 @@ const recoveryCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
   { weight: 2, arbitrary: simple("resumeStartup") },
   { weight: 3, arbitrary: simple("recoveryStart") },
   { weight: 1, arbitrary: simple("recoveryEnd") },
+  { weight: 1, arbitrary: simple("resetEnd") },
   { weight: 1, arbitrary: simple("holdGate") },
   { weight: 2, arbitrary: simple("releaseGate") },
   { weight: 4, arbitrary: fc.boolean().map((ok): QueueCmd => ({ t: "repair", ok })) },
@@ -97,8 +98,26 @@ const recoveryCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
   { weight: 4, arbitrary: simple("recoveryFlush") },
 );
 
+// A worker that dies while the drain waits on its read, with an entry in the
+// lane and something newly in the drain's way, takes this sequence in order,
+// which neither mix above would draw. A dead worker ends most of what the
+// other labels count, so only this mix kills it, and it is drawn seldom.
+const fewCommands = fc.array(queueCommand, { maxLength: 2 });
+const deathCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
+  fewCommands,
+  fc.constantFrom<Persist>("writeFails", "lostReply"),
+  fewCommands,
+  fc.constantFrom<QueueCmd>({ t: "recoveryStart" }, { t: "pauseStartup" }, { t: "offline" }),
+  fc.array(queueCommand, { maxLength: 20 }),
+).map(([before, persist, between, blocker, after]): QueueCmd[] => [
+  { t: "offline" }, ...before,
+  { t: "edit", persist, refusal: "none", bad: false, mark: "ok" },
+  { t: "holdGate" }, { t: "online" }, ...between, blocker, { t: "workerDies" }, ...after,
+]);
+
 export const queueCommands: fc.Arbitrary<QueueCmd[]> = fc.oneof(
-  { weight: 6, arbitrary: fc.array(queueCommand, { minLength: 1, maxLength: 40, size: "max" }) },
-  { weight: 1, arbitrary: fc.array(recoveryCommand, { minLength: 1, maxLength: 40, size: "max" })
+  { weight: 24, arbitrary: fc.array(queueCommand, { minLength: 1, maxLength: 40, size: "max" }) },
+  { weight: 4, arbitrary: fc.array(recoveryCommand, { minLength: 1, maxLength: 40, size: "max" })
       .map((cmds): QueueCmd[] => [{ t: "offline" }, ...cmds]) },
+  { weight: 1, arbitrary: deathCommands },
 );

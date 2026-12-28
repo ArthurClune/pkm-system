@@ -8,6 +8,7 @@ import pytest
 from rawread import read
 from pkm.contracts.daily import title_for_date
 from pkm.contracts.ops import BatchId, BlockUid, ClientId, subtree_hash, SyncSeq, text_hash
+from pkm.server import ops_apply
 from pkm.test_data.ids import batch_id_of, client_id_of, raw_title_of, sha_of, uid_of
 from pkm.database import connect
 
@@ -1513,6 +1514,40 @@ def _rewrite_rows(seeded_config):
                     " FROM block_rewrites ORDER BY rowid")]
     finally:
         con.close()
+
+
+@pytest.mark.parametrize("op, reason, landed, budget", [
+    ({"op": "update_text", "uid": "uid_b1", "text": "[[AI]] " * 2000 + "[[Gone]]",
+      "base_text_hash": text_hash(STALE_BASE)},
+     "text_limit", "AI " * 2000 + "Gone", None),
+    # no rename is replayed, so the rows would lead to the text that lands
+    ({"op": "update_text", "uid": "uid_b1", "text": "[[Gone]] x",
+      "base_text_hash": text_hash(STALE_BASE)}, "text_limit", "Gone x", 0),
+    ({"op": "update_text", "uid": "ghost_rw1", "text": "[[Gone]] x"},
+     "block_not_found", "Gone x", None),
+    ({"op": "create", "uid": "newuid_rw1", "page_title": "Paper",
+      "parent_uid": "ghost_rw2", "order_idx": 0, "text": "[[Gone]] x"},
+     "parent_not_found", "Gone x", None),
+], ids=["over a limit", "over the budget", "block gone", "parent gone"])
+def test_text_parked_with_a_title_made_plain_records_no_rewrite(
+        client, seeded_config, monkeypatch, op, reason, landed, budget):
+    if budget is not None:
+        monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK", budget)
+    r = _post(client, {"op": "create_page", "page_title": "Gone"})
+    assert r.status_code == 200, r.text
+    seen = _latest_seq(client)
+    _rename(client, "AI", "Z" * 1000)
+    assert client.delete("/api/page/Gone").status_code == 200
+    rows = _rewrite_rows(seeded_config)
+
+    r = client.post("/api/ops", json={
+        "client_id": "c1", "batch_id": f"parked_{uuid.uuid4().hex}",
+        "seen_seq": seen, "ops": [op]})
+    assert r.status_code == 200, r.text
+    assert [s["reason"] for s in r.json()["skipped"]] == [reason]
+    [(_, texts)] = _conflicts(client)
+    assert texts == [landed]
+    assert _rewrite_rows(seeded_config) == rows
 
 
 @pytest.mark.parametrize("one_batch", [False, True])

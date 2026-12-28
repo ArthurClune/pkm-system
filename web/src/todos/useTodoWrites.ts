@@ -28,6 +28,7 @@ import { dropHistory, flushOutlineDrafts, isOutlineMounted, recordHistory,
          type ListReplay } from "../outline/undoManager";
 import { ROUTES } from "../routeMeta";
 import { MAX_OPS_PER_BATCH } from "../sync/batchLimits";
+import { WriteDiscardedError } from "../sync/opQueue";
 import { useSyncActions, type SyncActions } from "../sync/SyncProvider";
 import { useWriteNotice } from "../tables/useWriteNotice";
 import { useToday } from "../useToday";
@@ -187,11 +188,12 @@ export function useTodoWrites() {
 
   /** Puts a change in the history and shows `message`, with its Undo.
    * `undone` is for a list other than the one it was made on. `tellLate` is
-   * for what the server says of the change itself. */
+   * for what the server says of the change itself, and `untell` for a change
+   * that the user discarded. */
   const record = useCallback((
     message: string, undone: () => string,
     replay: (kind: Kind, told: Told) => Promise<ListReplay>,
-  ): { entry: ListEntry; tellLate: Told["tell"] } => {
+  ): { entry: ListEntry; tellLate: Told["tell"]; untell: () => void } => {
     const entry: ListEntry = {
       freshAssets: [],
       replay: (kind) => {
@@ -220,7 +222,7 @@ export function useTodoWrites() {
     };
     recordHistory(entry);
     let takeDown = show(message, undo);
-    return { entry, tellLate };
+    return { entry, tellLate, untell: () => takeDown() };
   }, [show]);
 
   const liveText = useCallback(
@@ -290,6 +292,7 @@ export function useTodoWrites() {
       return "gone";
     }
     const onFailed = (failed: readonly TodoEdit[], error: unknown) => {
+      if (error instanceof WriteDiscardedError) return;
       const some = failed.flatMap((e) => undone.get(e) ?? []);
       const more = () => {
         void run(some, kind,
@@ -337,7 +340,7 @@ export function useTodoWrites() {
     // replay, what that did, so that the next one gives back what it found.
     let made: readonly TodoEdit[] = edits;
     // Before sending, which can fail at once.
-    const { entry, tellLate } = record(
+    const { entry, tellLate, untell } = record(
       changeMessage(edits, asked, today), () => undoneMessage(made),
       (kind, told) => undoEdits(
         kind === "undo" ? made : made.map(reversed), kind, told,
@@ -345,6 +348,10 @@ export function useTodoWrites() {
     sendEdits(edits, (failed, error) => {
       made = edits.filter((e) => !failed.includes(e));
       if (made.length === 0) dropHistory(entry);
+      if (error instanceof WriteDiscardedError) {
+        untell();
+        return;
+      }
       tellLate(failureMessage(failed, error), made.length > 0
         ? () => undoChange(entry) : undefined);
     });

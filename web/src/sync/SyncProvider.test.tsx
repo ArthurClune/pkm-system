@@ -123,6 +123,22 @@ describe("the socket and remote batches", () => {
     expect(onBatch).toHaveBeenCalledWith(remote);
   });
 
+  test("an open page hears a remote batch, though its view does not subscribe",
+  () => {
+    const page = acquireOutlineSession(canonicalTitleOf("Heard"),
+                                       [block("tuid-u1", "old")]);
+    render(<SyncProvider><p /></SyncProvider>);
+    try {
+      page.setAuthoritativeLoader("editable", async () => []);
+      act(() => lastWs().open());
+      act(() => lastWs().message({ client_id: "someone-else", ts: 1, ops: [
+        { op: "update_text", uid: uidOf("tuid-u1"), text: "theirs" }] }));
+      expect(page.getSnapshot().blocks[0].text).toBe("theirs");
+    } finally {
+      page.release();
+    }
+  });
+
   test("ignores non-batch frames (e.g. a seq nudge), still dispatches batches", () => {
     const onBatch = vi.fn();
     render(<SyncProvider><Probe onBatch={onBatch} /></SyncProvider>);

@@ -253,9 +253,9 @@ which keeps arbitrary strings out of the journal.
 FTS and refs stay untouched. It marks a uid with no block row `deleted`,
 because the feed ships a block tombstone only from a delete row.
 
-A skipped `create` or `move` shifted its destination siblings in the
-client's optimistic apply but not on the server, so the server journals them
-to bring the client back.
+The `move` of a gone block shifted its destination siblings in the client's
+optimistic apply but not on the server. Nothing else would re-ship them, so
+the server journals them to bring the client back.
 
 ## Stale batches
 
@@ -368,6 +368,10 @@ nudge. No other frame comes between the two, because `post_ops` does not yield
 the event loop there. The web relies on that: a nudge with no echo just before
 it is a write by another route, such as a page rename or delete, which only
 the nudge reports (`subscribeOtherWrites` in `sync/session.ts`).
+
+An echoed `create` or `update_text` carries the text as stored, after the
+stale unlink and the replay ([Conflicts](#conflicts)), not as sent. An open
+page shows that text without reading the block, and hashes its next edit on it.
 
 A route under [`write_txn`](#the-write-lock) nudges after its `with` block:
 `notify.nudge_threadpool` from a sync-def route, `await nudge(request, db)`

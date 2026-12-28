@@ -13,6 +13,7 @@ import { serveRpc, toPortLike } from "../replica/rpc";
 import { failingOnce, fakeCarryFiles, openRawTestDb, withDamagedFreelist }
   from "../replica/testDb";
 import { buildHandlers, type WorkerDeps } from "../replica/workerHandlers";
+import { idleQueue } from "./memReplica";
 import { createReplicaSync } from "./replicaSync";
 import {
   orderIdxOf, pageIdOf, canonicalTitleOf, uidOf, seqOf, batchIdOf, pendingRowIdOf,
@@ -60,6 +61,7 @@ test("a poison repair whose file replacement fails keeps every queued row for it
   const replica = createReplica(toPortLike(ch.port1));
   const sync = createReplicaSync({
     replica,
+    queue: idleQueue(),
     fetchJson: async (path) => {
       if (path === "/api/sync/snapshot") return SNAP;
       throw new Error(`unexpected fetch ${path}`);

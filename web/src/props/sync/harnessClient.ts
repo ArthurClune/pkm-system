@@ -56,7 +56,8 @@ import { getMeta } from "../../replica/meta";
 import { allBatches } from "../../replica/queue";
 import { serveRpc, toPortLike } from "../../replica/rpc";
 import { failingOnce, openRawTestDb } from "../../replica/testDb";
-import { buildHandlers, LEASE_EXPIRED } from "../../replica/workerHandlers";
+import { LEASE_EXPIRED } from "../../replica/recoveryLease";
+import { buildHandlers } from "../../replica/workerHandlers";
 import type { OpQueue, PoisonEvent, WriteTicket } from "../../sync/opQueue";
 import type { ReplicaSync } from "../../sync/replicaSync";
 import { createSyncSession, type SyncSession } from "../../sync/session";
@@ -576,6 +577,7 @@ export async function startClient(
       outlines: {
         track: () => undefined,
         trackLeftover: () => undefined,
+        hear: () => undefined,
         forgetLeftovers: () => undefined,
         retryPutOffReads: () => undefined,
         attachReplay: () => undefined,

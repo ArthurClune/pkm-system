@@ -22,13 +22,23 @@
 //             drain's, or a leased flush's, the lane entries ahead of its
 //             batch included (contracts/sync-recovery.md § A batch the
 //             server rejects).
+//   offline   no POST of the drain's starts while the socket is down
 //   order     the server applies this client's batches in enqueue order,
 //             lane and durable copies alike
 //   delivery  once quiescent, every batch the server accepts is applied,
-//             and no other batch is
+//             and no other batch is. Once the replica's worker has died,
+//             a stored batch with no lane copy waits for a later session,
+//             and so does the lane while a rejected batch, which only the
+//             worker can repair, still holds poison
+//   discard   a reset drops the stored batches. One that the server never
+//             applied is not delivered, and its ticket says that it was
+//             discarded; one whose ack this tab heard is delivered. One that
+//             the server applied with its ack lost may go either way
 //   claim     after every command settles, the queue holds every owner the
 //             model holds; it may hold one longer (it releases poison after
 //             the repair's delete loop, the model at the delete)
+//   heard     after every command settles, whoever listens for the barrier's
+//             changes last heard the owners that the queue holds now
 //   release   once quiescent, the queue holds no owner; a run cut off before
 //             quiescence names each owner the queue holds and the model
 //             does not
@@ -67,6 +77,9 @@ export interface QueueModel {
    * goes when that repair (or a later one) deletes its row. */
   releaseWithRepair: boolean;
   lane: boolean;
+  offline: boolean;
+  /** The replica's worker died: no replica call answers again. */
+  dead: boolean;
   /** Edits, by enqueue position, that exist only in this tab. */
   tabOnly: Set<number>;
   /** Edits safe by now that the queue was never told are. */
@@ -74,14 +87,18 @@ export interface QueueModel {
   batches: Map<BatchId, BatchInfo>;
   /** First applications, in server order. */
   applied: BatchId[];
+  /** Batches whose ack this tab heard. */
+  acked: Set<BatchId>;
+  /** Batches whose stored row a reset dropped, with no lane copy to send. */
+  discarded: Set<BatchId>;
   violations: string[];
 }
 
 export function initialModel(): QueueModel {
   return {
     startup: false, recovery: false, poison: new Set(), releaseWithRepair: false,
-    lane: false, tabOnly: new Set(), untold: new Set(),
-    batches: new Map(), applied: [], violations: [],
+    lane: false, offline: false, dead: false, tabOnly: new Set(), untold: new Set(),
+    batches: new Map(), applied: [], acked: new Set(), discarded: new Set(), violations: [],
   };
 }
 
@@ -102,6 +119,9 @@ export function notePost(m: QueueModel, batchId: BatchId, copy: string,
   if (held.length > 0) {
     m.violations.push(`barrier: ${leased ? "leased " : ""}${copy} ${batchId}` +
                       ` posted while ${held.join(", ")} held`);
+  }
+  if (m.offline && !leased) {
+    m.violations.push(`offline: ${copy} ${batchId} posted`);
   }
 }
 
@@ -154,6 +174,19 @@ export function claimProblems(m: QueueModel, holds: (o: Owner) => boolean): stri
     .map((o) => `claim: the model holds ${o}, the queue does not`);
 }
 
+/** The owners `holds` answers for, by name. */
+export function heldBy(holds: (o: Owner) => boolean): string {
+  return OWNERS.filter(holds).join(", ") || "none";
+}
+
+/** After a command settles: `heard` is what the queue held when it last said
+ * that its holders had changed. */
+export function heardProblems(heard: string, holds: (o: Owner) => boolean): string[] {
+  const now = heldBy(holds);
+  return now === heard ? []
+    : [`heard: the queue holds ${now}, and its listener last heard ${heard}`];
+}
+
 /** Edit `idx` is stored, delivered or refused. `told`: the queue heard. */
 export function noteSafe(m: QueueModel, idx: number, told: boolean): void {
   m.tabOnly.delete(idx);
@@ -192,13 +225,38 @@ export function releaseProblems(m: QueueModel, holds: (o: Owner) => boolean): st
     .map((o) => `release: ${o} still held by the queue`);
 }
 
-/** Once quiescent: what was applied matches what the server accepts. */
-export function deliveryProblems(m: QueueModel): string[] {
+/** Once quiescent: what was applied matches what the server accepts.
+ * `stored`: the batches whose durable row is still there. */
+export function deliveryProblems(m: QueueModel, stored: ReadonlySet<BatchId>): string[] {
   const problems: string[] = [];
+  const later = (id: BatchId, info: BatchInfo): boolean => m.dead &&
+    (m.poison.size > 0 || (stored.has(id) && info.persist === "ok"));
   for (const [id, info] of m.batches) {
     const applied = m.applied.includes(id);
-    if (accepted(info) && !applied) problems.push(`delivery: ${id} never applied`);
+    const dropped = later(id, info) || m.discarded.has(id);
+    if (accepted(info) && !applied && !dropped) problems.push(`delivery: ${id} never applied`);
     if (!accepted(info) && applied) problems.push(`delivery: refused ${id} applied`);
   }
   return problems;
+}
+
+/** What a settled ticket says of its batch. */
+export type Said = "delivered" | "discarded" | "failed";
+
+/** Whether `said` is wrong of `id`, or null. A batch refused before it was
+ * minted an id has none. */
+export function ticketProblem(m: QueueModel, id: BatchId | null, info: BatchInfo,
+                              said: Said): string | null {
+  const wrong = (want: string): string =>
+    `edit ${info.idx}'s ticket ${said}, want ${want}`;
+  if (id !== null && m.discarded.has(id) && !m.acked.has(id)) {
+    if (!m.applied.includes(id) && said === "delivered") {
+      return `discard: ${wrong("discarded")}`;
+    }
+    // A bad batch may have been rejected before the reset, or after it.
+    return said === "failed" && accepted(info) ? `discard: ${wrong("discarded")}` : null;
+  }
+  const want = accepted(info) ? "delivered" : "failed";
+  return said === want ? null
+    : `${said === "discarded" ? "discard" : "delivery"}: ${wrong(want)}`;
 }

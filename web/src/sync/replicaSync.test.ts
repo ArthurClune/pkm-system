@@ -4,22 +4,23 @@ import type { BatchId } from "../api/brands";
 import type { ApplyResult, Changes, Snapshot } from "../replica/apply";
 import type { BlockOp } from "../api/ops";
 import type { OpBatch, OpsAck, SkippedOp } from "../api/payloads";
+import { wallClock } from "../clock";
 import type { DroppedBatch, PendingBatch, Replica, ReplicaInit, SnapshotApplyResult } from "../replica/client";
 import { RECOVERY_LEASE_MS } from "../replica/client";
-import { createRecoveryGate } from "../replica/recoveryGate";
-import { LEASE_EXPIRED } from "../replica/workerHandlers";
+import { createRecoveryLease } from "../replica/recoveryLease";
+import { LEASE_EXPIRED } from "../replica/recoveryLease";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError } from "../replica/errors";
 import {
   uidOf, clientIdOf, batchIdOf, seqOf, pendingRowIdOf, sentBatchId, sentBody, bodyBatchId,
   ANY_STRING, defer,
 } from "../test-helpers";
-import { memReplica } from "./memReplica";
+import { idleQueue, memReplica } from "./memReplica";
 import { createOpQueue, type OpQueue } from "./opQueue";
 import type { BarrierOwner } from "./queueState";
 import {
-  createReplicaSync, LEASE_RENEW_EVERY_MS, PENDING_CHANGED_CAP, PENDING_IDS_CAP, ResetBlockedError,
+  createReplicaSync as createWithQueue, LEASE_RENEW_EVERY_MS, PENDING_CHANGED_CAP, PENDING_IDS_CAP, ResetBlockedError,
   RETRY_BASE_MS, RETRY_MAX_MS, SNAPSHOT_STALL_MS, STALL_AFTER_FAILURES, WINDOW_STRIKES,
-  type ReplicaState,
+  type ReplicaState, type ReplicaSyncDeps,
 } from "./replicaSync";
 import {
   plainSpaceTitleCanonicalizationNow as readFlag, resetPlainSpaceTitleCanonicalization,
@@ -28,6 +29,12 @@ import { opsAckOfWire } from "./wire";
 
 // Every test here picks an arbitrary id/batch-id string, same shape as the
 // production mint; these mint the brand once rather than at every call.
+/** Over the queue calls a test brings; the rest are idleQueue's. */
+const createReplicaSync = (
+  deps: Omit<ReplicaSyncDeps, "queue"> &
+    { queue?: Partial<ReplicaSyncDeps["queue"]> },
+) => createWithQueue({ ...deps, queue: idleQueue(deps.queue) });
+
 const CID = clientIdOf("c1");
 const bid = (s: string): BatchId => batchIdOf(s);
 
@@ -102,12 +109,12 @@ function fakeClaim() {
   return {
     queue: {
       pause: vi.fn(), resume: vi.fn(),
+      holds: (owner: BarrierOwner) => held && owner === "poison",
       onRelease: (fn: (owner: BarrierOwner) => void) => {
         released.add(fn);
         return () => { released.delete(fn); };
       },
     },
-    holdsPoison: () => held,
     claim: () => { held = true; },
     release: () => {
       held = false;
@@ -122,7 +129,7 @@ function fakeClaim() {
  * has. `over` stands in for the queue's barrier calls. */
 function leasedQueue(
   fetchJson: (path: string, init?: RequestInit) => Promise<unknown>,
-  over: Partial<Pick<OpQueue, "pause" | "resume" | "onRelease">> = {},
+  over: Partial<Pick<OpQueue, "pause" | "resume" | "holds" | "onRelease">> = {},
 ) {
   const real = createOpQueue(memReplica(), {
     clientId: CID,
@@ -134,9 +141,9 @@ function leasedQueue(
   });
   return {
     pause: () => undefined, resume: () => undefined,
+    holds: real.holds,
     deliverLeased: real.deliverLeased, settleCommitted: real.settleCommitted,
     onSkipped: real.onSkipped, ...over,
-    holdsPoison: () => real.holds("poison"),
   };
 }
 
@@ -466,7 +473,9 @@ describe("a pull that a page read asks for", () => {
 
   test("waits out a rebuild, then pulls from where that left off", async () => {
     let n = 0;
-    const gate = createRecoveryGate(() => `lease-${n++}`);
+    const gate = createRecoveryLease<null>({
+      clockMs: wallClock.now, after: wallClock.after, newToken: () => `lease-${n++}`,
+    });
     const snapshot = defer<Snapshot>();
     const asked: string[] = [];
     const applied: unknown[] = [];
@@ -479,7 +488,7 @@ describe("a pull that a page read asks for", () => {
           return { status: "applied", cursor: f.next_since };
         }),
         prepareRecovery: async () =>
-          ({ token: (await gate.prepare(() => null)).token, batches: [] }),
+          ({ token: (await gate.prepare(null, () => null)).token, batches: [] }),
         commitRecovery: (token) => gate.commit(token, () => {
           applied.push("snapshot");
         }),
@@ -621,7 +630,6 @@ describe("poison recovery ownership", () => {
     const { onState } = collector();
     const sync = createReplicaSync({
       replica, fetchJson, onState, queue,
-      holdsPoison: claim.holdsPoison,
     });
     await sync.start();
 
@@ -700,7 +708,6 @@ describe("poison recovery ownership", () => {
     const { onState } = collector();
     const sync = createReplicaSync({
       replica, fetchJson, onState, queue,
-      holdsPoison: claim.holdsPoison,
     });
     await sync.start();
 
@@ -742,7 +749,7 @@ describe("poison recovery ownership", () => {
     const queue = leasedQueue(fetchJson, { pause: vi.fn(), resume: vi.fn() });
     const { states, onState } = collector();
     const sync = createReplicaSync({
-      replica, fetchJson, onState, queue, holdsPoison: queue.holdsPoison,
+      replica, fetchJson, onState, queue,
     });
     await sync.start();
 
@@ -791,7 +798,6 @@ describe("poison recovery ownership", () => {
     const { onState } = collector();
     const sync = createReplicaSync({
       replica, fetchJson, onState, queue,
-      holdsPoison: claim.holdsPoison,
     });
     await sync.start(); // consumes applyCall #1 ("applied"), nothing poison-related yet
 
@@ -803,6 +809,47 @@ describe("poison recovery ownership", () => {
 
     expect(replica.calls).toContain("prepareRecovery"); // rebase actually ran
     expect(replica.calls).toContain("commitRecovery");
+  });
+
+  test("a recovery that fails once a poison repair has claimed it is left to "
+    + "the repair", async () => {
+    vi.useFakeTimers();
+    try {
+      let applies = true;
+      const replica = fakeReplica({
+        applyChanges: vi.fn(async (window: Changes) => applies
+          ? { status: "applied" as const, cursor: window.next_since }
+          : { status: "needs-bootstrap" as const }),
+      });
+      const claim = fakeClaim();
+      const { states, onState } = collector();
+      let feeds = 0;
+      const sync = createReplicaSync({
+        replica, onState, queue: claim.queue,
+        fetchJson: async (path: string) => {
+          if (path !== "/api/sync/snapshot") { feeds += 1; return feed(); }
+          if (applies) return SNAP;
+          claim.claim();
+          throw new ApiError(500, "snapshot");
+        },
+      });
+      await sync.start();
+      applies = false;
+      feeds = 0;
+
+      expect(await sync.start()).toBe(false);
+      expect(claim.queue.holds("poison")).toBe(true);
+      await vi.advanceTimersByTimeAsync(RETRY_MAX_MS);
+      expect(feeds).toBe(1);
+      expect(states.at(-1)?.mode).toBe("ready");
+
+      applies = true;
+      claim.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(feeds).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("a pull that leaves its window to a poison repair has not caught up",
@@ -817,7 +864,7 @@ describe("poison recovery ownership", () => {
     const { onState } = collector();
     applies = true;
     const sync = createReplicaSync({
-      replica, onState, queue: claim.queue, holdsPoison: claim.holdsPoison,
+      replica, onState, queue: claim.queue,
       fetchJson: async (path: string) =>
         path === "/api/sync/snapshot" ? SNAP : feed(),
     });
@@ -888,7 +935,6 @@ describe("a recovery flush through the real queue", () => {
     const replica = fakeReplica({}, { schemaMismatch: true, pendingBatches: lease });
     const sync = createReplicaSync({
       replica, fetchJson, onState: () => undefined, queue,
-      holdsPoison: () => queue.holds("poison"),
     });
     await sync.start();
     expect(trace).toEqual([
@@ -904,7 +950,6 @@ describe("a recovery flush through the real queue", () => {
     const replica = fakeReplica({}, { schemaMismatch: true, pendingBatches: lease });
     const sync = createReplicaSync({
       replica, fetchJson, onState: () => undefined, queue,
-      holdsPoison: () => queue.holds("poison"),
     });
     const started = sync.start().catch(() => undefined);
     await vi.waitFor(() => expect(trace).toEqual(["post q-1"]));
@@ -924,7 +969,6 @@ describe("a recovery flush through the real queue", () => {
     const replica = fakeReplica({}, { schemaMismatch: true, pendingBatches: lease });
     const sync = createReplicaSync({
       replica, fetchJson, onState: () => undefined, queue,
-      holdsPoison: () => queue.holds("poison"),
     });
     const started = sync.start().catch(() => undefined);
     await vi.waitFor(() => expect(trace).toEqual(["post q-1", "post q-2"]));
@@ -1794,7 +1838,7 @@ describe("resetLocalData", () => {
     const queue = leasedQueue(fetchJson, { pause: vi.fn(), resume });
     const { onState } = collector();
     const sync = createReplicaSync({
-      replica, fetchJson, onState, queue, holdsPoison: queue.holdsPoison,
+      replica, fetchJson, onState, queue,
     });
     await sync.start();
 
@@ -1896,7 +1940,6 @@ describe("resetLocalData", () => {
     const { onState } = collector();
     const sync = createReplicaSync({
       replica, fetchJson, onState, queue,
-      holdsPoison: claim.holdsPoison,
     });
     await sync.start();
     claim.claim();
@@ -1924,7 +1967,6 @@ describe("resetLocalData", () => {
     const { onState } = collector();
     const sync = createReplicaSync({
       replica, fetchJson, onState, queue,
-      holdsPoison: claim.holdsPoison,
     });
     await sync.start();
 
@@ -2444,7 +2486,6 @@ describe("window strikes", () => {
       const { states, onState } = collector();
       const sync = createReplicaSync({
         replica, fetchJson, onState, queue: claim.queue,
-        holdsPoison: claim.holdsPoison,
       });
       claim.claim();
 
@@ -2681,7 +2722,6 @@ describe("acks held across a flush and rebase", () => {
     const queue = leasedQueue(fetchJson, claim.queue);
     const sync = createReplicaSync({
       replica, fetchJson, onState: collector().onState, queue,
-      holdsPoison: claim.holdsPoison,
     });
 
     await sync.start();
@@ -3053,7 +3093,6 @@ describe("replica mode exits", () => {
       const { states, onState } = collector();
       const sync = createReplicaSync({
         replica, fetchJson, onState, queue: claim.queue,
-        holdsPoison: claim.holdsPoison,
       });
       await sync.start();
       expect(states).toEqual([{ mode: "ready" }]);
@@ -3375,7 +3414,6 @@ describe("a dead worker under a poison repair", () => {
     const { states, onState } = collector();
     const sync = createReplicaSync({
       replica, fetchJson: async () => feed(), onState, queue,
-      holdsPoison: claim.holdsPoison,
     });
     await sync.start();
     sync.onSeq(seqOf(9));
@@ -3415,7 +3453,6 @@ describe("a pull left to a poison repair", () => {
     const { queue } = claim;
     const sync = createReplicaSync({
       replica, fetchJson, onState: () => undefined, queue,
-      holdsPoison: claim.holdsPoison,
     });
     await sync.start();
     held = true;

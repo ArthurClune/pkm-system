@@ -17,7 +17,7 @@ import { resetHistory } from "../outline/undoManager";
 import { useOutline } from "../outline/useOutline";
 import { sha256Hex } from "../replica/sha256";
 import { MAX_OPS_PER_BATCH } from "../sync/batchLimits";
-import type { DeliveryOutcome } from "../sync/opQueue";
+import { WriteDiscardedError, type DeliveryOutcome } from "../sync/opQueue";
 import { SyncContext, type SyncStatus } from "../sync/SyncProvider";
 import { WriteNotice } from "../tables/WriteNotice";
 import { block, canonicalTitleOf, clientIdOf, confirmYes, defer,
@@ -244,6 +244,8 @@ function undelivered(): Promise<DeliveryOutcome> {
   return out.promise;
 }
 
+const discarded = (): Promise<DeliveryOutcome> =>
+  Promise.resolve({ status: "failed", error: new WriteDiscardedError() });
 const failed = (error: string): Promise<DeliveryOutcome> =>
   Promise.resolve({ status: "failed", error });
 
@@ -541,6 +543,17 @@ describe("a change", () => {
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
     expect(textOf()).toBe("{{TODO}} milk");
   });
+
+  it("that a reset discards goes with its notice, and says nothing",
+    async () => {
+      const { sync, server } =
+        await mount({ Alpha: [at("tuid-a", "{{TODO}} milk", 0)] });
+      deliverAs(sync, server, discarded());
+      act(() => writes.change(entries, TOGGLE));
+      await wait();
+      expect(notice()).toBeUndefined();
+      expect(textOf()).toBe("{{TODO}} milk");
+    });
 });
 
 describe("Undo", () => {
@@ -637,6 +650,17 @@ describe("Undo", () => {
     await wait();
     const back = [update("{{DOING}} milk", "{{DONE}} milk")];
     expect(sync.sent).toEqual([back, back]);
+    expect(notice()).toBeUndefined();
+  });
+
+  it("that a reset discards says nothing", async () => {
+    const { sync, server } = await mount(PAGES);
+    act(() => writes.change(entries, TOGGLE));
+    await wait();
+    server.pages.set("Alpha", [at("tuid-a", "{{DONE}} milk", 0)]);
+    deliverAs(sync, server, discarded());
+    undo();
+    await wait();
     expect(notice()).toBeUndefined();
   });
 
@@ -869,6 +893,16 @@ describe("Cmd-Z", () => {
     const { sync, server } = await mount(PAGES);
     await tick(0);
     deliverAs(sync, server, failed("no room"));
+    await tick(1);
+    await press();
+    expect(sync.sent.at(-1)).toEqual(
+      [update("{{TODO}} milk", "{{DONE}} milk")]);
+  });
+
+  it("skips a change that a reset discarded", async () => {
+    const { sync, server } = await mount(PAGES);
+    await tick(0);
+    deliverAs(sync, server, discarded());
     await tick(1);
     await press();
     expect(sync.sent.at(-1)).toEqual(

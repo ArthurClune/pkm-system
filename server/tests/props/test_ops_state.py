@@ -46,7 +46,7 @@ from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
 from props.page_links import COPIED, PageLinks, carried, link_pairs
 from props.strategies import PAGES, batch_for, seed_tree, texts, uid_pool
 from pkm.test_data.ids import (client_id_of, order_idx_of, raw_title_of,
-                               seq_of)
+                               seq_of, uid_of)
 
 pytestmark = pytest.mark.proptest
 
@@ -130,6 +130,19 @@ class ClippedOps(list):
 def status_matches_model(r: Response, outcome: Outcome) -> None:
     """The server's status for a batch is the one the model predicts."""
     assert r.status_code == outcome.status, r.text
+
+
+def echo_has_the_text_stored(app: FreshApp,
+                             echo: list[dict[str, object]]) -> None:
+    """A page open elsewhere shows a batch's echo and does not read the
+    blocks again: each block the batch wrote and left has, stored, the text
+    of the last op on it that has one."""
+    last = {uid_of(str(op["uid"])): op["text"] for op in echo if "text" in op}
+    with read_db(app.config.db_path) as con:
+        stored = {r["uid"]: r["text"] for r in con.select(
+            "SELECT uid, text FROM blocks")}
+    for uid, text in last.items():
+        assert uid not in stored or stored[uid] == text, (uid, text)
 
 
 def _snapshot(app: FreshApp) -> tuple[Any, ...]:
@@ -398,6 +411,7 @@ class OpsMachine(RuleBasedStateMachine):
         for path in outcome.paths:
             event(path)
         before = _snapshot(self.app)
+        self.app.echoes.clear()
         r = self._post(payload)
         status_matches_model(r, outcome)
         event(f"status: {r.status_code}")
@@ -415,6 +429,8 @@ class OpsMachine(RuleBasedStateMachine):
             event("kept texts")
         self.sent.append((payload["batch_id"], payload, ack))
         self.kept.update(outcome.kept_texts)
+        [echo] = self.app.echoes
+        echo_has_the_text_stored(self.app, echo)
         return outcome
 
     @rule(data=st.data())
@@ -631,6 +647,7 @@ class OpsMachine(RuleBasedStateMachine):
 
 # Floors: half the lowest share over 30 unseeded merge runs, 2026-12-26, and
 # 2026-12-28 for the deletes.
+# "skip: text_limit" counts a later run too, which reached it in 18 of 424.
 # No floor, under five events in some run:
 #   "delete page blocker: limit"
 #   "delete unless: another's words below"
@@ -676,7 +693,7 @@ class OpsMachine(RuleBasedStateMachine):
     "skip: block_not_found": 11.075,
     "skip: cycle": 0.135,
     "skip: parent_not_found": 0.369,
-    "skip: text_limit": 0.045,
+    "skip: text_limit": 0.021,
     "status: 200": 3.577,
     "status: 400": 0.432,
     "text: past a limit": 0.035,

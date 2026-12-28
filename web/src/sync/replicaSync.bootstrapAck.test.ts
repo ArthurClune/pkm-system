@@ -12,6 +12,7 @@ import { serveRpc, toPortLike } from "../replica/rpc";
 import type { ReplicaDb } from "../replica/db";
 import { openRawTestDb } from "../replica/testDb";
 import { buildHandlers } from "../replica/workerHandlers";
+import { idleQueue } from "./memReplica";
 import { createReplicaSync, PENDING_CHANGED_CAP } from "./replicaSync";
 import { PullStarvedError } from "./syncFailures";
 import {
@@ -46,6 +47,7 @@ async function setup(
   let pendingId = pendingRowIdOf(0);
   const sync = createReplicaSync({
     replica,
+    queue: idleQueue(),
     fetchJson: async (path) => {
       if (path.startsWith("/api/sync/snapshot")) {
         snapshotPaths.push(path);

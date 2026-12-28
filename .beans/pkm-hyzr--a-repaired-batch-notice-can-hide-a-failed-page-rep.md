@@ -1,11 +1,11 @@
 ---
 # pkm-hyzr
 title: A repaired-batch notice can hide a failed page repair and its Retry
-status: todo
+status: completed
 type: bug
 priority: low
 created_at: 2026-12-28T15:17:14Z
-updated_at: 2026-12-28T15:17:14Z
+updated_at: 2026-12-28T15:29:46Z
 ---
 
 ## Symptom
@@ -18,6 +18,19 @@ transitionSync (web/src/sync/syncState.ts) lets repair-succeeded replace an outl
 
 ## Checklist
 
-- [ ] A failing test in syncState.test.ts with those events
-- [ ] The failed page repair stays shown
-- [ ] The row in docs/architecture/contracts/sync-recovery.md, What the UI shows
+- [x] A failing test in syncState.test.ts with those events
+- [x] The failed page repair stays shown
+- [x] The row in docs/architecture/contracts/sync-recovery.md, What the UI shows
+
+## Summary of Changes
+
+Symptom: a page's failed repair ("outline-rejected") and its Retry vanished
+from the banner, replaced by the notice that a rejected batch was repaired.
+
+Cause: a poison-side event kept an outline problem only when it was already
+held behind. `poisonProblem` also looked at the one being shown, `poisonEnded`
+did not. An outline problem is shown, not behind, when a discard has cleared
+the banner while an earlier batch's repair still runs.
+
+Both now ask one helper. The rule is the row in
+docs/architecture/contracts/sync-recovery.md, What the UI shows.

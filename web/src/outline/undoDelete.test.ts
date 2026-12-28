@@ -12,7 +12,7 @@ import { planCommand } from "./command";
 import { openDraft } from "./draft";
 import { backspaceAtStart, splitBlock, type EditResult } from "./edits";
 import { acquireOutlineSession, trackActiveOutlineWrite,
-         type OutlineSessionHandle } from "./outlineSessions";
+         hearOutlineBatch, type OutlineSessionHandle } from "./outlineSessions";
 import { applyOps, findNode } from "./tree";
 import { historyIdle, performRedo, performUndo, recordHistory,
          registerOutlineHistory, resetHistory,
@@ -129,7 +129,7 @@ function aside(...ops: BlockOp[]): void {
   handle!.applyLocal(sync.enqueue(ops, ["page", PAGE]), ops);
 }
 const seen = (...ops: BlockOp[]) =>
-  handle!.applyRemote({ client_id: OTHER, ts: 1, ops });
+  hearOutlineBatch({ client_id: OTHER, ts: 1, ops });
 const elsewhere = (...ops: BlockOp[]) => {
   server.take(ops, OTHER);
   seen(...ops);

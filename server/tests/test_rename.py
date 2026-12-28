@@ -6,7 +6,7 @@ import pytest
 from pkm import rename
 from pkm import refs
 from pkm.refs import normalize_title
-from pkm.rename import rewrite_title_refs, rewrite_title_refs_map as _rewrite_map
+from pkm.rename import rewrite_title_refs_map as _rewrite_map
 from pkm.test_data.ids import normalized_title_of, raw_title_of
 
 GRAMMAR_FIXTURE = (
@@ -21,7 +21,7 @@ def _map(text, replacements, **kwargs):
 
 
 def _rewrite(text, old, new):
-    return rewrite_title_refs(text, raw_title_of(old), raw_title_of(new))
+    return _map(text, {old: new})
 
 
 def test_link_rewritten():

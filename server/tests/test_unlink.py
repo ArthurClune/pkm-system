@@ -14,7 +14,6 @@ from pkm.refs import canonicalize_title, extract, normalize_title
 from pkm.unlink import (
     MAX_DELETE_COPY_CHARS,
     SourceBlock,
-    apply_delete_rewrite,
     inline_block_refs,
     plain_copy,
     plan_page_delete,
@@ -69,9 +68,12 @@ def test_plain_copy_strips_marker_attribute_and_newlines():
     assert plain_copy("a\r\nb") == "a b"
 
 
-def test_apply_delete_rewrite_composes():
-    assert apply_delete_rewrite("[[AI]] ((uid_x1))", is_ai, {uid_of("uid_x1"): "[[AI]]!"}) \
-        == "AI AI!"
+def test_plan_unlinks_the_copies_it_inlines():
+    plan = plan_page_delete(
+        is_ai, {uid_of("pg_p01"): "[[AI]]!"},
+        [SourceBlock(uid_of("src_s1"), canonical_title_of("Notes"),
+                     "[[AI]] ((pg_p01))")])
+    assert plan.rewrites == {"src_s1": "AI AI!"}
 
 
 def test_plan_counts_and_rewrites():

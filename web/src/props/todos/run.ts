@@ -221,7 +221,7 @@ export function runExample(
       reached.add("newer text reported before older");
     }
     queue = queue.filter((q) => q !== batch);
-    edits = reported(edits, batch.id);
+    edits = reported(edits, batch);
     const before = state;
     const lines = sectionLines();
     send({ type: "delivered", id: batch.id });

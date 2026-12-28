@@ -130,17 +130,24 @@ export function made(
   return [...edits, ...added];
 }
 
+/** A local batch the feed does not keep, so that no report on it changes
+ * anything: besides other ops it only creates plain blocks. */
+const neverKept = (ops: readonly BlockOp[]): boolean =>
+  ops.every((op) => op.op === "create" ? !isTodoText(op.text)
+    : op.op !== "update_text" && op.op !== "delete" && op.op !== "move");
+
 /** The server takes this tab's batches in order, so a delivered edit is newer
- * than any earlier one of its block, reported or not. */
+ * than any earlier one of its block, reported or not. The earlier ones stand
+ * when the batch was never kept. */
 export function reported(
-  edits: readonly Edit[], batch: string,
+  edits: readonly Edit[], { id, ops }: Queued,
 ): readonly Edit[] {
-  const first = edits.findIndex((e) => e.batch === batch);
-  const uids = new Set(
-    edits.filter((e) => e.batch === batch).map((e) => e.uid));
+  const first = edits.findIndex((e) => e.batch === id);
+  const newer = new Set(neverKept(ops) ? []
+    : edits.filter((e) => e.batch === id).map((e) => e.uid));
   return edits
-    .filter((e, i) => i >= first || !uids.has(e.uid))
-    .map((e) => e.batch === batch ? { ...e, delivered: true } : e);
+    .filter((e, i) => i >= first || !newer.has(e.uid))
+    .map((e) => e.batch === id ? { ...e, delivered: true } : e);
 }
 
 export const refused = (

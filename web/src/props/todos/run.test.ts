@@ -47,6 +47,48 @@ describe("the todo feed property's runner", () => {
     expect(run.reached).toContain("listed block made again");
   });
 
+  // Another device types over the line d, this tab types over it later, deletes
+  // it and makes it again, and the last batch is reported first.
+  const lateReports = (
+    news: OpDraw, ...last: OpDraw[]
+  ): readonly Step[] => [
+    start, remote(news), answer, local(edit(3, null)),
+    local({ t: "delete", pick: 3 }), local(...last),
+    { t: "arrive" }, { t: "arrive" }, { t: "arrive" },
+    { t: "ack", pick: 2 }, { t: "tell" },
+  ];
+  const again: OpDraw = { t: "again", pick: 0, mark: null };
+
+  it("lets no report on a batch the feed never kept pass an older edit", () => {
+    const run = runExample({ steps: lateReports(edit(3, null), again) });
+    expect(run.problems).toEqual([]);
+  });
+
+  it("sees the older edits go at a report on a batch never kept", () => {
+    const strips: Reducer = (state, event) => {
+      const next = REAL(state, event);
+      return event.type === "delivered" && next === state
+        ? { ...state, pending: [], entries: state.base } : next;
+    };
+    const steps = lateReports(edit(3, "TODO"), again);
+    expect(runExample({ steps }).problems).toEqual([]);
+    expect(runExample({ steps }, strips).problems[0])
+      .toMatch(/^local-text: tuid-d shows/);
+  });
+
+  it("sees an older edit cover the news after a kept batch's report", () => {
+    const steps = lateReports(edit(3, null), again, edit(2, null));
+    expect(runExample({ steps }).problems).toEqual([]);
+    const covers: Reducer = (state, event) => {
+      const next = REAL(state, event);
+      return event.type !== "delivered" || next === state ? next
+        : { ...next, pending: next.pending.map((b) => b.settled ? b
+          : state.pending.find((old) => old.id === b.id) ?? b) };
+    };
+    expect(runExample({ steps }, covers).problems[0])
+      .toMatch(/^news-text: tuid-e is under plain/);
+  });
+
   it("sees a tick undone when an answer forgets it", () => {
     const forgets: Reducer = (state, event) => event.type === "loaded"
       ? REAL({ ...state, pending: [] }, event) : REAL(state, event);

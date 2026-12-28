@@ -164,6 +164,11 @@ releases only its own claim.
 | `recovery` | `runRecovery`, before its lease | the end of that run, whatever its outcome |
 | `lane` | a lane entry's terminal rejection (`deliverLaneHead`, `deliverLaneAhead`) | the first outline repair to become stable after it (`laneOwed` in `outlineRepair.ts`) |
 
+| The holders | `onBarrier` |
+|---|---|
+| gain or lose an owner, by `pause`, by `resume` or by a claim the queue makes itself | fires at once, with `holds()` already new, and after `onRelease` |
+| are claimed or released by an owner that already held, or held nothing | does not fire |
+
 | POST | Held back by |
 |---|---|
 | the ordinary drain, durable rows and lane entries alike | any owner, and a socket that is down |

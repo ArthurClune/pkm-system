@@ -37,6 +37,8 @@
 //   claim     after every command settles, the queue holds every owner the
 //             model holds; it may hold one longer (it releases poison after
 //             the repair's delete loop, the model at the delete)
+//   heard     after every command settles, whoever listens for the barrier's
+//             changes last heard the owners that the queue holds now
 //   release   once quiescent, the queue holds no owner; a run cut off before
 //             quiescence names each owner the queue holds and the model
 //             does not
@@ -170,6 +172,19 @@ const OWNERS: readonly Owner[] = ["startup", "poison", "recovery", "lane"];
 export function claimProblems(m: QueueModel, holds: (o: Owner) => boolean): string[] {
   return holders(m).filter((o) => !holds(o))
     .map((o) => `claim: the model holds ${o}, the queue does not`);
+}
+
+/** The owners `holds` answers for, by name. */
+export function heldBy(holds: (o: Owner) => boolean): string {
+  return OWNERS.filter(holds).join(", ") || "none";
+}
+
+/** After a command settles: `heard` is what the queue held when it last said
+ * that its holders had changed. */
+export function heardProblems(heard: string, holds: (o: Owner) => boolean): string[] {
+  const now = heldBy(holds);
+  return now === heard ? []
+    : [`heard: the queue holds ${now}, and its listener last heard ${heard}`];
 }
 
 /** Edit `idx` is stored, delivered or refused. `told`: the queue heard. */

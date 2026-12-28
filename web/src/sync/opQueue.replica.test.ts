@@ -1172,6 +1172,50 @@ describe("barrier claims", () => {
     q.dispose();
   });
 
+  describe("onBarrier fires for a claim the queue makes itself:", () => {
+    const heardBy = (q: ReturnType<typeof createOpQueue>): string[] => {
+      const heard: string[] = [];
+      q.onBarrier(() => heard.push(`${q.holds("poison")}/${q.holds("lane")}`));
+      return heard;
+    };
+    const refused = () => jsonResponse({ detail: "bad op" }, 400);
+
+    test("poison, as the server rejects a stored batch", async () => {
+      fetchSeq([refused]);
+      const q = createOpQueue(memReplica());
+      const heard = heardBy(q);
+      q.enqueue([op("tuid-bad")]);
+      await vi.waitFor(() => expect(q.holds("poison")).toBe(true));
+      expect(heard).toEqual(["true/false"]);
+      q.dispose();
+    });
+
+    test("lane, as the server rejects a lane entry", async () => {
+      fetchSeq([refused]);
+      const q = createOpQueue(laneOnlyReplica());
+      const heard = heardBy(q);
+      q.enqueue([op("tuid-bad")]);
+      await vi.waitFor(() => expect(q.holds("lane")).toBe(true));
+      expect(heard).toEqual(["false/true"]);
+      q.dispose();
+    });
+
+    test("poison, as a retained mark is tried again after a release",
+    async () => {
+      fetchSeq([refused]);
+      const q = createOpQueue(memReplica({
+        markPoisoned: async () => { throw new Error("mark failed"); },
+      }));
+      q.enqueue([op("tuid-bad")]);
+      await vi.waitFor(() => expect(q.poisonMarkIntents()).toHaveLength(1));
+      q.resume("poison");
+      const heard = heardBy(q);
+      await expect(q.retryPoisonMarks()).rejects.toThrow("mark failed");
+      expect(heard).toEqual(["true/false"]);
+      q.dispose();
+    });
+  });
+
   test("onRelease runs after the release, so holds() is already false inside it",
   () => {
     const q = createOpQueue(memReplica());

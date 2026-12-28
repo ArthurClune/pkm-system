@@ -69,6 +69,7 @@ const mutants = vi.hoisted(() => ({
   recoveryUnheeded: false,
   thrownReadUnasked: false,
   discardUnsaid: false,
+  claimUnsaid: false,
   /** The drain's read threw, and its next look at the barrier is due. */
   readThrew: false,
   inLeased: false,
@@ -148,8 +149,18 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
       let lane = 0;
       queue.onUnsentInMemory((n) => { lane = n; });
       let armed = false;
+      let called = false;
+      const calling = (run: () => void): void => {
+        called = true;
+        try { run(); } finally { called = false; }
+      };
       return {
         ...queue,
+        pause: (o: BarrierOwner) => { calling(() => { queue.pause(o); }); },
+        resume: (o: BarrierOwner) => { calling(() => { queue.resume(o); }); },
+        onBarrier: (fn: () => void) => queue.onBarrier(() => {
+          if (called || !mutants.claimUnsaid) fn();
+        }),
         atRisk: () => {
           armed ||= queue.atRisk();
           if (mutants.guardStays) return armed;
@@ -236,6 +247,7 @@ const disarm = (): void => {
   mutants.thrownReadUnasked = false;
   mutants.readThrew = false;
   mutants.discardUnsaid = false;
+  mutants.claimUnsaid = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -260,6 +272,10 @@ expectMutantsCaught({
     "a queue that never reports a claim breaks the claim": {
       catches: ["claim"], disarm,
       arm: () => { mutants.holdsNothing = true; },
+    },
+    "a queue that does not say it claimed is not heard": {
+      catches: ["heard"], disarm,
+      arm: () => { mutants.claimUnsaid = true; },
     },
     "a poison repair that never releases its claim breaks the release": {
       catches: ["release"], disarm,

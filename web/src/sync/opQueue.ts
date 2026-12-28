@@ -11,9 +11,10 @@
 // persistChain, delivery waits on a POST). resume emits onRelease
 // synchronously, so its listener acts on the release before any other call
 // can claim the owner again; that also needs a release listener to report
-// nothing synchronously. pause and resume emit onBarrier synchronously, so
-// holds() never disagrees with what its listener last heard; the session's
-// listener folds and reports there, which no queue call re-enters.
+// nothing synchronously. Every claim and release emits onBarrier
+// synchronously, the queue's own claims included, so holds() never disagrees
+// with what its listener last heard; the session's listener folds and
+// reports there, which no queue call re-enters.
 // settleCommitted emits onSkipped synchronously, for a sync payload
 // replicaSync has just applied. All are sound only because the method is
 // reached from effects and async paths, never from a render. enqueue emits
@@ -138,8 +139,8 @@ export interface OpQueue {
    * synchronously inside resume (see the header), and never for an owner
    * that held nothing. */
   onRelease(fn: (owner: BarrierOwner) => void): () => void;
-  /** A pause or resume changed the barrier's holders; holds() already
-   * reads the new set. */
+  /** The barrier's holders changed, by a pause, a resume or a claim the
+   * queue made itself; holds() already reads the new set. */
   onBarrier(fn: () => void): () => void;
   dispose(): void;
   /** The replica refused an op on its merits, an op is past a text limit, or
@@ -463,9 +464,14 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   };
 
   const dispatch = (event: QueueEvent) => {
+    const before = qstate.holders;
     const transition = transitionQueue(qstate, event);
     qstate = transition.state;
     runEffects(transition.effects);
+    if (event.type === "resume" && before.has(event.owner)) {
+      released.emit(event.owner);
+    }
+    if (transition.state.holders.size !== before.size) barrier.emit(undefined);
     return transition;
   };
 
@@ -955,17 +961,10 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       dispatch({ type: "set-online", online: next });
     },
     pause(owner) {
-      const held = qstate.holders.has(owner);
       dispatch({ type: "pause", owner });
-      if (!held && qstate.holders.has(owner)) barrier.emit(undefined);
     },
     resume(owner) {
-      const held = qstate.holders.has(owner);
       dispatch({ type: "resume", owner });
-      if (held) {
-        released.emit(owner);
-        barrier.emit(undefined);
-      }
     },
     holds: (owner) => qstate.holders.has(owner),
     onRelease: released.add,

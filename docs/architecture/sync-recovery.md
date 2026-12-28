@@ -188,7 +188,8 @@ posted rows over its commit.
 `OpQueue.holds(owner)` reports a claim, and `replicaSync` reads
 `holds("poison")` as its `holdsPoison` dep
 ([below](#a-batch-the-server-rejects)). `OpQueue.onRelease` fires
-synchronously inside `resume`.
+synchronously inside `resume`. `OpQueue.onBarrier` fires at every change of the
+holders, so what the banner last read is what the queue holds.
 
 The drain checks the barrier again after each `nextBatch()` read, whether it
 answered or threw, since a pause can land while the read waits on the worker's

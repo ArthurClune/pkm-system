@@ -42,7 +42,8 @@ import { createOutlineRepair } from "../../sync/outlineRepair";
 import { memReplica } from "../../sync/memReplica";
 import { createOpQueue, WriteDiscardedError, type DeliveryOutcome } from "../../sync/opQueue";
 import { batchIdOf, pendingRowIdOf, seqOf, uidOf } from "../../test-helpers";
-import { claimProblems, deliveryProblems, holders, initialModel, keepsUpProblems, noteApplied,
+import { claimProblems, deliveryProblems, heardProblems, heldBy, holders, initialModel,
+         keepsUpProblems, noteApplied,
          notePoisonRelease, notePost, noteRepairDelete, noteSafe, releaseProblems,
          ticketProblem, unloadProblems, type BatchInfo, type Mark, type Owner, type Persist,
          type Refusal } from "./queueModel";
@@ -297,6 +298,9 @@ export async function runQueueExample(
   // As useUnloadGuard hears it: asked only when the queue says it changed.
   let asks = queue.atRisk();
   queue.onAtRisk(() => { asks = queue.atRisk(); });
+  // As the session's banner hears it.
+  let heard = heldBy(queue.holds);
+  queue.onBarrier(() => { heard = heldBy(queue.holds); });
 
   const rebases: { resolve: () => void; reject: (e: unknown) => void }[] = [];
   const runtime = createClientRuntime({
@@ -618,6 +622,7 @@ export async function runQueueExample(
       if (ran) transcript.push(showCmd(c));
       await settle();
       for (const problem of [...claimProblems(model, queue.holds),
+                             ...heardProblems(heard, queue.holds),
                              ...unloadProblems(model, asks),
                              ...keepsUpProblems(model, queue.keepsUp())]) {
         if (!model.violations.includes(problem)) model.violations.push(problem);

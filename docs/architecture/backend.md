@@ -54,6 +54,7 @@ server/
 ├── ops_core.py          Core   judges, skips, contexts, effects; plan_op(), classify_skip
 ├── replay_core.py       Core   the rewrite replay: walk, steps, budget charges, classify_text_edit
 ├── ops_hash.py, ops_expect.py, conflict_notes.py   Core   batch hashes, stale `expect` entries, conflict and skip text
+├── block_authors.py     Core   whose words a block holds
 ├── ops_apply.py         Shell  apply_batch: read context, plan, execute effects
 ├── store.py             Shell  page create, delete, rename, merge; never commits
 ├── sync_meta.py         Shell  flag and generation; read_title, title_reader
@@ -89,7 +90,8 @@ one JSON array (`json_each`) instead.
 
 `schema.py` holds two DDL blocks. `BASE_DDL` is the data model, replicated
 verbatim to browser clients through `baseSchema.gen.ts`. `SERVER_DDL` holds
-the sync machinery and the todo index, and never leaves the server.
+the sync machinery, the block authors and the todo index, and never leaves
+the server.
 
 ```mermaid
 erDiagram
@@ -178,7 +180,7 @@ Shapes a read can still meet:
 
 ### Breadcrumbs and recursive traversal
 
-`routes_pages.py::_fetch_ancestors` builds the breadcrumb trail behind
+`ancestors_db.fetch_ancestors` builds the breadcrumb trail behind
 `GET /api/block/{uid}` and every backlink group. Its recursive CTE holds
 `uid` alone and joins with `UNION`, so each distinct ancestor is read once
 and a parent cycle ends the walk; `tree.ancestor_trails` rebuilds the
@@ -201,7 +203,7 @@ before the cap reads whole.
 
 | Walk | Server | Replica mirror | Cycle guard |
 |---|---|---|---|
-| Ancestors with text, for breadcrumbs and backlink groups | `routes_pages._fetch_ancestors` | `localApi/tree.ts::fetchAncestors` | `UNION` |
+| Ancestors with text, for breadcrumbs and backlink groups | `ancestors_db.fetch_ancestors` | `localApi/tree.ts::fetchAncestors` | `UNION` |
 | One block's parent chain, for a move's cycle check and the assistant card's ancestors | `ops_apply.parent_chain` | `localOps.ts::parentChain` | path string |
 | One block's subtree, deepest first, for delete, re-paging and journalling | `ops_apply._subtree_deepest_first` | `localOps.ts::subtreeUids` | path string |
 | Every block below a `[[conflict]]` header, which `/api/todos` leaves out | `routes_search._CONFLICT_COPIES` | `localApi/todos.ts::CONFLICT_COPIES` | `UNION` |

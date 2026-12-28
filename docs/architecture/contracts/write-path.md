@@ -1,6 +1,7 @@
 # Contract: the write path
 
-What `POST /api/ops` and `DELETE /api/page/{title}` do, case by case.
+What `POST /api/ops`, `DELETE /api/page/{title}` and
+`POST /api/page/{title}/rename` do, case by case.
 `server/tests/props/model.py` is written from this file and never from the
 code, so a change in behaviour edits the row here and the model together.
 The fake server of the web's undo tests and properties
@@ -24,7 +25,7 @@ belongs to one row sits in that row.
 | `set_heading`, `set_view_type`, `set_collapsed` | sets that one field | |
 | `create_page`, page absent | creates the page, empty | |
 | `create_page`, page exists | nothing changes; not an error | an empty page made offline has only this op to carry its title, and a retry sends it again (`CreatePageOp`) |
-| a blank `page_title` (`is_blank_title`) that a `create`, `create_page` or `move` resolves | resolves to `UNTITLED_PAGE_TITLE`, one page for every blank title; never a 400 | `min_length=1` lets a whitespace-only title through, and a 400 would wedge an offline client's queue |
+| a blank `page_title` (`is_blank_title`) that a `create`, `create_page` or `move` resolves | resolves to `UNTITLED_PAGE_TITLE`, one page for every blank title; never a 400 | `min_length=1` lets a whitespace-only title through, and a 400 would lose the rest of an offline client's batch |
 | text a write stores: an op's, a replay's or a conflict entry's | each `[[T]]`, `#T` and leading `T::` ref creates page T if absent (`ReindexRefs`, `store.index_ref`); a blank, refused or over-long title creates none | a `refs` row points at a page row |
 
 ## Planning
@@ -49,7 +50,7 @@ conflict on a block the same day appends under the same header.
 | Block gone, hint names no current page | `` [[conflict]] `Page` (page not found) — edit to a block the server no longer has `` |
 | Block gone, hint missing, blank or [refused](../titles-and-refs.md#refused-titles) | `` [[conflict]] (page unknown) — edit to a block the server no longer has `` |
 | Block exists, move target gone or inside it, or a replayed edit over a text limit | `` [[conflict]] [[Page]] — ((uid)) `` |
-| Guarded `delete` whose subtree changed, or a replayed one that takes another client's words | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
+| Guarded `delete` whose subtree changed, or an undo's or redo's (`copy_unless`) that takes another client's words | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
 | Any of these, when the page's name would put the header past a [text limit](#work-bounds-under-the-write-lock) | the name replaced by `(page title too long)` (`LONG_TITLE_LABEL`) |
 
 A page that exists is named by its stored title, never the hint's spelling
@@ -61,7 +62,7 @@ checking in this order:
 | Situation | Outcome |
 |---|---|
 | `base_text_hash` matches a pre-rewrite snapshot of this block, and not its current text | The `block_rewrites` rows replay over the incoming text (`replay_core.replay`), as far as the walk below goes, and it then meets the rows below |
-| A replay step is refused (`_replay_step`), or the walk reaches rows too costly to read | The block keeps its text; the edit as sent lands under a conflict header, and the ack lists the op as skipped (`text_limit`) |
+| A replay step is refused (`_replay_step`), or the walk reaches rows too costly to read | The block keeps its text; the edit lands under a conflict header, with the links the [`over_limit` row](#work-bounds-under-the-write-lock) names made plain, and the ack lists the op as skipped (`text_limit`) |
 | Incoming text, replayed if any step was taken, equals current | No-op, even with a stale hash |
 | A step was taken and the replayed text is over a text limit | As a refused step: `text_limit` |
 | `hash(current)` equals the hash the replay reached, or `base_text_hash` when no step was taken | Clean apply |
@@ -82,12 +83,14 @@ replayed step to name the title says whether the edit's base linked it
 | renames a page to it, or merges one into it, with no such row | had none |
 | none | may have had one |
 
+The first row that fits says who owns the edit's links to the title:
+
 | The base's link, followed through every step | Owner of the edit's links to the title (`replay_core.ownership`) | Reason |
 |---|---|---|
 | none | the stale unlink | the edit added the link, to the page deleted |
 | a step unlinks it | the replay: they go plain | |
-| ends at a title deleted since `seen_seq`, itself or another, and the steps stop short of the block's current text | the stale unlink | no row says what happened to the page after a user typed over the block, and another can have its title by now |
-| ends at another title, which the block does not link now, and the steps stop short of its current text | the stale unlink | after a user typed over the block, the page was renamed again or the user took the link out, and another page can have the title by now |
+| ends at a title deleted since `seen_seq`, itself or another, and the steps stop short of the block's current text | the stale unlink | |
+| ends at another title, which the block does not link now, and the steps stop short of its current text | the stale unlink | the page was renamed again, or the user took the link out |
 | ends at another title, which a page holds | the replay: they follow it | the page was renamed, and another deleted under its old name; or the link was typed back and that page renamed |
 | ends at another title, which no page holds (`store.live_titles`) | the stale unlink | the page went after a user typed over the block, so no row says so, and the links would re-create it |
 | ends at the title, the block links it now, and its page is older than the title's last delete (`store.older_pages`) | the replay, which leaves them | the page was renamed away and back, and another had the title when it was deleted |
@@ -111,7 +114,8 @@ replayed step to name the title says whether the edit's base linked it
 | hashless, to a live block | last-write-wins |
 | to a gone block, hashed or not | the text lands under a conflict header ([Missing targets](#missing-targets)) |
 
-The replay covers renames and page deletes (`replay_core._replay_step`).
+The replay covers renames, merges, the title migration and page deletes
+(`replay_core._replay_step`).
 
 `ops_core.rewrite_effects` records what a `create` or `update_text` wrote
 as a `block_rewrites` chain (`RecordRewrite`), built by
@@ -135,7 +139,7 @@ as a `block_rewrites` chain (`RecordRewrite`), built by
 |---|---|
 | no `base_subtree_hash` | the subtree goes; nothing lands |
 | `base_subtree_hash` matches | the subtree goes; nothing lands |
-| `base_subtree_hash` differs | the subtree goes, but first every descendant's text, blank ones included, lands under the conflict header, nested, with fresh uids (`ops_core.descendant_copy_effects`) |
+| `base_subtree_hash` differs | the subtree goes, but first the text of the block and of every descendant, blank ones included, lands under the conflict header, nested, with fresh uids (`ops_core.descendant_copy_effects`) |
 | `copy_unless`, and every block that goes is the client's by [its record](#block-authors) | the subtree goes; nothing lands |
 | `copy_unless`, and any block that goes is not | as `base_subtree_hash` differing: every text of the subtree lands, the client's own too |
 | `copy_unless` beside a `base_subtree_hash` | judged by `copy_unless` alone |
@@ -143,38 +147,6 @@ as a `block_rewrites` chain (`RecordRewrite`), built by
 `base_subtree_hash` covers the uid and text of the block and every
 descendant, not order or nesting (`pkm.contracts.ops.subtree_hash`, with
 its web twin in `replica/subtreeHash.ts`).
-
-## Block authors
-
-`block_authors` has one row per block, which outlives it. A block with no row
-is nobody's.
-
-| Column | Holds |
-|---|---|
-| `made_by` | the client that first created the block, while no other has written its text; else null |
-| `placed_by` | the client that last created it, while no other has written its text since; else null |
-
-| Event | `made_by` | `placed_by` |
-|---|---|---|
-| `create`, no row yet | the client | the client |
-| `create`, row there | kept if it is the client, else null | the client |
-| `update_text` that changes the stored text, clean or in conflict | kept if it is the client, else null | the same |
-| the same, and a replayed step copies a deleted block's text in for a `((ref))` | null | null |
-| `update_text` that leaves the stored text as it is | kept | kept |
-| a page delete that copies the text of a `((ref))` into the block (`store.delete_page_unlinking`) | null | null |
-| any other rewrite by the server: a rename, a merge, a page or asset delete that takes a link out | kept | kept |
-| `move`, `set_heading`, `set_view_type`, `set_collapsed` | kept | kept |
-| the block is deleted by any route, row there | kept | kept |
-| the same, no row | null | null |
-| a skipped op, an `over_limit` edit, a batch that is a 400 | kept | kept |
-
-| `copy_unless` | Sent by | A block is the client's when |
-|---|---|---|
-| `made_here` | the undo of a create | `made_by` is the batch's `client_id` |
-| `placed_here` | the redo of a delete | `placed_by` is the batch's `client_id` |
-
-`shared/fixtures/block_authors.json` holds the server and the web's fake server
-to these.
 
 ## Missing targets
 
@@ -190,7 +162,7 @@ null where nothing landed.
 | `create`, parent gone | not created; text lands | `parent_not_found` | created uid with its page, and parent uid |
 | `move`, parent gone | block stays; `move skipped: target parent <uid> not found` | `parent_not_found` | the parent uid, then the moved subtree |
 | top-level `create` into a page deleted since `seen_seq` | not created; text lands under the deleted page's name | `page_deleted` | the created uid |
-| top-level `move` onto such a page | block stays; a note naming the page | `page_deleted` | the moved subtree |
+| top-level `move` onto such a page | block stays; `` move skipped: page `Page` was deleted `` | `page_deleted` | the moved subtree |
 
 - Where a row lands text, a blank text lands nothing. A conflict, by
   contrast, keeps a blank losing text.
@@ -246,6 +218,38 @@ pruned.
 | `move` under a parent no longer on the page `page_title` names | moved onto the parent's page | the subtree |
 | `move` whose target is the block or its descendant | skipped as `move_cycle`, reported `cycle`; child `move skipped: would create a cycle` under the block's header | the moved subtree, root first |
 
+## Block authors
+
+`block_authors` has one row per block, which outlives it. A block with no row
+is nobody's.
+
+| Column | Holds |
+|---|---|
+| `made_by` | the client that first created the block, while no other has written its text or put it back; else null |
+| `placed_by` | the client that last created it, while no other has written its text since; else null |
+
+| Event | `made_by` | `placed_by` |
+|---|---|---|
+| `create`, no row yet | the client | the client |
+| `create`, row there | kept if it is the client, else null | the client |
+| `update_text` that changes the stored text, clean or in conflict | kept if it is the client, else null | the same |
+| the same, and a replayed step holds a copy of a deleted block's text (an `inline` row), whether or not the edit has the `((ref))` | null | null |
+| `update_text` that leaves the stored text as it is | kept | kept |
+| a page delete that copies the text of a `((ref))` into the block (`store.delete_page_unlinking`) | null | null |
+| any other rewrite by the server: a rename, a merge, a page or asset delete that takes a link out | kept | kept |
+| `move`, `set_heading`, `set_view_type`, `set_collapsed` | kept | kept |
+| the block is deleted by any route, row there | kept | kept |
+| the same, no row | null | null |
+| a skipped op, an `over_limit` edit, a batch that is a 400 | kept | kept |
+
+| `copy_unless` | Sent by | A block is the client's when |
+|---|---|---|
+| `made_here` | the undo of a create | `made_by` is the batch's `client_id` |
+| `placed_here` | the redo of a delete | `placed_by` is the batch's `client_id` |
+
+`shared/fixtures/block_authors.json` holds the server and the web's fake server
+to these.
+
 ## Page mutations and the sidebar
 
 `unlink.plan_page_delete` decides, before any write:
@@ -253,7 +257,7 @@ pruned.
 | Inbound reference | Delete does |
 |---|---|
 | `[[Title]]`, `#Title`, `#[[Title]]` | becomes plain text |
-| `((uid))` to a block of the page | replaced by a copy of that block's text, without its task marker or leading attribute, newlines folded |
+| `((uid))` to a block of the page | replaced by a copy of that block's text, without its task marker or leading attribute, newlines folded, and its links to the page made plain |
 | a `((uid))` inside that copy to a block of the page, itself included | replaced by that block's text, stripped and folded as above; a ref to a page block inside that becomes empty, so a cycle ends (`unlink._Copies`) |
 | a query macro naming the page | refused: 409 with `blockers` (`DeleteBlockerModel`), `reason` `query`; nothing changes |
 | a leading `Title:: v` | refused, `used_as_attribute` |
@@ -284,8 +288,9 @@ A refusal changes nothing:
 
 `unlink_title_refs` repeats until the text is stable, at most the text's
 `[[` depth plus `PASSES_PAST_DEPTH` passes. A link the passes leave makes the
-source `residual` (`unlink.unlink_settled`). Rewritten blocks get `unlink`
-and `inline` rows and a reindex, and the title goes into `page_deletions`.
+source `residual` (`unlink.unlink_settled`). Rewritten blocks get a reindex.
+[contracts/backend.md § Database](backend.md#database) has the `block_rewrites`
+and `page_deletions` rows a rename or delete leaves.
 
 ## Work bounds under the write lock
 
@@ -301,7 +306,7 @@ and `inline` rows and a reindex, and the title goes into `page_deletions`.
 | one replay step | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK` (`text_limits.py`) | `replay_core._replay_step`, before it splices (`spans.spliced_length`, `text_limits.unlink_refused`); then `classify_text_edit` judges the result | the edit lands `over_limit` |
 | a batch's replays | `MAX_BATCH_REPLAY_WORK`, `ROW_CHARS` (`replay_core.py`) | `ops_apply.BatchReplay._spend`, from `BatchReplay._read` and `BatchReplay.charge` | the edit lands `over_limit`; its step spends what is left, so every later step stops before splicing |
 | a route's rewrite of stored text: rename, merge, title migration, asset strip | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `text_limits.rewrite_text_limit_violation`, from `store.rewrite_snapshotted_blocks` (`RewriteTextLimitError`) and `routes_assets._strip_references` | refused before any block is written: a rename or merge 422, the migration 409, the strip 409 with `blockers` ([files-and-assets.md](../files-and-assets.md#assets-and-the-file-browser)) |
-| a page delete's copies: per page block, per source, and in total | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK`; the total, `MAX_DELETE_COPY_CHARS` (`unlink.py`) | `unlink._copy_length`, from `unlink.plan_page_delete` in source order | the source is refused, blocker `limit`, on the delete and its preview alike |
+| a page delete's copies: per page block, per source, and in total | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK`; the total, `MAX_DELETE_COPY_CHARS` (`unlink.py`) | `unlink._copy_length`, then `text_limits.unlink_refused` on each copy and each source, from `unlink.plan_page_delete` in source order | the source is refused, blocker `limit`, on the delete and its preview alike |
 
 `replay_core._replay_step` stops a replay step, and the edit lands
 `over_limit`, when:
@@ -327,10 +332,10 @@ The order the judges run in:
 |---|---|
 | text the op sends | judged against the limits |
 | a stored row over a limit, which a move, `set_*` op or delete touches | goes through: only sent text is judged |
-| a server rewrite (`rewrite_text_limit_violation(before, after)`) or unlink (`unlink_refused`) of an over-limit row | allowed at its length or shorter, never longer |
+| a server rewrite (`rewrite_text_limit_violation(before, after)`) or unlink (`unlink_refused`) of an over-limit row | each limit judged on its own: allowed level with the row or better, never worse |
 | a move that leaves a legacy subtree past the depth cap | refused |
 | an `over_limit` edit | lands as sent, with every title its replay deleted or renamed away made plain (`replay_core.over_limit_landing_text`). The walk goes on past the step that stopped, as far as the block's current text, so the titles of every later step it reaches are made plain too |
-| an `over_limit` edit whose walk was blind | lands as sent, with every link made plain (`over_limit_landing_text`, `blind=True`) |
+| an `over_limit` edit whose walk was blind | lands as sent, with every link made plain (`over_limit_landing_text`, on `Walk.blind`) |
 | a server-made landing at the depth cap | keeps all its text; only the nesting below the cap is lost (`ops_core.descendant_copy_effects`) |
 
 A page delete judges each copy at its projected length before building any

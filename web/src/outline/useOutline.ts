@@ -80,6 +80,8 @@ export interface Outline {
   dismissNotice(kind: NoticeKind): void;
 }
 
+/** `initial`: what the first mount shows until the session has a tree. A later
+ * one is not taken: a page that is read again goes into the session. */
 export function useOutline(
   pageTitle: CanonicalTitle,
   initial: BlockNode[],
@@ -137,6 +139,10 @@ export function useOutline(
     for (const listener of [...draftEndListenersRef.current]) listener();
   }, [unloadOwner]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopTimer = useCallback(() => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }, []);
   // The notice a refused draft showed, cleared once a flush gets past it.
   const draftNoticeRef = useRef<string | null>(null);
   // What an undo or redo last said here.
@@ -207,14 +213,11 @@ export function useOutline(
 
   /** End the pending draft and hand it over for flushing. */
   const takePendingDraft = useCallback((): PendingDraft | null => {
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    stopTimer();
     const pending = pendingRef.current;
     if (pending) endDraft();
     return pending;
-  }, [endDraft]);
+  }, [endDraft, stopTimer]);
 
   /** The notice when the pending draft holds a ref whose title the server
    * refuses, else null. Typing judges every ref but the one whose title the
@@ -234,16 +237,13 @@ export function useOutline(
     const pending = pendingRef.current;
     if (!pending) return;
     endDraft();
-    if (timerRef.current) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    stopTimer();
     draftNoticeRef.current = null;
     setNoticeSlots((s) => clearNoticeIf(s, "edit", notice));
     // listed first, so the unload guard is not detached and attached again
     dropDraft({ pageTitle, text: pending.text, notice });
     markRefusedPending();
-  }, [pageTitle, markRefusedPending, endDraft]);
+  }, [pageTitle, markRefusedPending, endDraft, stopTimer]);
 
   /** Drop a refused draft whose block has left the tree or is hidden under
    * a collapsed ancestor: no textarea can show it there. */
@@ -270,10 +270,7 @@ export function useOutline(
     releaseUnshownDraft();
     const draftNotice = draftRefusal();
     if (draftNotice !== null) {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      stopTimer();
       draftNoticeRef.current = draftNotice;
       markRefusedPending();
       setNotice("edit", draftNotice);
@@ -316,7 +313,7 @@ export function useOutline(
       setFocus(plan.focus);
     }
     return applied;
-  }, [releaseUnshownDraft, draftRefusal, takePendingDraft,
+  }, [releaseUnshownDraft, draftRefusal, takePendingDraft, stopTimer,
       markRefusedPending, pageTitle, sync, setNotice]);
 
   const edit = useCallback((uid: BlockUid, plan: (node: BlockNode,
@@ -335,27 +332,6 @@ export function useOutline(
     run((b) => ({ blocks: b, ops: [], focus: null }));
     return pendingRef.current === null;
   }, [run]);
-
-  // Parent fetches normally pair their payload with a read token before this
-  // prop changes. Direct consumers/tests still enter through the same session
-  // transition instead of bypassing causality with a naked setState.
-  const receivedInitialRef = useRef(initial);
-  useEffect(() => {
-    if (receivedInitialRef.current === initial) return;
-    receivedInitialRef.current = initial;
-    const handle = sessionRef.current;
-    if (!handle) return;
-    // Token-aware parents publish into the session before passing the exact
-    // accepted shared array down. Do not turn that already-reconciled payload
-    // into a newer, synthetic read that could hide the original causality.
-    if (handle.getSnapshot().blocks === initial) return;
-    // A parent tree never discards a draft. Flushing first makes the draft a
-    // relevant write, so the session defers the parent tree until that write
-    // settles instead of overwriting the typed text.
-    flushNow();
-    const token = handle.beginAuthoritativeRead();
-    handle.receiveAuthoritative(token, initial);
-  }, [initial, flushNow]);
 
   // The global undo manager needs to flush this outline's draft before
   // undoing, to place focus after a history batch applies here, and to say
@@ -430,16 +406,6 @@ export function useOutline(
       .catch(() => undefined); // next resync will repair
   }, [pageTitle]);
 
-  // Remote batches: the same applyOps as local edits. Text updates always
-  // land on the block tree, even for the focused block — focus does not imply
-  // an unflushed local draft. While a draft is pending the focused textarea
-  // keeps showing it (useBlockDraft asks pendingDraft), and its flush carries
-  // the hash of the draft's base, not of the remote text now in the tree. The
-  // server therefore keeps the other text as a conflict copy, whichever edit
-  // arrives first.
-  useEffect(() => sync.subscribe(
-    (batch) => sessionRef.current?.applyRemote(batch)), [sync]);
-
   // A draft on another block is flushed before this block's focus or draft
   // takes over. Its textarea may have unmounted with no blur (a remote batch
   // removed the block), and replacing the draft would drop its text.
@@ -513,10 +479,7 @@ export function useOutline(
       if (pending?.uid !== uid) return;
       pendingRef.current = { ...pending, text };
       markRefusedPending();
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      stopTimer();
       // held: the caret is mid [[ref / #tag token — autosaving now
       // would create a page from the half-typed title. The draft stays
       // pending; blur, structural edits, undo, tab-hide and navigation
@@ -703,8 +666,8 @@ export function useOutline(
     onRefusedEdit: (notice) => setNotice("edit", notice),
     onCopyNotice: (text) => setNotice(
       "copy", text === null ? null : copyFailedNotice(text)),
-  }), [run, edit, flushNow, flushOtherDraft, markRefusedPending, unloadOwner, pageTitle,
-      selection, sync, confirm, uploadAndPlace, setNotice]);
+  }), [run, edit, flushNow, flushOtherDraft, stopTimer, markRefusedPending,
+      unloadOwner, pageTitle, selection, sync, confirm, uploadAndPlace, setNotice]);
 
   const dnd = useMemo<OutlineDndApi>(() => ({
     flushDraft: flushNow,

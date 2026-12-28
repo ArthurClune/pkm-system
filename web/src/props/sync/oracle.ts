@@ -371,8 +371,7 @@ type BannerClient = Pick<HarnessClient,
 /** The banner (bannerModel.ts): the problem each client's session shows is
  * the one the model reads from its life's events and the queue's claims.
  * Both are read in one synchronous step, so no event lands between them.
- * `seen` keeps each label the example reached, for the tally: the view
- * checked, or why the life was not modelled. */
+ * `seen` keeps each label the example reached, for the tally. */
 export class BannerWatch {
   readonly seen = new Set<string>();
 
@@ -384,10 +383,6 @@ export class BannerWatch {
   check(c: BannerClient, where: string): string {
     const shown = viewOf(c.problem());
     const want = expectedBanner(c.lifeEvents(), c.heldForPoison());
-    if ("unmodelled" in want) {
-      this.seen.add(`Banner unmodelled: ${want.unmodelled}`);
-      return shown;
-    }
     if (shown !== want.view) {
       throw new Error(`banner: ${c.name} ${where} shows ${shown}, the model says` +
         ` ${want.view} (events ${c.lifeEvents().map(showSyncEvent).join(", ")})`);

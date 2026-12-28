@@ -25,7 +25,7 @@
 // not a view is there. The one order left out is a batch that arrives after
 // an outline shows a read that has it, where it is applied twice.
 import { act, cleanup, render } from "@testing-library/react";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { vi } from "vitest";
 import { setOfflineGateway } from "../../api/offlineGateway";
 import type { BlockOp } from "../../api/ops";
@@ -72,13 +72,15 @@ export interface PageReadSeam {
   /** What a pull brought before the network went is in the last word. */
   asksAgain: boolean;
   judgesTemplate: boolean;
+  /** Runs as the outline is drawn with a page the view has read. */
+  drawn(session: OutlineSessionHandle, page: BlockNode[]): void;
 }
 export const REAL_SEAM: PageReadSeam = {
   replicaHolds: (writes) => writes, catchUp: catchUpReplica,
   turnsAway: (refused) => refused.some(({ marked }) => !marked),
   forget: forgetLeftoverWrites, captures: captureActiveOutlineReads, retry: retryPutOffReads,
   statusTold: retryPutOffReads, pass: (ms) => { vi.advanceTimersByTime(ms); },
-  asksAgain: true, judgesTemplate: true,
+  asksAgain: true, judgesTemplate: true, drawn: () => undefined,
 };
 
 interface Write {
@@ -164,26 +166,33 @@ const never = () => new Promise<void>(() => undefined);
 const loader: OutlineLoader = (source, onBehind) =>
   loadOutlineBlocks(PAGE_TITLE, substituteMissingDaily, source, onBehind);
 
-function OutlineView({ initial, outlineRef }: {
+function OutlineView({ initial, outlineRef, seam }: {
   initial: BlockNode[]; outlineRef: { current: Outline | null };
+  seam: PageReadSeam;
 }) {
   const owner = useRef(Symbol("page-read"));
-  outlineRef.current =
+  const outline = outlineRef.current =
     useOutline(PAGE_TITLE, initial, confirmYes, owner.current);
+  const { session } = outline;
+  useEffect(() => {
+    if (session) seam.drawn(session, initial);
+  }, [session, initial, seam]);
   return null;
 }
 
-function PageViewStub({ outlineRef, refetchRef }: {
+function PageViewStub({ outlineRef, refetchRef, seam }: {
   outlineRef: { current: Outline | null };
+  seam: PageReadSeam;
   refetchRef: { current: () => void };
 }) {
   const { payload, reload } =
     useOutlinePageLoad(PAGE_TITLE, substituteMissingDaily);
   // React may render this again without its child.
   if (payload === null) outlineRef.current = null;
-  refetchRef.current = () => { reload("resync"); };
+  refetchRef.current = reload;
   return payload &&
-    <OutlineView initial={payload.blocks} outlineRef={outlineRef} />;
+    <OutlineView initial={payload.blocks} outlineRef={outlineRef}
+                 seam={seam} />;
 }
 
 let runs = 0;
@@ -249,6 +258,8 @@ class PageReads {
   private kept: BlockNode[] = [];
   /** How many batches this tab has heard. */
   private heard = 0;
+  /** Those of this step, and the page on screen they came to. */
+  private heardOn: { page: BlockNode[]; batches: BlockOp[][] } | null = null;
   /** The blocks this tab's writes have taken off the page, or another device's
    * while the page was on screen, or that a page read in full no longer had. */
   private readonly takenOff = new Set<string>();
@@ -667,11 +678,13 @@ class PageReads {
       ("page_title" in op && op.page_title === PAGE_TITLE));
   }
 
-  private hear(): void {
-    if (this.link === "offline") return;
+  /** The batches put on the page on screen. */
+  private hear(): BlockOp[][] {
+    if (this.link === "offline") return [];
     if (this.view && !this.live) {
       this.labels.add("a batch heard before the page is shown");
     }
+    const sent: BlockOp[][] = [];
     for (const batch of this.late.splice(0)) {
       const { ops, shown } = batch;
       if (this.view !== null) {
@@ -683,7 +696,9 @@ class PageReads {
       if (shown && this.live) continue;
       this.sync.emit({ client_id: clientIdOf("elsewhere"),
                        ts: ++this.batches, ops });
+      sent.push(ops);
     }
+    return this.live ? sent : [];
   }
 
   /** act() renders at its end, so once the read is in no outline has it. */
@@ -698,6 +713,23 @@ class PageReads {
     this.hear();
   }
 
+  /** As above, for the page on screen: the session has the answer, and the
+   * outline still shows the page as it was. */
+  private async hearBeforeDrawing(
+    ask: Ask, before: BlockNode[],
+  ): Promise<void> {
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    const handle = peekOutlineSession(PAGE_TITLE);
+    const read = handle?.getSnapshot().blocks ?? before;
+    handle?.release();
+    const outline = this.outlineRef.current;
+    this.judge(ask, true, outline && { ...outline, blocks: read }, before);
+    this.heardOn = { page: read, batches: this.hear() };
+    if (read !== before && this.heardOn.batches.length > 0) {
+      this.labels.add("a batch between a read and its drawing");
+    }
+  }
+
   private mount(node: React.ReactNode): () => void {
     const { unmount } = render(
       <SyncContext.Provider value={this.sync}>{node}</SyncContext.Provider>);
@@ -710,7 +742,7 @@ class PageReads {
 
   private openPage(): void {
     this.view = { day: false, close: this.mount(
-      <PageViewStub outlineRef={this.outlineRef}
+      <PageViewStub outlineRef={this.outlineRef} seam={this.seam}
                     refetchRef={this.refetchRef} />) };
   }
 
@@ -729,16 +761,11 @@ class PageReads {
       }
       return day;
     };
-    const unsubscribe = this.sync.subscribe((batch) => {
-      day?.applyRemote(batch);
-      if (open && day === null) reads.hear(batch);
-    });
     this.refetchRef.current = () => {
       if (open) void day?.requestAuthoritative().catch(() => undefined);
     };
     this.view = { day: true, close: () => {
       open = false;
-      unsubscribe();
       reads.release();
       unmount();
       day?.release();
@@ -749,7 +776,8 @@ class PageReads {
                     offline ? "offline" : false);
       const initial = session().getSnapshot().blocks;
       unmount = this.mount(
-        <OutlineView initial={initial} outlineRef={this.outlineRef} />);
+        <OutlineView initial={initial} outlineRef={this.outlineRef}
+                     seam={this.seam} />);
       reads.release();
     });
   }
@@ -777,7 +805,10 @@ class PageReads {
         this.view?.close();
         this.view = null;
         break;
-      case "hear": this.hear(); break;
+      case "hear":
+        this.heardOn = { page: this.outlineRef.current?.blocks ?? [],
+                         batches: this.hear() };
+        break;
       case "aside": this.aside(); break;
       case "refetch":
         if (this.view && !this.live) {
@@ -977,8 +1008,8 @@ class PageReads {
   async step(step: Step, at: number): Promise<void> {
     const answered: { ask: Ask | null } = { ask: null };
     const { reads } = this;
-    this.dropped = this.again = null;
-    const before = this.outlineRef.current?.blocks;
+    this.dropped = this.again = this.heardOn = null;
+    const before = this.outlineRef.current?.blocks ?? [];
     const settle = async () => {
       await act(async () => {
         await new Promise<void>((resolve) => { setImmediate(resolve); });
@@ -991,23 +1022,36 @@ class PageReads {
     this.asking = step.kind === "open" || step.kind === "refetch";
     act(() => { answered.ask = this.apply(step, at); });
     const { ask } = answered;
-    if (step.kind === "answer" && step.heard && ask !== null && !this.live) {
-      await act(() => this.hearBeforeMount());
+    let judged = false;
+    if (step.kind === "answer" && step.heard && ask !== null) {
+      judged = this.live;
+      await act(() => judged ? this.hearBeforeDrawing(ask, before)
+        : this.hearBeforeMount());
     }
     await settle();
+    if (step.kind === "wait" && this.reads > reads) {
+      this.labels.add("a page read again after a wait");
+    }
+    if (judged) this.judge(null, false, this.outlineRef.current, before);
+    else {
+      this.judge(ask, step.kind === "answer", this.outlineRef.current, before);
+    }
+  }
+
+  /** What a step has made of the page, whose outline showed `before`.
+   * `answer`: the step let a read answer, and `ask` is the read, if one was
+   * out. */
+  private judge(ask: Ask | null, answer: boolean, outline: Outline | null,
+                before: BlockNode[]): void {
     if (!isOutlineSessionActive(PAGE_TITLE)) {
       for (const batch of this.lacks) batch.known = [];
       // A journal keeps account of what it hears before it has the day.
       if (this.view === null) this.inDoubt = false;
     }
-    if (step.kind === "wait" && this.reads > reads) {
-      this.labels.add("a page read again after a wait");
-    }
     this.judgeRepair(ask);
-    const outline = this.outlineRef.current;
     const now = this.tree();
     const wasLive = this.live;
-    const replaced = step.kind === "answer" && outline?.blocks !== before;
+    const replaced = answer && outline?.blocks !== before;
     this.live = outline !== null && !outline.unread && now === "current";
     if (outline) {
       if (outline.ownsEditor && now !== "current") {
@@ -1017,7 +1061,7 @@ class PageReads {
         this.problem("editable", `the page on screen became ${now}`);
       }
       if (wasLive && ask?.repair && !this.repair && ask.offline &&
-          (before ?? []).length > 0 && this.givenTo(ask).length === 0) {
+          before.length > 0 && this.givenTo(ask).length === 0) {
         this.labels.add("a repair finds nothing of a page on screen");
       }
       if (this.live && ask !== null) this.noteShown(ask, outline.blocks);
@@ -1025,11 +1069,15 @@ class PageReads {
         this.labels.add("the replica answers for a page on screen");
         // A repair needs one with no refused write on it, whatever it lacks.
         if (replaced && !ask.repair) {
-          this.judgeKept(ask, before ?? [], outline.blocks);
+          this.judgeKept(ask, before, outline.blocks);
         }
       }
       if (this.live && (!wasLive || replaced)) {
         this.judgeRead(ask, outline, wasLive);
+      }
+      if (this.live && wasLive && this.heardOn) {
+        const { page, batches } = this.heardOn;
+        this.same("heard", applyAll(page, batches), outline.blocks);
       }
       if (wasLive && ask !== null && this.askedBeforeEdit(ask)) {
         this.labels.add("an answer that comes after a later edit");

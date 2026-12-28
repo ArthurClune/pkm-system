@@ -25,11 +25,11 @@ import { pendingSetStillCovered } from "./pendingGuard";
 import { allBatches, deleteBatch, type DurablePendingRow, enqueueBatch,
          importPendingRows, markPoisoned, nextBatch, pendingCount,
          poisonedBatches, readPendingRows } from "./queue";
-import { createRecoveryGate, INVALID_TOKEN } from "./recoveryGate";
+import { createRecoveryLease } from "./recoveryLease";
 import type { RpcHandlers } from "./rpc";
 
-/** A renewal, commit or abort for a lease that expired before it arrived. */
-export const LEASE_EXPIRED = "the download paused too long to finish the repair";
+
+type DiscardFile = () => Promise<void> | void;
 
 export interface WorkerDeps {
   openDb(): Promise<ReplicaDb>;
@@ -39,7 +39,7 @@ export interface WorkerDeps {
    * the next openDb() creates an empty one. The escape from damage a logical
    * rebuild cannot get past, and from a file that cannot take a leftover
    * carry's rows. */
-  discardDbFile?(): Promise<void> | void;
+  discardDbFile?: DiscardFile;
   /** Where a rebase commits the queue before a file replacement unlinks the
    * old file. Without one, a rebase never replaces the file. */
   carry?: CarryStore;
@@ -73,7 +73,6 @@ function readPendingBatches(db: ReplicaDb): PendingBatch[] {
   // Guardrail: runs BEFORE any teardown decision, and reads only the
   // migration-stable columns so a newer client can always extract wire-format
   // JSON from an older database.
-  if (!tableExists(db, "pending_ops")) return [];
   const batches = allBatches(db);
   // The cursor is read separately and only when its table exists: an older
   // file flushes without it.
@@ -85,19 +84,20 @@ function readPendingBatches(db: ReplicaDb): PendingBatch[] {
     ? { ...b, seen_seq: seen.get(b.batch_id) } : b);
 }
 
-/** An older file gets the client tables it lacks, so a queue handler that
- * runs before init() never meets a missing table. schema_version stays
- * stale, so init() still runs the reset that rebuilds them from CLIENT_DDL. */
-const ensureClientTables = (d: ReplicaDb, ensured: WeakSet<ReplicaDb>): void => {
-  // Once per handle a worker has opened: a replaced file is a new handle,
-  // and a handle without sync_client_meta is never memoised, so a file that
-  // is still to be built is re-checked.
-  if (ensured.has(d)) return;
-  if (!tableExists(d, "sync_client_meta")) return;
-  if (!tableExists(d, "replay_log") || !tableExists(d, "pending_seen")) {
+/** `d` with every table a queue handler reads. A new file gets the whole
+ * schema, whichever handler comes first: the first edit can beat the socket
+ * connect that triggers init(), and must not wait for it. It is one
+ * transaction, so a worker that dies here leaves an empty file rather than
+ * one init() would have to reset. An older file gets the client tables it
+ * lacks; its schema_version stays stale, so init() still reports the
+ * mismatch whose reset rebuilds them from CLIENT_DDL. */
+const ensureSchema = (d: ReplicaDb): ReplicaDb => {
+  if (!tableExists(d, "sync_client_meta")) {
+    d.transaction(() => { installSchema(d); });
+  } else if (!tableExists(d, "replay_log") || !tableExists(d, "pending_seen")) {
     d.exec(CLIENT_DDL);
   }
-  ensured.add(d);
+  return d;
 };
 
 function readDurablePendingRows(db: ReplicaDb): DurablePendingRow[] {
@@ -208,11 +208,44 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
       throw unusable;
     }
   };
-  /** The carried rows into `d`, with the same fresh-file rule init and
-   * enqueue apply: a file with no schema gets one first. */
-  const importCarried = (d: ReplicaDb, rows: readonly DurablePendingRow[]): void => {
-    if (!tableExists(d, "sync_client_meta")) installSchema(d);
-    importPendingRows(d, rows);
+  /** Delete the file and open a new one, whose pending row ids restart, so
+   * no recorded acked seq may outlive the old one. */
+  const replaceFile = async (discard: DiscardFile): Promise<ReplicaDb> => {
+    ackedSeqs.clear();
+    // A discard that throws after closing must not leave a closed handle
+    // memoised.
+    try { await discard(); } finally { dbPromise = null; }
+    return db();
+  };
+  /** Replace the file and keep `rows`, ids included. The carry commits them
+   * before the old file goes and is discarded once the new file has imported
+   * them, so a failure or a dead worker at any step leaves every row in the
+   * old file, the carry or the new file, where the next handler finds it
+   * (adoptLeftoverCarry). */
+  const moveQueue = async (rows: readonly DurablePendingRow[],
+                           { carry, discard, why, cause }: {
+                             carry: CarryStore; discard: DiscardFile;
+                             why: string; cause: unknown;
+                           }): Promise<ReplicaDb> => {
+    const hadCarry = carry.exists();
+    try {
+      carry.write(rows);
+    } catch (error: unknown) {
+      console.warn(`replica: ${why}; the file stays, since its rows could not be`
+                   + " carried", cause);
+      // The old file keeps the rows. A carry this write created would be
+      // adopted as a short copy of them, so it goes, best effort; one that
+      // was there before may hold rows the old file does not, so it stays.
+      if (!hadCarry) {
+        try { carry.discard(); } catch { /* adoption copes with it */ }
+      }
+      throw error;
+    }
+    console.warn(`replica: ${why}, replacing the file`, cause);
+    const fresh = ensureSchema(await replaceFile(discard));
+    importPendingRows(fresh, rows);
+    carry.discard();
+    return fresh;
   };
   /** Import a carry left by a file replacement that did not finish, discard
    * it, and resolve to the database that now holds its rows.
@@ -257,28 +290,18 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
       carry.discard();
       return d;
     }
-    let target = d;
     try {
-      importCarried(target, rows);
+      importPendingRows(ensureSchema(d), rows);
     } catch (error: unknown) {
       if (!deps.discardDbFile) throw error;
-      console.warn("replica: the replica file cannot take the carried rows,"
-                   + " replacing it", error);
-      const held = probe(() => readDurablePendingRows(target), () => []);
-      const kept = mergeCarriedRows(rows, held);
-      // committed to the carry before the old file goes, so a failure from
-      // here on keeps the merged rows durable instead of only in memory
-      carry.write(kept);
-      // the new file's ids restart from the kept rows, as after a rebuild
-      ackedSeqs.clear();
-      // A discard that throws after closing must not leave a closed handle
-      // memoised; the carry already holds the rows.
-      try { await deps.discardDbFile(); } finally { dbPromise = null; }
-      target = await db();
-      importCarried(target, kept);
+      const held = probe(() => readDurablePendingRows(d), () => []);
+      return moveQueue(mergeCarriedRows(rows, held), {
+        carry, discard: deps.discardDbFile, cause: error,
+        why: "the replica file cannot take the carried rows",
+      });
     }
     carry.discard();
-    return target;
+    return d;
   };
   /** The database, for every handler that reads or writes the queue. A
    * carry that exists holds rows no replica file is known to hold, so it is
@@ -288,12 +311,13 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
    * is the rows' only copy and must not be adopted into a half-built file;
    * so does diagnostics, which only reads and must report on an unwell
    * database even when an adoption would fail. */
-  const ensuredHandles = new WeakSet<ReplicaDb>();
   const queueDb = async (): Promise<ReplicaDb> => {
     const d = await adoptLeftoverCarry(await db());
-    ensureClientTables(d, ensuredHandles);
+    if (!ensured.has(d)) ensured.add(ensureSchema(d));
     return d;
   };
+  // Once per handle: a replaced or reopened file is a new one.
+  const ensured = new WeakSet<ReplicaDb>();
   /** "Queue unreadable": the file's pending_ops (or its schema) reads as
    * damaged. Every queue handler would fail the same way for good, a
    * recovery's prepareRecovery included, since a rebuild reads the queue
@@ -305,18 +329,11 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     const carry = deps.carry;
     if (!carry || !deps.discardDbFile) throw error;
     const old = await db();
-    console.warn("replica: the pending queue cannot be read, replacing the file"
-                 + " with the rows that can", error);
     const carried = carry.exists() ? probe(() => carry.read(), () => []) : [];
-    const kept = mergeCarriedRows(carried, salvagePendingRows(old));
-    carry.write(kept);
-    ackedSeqs.clear();
-    try { await deps.discardDbFile(); } finally { dbPromise = null; }
-    const fresh = await db();
-    importCarried(fresh, kept);
-    carry.discard();
-    ensureClientTables(fresh, ensuredHandles);
-    return fresh;
+    return moveQueue(mergeCarriedRows(carried, salvagePendingRows(old)), {
+      carry, discard: deps.discardDbFile, cause: error,
+      why: "the pending queue cannot be read",
+    });
   };
   /** Whether `error` says the queue itself cannot be read: corruption whose
    * file also fails a plain read of pending_ops. Corruption elsewhere (an
@@ -359,66 +376,37 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
   const noteDropped = (dropped: readonly DroppedBatch[] | void): void => {
     for (const row of dropped ?? []) noteAck(row.id, row.seq);
   };
+  /** Whether a payload the server read at `seq` still covers the pending
+   * rows (pendingGuard.ts). A snapshot's seq serves as a window's latest_seq
+   * does: the server reads MAX(seq) in the same read transaction as the rows.
+   *
+   * An ack for an id outside `expected` is then forgotten, which bounds the
+   * map: pulls and bootstraps each run one at a time and read their pending
+   * ids afresh for every fetch, so that ack was noted before the next fetch,
+   * which the server answers after its commit. This holds only while no pull
+   * runs beside a bootstrap, which replicaSync ensures: it pulls only once
+   * started, and bootstraps only before. */
+  const covers = (d: ReplicaDb, expected: readonly PendingRowId[],
+                  seq: SyncSeq): boolean => {
+    const covered = pendingSetStillCovered(
+      expected, allBatches(d).map((batch) => batch.id), ackedSeqs, seq);
+    const asked = new Set(expected);
+    for (const id of ackedSeqs.keys()) {
+      if (!asked.has(id)) ackedSeqs.delete(id);
+    }
+    return covered;
+  };
   const nowMs = deps.nowMs ?? (() => Date.now());
-  const clockMs = deps.clockMs ?? wallClock.now;
-  const after = deps.after ?? wallClock.after;
   const newBatchId = deps.newBatchId ?? freshBatchId;
   const applySnapshotToDb = deps.applySnapshot ?? applySnapshot;
-  const gate = createRecoveryGate(
-    deps.newRecoveryToken ?? (() => crypto.randomUUID()));
-  /** The recovery lease the gate holds. The worker frees the gate once
-   * clockMs() reaches `deadline` (null: never) unless a commit has begun;
-   * every timer is cleared when the lease changes hands, so the one that
-   * fires is always this lease's. */
-  interface HeldLease {
-    token: string;
-    fingerprint: string;
-    deadline: number | null;
-    stopTimer: (() => void) | null;
-    committing: boolean;
-  }
-  let preparedRows: HeldLease | null = null;
-  // Remembered so a late renewal, commit or abort can say why it is refused.
-  let expiredToken: string | null = null;
+  const gate = createRecoveryLease<{
+    batches: PendingBatch[]; fingerprint: string;
+  }>({
+    clockMs: deps.clockMs ?? wallClock.now, after: deps.after ?? wallClock.after,
+    newToken: deps.newRecoveryToken ?? (() => crypto.randomUUID()),
+  });
   const fingerprint = (rows: readonly DurablePendingRow[]): string =>
     JSON.stringify(rows);
-  const stopExpiry = (held: HeldLease): void => {
-    held.stopTimer?.();
-    held.stopTimer = null;
-  };
-  const clearPrepared = (token: string): void => {
-    if (preparedRows?.token !== token) return;
-    stopExpiry(preparedRows);
-    preparedRows = null;
-  };
-  const expire = (held: HeldLease): void => {
-    clearPrepared(held.token);
-    expiredToken = held.token;
-    void gate.abort(held.token).catch(() => undefined);
-  };
-  const armExpiry = (held: HeldLease): void => {
-    if (held.deadline === null) return;
-    held.stopTimer = after(Math.max(0, held.deadline - clockMs()), () => {
-      held.stopTimer = null;
-      // A timer can fire before the deadline the clock reads.
-      if (held.deadline !== null && clockMs() < held.deadline) armExpiry(held);
-      else expire(held);
-    });
-  };
-  /** The lease `token` names while no commit has begun, or null. A lease
-   * whose deadline has passed is expired here first, so no call can revive
-   * it in the moment before its timer runs. */
-  const liveLease = (token: string): HeldLease | null => {
-    const held = preparedRows;
-    if (held !== null && !held.committing && held.deadline !== null
-        && clockMs() >= held.deadline) {
-      expire(held);
-    }
-    return preparedRows?.token === token && !preparedRows.committing
-      ? preparedRows : null;
-  };
-  const refusal = (token: string): Error =>
-    new Error(token === expiredToken ? LEASE_EXPIRED : INVALID_TOKEN);
   const rebuildSchema = (d: ReplicaDb, snapshot?: Snapshot): void => {
     // SQLite DDL is transactional. Keeping the active connection and doing the
     // logical rebuild in one transaction means schema or snapshot failure rolls
@@ -454,6 +442,10 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
       d.exec("PRAGMA foreign_keys=ON");
     }
   };
+  /** How to delete the file, if `error` is damage only a new one escapes and
+   * the host can delete files. */
+  const escapeFrom = (error: unknown): DiscardFile | undefined =>
+    isCorruptionMessage(messageOf(error)) ? deps.discardDbFile : undefined;
   /** rebuildSchema, falling back to a brand-new file. The logical rebuild
    * rewrites the same file, so page-level damage (a broken freelist or page
    * map, which quick_check reports and the FTS checks do not) fails its DROPs
@@ -464,22 +456,12 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     try {
       rebuildSchema(await db(), snapshot);
     } catch (error: unknown) {
-      rebuildSchema(await replaceFileAfter(error), snapshot);
+      const discard = escapeFrom(error);
+      if (!discard) throw error;
+      console.warn("replica: rebuild hit file-level corruption, replacing the file",
+                   error);
+      rebuildSchema(await replaceFile(discard), snapshot);
     }
-  };
-  /** Delete the damaged file and open a fresh one, if `error` is corruption
-   * and the host can delete files; otherwise rethrow `error`.
-   * `beforeDiscard` runs once the file is known to be going and before
-   * anything is deleted; if it throws, the file is kept. */
-  const replaceFileAfter = async (
-    error: unknown, beforeDiscard?: () => void,
-  ): Promise<ReplicaDb> => {
-    if (!deps.discardDbFile || !isCorruptionMessage(messageOf(error))) throw error;
-    beforeDiscard?.();
-    console.warn("replica: rebuild hit file-level corruption, replacing the file",
-                 error);
-    try { await deps.discardDbFile(); } finally { dbPromise = null; }
-    return db();
   };
   /** A rebase, and on the same file-level damage the same escape, except
    * that a rebase keeps the durable queue: the rejected-batch repair runs one
@@ -493,14 +475,9 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
    * their wire text. Only the rest are replayed and, on the replacement
    * path, carried. If the snapshot fails, the deletes roll back with it.
    *
-   * The durable boundary: the rows are committed to the carry database
-   * before the damaged file and its journal are unlinked. The new file
-   * imports them from the carry by id once its schema is installed, and the
-   * carry is discarded as soon as that import commits, so a later snapshot
-   * failure leaves the rows in the new file and nothing stale behind to be
-   * adopted again. From the unlink to that commit the carry is the only
-   * copy, which is why every queue handler adopts a leftover carry before it
-   * serves. */
+   * The snapshot is applied to a replacement only after moveQueue has
+   * discarded the carry, so its failure leaves the rows in the new file and
+   * nothing stale behind to be adopted again. */
   const rebaseOrReplaceFile = async (
     snapshot: Snapshot, rows: readonly DurablePendingRow[],
     acked: readonly AckedBatch[],
@@ -520,35 +497,19 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
       // id above it may be reused by another batch.
       // No durable place for the rows: keep the damaged file, which still
       // holds them, rather than replace it.
-      const carry = deps.carry;
-      if (!carry) throw error;
-      const fresh = await replaceFileAfter(error, () => {
-        try {
-          carry.write(remaining);
-        } catch (writeError: unknown) {
-          // The damaged file keeps the rows. A carry left behind would be
-          // adopted as a short copy of them, so it goes now, best effort.
-          try { carry.discard(); } catch { /* adoption copes with it */ }
-          throw writeError;
-        }
+      const { carry } = deps;
+      const discard = escapeFrom(error);
+      if (!carry || !discard) throw error;
+      const fresh = await moveQueue(remaining, {
+        carry, discard, cause: error, why: "rebuild hit file-level corruption",
       });
-      rebuildSchema(fresh);
-      importPendingRows(fresh, carry.read());
-      carry.discard();
       applySnapshotToDb(fresh, snapshot, nowMs());
     }
   };
 
   return {
     async enqueue({ ops, batchId }) {
-      return gate.run(() => withQueue((d) => {
-        // the first edit can beat the socket connect that triggers init():
-        // a fresh database gets its schema here so durability never waits.
-        // An existing database (any version) is left alone — init() owns
-        // schema-mismatch detection and recovery.
-        if (!tableExists(d, "sync_client_meta")) installSchema(d);
-        return enqueueBatch(d, ops, nowMs(), batchId);
-      }));
+      return gate.run(() => withQueue((d) => enqueueBatch(d, ops, nowMs(), batchId)));
     },
     async nextBatch() {
       return gate.run(() => withQueue(nextBatch));
@@ -585,9 +546,7 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
       // exactly as it is for every other handler. Consumers derive
       // "no-replica" from that rejection.
       return gate.run(() => withQueue((d) => {
-        const fresh = !tableExists(d, "sync_client_meta");
-        const pendingBatches = fresh ? [] : readPendingBatches(d);
-        if (fresh) installSchema(d);
+        const pendingBatches = readPendingBatches(d);
         return {
           empty: getMeta(d, "generation") === null,
           cursor: parseSyncSeq(Number(getMeta(d, "cursor") ?? 0)) ?? INITIAL_SEQ,
@@ -600,44 +559,18 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     },
     async applySnapshot({ snapshot, expectedPendingIds }) {
       return gate.run(() => withQueue((d) => {
-        // snapshot.seq plays the role of a window's latest_seq: the server
-        // reads MAX(seq) in the same read transaction as the rows, so a
-        // snapshot at seq >= an acked batch's seq already carries that batch.
-        // One that predates an ack would be applied with the batch neither in
-        // it nor pending to replay, so the bootstrap refetches instead.
-        const covered = pendingSetStillCovered(
-          expectedPendingIds, allBatches(d).map((batch) => batch.id),
-          ackedSeqs, snapshot.seq);
-        // Bootstrap is single-flight and names its pending set afresh for
-        // every attempt, so an acked seq for an id outside this set was noted
-        // before the next fetch, which the server answers after that commit:
-        // drop it here to keep the map bounded. That holds only while no pull
-        // runs beside a bootstrap, which replicaSync ensures: it pulls only
-        // once started, and bootstraps only before.
-        const expected = new Set(expectedPendingIds);
-        for (const id of ackedSeqs.keys()) {
-          if (!expected.has(id)) ackedSeqs.delete(id);
+        if (!covers(d, expectedPendingIds, snapshot.seq)) {
+          return { status: "pending-changed" };
         }
-        if (!covered) return { status: "pending-changed" };
         noteDropped(applySnapshotToDb(d, snapshot, nowMs()));
         return { status: "applied" };
       }));
     },
     async applyChanges({ feed, expectedPendingIds }) {
       return gate.run(() => withQueue((d) => {
-        const currentPendingIds = allBatches(d).map((batch) => batch.id);
-        const covered = pendingSetStillCovered(
-          expectedPendingIds, currentPendingIds, ackedSeqs, feed.latest_seq);
-        // pullLoop is single-flight and snapshots the pending set afresh for
-        // every window, so an acked seq for an id outside this snapshot was
-        // noted before the next window's fetch, which the server answers
-        // after that commit: drop it here to keep the map bounded. As for
-        // applySnapshot, this needs no bootstrap running beside the pull.
-        const expected = new Set(expectedPendingIds);
-        for (const id of ackedSeqs.keys()) {
-          if (!expected.has(id)) ackedSeqs.delete(id);
+        if (!covers(d, expectedPendingIds, feed.latest_seq)) {
+          return { status: "pending-changed" };
         }
-        if (!covered) return { status: "pending-changed" };
         // Only the rows this pull read when it named its pending batches to
         // the server may be dropped as already applied. The cover check above
         // already refuses a window when a row was queued since; passing the
@@ -652,8 +585,7 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
       return gate.run(() => withQueue(readPendingBatches));
     },
     async poisonedBatches() {
-      return gate.run(() => withQueue((d) =>
-        tableExists(d, "pending_ops") ? poisonedBatches(d) : []));
+      return gate.run(() => withQueue(poisonedBatches));
     },
     async pendingCount() {
       return gate.run(() => withQueue(pendingCount));
@@ -666,71 +598,37 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     },
     async prepareRecovery(payload) {
       const expiresAtMs = Number(payload?.expiresAtMs);
-      const hasDeadline = Number.isFinite(expiresAtMs);
-      const prepared = await gate.prepare(async () => {
-        const { batches, durableRows } = await withQueue((d) => ({
-          batches: readPendingBatches(d), durableRows: readDurablePendingRows(d),
-        }));
-        if (hasDeadline && clockMs() >= expiresAtMs) {
-          throw new Error("recovery preparation expired");
-        }
-        return { batches, fingerprint: fingerprint(durableRows) };
-      });
-      if (hasDeadline && clockMs() >= expiresAtMs) {
-        await gate.abort(prepared.token);
-        throw new Error("recovery preparation expired");
-      }
-      preparedRows = {
-        token: prepared.token,
-        fingerprint: prepared.value.fingerprint,
-        deadline: hasDeadline ? expiresAtMs : null,
-        stopTimer: null,
-        committing: false,
-      };
-      armExpiry(preparedRows);
-      return { token: prepared.token, batches: prepared.value.batches };
+      const { token, value } = await gate.prepare(
+        Number.isFinite(expiresAtMs) ? expiresAtMs : null,
+        () => withQueue((d) => ({
+          batches: readPendingBatches(d),
+          fingerprint: fingerprint(readDurablePendingRows(d)),
+        })));
+      return { token, batches: value.batches };
     },
     async renewRecovery({ token, expiresAtMs }) {
       if (!Number.isFinite(expiresAtMs)) {
         throw new Error("invalid lease deadline");
       }
-      const held = liveLease(token);
-      if (held === null) throw refusal(token);
-      // The later deadline wins: a renewal delivered late never shortens it.
-      if (held.deadline !== null && expiresAtMs > held.deadline) {
-        held.deadline = expiresAtMs;
-        stopExpiry(held);
-        armExpiry(held);
-      }
+      gate.renew(token, expiresAtMs);
       return null;
     },
     async commitRecovery({ token, input }) {
-      const held = liveLease(token);
-      if (held === null) throw refusal(token);
-      // The commit is not under the lease: once it begins, nothing expires it.
-      held.committing = true;
-      stopExpiry(held);
-      try {
-        await gate.commit(token, async () => {
-          const current = readDurablePendingRows(await queueDb());
-          if (fingerprint(current) !== held.fingerprint) {
-            throw new Error("pending rows changed during recovery");
-          }
-          if (input.kind === "reset") {
-            await rebuildOrReplaceFile(input.snapshot);
-          } else {
-            await rebaseOrReplaceFile(input.snapshot, current, input.acked);
-          }
-        });
-        return null;
-      } finally {
-        clearPrepared(token);
-      }
+      await gate.commit(token, async (prepared) => {
+        const current = readDurablePendingRows(await queueDb());
+        if (fingerprint(current) !== prepared.fingerprint) {
+          throw new Error("pending rows changed during recovery");
+        }
+        if (input.kind === "reset") {
+          await rebuildOrReplaceFile(input.snapshot);
+        } else {
+          await rebaseOrReplaceFile(input.snapshot, current, input.acked);
+        }
+      });
+      return null;
     },
     async abortRecovery(token) {
-      if (liveLease(token) === null) throw refusal(token);
-      clearPrepared(token);
-      await gate.abort(token);
+      gate.abort(token);
       return null;
     },
     async diagnostics() {

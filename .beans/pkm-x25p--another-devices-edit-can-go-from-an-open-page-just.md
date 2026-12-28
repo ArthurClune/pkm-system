@@ -1,11 +1,11 @@
 ---
 # pkm-x25p
 title: Another device's edit can go from an open page just after a reconnect
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-28T15:20:55Z
-updated_at: 2026-12-28T15:20:55Z
+updated_at: 2026-12-28T16:26:16Z
 ---
 
 ## Symptom
@@ -20,7 +20,15 @@ The effect on initial in web/src/outline/useOutline.ts gives the page's session 
 
 ## Checklist
 
-- [ ] A failing test: a remote batch between receiveAuthoritative and the rerender with its tree stays
-- [ ] The effect goes. initial is for the first mount only
-- [ ] The two tests in useOutline.reconciliation.test.tsx that give a tree through the prop give it through the session
-- [ ] The page-read property reaches a batch in that gap, with a floor and a mutant
+- [x] A failing test: a remote batch between receiveAuthoritative and the rerender with its tree stays
+- [x] The effect goes. initial is for the first mount only
+- [x] The two tests in useOutline.reconciliation.test.tsx that give a tree through the prop give it through the session
+- [x] The page-read property reaches a batch in that gap, with a floor and a mutant
+
+## Summary of Changes
+
+Symptom: another device's edit goes from an open page that has just been read again, until the next read. Cause: the effect on `initial` in `useOutline.ts` put the tree a view was drawn with back into the session, over a batch heard since the read's answer. The effect is gone, and `initial` is for the first mount only. The rule is in docs/architecture/frontend-editor.md, "Driving a session from a view".
+
+One test changed its claim, since the prop was the only way to it: a page read again no longer flushes a live draft first. No view ever got that flush, because each gave the session's own blocks back. The test now holds what a read through the session does: the draft stays, and its flush names the text it was typed over.
+
+The page-read property has the rule `heard`, a batch between a read and its drawing (with a floor), and the mutant "a view gives the session the page it is drawn with".

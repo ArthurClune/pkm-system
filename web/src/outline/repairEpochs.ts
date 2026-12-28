@@ -48,7 +48,6 @@ export interface RepairCohort {
 interface RepairEpoch {
   cohort: RepairCohort;
   repairedState: Map<RepairTarget, unknown>;
-  inFlight: Map<RepairTarget, Promise<void>>;
   read: Set<RepairTarget>;
   onStable: Set<() => void>;
   completion: Promise<void>;
@@ -75,24 +74,17 @@ export function keepRepaired(target: RepairTarget, from: unknown,
   if (repaired && repaired.get(target) === from) repaired.set(target, to);
 }
 
-function repairTargetOnce(
+function repairTarget(
   epoch: RepairEpoch,
   target: RepairTarget,
 ): Promise<void> {
-  const current = epoch.inFlight.get(target);
-  if (current) return current;
   const read = target.repairRead(epoch.read.has(target));
   epoch.read.add(target);
-  const run = read
+  return read
     .then((state) => {
       if (state !== null) epoch.repairedState.set(target, state);
     })
-    .finally(() => {
-      epoch.inFlight.delete(target);
-      target.settle();
-    });
-  epoch.inFlight.set(target, run);
-  return run;
+    .finally(() => { target.settle(); });
 }
 
 function liveTargets(epoch: RepairEpoch): RepairTarget[] {
@@ -109,7 +101,7 @@ async function runRepairEpoch(epoch: RepairEpoch): Promise<void> {
     );
     if (pending.length > 0) {
       await Promise.all(
-        pending.map((target) => repairTargetOnce(epoch, target)),
+        pending.map((target) => repairTarget(epoch, target)),
       );
       continue;
     }
@@ -141,7 +133,6 @@ export function runRepair(
   const epoch: RepairEpoch = {
     cohort,
     repairedState: new Map(),
-    inFlight: new Map(),
     read: new Set(),
     onStable: new Set(onStable ? [onStable] : []),
     completion: Promise.resolve(),

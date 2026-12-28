@@ -12,10 +12,8 @@ const mode = (m: "ready" | "stalled" | "no-replica" | "recovery-failed",
   type: "replica-state", prev: "ready", status,
   state: m === "ready" ? { mode: m } : { mode: m, error: "x" },
 });
-const view = (events: SyncEvent[], held = false): unknown => {
-  const want = expectedBanner(events, held);
-  return "view" in want ? want.view : want;
-};
+const view = (events: SyncEvent[], held = false): string =>
+  expectedBanner(events, held).view;
 
 describe("expectedBanner", () => {
   it("shows the poison problem's latest phase while the replica is there", () => {
@@ -69,7 +67,64 @@ describe("expectedBanner", () => {
       .toEqual({ view: "none", rules: ["stall ended behind a poison problem"] });
   });
 
-  it("does not judge what the docs leave to the code", () => {
-    expect(expectedBanner([{ type: "dismiss" }], false)).toEqual({ unmodelled: "dismiss" });
+  it("puts a poison problem without its repair over an outline one", () => {
+    const failed: SyncEvent = {
+      type: "outline-repair-failed", error: "e", repairError: "x",
+    };
+    const behind: SyncEvent[] = [{ type: "repair-started", event }, failed];
+    expect(view(behind)).toBe("rejected-batch running");
+    expect(view([...behind, { type: "repair-succeeded", event }]))
+      .toBe("outline-rejected failed");
+    expect(view([...behind, mode("no-replica")])).toBe("outline-rejected failed");
+    expect(view([failed, { type: "repair-succeeded", event }]))
+      .toBe("outline-rejected failed");
+  });
+
+  it("lets a notice give way to a problem of the other kind", () => {
+    const repaired: SyncEvent = { type: "outline-repair-succeeded", error: "e" };
+    const started: SyncEvent = { type: "outline-repair-started", error: "e" };
+    const marked: SyncEvent = { type: "poison-mark-failed", event, error: "e" };
+    expect(view([{ type: "repair-succeeded", event }, started, repaired,
+                 { type: "dismiss" }])).toBe("none");
+    expect(view([repaired, marked, { type: "poison-intents-discarded" }]))
+      .toBe("none");
+    expect(view([marked, repaired, { type: "poison-intents-discarded" }]))
+      .toBe("outline-rejected repaired");
+    expect(view([marked, repaired, { type: "repair-succeeded", event },
+                 { type: "dismiss" }])).toBe("none");
+    expect(view([mode("no-replica"), repaired, { type: "repair-started", event }]))
+      .toBe("replica-unusable");
+  });
+
+  it("follows a reset on the stalled banner, until its outcome is dismissed", () => {
+    const running: SyncEvent[] = [mode("stalled"), { type: "reset-started" }];
+    const blocked: SyncEvent[] = [...running, { type: "reset-blocked", pending: 1 }];
+    expect(view([...running, mode("ready"), { type: "dismiss" }]))
+      .toBe("replica-stalled running");
+    expect(view([...running, { type: "reset-succeeded" }])).toBe("none");
+    expect(view([...blocked, mode("stalled")])).toBe("replica-stalled blocked");
+    expect(view([...blocked, { type: "dismiss" }])).toBe("none");
+    expect(view([...blocked, { type: "dismiss" }, mode("stalled")]))
+      .toBe("replica-stalled");
+    expect(view([...running, { type: "outline-repair-succeeded", error: "e" },
+                 { type: "dismiss" }])).toBe("replica-stalled");
+  });
+
+  it("brings a dismissed stall back when a later problem ends while it lasts", () => {
+    const dismissed: SyncEvent[] = [mode("stalled"),
+      { type: "reset-failed", error: "e" }, { type: "dismiss" }];
+    const discovery: SyncEvent[] = [
+      { type: "poison-discovery-failed", error: "e" },
+      { type: "poison-discovery-cleared" }];
+    const notice: SyncEvent[] = [
+      { type: "outline-repair-succeeded", error: "e" }, { type: "dismiss" }];
+    for (const later of [discovery, notice]) {
+      expect(expectedBanner([...dismissed, ...later], false)).toEqual({
+        view: "replica-stalled",
+        rules: expect.arrayContaining([
+          "a dismissed stall back when a later problem ended"]) as string[],
+      });
+      expect(view([...dismissed, mode("ready"), ...later])).toBe("none");
+    }
   });
 });

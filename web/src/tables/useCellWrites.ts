@@ -15,7 +15,8 @@ import type { BlockOp } from "../api/ops";
 import type { QueryRecordModel } from "../api/payloads";
 import { textLimitNotice, textLimitViolation } from "../grammar/textLimits";
 import { peekOutlineSession } from "../outline/outlineSessions";
-import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
+import { WriteDiscardedError, type DeliveryOutcome,
+         type WriteTicket } from "../sync/opQueue";
 import { useSyncActions } from "../sync/SyncProvider";
 import { newUid } from "../uid";
 import {
@@ -37,9 +38,11 @@ export function useCellWrites(patch: Patch) {
   // the queue drops them. Only `delivered` failing means dropped: a
   // `settled` failure the replica did not reject still retains and delivers
   // the ops. A drop the server or replica refused also desyncs, and the
-  // resync refetch that follows replaces whatever this revert left.
+  // resync refetch that follows replaces whatever this revert left. One that
+  // the user discarded takes its notice down with `untell`, and says nothing.
   const send = useCallback((r: QueryRecordModel, ops: BlockOp[],
-                            shown: Fix, unsent: Fix): boolean => {
+                            shown: Fix, unsent: Fix,
+                            untell: () => void): boolean => {
     for (const op of ops) {
       if (op.op !== "update_text" && op.op !== "create") continue;
       const over = textLimitViolation(op.text);
@@ -70,7 +73,8 @@ export function useCellWrites(patch: Patch) {
         inFlight.current.delete(done);
         if (outcome.status === "delivered") return;
         patch(r.key, unsent);
-        show(`The write to ${r.page_title} failed: ${String(outcome.error)}`);
+        if (outcome.error instanceof WriteDiscardedError) untell();
+        else show(`The write to ${r.page_title} failed: ${String(outcome.error)}`);
       });
     inFlight.current.add(done);
     return true;
@@ -85,10 +89,13 @@ export function useCellWrites(patch: Patch) {
     const inverse = inverseCellWrite(r, key, ops);
     const written: Fix = (cur) => patchRecord(cur, key, ops);
     const undone: Fix = (cur) => restoreCell(cur, r, key);
-    if (!send(r, ops, written, undone)) return false;
-    show(
+    let untell = (): void => undefined;
+    if (!send(r, ops, written, undone, () => untell())) return false;
+    untell = show(
       writeMessage(r.cells[key]?.key_raw ?? column.label, value, r.page_title),
-      { replays: inverse, run: () => { send(r, inverse, undone, written); } });
+      { replays: inverse, run: () => {
+        send(r, inverse, undone, written, () => undefined);
+      } });
     return true;
   }, [send, show]);
 

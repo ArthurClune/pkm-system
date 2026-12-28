@@ -23,8 +23,10 @@ from pkm.contracts.ops import (BlockOp, BlockUid, MoveOp, Sha256Hex,
                                UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import RawTitle
+from pkm.database import Db
 from pkm.server import ops_apply, ops_core, replay_core
 from pkm.server.ops_apply import BatchReplay
+from pkm.server.ops_core import OpContext
 from pkm.server.replay_core import RewriteHistory
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
@@ -87,6 +89,22 @@ def test_ops_replays_nothing_over_the_current_text(
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=600, stateful_step_count=30))),
         "model_agrees", "deletes_agree")
+
+
+def test_typed_back_echoes_the_text_stored(monkeypatch: pytest.MonkeyPatch
+                                           ) -> None:
+    """The echo of a replayed edit has the text as sent."""
+    real = ops_apply._broadcast_op
+
+    def as_sent(db: Db, op: BlockOp, ctx: OpContext) -> dict[str, object]:
+        echoed = real(db, op, ctx)
+        return ({**echoed, "text": op.text}
+                if isinstance(op, UpdateTextOp) else echoed)
+
+    monkeypatch.setattr(ops_apply, "_broadcast_op", as_sent)
+    expect_caught(settings(TEETH, max_examples=200)(
+        given(st.data(), st.just(TURNS))(typed_back)),
+        "echo_has_the_text_stored")
 
 
 def test_typed_back_ends_a_walk_part_way(monkeypatch: pytest.MonkeyPatch
@@ -303,11 +321,11 @@ def test_typed_back_sees_a_link_open_another_page(
     """A replay that stops short of the block's text is taken to say which
     page has a title deleted since, as one that reaches it does."""
     _only_the_check_without_a_model(monkeypatch)
-    real = replay_core.stale_unlink_titles
+    real = replay_core.ownership
     monkeypatch.setattr(
-        ops_apply, "stale_unlink_titles",
-        lambda stale, followed, current, reached, live, canonical: real(
-            stale, followed, current, True, live, canonical))
+        ops_apply, "ownership",
+        lambda linked, followed, current, reached, *rest: real(
+            linked, followed, current, True, *rest))
     expect_caught(settings(TEETH, max_examples=1500)(
         given(st.data(), st.just(("take name", "type", "edit")))(typed_back)),
         "links_open_their_pages")
@@ -320,7 +338,8 @@ def test_typed_back_sees_a_copy_for_a_link_its_sender_added(
     _only_the_check_without_a_model(monkeypatch)
     monkeypatch.setattr(
         replay_core, "drops_retyped_link",
-        lambda current, replayed, unlinked, steps, canonical: bool(unlinked))
+        lambda current, replayed, owned, steps, canonical: bool(
+            owned.unlinked))
     expect_caught(settings(TEETH, max_examples=1500)(
         given(st.data(), st.just(("delete", "edit")))(typed_back)),
         "own_edits_never_conflict")
@@ -333,16 +352,18 @@ def test_typed_back_sees_a_queue_conflict_with_itself(
     turns are the ones that lead there, which `test_typed_back` reaches
     under a floor of its own."""
     _only_the_check_without_a_model(monkeypatch)
-    followed = ops_apply.followed_titles
+    followed = replay_core.followed_titles
     monkeypatch.setattr(ops_apply, "followed_titles", lambda *args: {
         title: now for title, now in followed(*args).items()
         if now is not None})
     real = replay_core.drops_retyped_link
-    monkeypatch.setattr(
-        replay_core, "drops_retyped_link",
-        lambda current, replayed, unlinked, steps, canonical: real(
-            current, "", unlinked,
-            [replace(step, unlinked=set()) for step in steps], canonical))
+
+    def drops(current, replayed, owned, steps, canonical):
+        steps = [replace(step, unlinked=set()) for step in steps]
+        return real(current, "", replace(owned, followed=followed(
+            owned.unlinked, steps, canonical)), steps, canonical)
+
+    monkeypatch.setattr(replay_core, "drops_retyped_link", drops)
     expect_caught(settings(TEETH, max_examples=1500)(
         given(st.data(), st.just(("take name", "take name", "edit")))(typed_back)),
         "own_edits_never_conflict")

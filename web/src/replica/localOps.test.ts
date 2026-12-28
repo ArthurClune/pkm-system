@@ -1,18 +1,18 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { BatchId, RawTitle } from "../api/brands";
+import type { BatchId } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { opBumpsUpdatedAt } from "../outline/blockStamps";
-import { applyLocalOps, getOrCreateLocalPage, LocalOpError, subtreeUids } from "./localOps";
+import { applyLocalOp, getOrCreateLocalPage, LocalOpError, subtreeUids, tryLocalOp } from "./localOps";
 import { setPlainSpaceTitleCanonicalization } from "./meta";
 import { openTestDb, type TestDb } from "./testDb";
 import { batchIdOf, canonicalTitleOf, orderIdxOf, pageIdOf, uidOf, rawTitleOf } from "../test-helpers";
 
 const bid = (s: string): BatchId => batchIdOf(s);
-/** applyLocalOps for a fixed test batch; `opts` overrides the id. */
+/** applyLocalOp on each op, for a fixed test batch; `opts` overrides the id. */
 const apply = (db: TestDb["db"], ops: BlockOp[], nowMs: number,
                opts: { batchId?: BatchId } = {}): void =>
-  applyLocalOps(db, ops, nowMs, { batchId: bid("t"), ...opts });
+  ops.forEach((op) => { applyLocalOp(db, op, nowMs, { batchId: bid("t"), ...opts }); });
 
 let t: TestDb;
 afterEach(() => { vi.restoreAllMocks(); });
@@ -146,7 +146,7 @@ describe("getOrCreateLocalPage", () => {
   });
 });
 
-describe("applyLocalOps", () => {
+describe("applyLocalOp", () => {
   const forbiddenTitleOps: [string, BlockOp][] = [
     ["create_page target", { op: "create_page", page_title: rawTitleOf("Bad #Page") }],
     ["create target", { op: "create", uid: uidOf("uid_bad1"),
@@ -165,32 +165,6 @@ describe("applyLocalOps", () => {
       .toThrow(LocalOpError);
     expect(replicaState()).toEqual(before);
   });
-
-  const atomicOps: [string, BlockOp, string, RawTitle][] = [
-    ["explicit page title", { op: "create_page", page_title: rawTitleOf("Atomic #Bad") },
-      "page_title", rawTitleOf("Atomic #Bad")],
-    ["extracted reference", { op: "update_text", uid: uidOf("uid_r2"),
-      text: "[[Atomic #Bad Ref]]" }, "reference", rawTitleOf("Atomic #Bad Ref")],
-  ];
-  test.each(atomicOps)("preflights a full batch before a later forbidden %s",
-    (_name, invalidOp, source, title: RawTitle) => {
-      t.db.exec("INSERT INTO sidebar_entries(id, title, order_idx) VALUES (1, 'AI', 0)");
-      const before = replicaState();
-
-      let thrown: unknown;
-      try {
-        apply(t.db, [
-          { op: "update_text", uid: uidOf("uid_r1"), text: "would partially apply" },
-          invalidOp,
-        ], 99);
-      } catch (error) {
-        thrown = error;
-      }
-
-      expect(thrown).toBeInstanceOf(LocalOpError);
-      expect(thrown).toMatchObject({ opIndex: 1, source, title, rejected: true });
-      expect(replicaState()).toEqual(before);
-    });
 
   test("create shifts following siblings and reindexes refs", () => {
     apply(t.db, [{
@@ -404,19 +378,33 @@ describe("applyLocalOps", () => {
     expect(pages).toEqual([{ page_id: pages[0]?.page_id, title: "A B" }]);
   });
 
-  test("a batch applies atomically: a bad op rolls the whole batch back", () => {
-    // A missing target is skipped, not a failure, so this now
-    // needs an op that still throws: a create whose uid already exists.
+  test("tryLocalOp rolls an op that throws back alone, and says so", () => {
+    // A missing target is skipped, not a failure, so this needs an op that
+    // still throws once it has shifted its siblings: a create whose uid exists.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    expect(() => apply(t.db, [
-      { op: "update_text", uid: uidOf("uid_r1"), text: "changed" },
-      { op: "create", uid: uidOf("uid_r2"), page_title: rawTitleOf("AI"), parent_uid: null,
-        order_idx: orderIdxOf(0), text: "collides" },
-    ], 99)).toThrow();
+    const tried = t.db.transaction(() => [
+      { op: "update_text" as const, uid: uidOf("uid_r1"), text: "changed" },
+      { op: "create" as const, uid: uidOf("uid_r2"), page_title: rawTitleOf("AI"),
+        parent_uid: null, order_idx: orderIdxOf(0), text: "collides" },
+      { op: "set_heading" as const, uid: uidOf("uid_r2"), heading: 2 as const },
+    ].map((op) => tryLocalOp(t.db, op, 99, { batchId: bid("t") })));
+    expect(tried).toEqual([true, false, true]);
     expect(warn).toHaveBeenCalledWith(
       "sqlite3_step() rc=", 1555, "SQLITE_CONSTRAINT_PRIMARYKEY", "SQL =",
       expect.stringContaining("INSERT INTO blocks"));
-    expect(blockRow("uid_r1").text).toBe("first"); // rolled back
+    expect(blockRow("uid_r1")).toMatchObject({ text: "changed", order_idx: 0 });
+    expect(blockRow("uid_r2")).toMatchObject({ text: "second", order_idx: 1, heading: 2 });
+  });
+
+  test("tryLocalOp rolls back an op its caller refuses, seen as applied", () => {
+    const before = replicaState();
+    let seen: string | null = null;
+    const kept = t.db.transaction(() => tryLocalOp(
+      t.db, { op: "update_text", uid: uidOf("uid_r1"), text: "[[Brand New]]" }, 99,
+      { batchId: bid("t") }, () => { seen = blockRow("uid_r1").text; return false; }));
+    expect(kept).toBe(false);
+    expect(seen).toBe("[[Brand New]]");
+    expect(replicaState()).toEqual(before);
   });
 
   describe("missing-target ops are skipped, not thrown, like the server", () => {
@@ -564,7 +552,7 @@ describe("opBumpsUpdatedAt agrees with what the replica actually writes", () => 
   });
 });
 
-describe("applyLocalOps: replay log", () => {
+describe("applyLocalOp: replay log", () => {
   /** absent pre-images read as null order_idx, text and updated_at; the
    * pre-image's values stay as the JSON stored them */
   const log = () => t.db.select(

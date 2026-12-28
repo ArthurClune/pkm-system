@@ -2,7 +2,6 @@
 page that took the title since. Unmarked: these run in the default suite.
 `typed_back` draws two of the three too rarely to rely on."""
 from collections.abc import Callable
-from dataclasses import replace
 
 import pytest
 
@@ -17,20 +16,22 @@ from test_ops_endpoint import (_chained_push, _latest_seq, _ml_texts, _rename,
 BASE = "see [[Aa]]"
 LENT = [("rename", "Aa", "Dd"), ("rename", "Bb", "Aa"), ("delete", "Aa")]
 
-unlink_titles = replay_core.stale_unlink_titles
+ownership = replay_core.ownership
 
 
-def as_if_reached(stale, followed, current, _, *rest):
-    return unlink_titles(stale, followed, current, True, *rest)
+def as_if_reached(linked, followed, current, _, *rest):
+    return ownership(linked, followed, current, True, *rest)
 
 
-def deletes_unknown(stale, *rest):
-    return unlink_titles(replace(stale, deleted=frozenset()), *rest)
+def deletes_unknown(linked, followed, current, reached, _, *rest):
+    return ownership(linked, followed, current, reached, frozenset(), *rest)
 
 
-def block_links_all(stale, followed, _, reached, live, canonical):
+def block_links_all(linked, followed, _, reached, deleted, older, live,
+                    canonical):
     text = " ".join(f"[[{name}]]" for name in live)
-    return unlink_titles(stale, followed, text, reached, live, canonical)
+    return ownership(linked, followed, text, reached, deleted, older, live,
+                     canonical)
 
 
 # Each history, and the part of the rule it needs, undone.
@@ -74,5 +75,5 @@ def test_a_stale_link_opens_no_page_that_took_its_title(
             app.close()
 
     judge()
-    monkeypatch.setattr(ops_apply, "stale_unlink_titles", undone)
+    monkeypatch.setattr(ops_apply, "ownership", undone)
     expect_caught(judge, "links_open_their_pages")

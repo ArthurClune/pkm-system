@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { applyChanges, type Changes } from "./apply";
 import { titleForDate } from "./daily";
-import { applyLocalOps, getOrCreateLocalPage } from "./localOps";
+import { applyLocalOp, getOrCreateLocalPage } from "./localOps";
 import { setMeta } from "./meta";
 import { deleteBatch, enqueueBatch, nextBatch } from "./queue";
 import { remapLocalPage } from "./reconcile";
@@ -119,8 +119,8 @@ describe("reconcile on feed page delivery", () => {
     ackNext();
     // a ref to the local page by hand, so u's record of uid_l2 holds one
     t.db.exec("INSERT INTO refs VALUES ('uid_l2', ?, 'link')", [negId]);
-    applyLocalOps(t.db, [{ op: "update_text", uid: uidOf("uid_l2"), text: "edited" }],
-                  60, { batchId: batchIdOf("u") });
+    applyLocalOp(t.db, { op: "update_text", uid: uidOf("uid_l2"), text: "edited" },
+                 60, { batchId: batchIdOf("u") });
     t.db.transaction(() => {
       t.db.exec("PRAGMA defer_foreign_keys = ON");
       remapLocalPage(t.db, { localId: pageIdOf(negId), targetId: pageIdOf(7) });
@@ -150,9 +150,9 @@ describe("reconcile on feed page delivery", () => {
     // batch's records already gone), which a later acked batch moves away
     t.db.exec("INSERT INTO blocks(uid, page_id, parent_uid, order_idx, text)" +
               " VALUES ('tuid-s', ?, NULL, 1, 'kept')", [negId]);
-    applyLocalOps(t.db, [{ op: "move", uid: uidOf("tuid-s"), parent_uid: null,
-                           order_idx: orderIdxOf(0), page_title: rawTitleOf("AI") }],
-                  60, { batchId: batchIdOf("u") });
+    applyLocalOp(t.db, { op: "move", uid: uidOf("tuid-s"), parent_uid: null,
+                         order_idx: orderIdxOf(0), page_title: rawTitleOf("AI") },
+                 60, { batchId: batchIdOf("u") });
 
     // the server's page for the title arrives short of the head
     applyChanges(t.db, feed({

@@ -1,5 +1,6 @@
 import { expect, vi } from "vitest";
-import { acquireOutlineSession, isOutlineEditorActive } from "./outline/outlineSessions";
+import { acquireOutlineSession, hearOutlineBatch, isOutlineEditorActive }
+  from "./outline/outlineSessions";
 import { applyOps, findNode } from "./outline/tree";
 import type { Outline } from "./outline/useOutline";
 import type { BlockOp } from "./api/ops";
@@ -351,7 +352,10 @@ export function makeSync(status: SyncStatus = "connected",
     storesAtOnce: () => true,
     sent,
     tickets,
-    emit: (batch) => subs.forEach((fn) => fn(batch)),
+    emit: (batch) => {
+      hearOutlineBatch(batch);
+      subs.forEach((fn) => fn(batch));
+    },
     emitLocal,
     emitOtherWrite: () => otherWriteSubs.forEach((fn) => fn()),
     ...over,

@@ -4,11 +4,11 @@ import { describe, expect, test } from "vitest";
 import type { BlockUid, OrderIdx, RawTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { applyChanges } from "./apply";
-import { applyLocalOps } from "./localOps";
+import { applyLocalOp } from "./localOps";
 import { setMeta } from "./meta";
 import { skipsOnMissingTarget } from "./missingTarget";
 import { enqueueBatch } from "./queue";
-import { openTestDb } from "./testDb";
+import { openTestDb, type TestDb } from "./testDb";
 import { batchIdOf, canonicalTitleOf, fixtureText, orderIdxOf, rawTitleOf, seqOf, shaOf, uidOf } from "../test-helpers";
 import type { CanonicalTitle } from "../api/brands";
 
@@ -33,6 +33,13 @@ interface PlacementCase {
   pages_absent: string[];
 }
 
+interface StampCase {
+  name: string;
+  op: Raw;
+  blocks: string[];
+  pages: string[];
+}
+
 interface PlacedBlock {
   uid: BlockUid;
   page: string;
@@ -47,6 +54,7 @@ const fixture = JSON.parse(readFileSync(new URL(
   placement_state: { pages: unknown[];
                      blocks: Raw[] };
   placement_cases: PlacementCase[];
+  stamp_cases: StampCase[];
 };
 
 const HEADINGS = [1, 2, 3] as const;
@@ -131,27 +139,31 @@ describe("skipsOnMissingTarget", () => {
   });
 });
 
+function seedPlacementState(t: TestDb): void {
+  const pageIds = new Map<CanonicalTitle, number>(
+    fixture.placement_state.pages.map((p) => [
+      canonicalTitleOf(fixtureText(p, "title")), (p as { id: number }).id]));
+  for (const [title, id] of pageIds) {
+    t.db.exec("INSERT INTO pages(id, title) VALUES (?, ?)", [id, title]);
+  }
+  for (const b of fixture.placement_state.blocks.map(placedOf)) {
+    t.db.exec(
+      "INSERT INTO blocks(uid, page_id, parent_uid, order_idx, text)" +
+      " VALUES (?,?,?,?,?)",
+      [b.uid, pageIds.get(canonicalTitleOf(b.page))!, b.parent_uid, b.order_idx, b.uid]);
+  }
+}
+
 // Where a create or move lands in the replica's local apply, pinned to the
 // same table the server's write path passes (test_ops_core.py), so an
 // optimistic placement is the one the feed later confirms. A replay case
 // enqueues the ops and then applies a feed window that ships nothing, so
 // the window rewinds the batch and replays it as a first apply.
-describe("applyLocalOps placement agrees with the server", () => {
+describe("applyLocalOp placement agrees with the server", () => {
   test.each(fixture.placement_cases)("$name", async (c) => {
     const t = await openTestDb();
     try {
-      const pageIds = new Map<CanonicalTitle, number>(
-        fixture.placement_state.pages.map((p) => [
-          canonicalTitleOf(fixtureText(p, "title")), (p as { id: number }).id]));
-      for (const [title, id] of pageIds) {
-        t.db.exec("INSERT INTO pages(id, title) VALUES (?, ?)", [id, title]);
-      }
-      for (const b of fixture.placement_state.blocks.map(placedOf)) {
-        t.db.exec(
-          "INSERT INTO blocks(uid, page_id, parent_uid, order_idx, text)" +
-          " VALUES (?,?,?,?,?)",
-          [b.uid, pageIds.get(canonicalTitleOf(b.page))!, b.parent_uid, b.order_idx, b.uid]);
-      }
+      seedPlacementState(t);
 
       if (c.replay) {
         setMeta(t.db, "generation", "gen-1");
@@ -163,7 +175,9 @@ describe("applyLocalOps placement agrees with the server", () => {
           pages: [], blocks: [], sidebar: [], tombstones: [],
         }, 100)).toEqual({ status: "applied", cursor: 1 });
       } else {
-        applyLocalOps(t.db, c.ops.map(mintOp), 99, { batchId: batchIdOf("t") });
+        for (const op of c.ops.map(mintOp)) {
+          applyLocalOp(t.db, op, 99, { batchId: batchIdOf("t") });
+        }
       }
 
       const placed = new Map(t.db.select(
@@ -177,6 +191,25 @@ describe("applyLocalOps placement agrees with the server", () => {
         expect(t.db.select("SELECT 1 AS n FROM pages WHERE title = ?", ["n"], [title]))
           .toEqual([]);
       }
+    } finally {
+      t.close();
+    }
+  });
+});
+
+// Nothing in the seed has an updated_at, so whatever has one was stamped.
+describe("applyLocalOp stamps what the server stamps", () => {
+  test.each(fixture.stamp_cases)("$name", async (c) => {
+    const t = await openTestDb();
+    try {
+      seedPlacementState(t);
+      applyLocalOp(t.db, mintOp(c.op), 99, { batchId: batchIdOf("t") });
+      expect({
+        blocks: t.db.select("SELECT uid FROM blocks WHERE updated_at IS NOT NULL ORDER BY uid",
+                            ["uid"]).map((r) => r.uid),
+        pages: t.db.select("SELECT title FROM pages WHERE updated_at IS NOT NULL ORDER BY title",
+                           ["title"]).map((r) => r.title),
+      }).toEqual({ blocks: c.blocks, pages: c.pages });
     } finally {
       t.close();
     }

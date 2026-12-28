@@ -1,5 +1,4 @@
-"""Properties of rename.rewrite_title_refs / rewrite_title_refs_map over
-generated block texts.
+"""Properties of rename.rewrite_title_refs_map over generated block texts.
 
 Two kinds of oracle, neither of which calls rename.py:
 
@@ -26,14 +25,13 @@ from pkm.refs import (
     target_canonical_title,
     title_syntax_reason,
 )
-from pkm.rename import rewrite_title_refs as _rewrite_raw
 from pkm.rename import rewrite_title_refs_map as _rewrite_map_raw
 from pkm.rename import spelled_or_canonical
 from pkm.test_data.ids import raw_title_of
 
 
 def rewrite_title_refs(text: str, old: str, new: str) -> str:
-    return _rewrite_raw(text, raw_title_of(old), raw_title_of(new))
+    return rewrite_title_refs_map(text, {old: new})
 
 
 def rewrite_title_refs_map(text: str, replacements: dict[str, str],

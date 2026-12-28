@@ -60,7 +60,7 @@ describe("useOutlinePageLoad session key", () => {
        const { result, unmount } = renderHook(
          () => useOutlinePageLoad(rawTitleOf("Paper "), () => null));
        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-       act(() => result.current.reload("resync"));
+       act(() => result.current.reload());
        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
        await act(async () => { held[1](page()); await settle(); });
        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));

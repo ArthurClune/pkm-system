@@ -3,7 +3,8 @@
 What each guard on the web sync path does when a hop fails, case by case.
 `web/src/props/sync/queueModel.ts`, `web/src/props/sync/bannerModel.ts`, the
 sync oracle's order, mode and lease checks (`oracle.ts`, `conflictNoise.ts`,
-`settle.ts`), `web/src/replica/recoveryLease.props.test.ts` and
+`settle.ts`), `web/src/sync/replicaMode.props.test.ts`,
+`web/src/replica/recoveryLease.props.test.ts` and
 `web/src/replica/queueUnreadable.props.test.ts` are written from this file
 and never from the code, so a change in behaviour edits the row here and the
 model together. Each section's principle, and why it holds, is in
@@ -74,31 +75,40 @@ A draft is asked about under the same rows, and also when any batch waits
 
 ## What the UI shows
 
+`SyncState` (`sync/syncState.ts`) has a slot per source: `poison`, `outline`,
+`gone` and `stall`. `shownProblem` ranks them in that order.
+
 | Problems at once, replica present | Shown | Reason |
 |---|---|---|
-| a poison problem without its repair, and an outline problem | the poison problem; the outline problem waits in `outlineBehind` | |
-| a poison problem in any phase, `repaired` included, and a stalled replica, in either order | the poison problem. A poison event replaces `replica-stalled` (`poisonProblem`; `poisonEnded` for `repaired`), and a stall report leaves any other problem shown (`replicaStalled`) | the stall report is a background one, made again at each failed retry while online (`noteFailure` in `replicaSync.ts`) |
-| an outline problem and a stalled replica | the outline problem (`outline` replaces `replica-stalled`) | the same background stall report |
-| a poison problem ends to nothing (a failed mark discarded, a discovery cleared) while the replica is still stalled | `replica-stalled`, idle, with the error in `SyncState.stalled` (`poisonEnded`) | the poison problem only outranked the stall, which is still true |
+| a poison problem without its repair, and an outline problem | the poison problem; the outline problem waits in `outline` | |
+| an outline problem without its repair is shown, and a batch's repair succeeds | the outline problem, never the `repaired` notice | the notice asks for nothing, and the outline problem's Retry must stay in reach |
+| a `repaired` notice of either kind is shown, and a problem of the other kind begins, in any phase | the new problem; the notice is gone. If the new one cannot show (its repair needs a replica that is gone), so is the notice | a notice asks for nothing |
+| an outline repair succeeds behind a poison problem without its repair | the poison problem; the outline's `repaired` notice waits, and goes if the batch's own `repaired` notice comes | one notice at a time |
+| a poison problem in any phase, `repaired` included, and a stalled replica, in either order | the poison problem | the stall report is a background one, made again at each failed retry while online (`noteFailure` in `replicaSync.ts`) |
+| an outline problem and a stalled replica | the outline problem | the same background stall report |
+| a poison problem ends to nothing (a failed mark discarded, a discovery cleared) while the replica is still stalled | `replica-stalled`, idle, with the error in `SyncState.stalled` (`stallBehind`) | the poison problem only outranked the stall, which is still true |
 | a `repaired` notice, poison or outline, dismissed while the replica is still stalled | the same (`dismiss`) | the same |
-| a `blocked` or `failed` reset outcome dismissed | nothing, until the next stall report raises `replica-stalled` idle again (`replicaStalled`) | the user has acknowledged the stall itself |
+| a `blocked` or `failed` reset outcome dismissed | nothing, until the next stall report, or the end of a later poison or outline problem while the replica is still stalled, brings `replica-stalled` back idle | the user has acknowledged that outcome; the stall is still true, and showing it is the safe side |
+| a reset `running`, `blocked` or `failed`, and a poison or outline problem begins | that problem; when it ends while the replica is still stalled, `replica-stalled` idle | the user may start another reset |
+| a reset ends `blocked` or `failed` with no poison or outline problem shown | `replica-stalled` with that outcome, even if a ready report or another problem came and went since it started | the user asked for the reset and must learn how it ended |
+| the same with one shown | that problem; the outcome is not kept | it outranks the stall |
+| a ready report while a reset runs | `replica-stalled` running, until the outcome | the same as the reset's end |
 
 `SyncState.stalled` holds the latest stall report's error whichever problem
 shows. A ready or no-replica report and `reset-succeeded` clear it. So the
-stalled banner goes only when the stall ends or the user dismisses a reset's
+idle stalled banner goes only when the stall ends or the user dismisses a reset's
 outcome, never because another problem came and went.
 
-With the replica gone, `transitionSync` ranks the banners by whether their
-action still works:
+With the replica gone, a banner is kept only while its action still works:
 
-| Shown problem | With `SyncState.replicaGone` set | Why |
+| Shown problem | With `SyncState.gone` set | Why |
 |---|---|---|
 | `replica-stalled` | replaced by `replica-unusable` | Reset needs the replica |
-| `rejected-batch` running or failed, `poison-discovery` (`needsWorker`) | replaced by the outline problem in `outlineBehind`, else `replica-unusable` | the repair and discovery run on the worker, so their Retry cannot work and a reload can |
+| `rejected-batch` running or failed, `poison-discovery` (`needsWorker`) | dropped, which shows the outline problem if there is one, else `replica-unusable` | the repair and discovery run on the worker, so their Retry cannot work and a reload can |
 | `rejected-batch` mark-failed | kept | Discard needs no worker, and a replica that never opens fails the same mark after a reload |
 | `outline-rejected`, a repaired `rejected-batch` | kept | the outline Retry reads through the server; Dismiss needs nothing |
 
-`replicaGone` brings `replica-unusable` back when a kept problem ends.
+`gone` stays set, so `replica-unusable` shows when a kept problem ends.
 
 The `replica-unusable` banner's wording (`OfflineIndicator.tsx`):
 
@@ -125,9 +135,28 @@ Offline, only `ready` may edit or serve reads from the replica.
 | `recovery-failed` | a `runRecovery` that reports (`reportReplicaFailure`) throws, unless the error is session-fatal (that is `no-replica`) | as `stalled` |
 | `no-replica` | `replicaSync.noteUnavailable(error)`, on a session-fatal error at any replica call or the queue's `onUnavailable` latch; or the session's own report when `runtime === null` | never: only a reload brings a new worker |
 
+| Mode | Reported |
+|---|---|
+| `ready` | by each start that succeeds and each reset that commits, `ready` already or not; by a pull that succeeds only after `stalled` or `recovery-failed` |
+| `stalled` | by the counted failure that makes `STALL_AFTER_FAILURES` since the last success, and by each counted one after it |
+| `recovery-failed` | by each recovery that reports one |
+| `no-replica` | once |
+
+One backoff serves pulls and starts:
+
+| Event | The retry |
+|---|---|
+| a pull or a start fails online, none armed | armed after the current delay, which starts at `RETRY_BASE_MS` and doubles with each one armed, up to `RETRY_MAX_MS` |
+| one fails with a retry armed | the armed one stands, and the delay with it |
+| one fails offline | none is armed; an armed one stands |
+| the same, but not counted towards the stall | as if it counted |
+| a pull, a start or a reset succeeds | cancelled; the delay and the count of failures start again |
+| a recovery reports its failure | as it was; the pull or start it ran in fails too, if there was one |
+| the session is torn down (`stop`) | cancelled, and none is armed again |
+
 | After `noteUnavailable` | Outcome |
 |---|---|
-| retries | none is armed |
+| retries | an armed one is cancelled, and none is armed |
 | a new pass | does not call the replica |
 | `appliedVersion()` | reads null, so every reconnect refetches views |
 | the worker's death | reported at the next replica call, whoever makes it: the queue's latch (`noteReplicaFailure`, emitted as `onUnavailable`), `replicaSync` or `clientRuntime` |
@@ -144,9 +173,15 @@ releases only its own claim.
 | `recovery` | `runRecovery`, before its lease | the end of that run, whatever its outcome |
 | `lane` | a lane entry's terminal rejection (`deliverLaneHead`, `deliverLaneAhead`) | the first outline repair to become stable after it (`laneOwed` in `outlineRepair.ts`) |
 
+| The holders | `onBarrier` |
+|---|---|
+| gain or lose an owner, by `pause`, by `resume` or by a claim the queue makes itself | fires at once, with `holds()` already new, and after `onRelease` |
+| are claimed or released by an owner that already held, or held nothing | does not fire |
+
 | POST | Held back by |
 |---|---|
-| the ordinary drain, durable rows and lane entries alike | any owner |
+| the ordinary drain, durable rows and lane entries alike | any owner, and a socket that is down |
+| the same, when an owner claims or the socket drops while its `nextBatch()` is out | the same, whether the read answers or throws, a worker that dies included |
 | a recovery's leased flush (`OpQueue.deliverLeased`, lane entries ahead of the batch included) | `poison` only; it posts while `lane` holds, and a lane entry ahead that the server rejects is discarded as the drain discards one, and the flush goes on |
 
 ## A batch the server rejects
@@ -221,14 +256,24 @@ The lease bounds the worker gate span in
 | a handler's corruption error, when a plain read of `pending_ops` fails too (`withQueue`) | the rows that can still be read are carried (`salvagePendingRows`: the prefix before the damage, merged with any carry), the file is replaced, and the handler runs again |
 | corruption elsewhere, such as the FTS index | the queue stays readable and the damage keeps its own repair |
 
+The delivery of a row that a committed `reset` dropped
+(`OpQueue.settleDiscarded`), its lane copy, if it has one, aside:
+
+| The server | The ticket |
+|---|---|
+| acked the batch, whichever POST that was | delivered |
+| has not answered the drain's POST yet | waits for it: an ack delivers it, a refusal fails it, and any other failure is the next row |
+| was not sent it, or its answer was lost | fails with `WriteDiscardedError` |
+
 The carry, `/pkm-replica-carry.sqlite3` (`carryStore.ts`):
 
 | Step | Rule |
 |---|---|
 | what it holds | the rows no ack covers, verbatim, ids and `poisoned` included |
+| its write fails | the old file stays, with its rows. A carry the write created is discarded; one that was there before is kept |
 | the damaged file is unlinked | only after the carry commits |
 | the new file | imports the rows by id (`importPendingRows`) |
 | that import commits | the carry is discarded, before the snapshot applies |
-| a queue handler | reaches the database through `queueDb`, which adopts a leftover carry first |
+| a queue handler | reaches the database through `queueDb`, which adopts a leftover carry first, then gives a new file its schema and an older one the client tables it lacks |
 | `rebuildOrReplaceFile`, `rebaseOrReplaceFile`, `replaceUnreadableQueue`, `diagnostics` | use `db()`, never `queueDb` |
 | both files damaged at once | the only case in which a row is lost |

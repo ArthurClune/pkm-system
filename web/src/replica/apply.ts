@@ -38,14 +38,14 @@ import { reindexBlockRefs } from "./blockRefs";
 import type { DroppedBatch, PendingBatch, PendingRowId } from "./client";
 import { foreignKeyViolations, type ReplicaDb, rollbackToSavepoint,
          type SqlValue } from "./db";
-import { applyLocalOps } from "./localOps";
+import { tryLocalOp } from "./localOps";
 import { deleteMeta, getMeta, setMeta,
          setPlainSpaceTitleCanonicalization } from "./meta";
 import { parseTombstoneId, tombstoneIdOfWire, type TombstoneId } from "../sync/wire";
 import { allBatches, deleteBatch } from "./queue";
 import { dropStrandedLocalPages, reconcileActivationPageTitles,
          reconcilePage } from "./reconcile";
-import { clearReplayLog, dropWindowRecords, enqueuedAt, pruneReplayBatches,
+import { clearReplayLog, dropWindowRecords, enqueuedAt,
          recordEnqueue } from "./replayLog";
 import { type FreedPages, rewind } from "./rewind";
 
@@ -65,7 +65,6 @@ export type ApplyResult =
   | { status: "pending-changed" };
 
 const upsertPage = (db: ReplicaDb, p: SyncPage): void => {
-  reconcilePage(db, p); // offline-created page? remap its rows first
   db.exec(
     "INSERT INTO pages(id, title, created_at, updated_at) VALUES (?,?,?,?)" +
     " ON CONFLICT(id) DO UPDATE SET title = excluded.title," +
@@ -126,6 +125,8 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
     db.exec("DELETE FROM refs");
     db.exec("DELETE FROM block_refs");
     db.exec("DELETE FROM blocks");
+    // every local (negative-id) page goes too, so the snapshot's pages meet
+    // none to reconcile
     db.exec("DELETE FROM pages");
     db.exec("DELETE FROM sidebar_entries");
     // the snapshot is every row's base; the replay below records afresh
@@ -141,9 +142,7 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
     deleteMeta(db, DEFERRED_BLOCK_TOMBSTONES); // the snapshot is the whole state
     setPlainSpaceTitleCanonicalization(
       db, snap.plain_space_title_canonicalization);
-    reconcileActivationPageTitles(db);
     const dropped = dropAppliedPending(db, snap.applied_batches);
-    pruneReplayBatches(db);
     replayPending(db, nowMs, new Map());
     return dropped;
   });
@@ -173,9 +172,8 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
  * a payload's applied_batches deletes the batches it already holds
  * (dropAppliedPending). The batches replayed here still flush to the server
  * unchanged.
- * An op whose block or parent the feed removed is skipped inside
- * applyLocalOps, as the server skips it. An op that still throws is rolled
- * back alone, as enqueueBatch rolls it back, so the rest of its batch lands.
+ * An op whose block or parent the feed removed is skipped, as the server
+ * skips it, and an op that still throws is rolled back alone (tryLocalOp).
  * An op whose rows dangle counts as no-longer-applicable too: deferred FKs
  * let the op itself succeed, so each batch is first screened by
  * targetedFkHit, and only a batch it flags is rolled back to its savepoint
@@ -268,26 +266,21 @@ export const targetedFkHit = (db: ReplicaDb, batchId: BatchId): boolean =>
        AS n`, ["n"],
     [batchId])[0].n === 1;
 
-/** Apply a batch's ops one at a time, each under its own savepoint, rolling
- * back an op that throws and, given a baseline, one that adds an FK
- * violation to it. */
+/** Apply a batch's ops one at a time (tryLocalOp). Given a baseline, an op
+ * that adds an FK violation to it is rolled back too. */
 function replayOps(db: ReplicaDb, b: PendingBatch, stamp: number,
                    freed: FreedPages,
                    baseline: Set<string> | null): void {
   let current = baseline;
+  const addsNone = (): boolean => {
+    if (current === null) return true;
+    const after = fkViolations(db);
+    if (addsFkViolation(current, after)) return false;
+    current = after;
+    return true;
+  };
   for (const op of b.ops) {
-    db.exec("SAVEPOINT replay_op");
-    try {
-      applyLocalOps(db, [op], stamp, { batchId: b.batch_id, freed });
-      if (current !== null) {
-        const after = fkViolations(db);
-        if (addsFkViolation(current, after)) rollbackToSavepoint(db, "replay_op");
-        else current = after;
-      }
-    } catch (error: unknown) {
-      rollbackToSavepoint(db, "replay_op", error);
-    }
-    db.exec("RELEASE replay_op");
+    tryLocalOp(db, op, stamp, { batchId: b.batch_id, freed }, addsNone);
   }
 }
 
@@ -611,13 +604,15 @@ function applyWindow(db: ReplicaDb, feed: Changes, nowMs: number,
       tombs.flatMap((tm) => tm.kind === "block" ? [tm.id] : []));
     const atHead = feed.next_since >= feed.latest_seq;
     const dropped = dropAppliedPending(db, feed.applied_batches, droppable);
-    pruneReplayBatches(db);
     const freed = rewind(db, "pending");
     for (const tomb of tombs) {
       if (tomb.kind !== "block") applyTombstone(db, tomb);
     }
     const parkedPages = parkTakenTitles(db, "pages", feed.pages);
-    for (const p of feed.pages) upsertPage(db, p);
+    for (const p of feed.pages) {
+      reconcilePage(db, p); // offline-created page? remap its rows first
+      upsertPage(db, p);
+    }
     assertNoParkedTitles(db, "pages", parkedPages);
     for (const b of feed.blocks) upsertBlock(db, b);
     dropWindowRecords(db, { uids: [...feed.blocks.map((b) => b.uid), ...owed],

@@ -58,6 +58,8 @@ SEED = {
         [26, "July 8th, 2025", 1000, 4000],
         *([30 + n, f"Bolt {n}", 1000, 4000] for n in range(29)),
         [60, "April 31st, 2025", 1000, 4000],  # no such day: a page
+        [61, "Silt", 1000, 4000],
+        [62, "Reed", 1000, 4000],
     ],
     "blocks": [
         # [uid, page_id, parent_uid, order_idx, text, heading, collapsed,
@@ -187,6 +189,16 @@ SEED = {
         ["uid_rod_attr", 20, None, 1, "Moss:: soft", None, 0, 1000, 2000],
         ["uid_w11", 60, None, 0, "by the [[Tent]]", None, 0,
          1000, NOW_MS - 2 * _HOUR_MS],
+        # Silt has links from 31 pages, one too many to join: Reed, edited
+        # beside it, stays on its own
+        ["uid_w12", 61, None, 0, "from the river", None, 0,
+         1000, NOW_MS - 3 * _HOUR_MS],
+        ["uid_w13", 62, None, 0, "grows in the [[Silt]]", None, 0,
+         1000, NOW_MS - 4 * _HOUR_MS],
+        *([f"uid_silt{n}", 30 + n, None, 3, "under the [[Silt]]", None, 0,
+           1000, 2000] for n in range(29)),
+        ["uid_silt_glue", 21, None, 1, "not for [[Silt]]", None, 0,
+         1000, 2000],
     ],
     "refs": [
         ["uid_b1", 2, "attribute"],
@@ -214,6 +226,9 @@ SEED = {
         ["uid_rod_attr", 24, "attribute"],
         ["uid_w6", 20, "attribute"],
         ["uid_w11", 25, "link"],
+        ["uid_w13", 61, "link"],
+        *([f"uid_silt{n}", 61, "link"] for n in range(29)),
+        ["uid_silt_glue", 61, "link"],
     ],
     # Derived from the block texts above (uid_b6 cites uid_b3, uid_b8 cites
     # uid_b6): the write path maintains these on both engines, so the seed

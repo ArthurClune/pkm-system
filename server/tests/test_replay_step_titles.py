@@ -22,6 +22,7 @@ import pytest
 
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
+from replay_cases import classify
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
 
@@ -633,34 +634,40 @@ def _walks(history: replay_core.RewriteHistory
 @settings(max_examples=1000, deadline=None)
 @given(st.lists(_ROW, max_size=8),
        st.lists(st.lists(_ROW, min_size=1, max_size=4), max_size=3),
-       st.lists(st.sampled_from(_HASHES), max_size=4))
+       st.lists(st.sampled_from(_HASHES), max_size=4),
+       st.sets(st.sampled_from(_HASHES), max_size=1))
 def test_a_batch_keeps_the_rows_it_reads_and_records_as_a_read_of_all(
-        stored, recorded, reached):
+        stored, recorded, reached, costly):
     # The batch reads one base hash's rows at a time, in the order its
     # walks reach them, then keeps what it records. The rows it records
     # are newer than every stored row, and read back newest first they
     # come in reverse of the order they were written. For each hash it
     # has read, its steps are the ones a read of every row makes, in the
-    # same order.
+    # same order. One too costly to read stays so, whatever is recorded.
     newest_first = list(reversed(_rows(stored)))
     history = replay_core.RewriteHistory.lazy()
+    for base in costly:
+        history.add_too_costly(base)
     for base in reached:
-        if not history.is_read(base):
+        if history.needs_read(base):
             history.add_read(base, [r for r in newest_first
                                     if r.base_hash == base])
     for rows in recorded:
         for base in {b for b, *_ in rows}:
-            if not history.is_read(base):
+            if history.needs_read(base):
                 history.add_read(base, [r for r in newest_first
                                         if r.base_hash == base])
         history.record(_rows(rows))
         newest_first = [*reversed(_rows(rows)), *newest_first]
     whole = replay_core.RewriteHistory(newest_first)
-    read = {b for b in _HASHES if history.is_read(b)}
+    read = {b for b in _HASHES if not history.needs_read(b)} - costly
     assert {b: w for b, w in _walks(history).items() if b in read} == \
         {b: w for b, w in _walks(whole).items() if b in read}
     for base in read:
         assert history.stored(base) == whole.stored(base)
+    for base in costly:
+        assert history.too_costly(base) and history.next_unread(base, None) is None
+        assert _walked(history, base) == [(base, None)]
     stored_pairs = {(b, a) for b, a, *_ in stored}
     if any((b, a) in stored_pairs for rows in recorded
            for b, a, *_ in rows):
@@ -671,7 +678,7 @@ def test_a_batch_keeps_the_rows_it_reads_and_records_as_a_read_of_all(
 
 def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     # The shell reads each hash the walk reaches; one too costly is marked
-    # unread, and the replay stops there, an over_limit edit whose landing
+    # so, and the replay stops there, an over_limit edit whose landing
     # knows no titles.
     history = replay_core.RewriteHistory.lazy()
     first, second = text_hash("a"), text_hash("b")
@@ -679,14 +686,12 @@ def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     history.add_read(first, [replay_core.BlockRewrite(first, second, "z", "",
                                                    "unlink")])
     assert history.next_unread(first, None) == second
-    history.add_unread(second)
+    history.add_too_costly(second)
     assert history.next_unread(first, None) is None
     assert _walked(history, first) == [(first, second), (second, None)]
-    outcome = replay_core.classify_text_edit("[[z]] [[y]]", first, "current",
-                                             history, normalize_title)
-    assert outcome.kind == "over_limit" and outcome.blind
-    assert replay_core.over_limit_landing_text(
-        "[[z]] [[y]] #w", outcome.replayed, normalize_title, True) == "z y w"
+    outcome = classify("[[z]] [[y]] #w", first, "current",
+                       history, normalize_title)
+    assert (outcome.kind, outcome.text) == ("over_limit", "z y w")
 
 
 def _walked(history: replay_core.RewriteHistory, base: Sha256Hex
@@ -700,6 +705,28 @@ def _walked(history: replay_core.RewriteHistory, base: Sha256Hex
 def _row(base: Sha256Hex, after: Sha256Hex,
          old_text: str) -> replay_core.BlockRewrite:
     return replay_core.BlockRewrite(base, after, old_text, "", "unlink")
+
+
+def test_only_a_stored_row_a_walk_would_take_is_not_written_again():
+    h0, h1, h2 = (text_hash(f"w{i}") for i in range(3))
+    row, other = _row(h0, h1, "a"), _row(h0, h2, "b")
+
+    def fresh(stored, rows):
+        return replay_core.RewriteHistory(stored).not_stored(rows)
+
+    assert fresh([], [row]) == (row,)
+    assert fresh([row], [row]) == ()
+    assert fresh([row], [_row(h0, h1, "b")]) == (_row(h0, h1, "b"),)
+    # behind a later rewrite of the same text
+    assert fresh([other, row], [row]) == (row,)
+    # a chain that passes h0 twice: only its last step from there must be
+    # the newest
+    assert fresh([other, row], [row, other]) == ()
+
+    costly = replay_core.RewriteHistory.lazy()
+    costly.add_too_costly(h0)
+    costly.record([row])
+    assert costly.not_stored([row]) == (row,)
 
 
 def test_walk_yields_steps_newest_first_until_an_unread_hash():
@@ -719,7 +746,7 @@ def test_walk_ends_with_none_at_a_hash_too_costly():
     h0, h1 = text_hash("w0"), text_hash("w1")
     history = replay_core.RewriteHistory.lazy()
     history.add_read(h0, [_row(h0, h1, "a")])
-    history.add_unread(h1)
+    history.add_too_costly(h1)
     assert _walked(history, h0) == [(h0, h1), (h1, None)]
 
 
@@ -735,5 +762,6 @@ def test_walk_stops_at_the_bound_without_none():
     walked = _walked(history, hashes[0])
     assert walked == [(hashes[i], hashes[i + 1]) for i in range(n)]
     assert history.next_unread(hashes[0], None) is None
-    replayed = replay_core.replay("x", hashes[0], history, normalize_title, current=None)
-    assert not replayed.blind and len(replayed.steps) == n
+    walk = history.walk_to(hashes[0], None)
+    assert not walk.blind and len(walk.steps) == n
+    assert replay_core.replay("x", walk, normalize_title).text == "x"

@@ -208,8 +208,3 @@ def rewrite_title_refs_map(
     """
     return splice(text, title_ref_spans(text, replacements,
                                         normalize=normalize))
-
-
-def rewrite_title_refs(text: str, old_title: RawTitle,
-                       new_title: RawTitle) -> str:
-    return rewrite_title_refs_map(text, {old_title: new_title})

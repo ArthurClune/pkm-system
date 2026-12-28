@@ -117,14 +117,15 @@ whether a consumer may latch it: yes for everything but a bare timeout.
 
 ### What the UI shows
 
-`bannerForMode` (`sync/syncState.ts`) folds each mode report into a banner.
+`sync/syncState.ts` keeps one slot per source of trouble, and `shownProblem`
+ranks them, so a problem behind another shows once what outranks it has gone.
 Offline, `computeEditability` reads `recovery-failed` as read-only. The
 `replica-unusable` banner's action is Reload, not Retry, because the failed
 open or dead worker is latched for the session.
 
 A poison problem without its repair outranks an outline one, because its
-Retry is what lifts `poison`. With the replica gone, `transitionSync` ranks
-the banners by whether their action still works
+Retry is what lifts `poison`. With the replica gone, a banner is kept only
+while its action still works
 ([contract](contracts/sync-recovery.md#what-the-ui-shows)).
 
 `OfflineIndicator.tsx` holds the wording of the `replica-unusable` banner,
@@ -156,14 +157,15 @@ identically rebases before the [`stalled`](#replica-mode) banner can show.
 
 ## Replica mode
 
-`ReplicaState.mode` (`sync/replicaSync.ts`) is what `computeEditability` and
-the offline gateway read
-([contract](contracts/sync-recovery.md#replica-mode)).
+`ReplicaState.mode` is what `computeEditability` and the offline gateway read
+([contract](contracts/sync-recovery.md#replica-mode)). `sync/replicaMode.ts`
+decides it, with the backoff retry; `replicaSync` runs the passes, judges
+their errors and keeps the timer.
 
 **A session-fatal error ends replica mode for the session.** A dead worker
 leaves its RPC client terminal and a failed open is latched, so every later
-call fails the same way. `noteUnavailable` is the one writer of `no-replica`
-and of `usable = false`. The queue's latch sees only the queue's own calls,
+call fails the same way. `noteUnavailable` is the one writer of `no-replica`,
+and no mode is reported after it. The queue's latch sees only the queue's own calls,
 so `replicaSync` and `clientRuntime` report the death at theirs.
 
 ## The recovery barrier
@@ -184,13 +186,15 @@ leased POST settles no ticket, so the repair still replays the write it covers.
 `poison` stops the flush, because a rebase that posts nothing would replay
 posted rows over its commit.
 
-`OpQueue.holds(owner)` reports a claim, and `replicaSync` reads
-`holds("poison")` as its `holdsPoison` dep
+`OpQueue.holds(owner)` reports a claim, and `replicaSync` asks
+`holds("poison")` before it starts or posts a recovery
 ([below](#a-batch-the-server-rejects)). `OpQueue.onRelease` fires
-synchronously inside `resume`.
+synchronously inside `resume`. `OpQueue.onBarrier` fires at every change of the
+holders, so what the banner last read is what the queue holds.
 
-The drain checks the barrier again after each `nextBatch()` read, since a
-pause can land while the read waits on the worker's gate.
+The drain checks the barrier again after each `nextBatch()` read, whether it
+answered or threw, since a pause can land while the read waits on the worker's
+gate.
 
 `onDesync` reports `{ error, lane }`. A local refusal (a text past a limit, a
 `ReplicaError.rejected` op) also desyncs, but it paused nothing, so its outline
@@ -241,7 +245,7 @@ rebase would replay those rows over their commits:
 
 | Guard | Where |
 |---|---|
-| `rejectDurableBatch`, and `deliverLeased` on a terminal rejection, pause `poison` before the durable mark. The flush's `beforePost` reads `holdsPoison()` before every leased batch, and `deliverLeased` reads it again after the lane ahead | `opQueue.ts`, `replicaSync.ts` |
+| `rejectDurableBatch`, and `deliverLeased` on a terminal rejection, pause `poison` before the durable mark. The flush's `beforePost` reads `holds("poison")` before every leased batch, and `deliverLeased` reads it again after the lane ahead | `opQueue.ts`, `replicaSync.ts` |
 | Startup repairs poisoned rows left by an earlier page load before `replicaSync.start()` | `clientRuntime.ts` |
 
 `deliverLeased` claims `poison` synchronously, fails its ticket, starts
@@ -311,7 +315,7 @@ These guards keep a recovery from destroying an edit enqueued while it runs:
 
 | Guard | Where |
 |---|---|
-| A worker-owned FIFO recovery gate that every database-mutating RPC passes, so no enqueue lands mid-rebuild. A lease that expires frees the gate, and its commit is refused | `recoveryGate.ts`, `workerHandlers.ts` |
+| A worker-owned FIFO recovery gate that every database-mutating RPC passes, so no enqueue lands mid-rebuild. A lease that expires frees the gate, and its commit is refused | `recoveryLease.ts` |
 | `prepareRecovery` fingerprints the durable pending rows; `commitRecovery` re-reads them before the destructive step and aborts if they changed | `workerHandlers.ts` |
 
 A pull in flight must finish before the database is torn down, or its stale
@@ -319,6 +323,11 @@ window lands after the snapshot and moves the cursor back. Feed recovery cannot
 await it, since `pullLoop` calls it from inside that pull; it runs through
 `recover()`, which turns a `rebase` failing on fresh corruption into a
 `reset`.
+
+A reset tells the queue which rows it dropped (`settleDiscarded`), because the
+queue takes any other row that goes missing for one the server has. Whoever
+waits on a discarded write takes the change back without a message: the user
+asked for the discard ([contract](contracts/sync-recovery.md#reset-rebase-and-file-replacement)).
 
 **Within a session, a rebase never replays a batch its flush got an ack for.**
 The server's result can differ from the wire op. The next pull starts at the
@@ -331,7 +340,8 @@ after a reload the rows replay once and the stored ack deletes them.
 ### The recovery lease
 
 The lease bounds the gate span in the diagram above
-([contract](contracts/sync-recovery.md#the-recovery-lease)).
+([contract](contracts/sync-recovery.md#the-recovery-lease)). The header of
+`replica/recoveryLease.ts` draws its states.
 
 **The lease is renewed on progress, never on a timer.** A flush POST that
 hangs is never aborted, so a heartbeat would hold the gate for as long as the
@@ -358,8 +368,9 @@ same escape but keeps the queue. Each damage and its escape is a row in the
 row's id and `poisoned` mark, because the runtime deletes the poisoned row
 by id afterwards. It is discarded as soon as the new file has imported its
 rows, because a carry kept past a failed snapshot would later bring back
-batches acked since. `rebaseOrReplaceFile`'s docstring walks where the rows
-are at each step.
+batches acked since. Every replacement that keeps the queue goes through
+`moveQueue` (`replica/workerHandlers.ts`), and `queueMove.test.ts` stops it at
+each step.
 
 Adoption of a leftover carry comes first in every queue handler, because
 otherwise an edit reaching a restarted worker would take the carried ids, and

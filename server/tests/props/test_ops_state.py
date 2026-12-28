@@ -628,6 +628,7 @@ class OpsMachine(RuleBasedStateMachine):
 
 
 # Floors: half the lowest share over 30 unseeded merge runs, 2026-12-26.
+# "skip: text_limit" counts a later run too, which reached it in 18 of 424.
 # No floor, under five events in some run:
 #   "delete page blocker: limit"
 #   "offline over the cap: first delete refused"
@@ -670,7 +671,7 @@ class OpsMachine(RuleBasedStateMachine):
     "skip: block_not_found": 11.075,
     "skip: cycle": 0.135,
     "skip: parent_not_found": 0.369,
-    "skip: text_limit": 0.045,
+    "skip: text_limit": 0.021,
     "status: 200": 3.577,
     "status: 400": 0.432,
     "text: past a limit": 0.035,

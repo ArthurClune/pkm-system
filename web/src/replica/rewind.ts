@@ -28,8 +28,13 @@ import type { Columns } from "./columns.gen";
 import type { ReplicaDb } from "./db";
 import { PENDING_BATCH } from "./replayLog";
 
-/** `pending`: records of batches still in pending_ops, poisoned included;
- * `all`: every record, acked batches' too. */
+/** `pending`: records of batches still in pending_ops, poisoned included, and
+ * those of any acked batch applied after one of them; `all`: every record,
+ * acked batches' too.
+ *
+ * The queue goes out in order, so an acked batch lies under the pending ones,
+ * until a put-back places a batch ahead of one the server has. That one's
+ * pre-images hold the pending batch's effect, and would bring it back. */
 export type LogScope = "pending" | "all";
 
 /** The minted pages a rewind deleted, so a replay that mints the same title
@@ -85,10 +90,12 @@ const BLOCK_COLUMNS =
 
 export function rewind(db: ReplicaDb, scope: LogScope): Map<CanonicalTitle, PageId> {
   const freed = new Map<CanonicalTitle, PageId>();
-  const inScope = scope === "pending" ? PENDING_BATCH : "1";
-  if (db.select(`SELECT 1 AS n FROM replay_log WHERE ${inScope} LIMIT 1`, ["n"]).length === 0) {
-    return freed;
-  }
+  const oldest = db.select(
+    `SELECT id AS replay_log_id FROM replay_log
+      WHERE ${scope === "pending" ? PENDING_BATCH : "1"} ORDER BY id LIMIT 1`,
+    ["replay_log_id"]).at(0)?.replay_log_id;
+  if (oldest === undefined) return freed;
+  const inScope = `id >= ${oldest}`;
   // A bare column beside MIN() takes its value from the row MIN() picked.
   const winners = (kind: "block" | "page") =>
     `SELECT id, key, pre_json, pre_page_id, MIN(id) FROM replay_log

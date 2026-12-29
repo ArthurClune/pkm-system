@@ -383,3 +383,34 @@ describe("a batch stored behind one that was not", () => {
     expect(queued()).toEqual(["newer", "older", "last"]);
   });
 });
+
+describe("a batch the server has already, put back behind one it has not", () => {
+  const placeOf = (uid: BlockUid) => t.db.select(
+    "SELECT order_idx FROM blocks WHERE uid = ?", ["order_idx"], [uid])[0]?.order_idx;
+  /** Both create a block at the top of a page whose blocks the server moved
+   * for neither, as when another device had renamed that page. */
+  const putBoth = () => putBackBatches(t.db, [
+    back("sent-later", [create(uidOf("tuid-one"), "one")]),
+    back("applied", [create(NEW, "two")])], NOW);
+  const window = (over: Partial<Changes> = {}) =>
+    applyChanges(t.db, headWindow(over), 200);
+
+  test.each<[string, () => void]>([
+    ["named by a window", () => window({ applied_batches: [
+      { batch_id: batchIdOf("applied"), seq: seqOf(9), skipped: [] }] })],
+    ["acked, as when it was being posted", () => {
+      deleteBatch(t.db, rowOf("applied").id, batchIdOf("applied"));
+      window();
+    }],
+  ])("%s, leaves none of the other's effect behind", (_, settle) => {
+    putBoth();
+    settle();
+    expect(queued()).toEqual(["sent-later"]);
+    expect(placeOf(LINE)).toBe(1);
+
+    deleteBatch(t.db, rowOf("sent-later").id, batchIdOf("sent-later"));
+    window();
+
+    expect([placeOf(LINE), placeOf(OTHER)]).toEqual([0, 1]);
+  });
+});

@@ -204,8 +204,11 @@ device and are sent when the server can be reached.
   So WebKit puts writes on disk about twice a second, and only the death of
   its storage process within that time loses any. That is the limit of this
   design, and a crash of the whole device is the likely way to meet it.
-- **On a real iPhone, next, before any code:** the same page, swiped away. If
-  iOS does not keep the writes, this design comes back to Arthur.
+- **On a real iPhone, done:** the same page as a home-screen app, swiped away
+  while it was writing, twice. Every write was kept, 105 of 105 and 89 of 89,
+  and the lock was free at the next open. iOS ran `visibilitychange` and
+  `pagehide` both times. An app that iOS froze and killed later, by itself, was
+  not seen; the kills on the Mac, which ran no event, stand in for it.
 - **Sync property:** a page load can end at any step, including between two
   writes of one enqueue, and its entries survive it. Persists fail at random, so
   lane entries and stored rows mix. Every edit ends up on the

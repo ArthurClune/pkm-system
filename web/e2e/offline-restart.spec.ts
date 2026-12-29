@@ -9,21 +9,10 @@ import {
 } from "@playwright/test";
 import { expect, test, trackResponses } from "./fixtures";
 import { rawTitleOf } from "../src/test-mint";
-import type { RawTitle } from "../src/api/brands";
-import type { PagePayload } from "../src/api/payloads";
+import { serverTexts } from "./server-state";
 import { steerSocket } from "./steerSocket";
-import { serverJson } from "./wireJson";
 
 const PASSWORD = "e2e-pw";
-
-async function serverTexts(api: APIRequestContext, title: RawTitle): Promise<string[]> {
-  type Node = PagePayload["blocks"][number];
-  const flat = (bs: Node[]): string[] =>
-    bs.flatMap((b) => [b.text, ...flat(b.children)]);
-  const res = await api.get(`/api/page/${encodeURIComponent(title)}`);
-  if (!res.ok()) return [];
-  return flat((await serverJson<PagePayload>(res)).blocks);
-}
 
 test("an edit made offline is delivered after the browser restarts",
 async ({ badResponses }) => {

@@ -5,7 +5,7 @@
 // pending>0 shows no banner at all, so waiting on the banner is vacuous and
 // a reload can race the last queued mutation's HTTP delivery. Polling the
 // server directly is deterministic.
-import { expect, type Page } from "@playwright/test";
+import { type APIRequestContext, expect, type Page } from "@playwright/test";
 import type { RawTitle } from "../src/api/brands";
 import type { BlockNode, PagePayload } from "../src/api/payloads";
 import { serverJson } from "./wireJson";
@@ -16,8 +16,10 @@ function flattenText(blocks: BlockNode[]): string[] {
 
 /** Every block's text in the server's copy of `pageTitle`, in order; none
  * when it has no such page. */
-export async function serverTexts(page: Page, pageTitle: RawTitle): Promise<string[]> {
-  const res = await page.request.get(`/api/page/${encodeURIComponent(pageTitle)}`);
+export async function serverTexts(
+  api: APIRequestContext, pageTitle: RawTitle,
+): Promise<string[]> {
+  const res = await api.get(`/api/page/${encodeURIComponent(pageTitle)}`);
   if (!res.ok()) return [];
   return flattenText((await serverJson<PagePayload>(res)).blocks);
 }
@@ -26,6 +28,6 @@ export async function serverTexts(page: Page, pageTitle: RawTitle): Promise<stri
  * verbatim. Deliveries are ordered (single offline queue), so waiting for
  * the last edit implies every earlier one has landed too. */
 export async function waitForServerText(page: Page, pageTitle: RawTitle, text: string) {
-  await expect.poll(() => serverTexts(page, pageTitle), { timeout: 20_000 })
+  await expect.poll(() => serverTexts(page.request, pageTitle), { timeout: 20_000 })
     .toContain(text);
 }

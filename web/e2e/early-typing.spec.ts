@@ -1,10 +1,11 @@
 // A reload soon after typing asks nothing and loses nothing, whether the
-// replica is still opening, open, or held by a repair: the page keeps a copy
-// of what is not yet stored, and the next page load puts it back.
+// replica is still opening, open, or held by a repair. What the replica has
+// not stored, the page keeps a copy of, and the next page load puts it back.
 import type { Page } from "@playwright/test";
 import { expect, test } from "./ownPage";
 import { serverTexts, waitForServerText } from "./server-state";
-import { answerDialogs, reloadHoldingWasm, typeLine } from "./unstored";
+import { answerDialogs, expectDelivered, recordPosts, reloadHoldingWasm,
+         typeLine } from "./unstored";
 
 // Its precache would answer for the held wasm.
 test.use({ serviceWorkers: "block" });
@@ -47,7 +48,8 @@ for (const [how, reload] of Object.entries(RELOADS)) {
     ["still being typed", 0],
     ["waiting for the replica", 800],
   ] as const) {
-    test(`${how} keeps text ${stretch}, and asks nothing`, async ({ page, ownPage }) => {
+    test(`${how} keeps text ${stretch}, and asks nothing`, async ({ page, context, ownPage }) => {
+      const posts = recordPosts(context);
       const release = await reloadHoldingWasm(page);
       const dialogs = answerDialogs(page, "leave");
       const text = `typed early ${Date.now()}`;
@@ -58,20 +60,22 @@ for (const [how, reload] of Object.entries(RELOADS)) {
       await reload(page);
       await loaded;
       expect(dialogs).toEqual([]);
-      expect(await serverTexts(page, ownPage.title)).toEqual([]);
+      expect(await serverTexts(page.request, ownPage.title)).toEqual([]);
       release();
-      await waitForServerText(page, ownPage.title, text);
+      await expectDelivered(page, posts, ownPage.title, [text]);
       await expect(page.locator(".block-text", { hasText: text })).toHaveCount(1);
-      expect(await serverTexts(page, ownPage.title)).toEqual([text]);
     });
   }
 
+  // Of these only the browser's reload at once was seen to need the copy. In
+  // the others the replica can have stored the text before the page goes.
   for (const [when, pause] of [
     ["at once", 0],
     ["a second later", 1_000],
   ] as const) {
     test(`with the replica open, ${how} ${when} keeps the text and asks nothing`,
-      async ({ page, ownPage }) => {
+      async ({ page, context, ownPage }) => {
+        const posts = recordPosts(context);
         // Its first pull behind it, the replica is ready.
         await page.reload({ waitUntil: "networkidle" });
         const dialogs = answerDialogs(page, "leave");
@@ -83,14 +87,14 @@ for (const [how, reload] of Object.entries(RELOADS)) {
         await reload(page);
         await loaded;
         expect(dialogs).toEqual([]);
-        await waitForServerText(page, ownPage.title, text);
-        expect(await serverTexts(page, ownPage.title)).toEqual([text]);
+        await expectDelivered(page, posts, ownPage.title, [text]);
       });
   }
 }
 
 test("a reload keeps text typed while a repair holds the replica, and asks nothing",
-  async ({ page, ownPage }) => {
+  async ({ page, context, ownPage }) => {
+    const posts = recordPosts(context);
     await page.reload({ waitUntil: "networkidle" });
     await typeLine(page, "a stored line");
     await waitForServerText(page, ownPage.title, "a stored line");
@@ -104,6 +108,6 @@ test("a reload keeps text typed while a repair holds the replica, and asks nothi
     await loaded;
     expect(dialogs).toEqual([]);
     release();
-    await expect.poll(async () =>
-      (await serverTexts(page, ownPage.title)).join("\n")).toContain(text);
+    // The one refused is holdARepair's.
+    await expectDelivered(page, posts, ownPage.title, [`a stored line${text}`], 1);
   });

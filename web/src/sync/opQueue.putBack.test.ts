@@ -473,6 +473,38 @@ describe("what an earlier page load stored behind its lane", () => {
                                      ["newer", "bare"]]);
     expect(await sent(replica, env)).toEqual(["older", "newer"]);
   });
+
+  test("goes out behind one put back in the lane before the page's own lock came",
+  async () => {
+    const env = fakeUnstoredEnv();
+    const [first, second] = [clientIdOf("first"), clientIdOf("second")];
+    const maker = createUnstoredStore(env.tab(first));
+    await turn();
+    maker.noReplica();
+    maker.putBatch(bid("older"), [op("older")], null);
+    env.kill(first);
+
+    const replica = memReplica();
+    const { locks, ...tab } = env.tab(second);
+    const unstored = createUnstoredStore({ ...tab, locks: {
+      request: (name, options, granted) => name.endsWith(second)
+        ? new Promise(() => undefined) : locks!.request(name, options, granted),
+    } });
+    const q = createOpQueue({ ...replica, putBack: () =>
+      Promise.reject(new ReplicaUnusableError("no replica yet")) }, {
+      unstored, clientId: second, newBatchId: () => bid("newer"),
+      poisonStore: { read: () => [], write: () => undefined },
+      post: () => new Promise(() => undefined),
+    });
+    q.setOnline(false);
+    expect((await q.putBack(unstored.claimEarlier())).status).toBe("lane");
+    await q.enqueue([op("newer")]).settled;
+    expect(env.storage.length).toBe(1);
+    q.dispose();
+    env.kill(second);
+
+    expect(await sent(replica, env)).toEqual(["older", "newer"]);
+  });
 });
 
 test("a batch stored with the lane empty goes to the replica as it always did",

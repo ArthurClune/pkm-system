@@ -256,6 +256,7 @@ export interface HarnessClient {
   /** An edit whose answer is not waited for. */
   startEdit(ops: BlockOp[], takesIn?: BatchId): { id: BatchId; settled: Promise<unknown> };
   keepDraft(id: BatchId, draft: DraftText): boolean;
+  forgetDraft(id: BatchId): void;
   /** Whether the device holds a copy of `id` that this page load made. */
   hasCopy(id: BatchId): boolean;
   /** From the next entry this page load removes, that one included, nothing
@@ -1107,6 +1108,7 @@ export async function startClient(
       return { id: slot.id, settled: ticket.settled };
     },
     keepDraft: (id, draft) => life.session.actions.keepDraft(id, draft),
+    forgetDraft: (id) => { life.session.actions.forgetDraft(id); },
     hasCopy: (id) => env.storage.getItem(entryKey(life.clientId, id)) !== null,
     dieAtNextRemoval() { life.state.storageEnds = "at the next removal"; },
     loseNextPutBack() { losePutBack = true; },

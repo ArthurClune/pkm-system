@@ -3,7 +3,10 @@
 // has the replica, and a second device B, all on the real sync stack and the
 // real server (harnessClient.ts). It knows what each page load made and what
 // the device could keep of it, never how the put-back works, and at rest it
-// says what is wrong as lines of "<rule>: <what>":
+// says what is wrong as lines of "<rule>: <what>". The rules are those of
+// contracts/sync-recovery.md § The copy on the device, § Putting it back and
+// § What the copy does not cover, and of contracts/frontend-editor.md
+// § Drafts and commit points:
 //   landed    each batch and draft that the device held a copy of, or the
 //             replica a row, is applied once, unless the server or the title
 //             rule refuses it. One with neither may be lost with its page
@@ -181,7 +184,9 @@ async function runUnstored(
   };
 
   /** Sends the tab's draft, as the editor's flush does. */
-  const sendDraft = (tab: number, full: boolean): { settled: Promise<unknown> } | null => {
+  const sendDraft = (
+    tab: number, full: boolean,
+  ): { id: BatchId; settled: Promise<unknown> } | null => {
     const draft = drafts[tab];
     if (draft === null) return null;
     drafts[tab] = null;
@@ -419,6 +424,14 @@ async function runUnstored(
                          never: true });
         }
         draft.text = c.text;
+        if (c.text === draft.base) {
+          // As the editor does with a draft that has nothing to send.
+          it.forgetDraft(draft.id);
+          draft.keptText = null;
+          return `${draft.id} of ${draft.uid}, back to its base`;
+        }
+        // Nor does it write a copy again that has the text already.
+        if (c.text === draft.keptText) return `${draft.id} of ${draft.uid}, as kept`;
         env.full = c.full;
         const kept = it.keepDraft(draft.id, { uid: draft.uid, text: c.text, base: draft.base,
                                               pageTitle: canonicalTitleOf("Proptest") });
@@ -435,7 +448,11 @@ async function runUnstored(
         }
         if (c.turns === "at once") {
           it.dieAtNextRemoval();
+          const draft = drafts[tab];
           const last = sendDraft(tab, c.full);
+          // Nothing was sent or kept of the batch, and the draft's copy is
+          // still there: the page dies as if it had not been flushed.
+          if (last !== null && !made.get(last.id)!.kept) drafts[tab] = draft;
           await die(tab, true);
           if (last === null) return "nothing to send";
           count("dies between a batch's copy and its draft's going");

@@ -54,7 +54,8 @@
 //             one does or two batches wait
 //   waiting   the queue says that a batch waits while one is only in this
 //             tab, copy or not, with the same either-way for a lost reply
-//   copy      after every command settles, a batch the storage had room for
+//   copy      (contracts/sync-recovery.md § The copy on the device)
+//             after every command settles, a batch the storage had room for
 //             has its copy while it is only in this tab or in the lane, and
 //             once stored while an earlier lane entry is unanswered. It has
 //             none once it is refused or answered, or stored with the lane
@@ -63,10 +64,10 @@
 //   lane      the banners are told how many lane entries have a copy, and
 //             how many have none
 //
-// What earlier page loads kept (docs/superpowers/specs/
-// 2026-12-29-unstored-copy-design.md § Putting it back). A load is dead at
-// the start, or a tab that dies later; each edit of it has a copy, a row in
-// the replica, or both, and the server may have the first few already.
+// What earlier page loads kept (contracts/sync-recovery.md § Putting it
+// back). A load is dead at the start, or a tab that dies later; each edit of
+// it has a copy, a row in the replica, or both, and the server may have the
+// first few already.
 //   order     what one call puts back is applied in the order it was made,
 //             drafts last, with the rows of the same loads. All of it goes
 //             before this page load's edits when its lock was free in time, and

@@ -364,6 +364,9 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   const discarded = new Set<BatchId>();
   // Those in `deliveries` that putBack added.
   const broughtBack = new Set<BatchId>();
+  /** Why the server refused each stored batch that it did. A refusal can come
+   * while a put-back of the batch awaits the replica, before its ticket. */
+  const refusals = new Map<BatchId, ApiError>();
   // The durable batch the drain is posting.
   let posting: BatchId | null = null;
   // The in-memory lane: enqueues whose ops could not be persisted locally (a
@@ -776,6 +779,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     // (holds("poison")) before each POST, so it learns it is stale first.
     dispatch({ type: "pause", owner: "poison" });
     rememberPoisonMark(event);
+    refusals.set(batch.batch_id, error);
     finishDelivery(batch.batch_id, { status: "failed", error });
     // Terminal for this batch: it is never POSTed again (the barrier holds
     // until the repair, and marking is retried, never delivery), so its
@@ -983,6 +987,10 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         status: "persisted", pending: stored,
       }), awaitDelivery(id));
     });
+    for (const id of ids) {
+      const error = refusals.get(id);
+      if (error !== undefined) finishDelivery(id, { status: "failed", error });
+    }
     setPendingCount(stored);
     try {
       // One that the server had already was left out, and no drain would

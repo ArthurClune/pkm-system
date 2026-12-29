@@ -45,7 +45,7 @@ const without: Write = (store) => { store.noReplica(); };
  * what it does and died, one after another. */
 async function after(dead: Write[][], replica: Replica,
                      deps: Pick<OpQueueDeps, "poisonStore"> & {
-                       answer?: (body: OpBatch) => OpsAck } = {}) {
+                       answer?: (body: OpBatch) => OpsAck | Promise<OpsAck> } = {}) {
   const env = fakeUnstoredEnv();
   for (const [n, writes] of dead.entries()) {
     const owner = clientIdOf(`dead-${n + 1}`);
@@ -364,6 +364,37 @@ describe("a claim that comes later", () => {
     q.resume("poison");
     await back;
     expect(replica.rows.map((r) => r.batch_id)).toEqual(["own-1", "b1"]);
+  });
+
+  test("its ticket says so when the server refuses the stored batch before "
+    + "the replica has answered", async () => {
+    const answered = defer<void>();
+    const refused = defer<OpsAck>();
+    const replica = memReplica();
+    const { putBack } = replica;
+    replica.putBack = async (batches) => {
+      const result = await putBack(batches);
+      await answered.promise;
+      return result;
+    };
+    replica.rows.push(row(1, "b1"));
+    const { q, claims } = await after([[keep("b1")]], replica,
+                                      { answer: () => refused.promise });
+    q.setOnline(true);
+    await turn();
+    const [claim] = await claims();
+    const putting = q.putBackLate(claim);
+    await turn();
+
+    refused.reject(new ApiError(400, "/api/ops", "bad batch"));
+    await turn();
+    answered.resolve();
+    const done = await putting;
+    if (done.status === "left") throw new Error("not stored");
+    replica.rows.length = 0;
+    q.resume("poison");
+
+    expect(await done.tickets[0].delivered).toMatchObject({ status: "failed" });
   });
 
   test("does not wait for an outline repair", async () => {

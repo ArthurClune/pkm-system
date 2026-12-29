@@ -31,6 +31,9 @@ export interface Claim {
   entries: readonly Entry[];
   /** Give the lock back and leave what entries remain where they are. */
   release(): void;
+  /** Leave one entry where it is: the lock goes back once the others are
+   * removed or left. */
+  leave(id: BatchId): void;
 }
 
 export interface UnstoredStore {
@@ -50,8 +53,9 @@ export interface UnstoredStore {
   notePosition(seen: SeenAt): void;
   /** Whether another page load, dead or alive, has entries here. */
   hasEarlier(): boolean;
-  /** Claims of the page loads whose lock is free now. */
-  claimEarlier(): Promise<Claim[]>;
+  /** Claims of the page loads whose lock is free now. `each` hears of every
+   * one as it is granted, since the last answer may be long in coming. */
+  claimEarlier(each?: (claim: Claim) => void): Promise<Claim[]>;
   /** Hear of the claims that come free later: page loads alive now, and
    * those that start while anyone listens. `fn` must remove every entry or
    * call `release()` on every path, a failing one included: an error it
@@ -164,8 +168,8 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
         letGo(id);
       });
     }
-    return { claim: { entries, release: () => { [...left].forEach(letGo); } },
-             done };
+    const release = (): void => { [...left].forEach(letGo); };
+    return { claim: { entries, release, leave: letGo }, done };
   };
 
   /** Claim `from` once its page is gone. */
@@ -228,8 +232,12 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
       if (!write(POSITION_KEY, serialisePosition(seen))) erase(POSITION_KEY);
     },
     hasEarlier: () => earlierOwners().length > 0,
-    async claimEarlier() {
-      const claims = await Promise.all(earlierOwners().map(claimNow));
+    async claimEarlier(each) {
+      const claims = await Promise.all(earlierOwners().map(async (from) => {
+        const claim = await claimNow(from);
+        if (claim !== null) each?.(claim);
+        return claim;
+      }));
       return claims.filter((claim) => claim !== null);
     },
     onLaterClaim(fn) {

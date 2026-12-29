@@ -1,14 +1,18 @@
 // @vitest-environment node
 // When the views are refreshed for text put back, and what is heard when.
 // session.putBack.test.ts has the same flow over the real queue and replica.
-import { expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { batchIdOf, clientIdOf, defer, fakeUnstoredEnv, ticketIdOf, uidOf }
   from "../test-helpers";
 import type { DeliveryOutcome, PutBackOutcome } from "./opQueue";
-import { createPutBackFlow } from "./putBackFlow";
-import { createUnstoredStore } from "./unstoredStore";
+import { CLAIM_LIMIT_MS, createPutBackFlow } from "./putBackFlow";
+import { createUnstoredStore, type Claim, type UnstoredStore }
+  from "./unstoredStore";
 
-const turn = () => new Promise((done) => { setTimeout(done, 0); });
+// The real one, for the tests that hold the clock.
+const later = setTimeout;
+const turn = () => new Promise((done) => { later(done, 0); });
+afterEach(() => { vi.useRealTimers(); });
 
 /** The flow beside a tab that keeps one batch, over a queue that answers as
  * `status` says, with one ticket. */
@@ -76,4 +80,94 @@ test("a flow that has ended takes no later claim", async () => {
   endTab();
   await turn();
   expect(putBackLate).not.toHaveBeenCalled();
+});
+
+describe("the wait for the locks at startup", () => {
+  /** The flow over dead tabs a and b, each with a batch. The answer about a
+   * tab's lock waits for its `answer`. */
+  async function waiting() {
+    const env = fakeUnstoredEnv();
+    for (const name of ["a", "b"]) {
+      const store = createUnstoredStore(env.tab(clientIdOf(name)));
+      await turn();
+      store.putBatch(batchIdOf(`of-${name}`),
+                     [{ op: "delete", uid: uidOf("tuid-a") }], null);
+      env.kill(clientIdOf(name));
+    }
+    const answer = { a: defer<void>(), b: defer<void>() };
+    const tab = env.tab(clientIdOf("next"));
+    const unstored: UnstoredStore = createUnstoredStore({ ...tab, locks: {
+      request: async (name, options, callback) => {
+        if (name.endsWith(".a")) await answer.a.promise;
+        if (name.endsWith(".b")) await answer.b.promise;
+        return tab.locks.request(name, options, callback);
+      } } });
+    await turn();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let live = true;
+    const idsOf = (claims: readonly Claim[]) =>
+      claims.flatMap((c) => c.entries.map((e) => e.id));
+    const atStartup: string[][] = [];
+    const late: string[][] = [];
+    const none: PutBackOutcome =
+      { status: "stored", tickets: [], refused: [], left: [] };
+    const made = createPutBackFlow({
+      unstored, live: () => live, showRefused: () => undefined,
+      refresh: async () => undefined,
+      queue: {
+        putBack: async (claims) => { atStartup.push(idsOf(await claims)); return none; },
+        putBackLate: async (claim) => { late.push(idsOf([claim])); return none; },
+      },
+    });
+    const locks = () => Object.keys(env.held()).map((n) => n.split(".").at(-1));
+    return { made, answer, atStartup, late, locks,
+             end: () => { live = false; made.dispose(); } };
+  }
+
+  test("ends at the limit with the claims that came, and later ones go in "
+    + "when they come", async () => {
+    const { made, answer, atStartup, late } = await waiting();
+    let done = false;
+    void made.begin()?.().then(() => { done = true; });
+    answer.b.resolve();
+    await turn();
+    vi.advanceTimersByTime(CLAIM_LIMIT_MS - 1);
+    await turn();
+    expect(done).toBe(false);
+    vi.advanceTimersByTime(1);
+    await turn();
+    expect(done).toBe(true);
+    expect(atStartup).toEqual([["of-b"]]);
+    expect(late).toEqual([]);
+    answer.a.resolve();
+    await turn();
+    expect(atStartup).toEqual([["of-b"]]);
+    expect(late).toEqual([["of-a"]]);
+  });
+
+  test("ends with the last answer, and leaves no timer", async () => {
+    const { made, answer, atStartup } = await waiting();
+    const done = made.begin()?.();
+    answer.a.resolve();
+    answer.b.resolve();
+    await done;
+    expect(atStartup[0].sort()).toEqual(["of-a", "of-b"]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("ends with the session, whose timer goes; a claim that comes after is "
+    + "given back", async () => {
+    const { made, answer, late, locks, end } = await waiting();
+    const done = made.begin()?.();
+    answer.b.resolve();
+    await turn();
+    expect(locks()).toContain("b");
+    end();
+    expect(vi.getTimerCount()).toBe(0);
+    await done;
+    answer.a.resolve();
+    await turn();
+    expect(late).toEqual([]);
+    expect(locks()).toEqual(["next"]);
+  });
 });

@@ -143,9 +143,8 @@ describe("into the replica", () => {
   test("a batch the server already has settles though nothing is sent",
   async () => {
     const replica = memReplica();
-    const store = replica.putBack;
-    replica.putBack = (batches) =>
-      store(batches.filter((b) => b.batchId !== "b1"));
+    await replica.enqueue([op("b1")], bid("b1"));
+    await replica.deleteBatch(replica.rows[0].id, bid("b1"));
     const { q, claims, kept } = await after([[keep("b1", "b2")]], replica);
     const done = await q.putBack(claims());
     if (done.status === "left") throw new Error("not stored");
@@ -216,7 +215,8 @@ describe("left as it was", () => {
     const replica = memReplica({ putBack: async () => { throw error; } });
     const { q, claims, posts, kept } =
       await after([[without, keep("b1")]], replica);
-    await expect(q.putBack(claims())).resolves.toEqual({ status: "left" });
+    await expect(q.putBack(claims())).resolves
+      .toEqual({ status: "left", error });
     q.setOnline(true);
     await q.drain();
     expect(posts).toEqual([]);
@@ -331,8 +331,8 @@ describe("into the lane, with no usable replica", () => {
 });
 
 describe("a claim that comes later", () => {
-  test.each(["poison", "startup"] as const)(
-    "waits while %s names rows by id, and holds up no edit", async (owner) => {
+  test.each(["poison", "startup", "recovery"] as const)(
+    "waits while %s holds the barrier, and holds up no edit", async (owner) => {
     const replica = memReplica();
     const { q, claims } = await after([[keep("b1")]], replica);
     const [claim] = await claims();
@@ -366,10 +366,9 @@ describe("a claim that comes later", () => {
     expect(replica.rows.map((r) => r.batch_id)).toEqual(["own-1", "b1"]);
   });
 
-  test("does not wait for a recovery or an outline repair", async () => {
+  test("does not wait for an outline repair", async () => {
     const replica = memReplica();
     const { q, claims } = await after([[keep("b1")]], replica);
-    q.pause("recovery");
     q.pause("lane");
     const [claim] = await claims();
     await expect(q.putBackLate(claim)).resolves

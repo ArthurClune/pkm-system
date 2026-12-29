@@ -8,6 +8,11 @@ import type { OpQueue, PutBackOutcome, WriteTicket } from "./opQueue";
 import type { DraftEntry } from "./unstoredCore";
 import type { Claim, UnstoredStore } from "./unstoredStore";
 
+/** How long startup waits for the answers about dead page loads' locks. The
+ * locks are asked for with `ifAvailable`, whose answer takes milliseconds, so
+ * only a browser whose lock service has stopped reaches this. */
+export const CLAIM_LIMIT_MS = 2_000;
+
 export interface PutBackFlow {
   /** Once, at the session's startup. Null when no other page load has left
    * anything; else how startup puts it back: what this returns is called when
@@ -31,6 +36,7 @@ export function createPutBackFlow(deps: {
   const { unstored, queue, live } = deps;
   const held = new Set<Claim>();
   let stopHearing = (): void => undefined;
+  let stopWaiting = (): void => undefined;
 
   const giveBack = (claim: Claim): void => {
     held.delete(claim);
@@ -45,9 +51,15 @@ export function createPutBackFlow(deps: {
     if (live()) await deps.refresh();
   };
 
-  const hold = (claims: readonly Claim[]): readonly Claim[] => {
-    claims.forEach((claim) => held.add(claim));
-    return claims;
+  /** A draft that cannot be shown is left for a later page load; the rest of
+   * its claim may be in the lane or in another notice. */
+  const show = (claims: readonly Claim[], draft: DraftEntry): void => {
+    try {
+      deps.showRefused(draft, () => unstored?.remove(draft.id));
+    } catch (error: unknown) {
+      console.error("a draft that is refused could not be shown", error);
+      claims.find((c) => c.entries.includes(draft))?.leave(draft.id);
+    }
   };
 
   /** Sees `claims` through `putBack`. Only what startup stores is told as
@@ -58,14 +70,16 @@ export function createPutBackFlow(deps: {
   ): Promise<void> => {
     try {
       const outcome = await putBack();
+      const taken = await claims;
+      if (outcome.status === "left" && outcome.error !== undefined) {
+        console.error("unstored text was not put back", outcome.error);
+      }
       if (!live() || outcome.status === "left") {
-        (await claims).forEach(giveBack);
+        taken.forEach(giveBack);
         return;
       }
       outcome.left.forEach(giveBack);
-      for (const draft of outcome.refused) {
-        deps.showRefused(draft, () => unstored?.remove(draft.id));
-      }
+      outcome.refused.forEach((draft) => { show(taken, draft); });
       if (late || outcome.status === "lane") {
         refreshOnceDelivered(outcome.tickets).catch((error: unknown) => {
           console.error("refresh after a put-back failed", error);
@@ -77,17 +91,49 @@ export function createPutBackFlow(deps: {
     }
   };
 
+  const takeLate = (claim: Claim): void => {
+    if (!live()) {
+      claim.release();
+      return;
+    }
+    held.add(claim);
+    void run(Promise.resolve([claim]), true, () => queue.putBackLate(claim));
+  };
+
+  /** The claims granted by the limit, or by the session's end. Every edit of
+   * this page load waits for them, so one that comes after is put back as a
+   * claim granted in mid-session is. */
+  const claimInTime = (store: UnstoredStore): Promise<readonly Claim[]> =>
+    new Promise((resolve) => {
+      const inTime: Claim[] = [];
+      let waiting = true;
+      const close = (): void => {
+        waiting = false;
+        clearTimeout(limit);
+        resolve(inTime);
+      };
+      const limit = setTimeout(close, CLAIM_LIMIT_MS);
+      stopWaiting = close;
+      store.claimEarlier((claim) => {
+        if (!waiting) {
+          takeLate(claim);
+          return;
+        }
+        held.add(claim);
+        inTime.push(claim);
+      }).then(close, (error: unknown) => {
+        console.error("asking for unstored text failed", error);
+        close();
+      });
+    });
+
   return {
     begin() {
       if (unstored === undefined) return null;
       // Asked for first: hearing of later claims asks for every lock that is
       // left, and would wait for these behind startup.
-      const claims = unstored.hasEarlier()
-        ? unstored.claimEarlier().then(hold) : null;
-      stopHearing = unstored.onLaterClaim((claim) => {
-        void run(Promise.resolve(hold([claim])), true,
-                 () => queue.putBackLate(claim));
-      });
+      const claims = unstored.hasEarlier() ? claimInTime(unstored) : null;
+      stopHearing = unstored.onLaterClaim(takeLate);
       if (claims === null) return null;
       let mayMove!: () => void;
       const moved = new Promise<void>((resolve) => { mayMove = resolve; });
@@ -100,6 +146,7 @@ export function createPutBackFlow(deps: {
     },
     dispose() {
       stopHearing();
+      stopWaiting();
       [...held].forEach(giveBack);
     },
   };

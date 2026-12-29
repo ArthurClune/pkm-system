@@ -19,6 +19,7 @@ import { batchIdOf, canonicalTitleOf, clientIdOf, defer, fakeUnstoredEnv,
          orderIdxOf, pageIdOf, pendingRowIdOf, rawTitleOf, seqOf, uidOf,
          type FakeUnstoredEnv } from "../test-helpers";
 import type { PoisonEvent } from "./opQueue";
+import { CLAIM_LIMIT_MS } from "./putBackFlow";
 import { createSyncSession, type LocalBatch, type OutlineHooks,
          type SyncSession } from "./session";
 import { createUnstoredStore, type UnstoredStore } from "./unstoredStore";
@@ -27,7 +28,9 @@ const LINE = uidOf("tuid-line");
 const OTHER = uidOf("tuid-other");
 const GEN = "gen-1";
 const bid = (id: string): BatchId => batchIdOf(id);
-const turn = () => new Promise((done) => { setTimeout(done, 0); });
+// The real one, for the tests that hold the clock.
+const later = setTimeout;
+const turn = () => new Promise((done) => { later(done, 0); });
 
 const blockRow = (uid: BlockUid, text: string, at: number) => ({
   uid, page_id: pageIdOf(1), parent_uid: null, order_idx: orderIdxOf(at), text,
@@ -114,6 +117,7 @@ afterEach(async () => {
   ends.forEach((end) => end());
   await turn();
   t.close();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -144,13 +148,20 @@ interface PageOptions {
   unusable?: boolean;
   isMounted?: () => boolean;
   retained?: readonly PoisonEvent[];
+  /** What the answers about other page loads' locks wait for. */
+  lockAnswer?: Promise<void>;
   showRefused?: OutlineHooks["showRefused"];
 }
 
 /** A page load of the app, not started. */
 async function page(name: string, options: PageOptions = {}) {
   const owner = clientIdOf(name);
-  const unstored = createUnstoredStore(env.tab(owner));
+  const tab = env.tab(owner);
+  const unstored = createUnstoredStore({ ...tab, locks: {
+    request: async (lock, asked, callback) => {
+      if (asked.ifAvailable) await options.lockAnswer;
+      return tab.locks.request(lock, asked, callback);
+    } } });
   await turn();
   const channel = new MessageChannel();
   serveRpc(toPortLike(channel.port2), buildHandlers({ openDb: async () => {
@@ -349,7 +360,10 @@ describe("at startup", () => {
     const next = await page("next", { over: { putBack: async () => {
       throw new RpcLifecycleError("timeout", "timed out");
     } } });
+    const logged = vi.spyOn(console, "error").mockReturnValue();
     await next.session.startup();
+    expect(logged.mock.calls).toEqual(
+      [[expect.any(String), expect.objectContaining({ message: "timed out" })]]);
     expect(next.session.replicaState().mode).toBe("ready");
     expect(kept()).toEqual(["b1"]);
     await turn();
@@ -465,9 +479,12 @@ describe("from a page load that ends later", () => {
   async () => {
     const { tab, next } = await beside({ over: {
       putBack: async () => { throw new Error("SQLITE_IOERR"); } } });
+    const logged = vi.spyOn(console, "error").mockReturnValue();
     tab.die();
     await vi.waitFor(() => { expect(next.calls).toEqual(["putBack"]); });
     await turn();
+    expect(logged.mock.calls).toEqual(
+      [[expect.any(String), new Error("SQLITE_IOERR")]]);
     expect(locksBut("next")).toEqual([]);
     expect(kept()).toEqual(["b1"]);
     expect(next.reported.resyncs).toBe(0);
@@ -500,6 +517,104 @@ describe("from a page load that ends later", () => {
   });
 });
 
+describe.each([
+  ["succeeds", async () => server.fetchJson("/api/sync/snapshot")],
+  ["fails", async () => { throw new Error("offline"); }],
+])("a page load that ends during a recovery", (how, answer) => {
+  test(`is put back once the recovery ${how}, and holds up no edit`,
+  async () => {
+    const tab = await otherPage("tab",
+      keep("b1", typed(LINE, "one more", "one")));
+    const next = await page("next");
+    await next.session.startup();
+    await next.session.onSocketStatus(true);
+    const snapshot = defer<void>();
+    const { fetchJson } = server;
+    server.fetchJson = async (path) => {
+      if (!path.startsWith("/api/sync/snapshot")) return fetchJson(path);
+      await snapshot.promise;
+      return answer();
+    };
+    const run = next.session.replicaSync!.rebaseAuthoritative("poison")
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => {
+      expect(next.session.queue.holds("recovery")).toBe(true); });
+    tab.die();
+    await turn();
+    await turn();
+    expect(next.calls).toEqual([]);
+    server.fetchJson = fetchJson;
+    snapshot.resolve();
+    await run;
+    await vi.waitFor(() => { expect(posted()).toEqual(["b1"]); });
+    await vi.waitFor(() => { expect(locksBut("next")).toEqual([]); });
+    expect(server.textOf(LINE)).toBe("one more");
+  });
+});
+
+describe("when the locks do not answer at startup", () => {
+  /** A dead page's edit, and a started page load whose lock query waits. */
+  async function unanswered() {
+    await deadPage("dead", keep("b1", typed(LINE, "one more", "one")));
+    const answer = defer<void>();
+    const next = await page("next", { lockAnswer: answer.promise });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let started = false;
+    void next.session.startup().then(() => { started = true; });
+    const own = next.session.actions.enqueue([typed(OTHER, "two more", "two")]);
+    void next.session.onSocketStatus(true);
+    await turn();
+    expect(started).toBe(false);
+    vi.advanceTimersByTime(CLAIM_LIMIT_MS);
+    return { next, own, answer };
+  }
+  /** Once `check` holds, by the real clock. */
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 200 && !check(); i++) await turn();
+    expect(check()).toBe(true);
+  };
+
+  test("startup goes on without: this page load's edit is stored, posted and "
+    + "counted", async () => {
+    const { next, own } = await unanswered();
+    await expect(own.settled).resolves.toMatchObject({ status: "persisted" });
+    await until(() => posted().length > 0);
+    expect(posted()).toEqual(["next-1"]);
+    expect(next.session.replicaState().mode).toBe("ready");
+    await until(() => next.reported.pending.at(-1) === 0);
+    expect(next.reported.pending).toContain(1);
+    expect(next.calls).toEqual([]);
+    expect(kept()).toEqual(["b1"]);
+  });
+
+  test("an answer after the limit is put back once, pulled and shown",
+  async () => {
+    const { next, answer } = await unanswered();
+    await until(() => next.reported.resyncs > 0);
+    server.log.length = 0;
+    next.reported.resyncs = 0;
+    answer.resolve();
+    await until(() => next.reported.resyncs > 0);
+    expect(next.calls).toEqual(["putBack"]);
+    expect(server.log).toEqual(["post b1", "/api/sync/changes", "resync"]);
+    expect(textHere(LINE)).toBe("one more");
+    expect(kept()).toEqual([]);
+    await turn();
+    expect(locksBut("next")).toEqual([]);
+  });
+
+  test("an answer after the session has ended is given back", async () => {
+    const { next, answer } = await unanswered();
+    next.session.dispose();
+    answer.resolve();
+    await turn();
+    await turn();
+    expect(next.calls).toEqual([]);
+    expect(kept()).toContain("b1");
+    expect(locksBut("next")).toEqual([]);
+  });
+});
+
 describe("a draft with a title the server refuses", () => {
   test("is shown, and keeps its entry until it is dismissed", async () => {
     await deadPage("dead", refusedDraft("d1"));
@@ -529,6 +644,50 @@ describe("a draft with a title the server refuses", () => {
     expect(next.session.replicaState().mode).toBe("ready");
     expect(locksBut("next")).toEqual([]);
     expect(kept()).toEqual(["d1"]);
+  });
+});
+
+describe("one of two drafts that cannot be shown", () => {
+  const showRefused: OutlineHooks["showRefused"] = ({ id }) => {
+    if (id === bid("d1")) throw new Error("no notice");
+  };
+
+  test("the other is shown, and the lock goes back when it is dismissed",
+  async () => {
+    await deadPage("dead", (store) => {
+      refusedDraft("d1")(store);
+      refusedDraft("d2")(store);
+    });
+    const next = await page("next", { showRefused });
+    const logged = vi.spyOn(console, "error").mockReturnValue();
+    await next.session.startup();
+    expect(logged).toHaveBeenCalledTimes(1);
+    expect(next.outlines.showRefused).toHaveBeenCalledTimes(2);
+    await turn();
+    expect(locksBut("next")).toEqual(["dead"]);
+    next.outlines.showRefused.mock.calls[1][1]();
+    await turn();
+    expect(kept()).toEqual(["d1"]);
+    expect(locksBut("next")).toEqual([]);
+  });
+
+  test("a batch beside it in the lane is delivered under the lock, then the "
+    + "views refetch", async () => {
+    await deadPage("dead", (store) => {
+      store.noReplica();
+      keep("b1", typed(LINE, "one more", "one"))(store);
+      refusedDraft("d1")(store);
+    });
+    const next = await page("next", { unusable: true, showRefused });
+    vi.spyOn(console, "error").mockReturnValue();
+    await next.session.startup();
+    await turn();
+    expect(locksBut("next")).toEqual(["dead"]);
+    await next.session.onSocketStatus(true);
+    await vi.waitFor(() => { expect(posted()).toEqual(["b1"]); });
+    await vi.waitFor(() => { expect(locksBut("next")).toEqual([]); });
+    expect(kept()).toEqual(["d1"]);
+    await vi.waitFor(() => { expect(server.log.at(-1)).toBe("resync"); });
   });
 });
 

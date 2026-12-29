@@ -122,9 +122,10 @@ export interface QueuedWrite {
 
 /** What became of the claims of a put-back. "left": all are the caller's to
  * release, with every entry where it was. A replica that did not answer may
- * have stored some; the ids tell a later page load. */
+ * have stored some; the ids tell a later page load. `error` says why, but for
+ * a disposed queue. */
 export type PutBackOutcome =
-  | { status: "left" }
+  | { status: "left"; error?: unknown }
   | {
       /** "lane": there is no usable replica, so what may go without one waits
        * in the in-memory lane, and keeps its entry until it is delivered. */
@@ -156,7 +157,8 @@ export interface OpQueue {
   putBack(claims: Promise<readonly Claim[]>): Promise<PutBackOutcome>;
   /** The same for a claim granted in mid-session. A stored row behind one put
    * back gets a new id, so it waits while "startup" or "poison" is held:
-   * discovery and a repair know rows by id. */
+   * discovery and a repair know rows by id. It waits for "recovery" too, whose
+   * lease shuts the replica to it. */
   putBackLate(claim: Claim): Promise<PutBackOutcome>;
   settled(): Promise<void>;
   drain(): Promise<DrainOutcome>;
@@ -350,9 +352,8 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   const released = listeners<BarrierOwner>();
   const barrier = listeners<void>();
   const unavailable = listeners<SessionFatalError>();
-  /** Told when no owner that knows rows by id holds the barrier any more, and
-   * at the queue's end. */
-  const rowsMayMove = listeners<void>();
+  /** Told when a late put-back need not wait, and at the queue's end. */
+  const lateMayGo = listeners<void>();
   const deliveries = new Map<BatchId, (outcome: DeliveryOutcome) => void>();
   // What is known of a batch in `deliveries` whose row is or may be gone: the
   // server acked it, or a reset dropped it. An ack wins.
@@ -559,8 +560,11 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     }
   };
 
-  const rowsKnownById = (): boolean =>
-    qstate.holders.has("startup") || qstate.holders.has("poison");
+  /** The first two know rows by id. A recovery holds the worker for as long
+   * as its snapshot downloads, and a call made then would keep every edit
+   * behind it waiting, then time out. */
+  const lateMustWait = (): boolean => qstate.holders.has("startup")
+    || qstate.holders.has("poison") || qstate.holders.has("recovery");
 
   const dispatch = (event: QueueEvent) => {
     const before = qstate.holders;
@@ -571,7 +575,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       released.emit(event.owner);
     }
     if (transition.state.holders.size !== before.size) barrier.emit(undefined);
-    if (qstate.disposed || !rowsKnownById()) rowsMayMove.emit(undefined);
+    if (qstate.disposed || !lateMustWait()) lateMayGo.emit(undefined);
     return transition;
   };
 
@@ -985,8 +989,9 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       return await putBackStored(claims);
     } catch (error: unknown) {
       noteReplicaFailure(error);
-      return error instanceof ReplicaUnusableError && !qstate.disposed
-        ? putBackInLane(claims, error) : { status: "left" };
+      if (qstate.disposed) return { status: "left" };
+      return error instanceof ReplicaUnusableError
+        ? putBackInLane(claims, error) : { status: "left", error };
     }
   };
 
@@ -1151,15 +1156,15 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     putBack: (claims) => inTurn(async () => putBackNow(await claims)),
     async putBackLate(claim) {
       for (;;) {
-        if (rowsKnownById() && !qstate.disposed) {
+        if (lateMustWait() && !qstate.disposed) {
           await new Promise<void>((resolve) => {
-            const off = rowsMayMove.add(() => { off(); resolve(); });
+            const off = lateMayGo.add(() => { off(); resolve(); });
           });
         }
         // An owner may claim the barrier before this turn comes, and the
         // edits behind must not wait for its release.
         const outcome = await inTurn(async () =>
-          rowsKnownById() && !qstate.disposed ? null : putBackNow([claim]));
+          lateMustWait() && !qstate.disposed ? null : putBackNow([claim]));
         if (outcome !== null) return outcome;
       }
     },

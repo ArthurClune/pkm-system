@@ -377,8 +377,12 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       let read!: (n: Promise<number>) => void;
       initialPending = new Promise((resolve) => { read = resolve; });
       startupRun = runtime.startup(async () => {
-        await putBack();
-        read(readQueue());
+        try {
+          await putBack();
+        } finally {
+          // The first connect waits for this count.
+          read(readQueue());
+        }
       });
     }
     return startupRun;

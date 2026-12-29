@@ -198,6 +198,38 @@ describe("claiming a dead page load's entries", () => {
     expect(await store.claimEarlier()).toEqual([]);
   });
 
+  it("tells of each claim as its lock is granted, before the last answer",
+     async () => {
+    const env = await leftBehind();
+    const other = await open(env, C);
+    other.putBatch(B2, OPS, null);
+    env.kill(C);
+    const tab = env.tab(B);
+    const store = createUnstoredStore({ ...tab, locks: {
+      request: (name, options, callback) => name === lockOf(A)
+        ? new Promise(() => undefined)
+        : tab.locks.request(name, options, callback) } });
+    const told: Claim[] = [];
+    void store.claimEarlier((claim) => { told.push(claim); });
+    await settle();
+    expect(idsOf(told)).toEqual([[B2]]);
+  });
+
+  it("can leave one entry where it is, and gives the lock back with the rest",
+     async () => {
+    const env = await leftBehind();
+    const store = await open(env, B);
+    const [claim] = await store.claimEarlier();
+    claim.leave(D1);
+    await settle();
+    expect(env.held()).toHaveProperty([lockOf(A)], B);
+    store.remove(D1);
+    store.remove(B1);
+    await settle();
+    expect(env.held()).toEqual({ [lockOf(B)]: B });
+    expect(keys(env)).toHaveLength(1);
+  });
+
   it("gives them out under their lock, and gives it back with the last one",
      async () => {
     const env = await leftBehind();

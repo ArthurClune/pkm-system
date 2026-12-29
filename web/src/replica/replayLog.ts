@@ -134,9 +134,10 @@ export function enqueuedAt(db: ReplicaDb, batchId: BatchId): number | null {
   return rows.length > 0 ? rows[0].enqueued_ms : null;
 }
 
-/** The batches acked since the last head window: a row leaves pending_ops
- * without its records only by an ack or an applied_batches drop. A poison
- * repair deletes its row after a snapshot has cleared the log. */
+/** The batches the server has answered since the last head window. A row
+ * leaves pending_ops without its records by an ack or an applied_batches
+ * drop. A refused batch's can remain too, when it was marked after its
+ * repair's snapshot had replayed it. Neither may be stored again. */
 export function ackedInLog(db: ReplicaDb): Set<BatchId> {
   return new Set(db.select(
     `SELECT DISTINCT batch_id FROM replay_log WHERE NOT ${PENDING_BATCH}`,

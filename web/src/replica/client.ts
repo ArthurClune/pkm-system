@@ -167,7 +167,8 @@ export interface Replica {
   /** Store the batches an earlier page load did not get stored, each where
    * it belongs, exactly as given. `batches` is everything that page load
    * kept, in the order it was made: one that has a row already is left as
-   * it is and places the others. Stored rows behind one of them get new
+   * it is and places the others, and one the server has acked since the last
+   * head window is left out. Stored rows behind one of them get new
    * ids, so an id read before this call may match nothing after it. */
   putBack(batches: readonly PutBackBatch[]): Promise<{ pending: number }>;
   nextBatch(): Promise<PendingBatch | null>;

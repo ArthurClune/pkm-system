@@ -49,8 +49,8 @@ const typed = (uid: BlockUid, text: string, base: string): BlockOp =>
   ({ op: "update_text", uid, text, base_text_hash: sha256Hex(base) });
 
 /** The server's side of the contract this feature rests on: one answer for
- * each batch_id, and a conflict copy of the text that an edit made over other
- * text replaces. */
+ * each batch_id, a conflict copy of the text that an edit made over other
+ * text replaces, and nothing done for an edit to the text it has already. */
 function fakeServer() {
   const texts = new Map<BlockUid, { text: string; changed: number; at: number }>([
     [LINE, { text: "one", changed: 5, at: 0 }], [OTHER, { text: "two", changed: 5, at: 1 }]]);
@@ -78,6 +78,7 @@ function fakeServer() {
       for (const op of body.ops) {
         if (op.op !== "update_text") continue;
         const { text } = texts.get(op.uid)!;
+        if (op.text === text) continue;
         if (op.base_text_hash !== sha256Hex(text)) server.conflicts.push(text);
         server.edit(op.uid, op.text);
       }
@@ -291,6 +292,39 @@ describe("at startup", () => {
     expect(posted()).toEqual(["b1", "next-1"]);
     expect(server.textOf(LINE)).toBe("new edit");
     expect(server.conflicts).toEqual(["old edit"]);
+  });
+
+  describe("a draft whose batch was stored without an entry, its page gone "
+    + "before it heard", () => {
+    const draftOf = (store: UnstoredStore) => {
+      store.putDraft(bid("draft-1"), { uid: LINE, text: "one more",
+        base: "one", pageTitle: canonicalTitleOf("P") });
+    };
+
+    test("is sent twice, which changes nothing", async () => {
+      enqueueBatch(t.db, [typed(LINE, "one more", "one")], 1, bid("b1"));
+      await deadPage("dead", draftOf);
+      const next = await page("next");
+      await next.session.startup();
+      await next.session.onSocketStatus(true);
+      expect(posted()).toEqual(["b1", "draft-1"]);
+      expect(server.textOf(LINE)).toBe("one more");
+      expect(server.conflicts).toEqual([]);
+      expect(kept()).toEqual([]);
+    });
+
+    test("wins over a later edit stored by then, whose text is in a conflict "
+      + "copy", async () => {
+      enqueueBatch(t.db, [typed(LINE, "one more", "one")], 1, bid("b1"));
+      enqueueBatch(t.db, [typed(LINE, "one more line", "one more")], 2, bid("b2"));
+      await deadPage("dead", draftOf);
+      const next = await page("next");
+      await next.session.startup();
+      await next.session.onSocketStatus(true);
+      expect(posted()).toEqual(["b1", "b2", "draft-1"]);
+      expect(server.textOf(LINE)).toBe("one more");
+      expect(server.conflicts).toEqual(["one more line"]);
+    });
   });
 
   test("an edit of a line changed since gives a conflict copy", async () => {

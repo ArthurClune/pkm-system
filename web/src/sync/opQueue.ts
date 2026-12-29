@@ -23,13 +23,14 @@
 // its one listener moves a DOM listener and sets no state. Any other
 // synchronous emission needs the same check.
 import { ApiError } from "../api/client";
-import type { BatchId, ClientId, SyncSeq } from "../api/brands";
+import type { BatchId, BlockUid, ClientId, SyncSeq } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { OpBatch, OpsAck, SkippedOp } from "../api/payloads";
 import { describeTextLimit, findOpTextLimitViolation } from "../grammar/textLimits";
 import { apiPost } from "../api/typedClient";
 import type { PendingBatch, Replica } from "../replica/client";
-import { wellFormedOps } from "../replica/wellFormed";
+import { sha256Hex } from "../replica/sha256";
+import { wellFormed, wellFormedOps } from "../replica/wellFormed";
 import { asSessionFatal, availabilityOf, ReplicaError,
          ReplicaUnusableError, type ReplicaAvailability,
          type SessionFatalError } from "../replica/errors";
@@ -140,7 +141,9 @@ export type PutBackOutcome =
 
 export interface OpQueue {
   /** `takesIn`: the draft these ops were flushed from. The batch's entry in
-   * `OpQueueDeps.unstored`, written before this returns, names it. */
+   * `OpQueueDeps.unstored`, written before this returns, names it, and the
+   * draft's goes then. When the batch's cannot be written, the draft's stands
+   * in for it, provided it holds the text sent here. */
   enqueue(ops: BlockOp[], scope?: readonly string[], takesIn?: BatchId): WriteTicket;
   /** The stored batches an earlier page load left undelivered, oldest first,
    * each with a ticket that reports its delivery as `enqueue`'s does. They
@@ -425,6 +428,8 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
    * while it does: `follows` alone says which of the two goes first, and it
    * dies with the page. */
   const storedBehindLane = new Set<BatchId>();
+  /** By batch of `notKept`, the draft whose entry stands in for its own. */
+  const standIns = new Map<BatchId, { id: BatchId; uid: BlockUid; text: string }>();
   let lastAtRisk = false;
   const waiting = (): boolean =>
     waitingSince.length > 0 || outbox.entries.length > 0;
@@ -457,10 +462,44 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     emitPending();
   };
 
+  const dropStandIn = (batchId: BatchId): void => {
+    const draft = standIns.get(batchId);
+    if (draft === undefined) return;
+    standIns.delete(batchId);
+    unstored?.remove(draft.id);
+  };
+
   /** `batchId` is safe or refused: a later page load need not put it back. */
   const dropCopy = (batchId: BatchId): void => {
     notKept.delete(batchId);
     unstored?.remove(batchId);
+    dropStandIn(batchId);
+  };
+
+  /** Keep a new batch, and settle which drafts' entries it makes needless. A
+   * draft is put back after every batch, so its text would win over any that
+   * was typed later: one that holds less than was sent goes at once, and a
+   * stand-in goes when a batch with an entry was typed over its text. */
+  const keepCopy = (
+    batchId: BatchId, ops: BlockOp[], takesIn: BatchId | undefined,
+  ): void => {
+    const kept = unstored?.putBatch(batchId, ops, takesIn ?? null) === true;
+    if (!kept) notKept.add(batchId);
+    const edits = ops.filter((op) => op.op === "update_text");
+    if (takesIn !== undefined) {
+      const held = kept ? null : unstored?.draft(takesIn);
+      const text = wellFormed(held?.text ?? "");
+      if (held && edits.some((e) => e.uid === held.uid && e.text === text)) {
+        standIns.set(batchId, { id: takesIn, uid: held.uid, text });
+      } else {
+        unstored?.remove(takesIn);
+      }
+    }
+    if (!kept) return;
+    for (const [id, { uid, text }] of standIns) {
+      if (edits.some((e) => e.uid === uid
+          && e.base_text_hash === sha256Hex(text))) dropStandIn(id);
+    }
   };
 
   /** The one way to move the lane and its marks, so that a stored batch's
@@ -1024,6 +1063,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       // that does not.
       const overLimit = findOpTextLimitViolation(ops);
       if (overLimit !== null) {
+        if (takesIn !== undefined) unstored?.remove(takesIn);
         const refuse = (): void => {
           if (qstate.disposed) {
             fail(new QueueDisposedError());
@@ -1047,9 +1087,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       // instead of a create-collision 400. An entry put back by a later page
       // load is told from its row by the same id.
       const batchId = newBatchId();
-      if (unstored?.putBatch(batchId, ops, takesIn ?? null) !== true) {
-        notKept.add(batchId);
-      }
+      keepCopy(batchId, ops, takesIn);
       const persist = async (): Promise<void> => {
         if (qstate.disposed) {
           fail(new QueueDisposedError());

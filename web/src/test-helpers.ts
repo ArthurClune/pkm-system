@@ -402,7 +402,7 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
 export interface SyncFake extends Sync {
   sent: BlockOp[][];
   tickets: WriteTicket[];
-  /** What keepDraft holds, by the draft's id. */
+  /** What keepDraft holds, by the draft's id, until a batch takes it in. */
   drafts: Map<BatchId, DraftText>;
   emit(batch: WsBatch): void;
   /** Tells subscribeLocal's listeners of a batch without sending it, for a
@@ -444,8 +444,9 @@ export function makeSync(status: SyncStatus = "connected",
     dismissProblem: () => undefined,
     discardProblem: () => Promise.resolve(),
     resetReplica: () => Promise.resolve(),
-    enqueue: (ops, scope): WriteTicket => {
+    enqueue: (ops, scope, takesIn): WriteTicket => {
       sent.push(ops);
+      if (takesIn !== undefined) drafts.delete(takesIn);
       const write = {
         id: ticketIdOf(`fake-write-${nextTicket++}`),
         scope: scope ?? [],

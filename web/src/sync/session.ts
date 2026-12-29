@@ -59,13 +59,14 @@ export interface SyncActions {
    * then rebuilds from a fresh snapshot. Pass discardPending=true to proceed
    * even when the flush cannot be delivered. */
   resetReplica(discardPending?: boolean): Promise<void>;
-  /** `takesIn`: the draft that these ops were flushed from. */
+  /** `takesIn`: the draft that these ops were flushed from. Its copy is then
+   * the queue's to drop (OpQueue.enqueue), not `forgetDraft`'s. */
   enqueue(ops: BlockOp[], scope?: readonly string[], takesIn?: BatchId): WriteTicket;
   /** Keep a copy of a draft's present text on the device, in place of its
    * last, for a later page load to send if this one dies. False when it could
    * not be, and the last stays. */
   keepDraft(id: BatchId, draft: DraftText): boolean;
-  /** Drop that copy: the draft has been enqueued, or has nothing to send. */
+  /** Drop that copy: the draft has nothing to send. */
   forgetDraft(id: BatchId): void;
   attachOutlineReplay(ticket: WriteTicket, title: RawTitle,
                       replay: readonly OutlineReplayAction[]): void;

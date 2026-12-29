@@ -14,6 +14,7 @@ import {
   jsonResponse, canonicalTitleOf, uidOf, batchIdOf, pendingRowIdOf, seqOf, bodyBatchId, jsonRecord,
   objectContaining, sentBody, clientIdOf, fakeUnstoredEnv,
 } from "../test-helpers";
+import { sha256Hex } from "../replica/sha256";
 import { memReplica } from "./memReplica";
 import { parseStoredIntents } from "./poisonIntents";
 import { clientId, createOpQueue, QueueDisposedError, type Desync,
@@ -3371,7 +3372,7 @@ describe("the copy a batch has on the device", () => {
       },
     });
     q.setOnline(false);
-    return { env, q, entryOf, kept, posts, keptAt,
+    return { env, unstored, q, entryOf, kept, posts, keptAt,
              grant: () => elsewhere.resolve() };
   }
 
@@ -3660,6 +3661,125 @@ describe("the copy a batch has on the device", () => {
     await q.drain();
     expect(posts.at(-1)).toBe(B3);
     expect(keptAt.at(-1)).toEqual([B3]);
+  });
+
+  describe("a draft's own entry, once a batch takes the draft in", () => {
+    const D1 = bid("draft-1");
+    const A = uidOf("tuid-a");
+    const edit = (text: string, over: string): BlockOp => ({
+      op: "update_text", uid: A, text, base_text_hash: sha256Hex(over) });
+
+    /** A draft "one more" with its entry, flushed into b1, which has none. */
+    async function flushedWhenFull(
+      replica: Replica, answer?: (body: OpBatch) => OpsAck,
+      { before }: { before?: BlockOp } = {},
+    ) {
+      const made = await keeping(replica, answer);
+      const keep = (text: string) => made.unstored.putDraft(D1, {
+        uid: A, text, base: "one", pageTitle: canonicalTitleOf("Page") });
+      const flush = (...ops: BlockOp[]) => {
+        made.env.full = true;
+        const write = made.q.enqueue(ops, undefined, D1);
+        made.env.full = false;
+        return write;
+      };
+      if (before) made.q.enqueue([before]);
+      expect(keep("one more")).toBe(true);
+      const write = flush(edit("one more", "one"));
+      return { ...made, keep, flush, write,
+               draft: () => made.entryOf(D1) !== null };
+    }
+
+    test("goes at once when the batch has an entry", async () => {
+      const { q, unstored, entryOf } = await keeping();
+      unstored.putDraft(D1, { uid: A, text: "one more", base: "one",
+                              pageTitle: canonicalTitleOf("Page") });
+      q.enqueue([edit("one more", "one")], undefined, D1);
+      expect(entryOf(B1)).toMatchObject({ takesIn: D1 });
+      expect(entryOf(D1)).toBeNull();
+    });
+
+    test("stays when the batch has none, until the batch is stored",
+    async () => {
+      const { q, draft, write } = await flushedWhenFull(memReplica());
+      expect(draft()).toBe(true);
+      expect(q.atRisk()).toBe(true);
+      await write.settled;
+      expect(draft()).toBe(false);
+      expect(q.atRisk()).toBe(false);
+    });
+
+    test("stays when only a lone surrogate differs from what was sent",
+    async () => {
+      const { keep, flush, draft, q } = await flushedWhenFull(memReplica());
+      await q.settled();
+      keep("x\uD800");
+      flush(edit("x\uD800", "one"));
+      expect(draft()).toBe(true);
+    });
+
+    test("goes at the flush when it holds an older text", async () => {
+      const { keep, flush, draft, q } = await flushedWhenFull(memReplica());
+      await q.settled();
+      keep("one m");
+      flush(edit("one more", "one"));
+      expect(draft()).toBe(false);
+    });
+
+    test("goes at the flush when the queue refuses the batch", async () => {
+      const { keep, flush, draft, q } = await flushedWhenFull(memReplica());
+      await q.settled();
+      const text = "x".repeat(MAX_BLOCK_TEXT_CHARS + 1);
+      keep(text);
+      flush(edit(text, "one"));
+      expect(draft()).toBe(false);
+    });
+
+    test.each<[string, ((body: OpBatch) => OpsAck) | undefined]>([
+      ["acked", undefined], ["refused", refusing(B1)],
+    ])("stays while the batch is in the lane, until it is %s",
+       async (_, answer) => {
+      const { q, draft } = await flushedWhenFull(laneOnlyReplica(), answer);
+      await q.settled();
+      expect(draft()).toBe(true);
+      q.setOnline(true);
+      await q.drain();
+      expect(draft()).toBe(false);
+    });
+
+    test("goes when the replica refuses the batch", async () => {
+      const { q, draft } = await flushedWhenFull(memReplica({
+        enqueue: async () => {
+          throw new ReplicaError("bad title", { rejected: true });
+        } }));
+      await q.settled();
+      expect(draft()).toBe(false);
+    });
+
+    test("stays while the batch is stored behind the lane, until a reset "
+      + "discards it", async () => {
+      const { q, draft } = await flushedWhenFull(replicaThat("lane"), undefined,
+        { before: op("tuid-b") });
+      await q.settled();
+      expect(draft()).toBe(true);
+      q.settleDiscarded([{ batch_id: B2 }]);
+      expect(draft()).toBe(false);
+    });
+
+    test("goes once a later batch typed over its text has an entry, since put "
+      + "back it would win over that", async () => {
+      const { q, draft, env } = await flushedWhenFull(
+        memReplica({ enqueue: () => new Promise(() => undefined) }));
+      q.enqueue([edit("not over it", "one")]);
+      expect(draft()).toBe(true);
+      env.full = true;
+      q.enqueue([edit("one more line", "one more")]);
+      expect(draft()).toBe(true);
+      env.full = false;
+      q.enqueue([edit("one more line", "one more")]);
+      expect(draft()).toBe(false);
+      expect(q.atRisk()).toBe(true);
+    });
   });
 
   test("an over-limit batch has none, and is not at risk behind one that " +

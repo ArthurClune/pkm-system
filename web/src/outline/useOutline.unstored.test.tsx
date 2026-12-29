@@ -302,6 +302,88 @@ describe("when the draft is flushed", () => {
   });
 });
 
+describe("when there is no room for the batch's entry", () => {
+  const hide = () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  it.each<[string, (o: Outline) => void]>([
+    ["the tab hiding", hide],
+    ["Enter", (o) => o.handlers.onSplit(A, 3)],
+    ["a move", (o) => o.handlers.onMoveSubtreeDown(A)],
+  ])("after %s the text is still there to come back, once", async (_, flush) => {
+    const { type, outline } = await load("here");
+    type("one more");
+    env.full = true;
+    act(() => flush(outline()));
+    expect(batches()).toEqual([]);
+    expect(comesBack()).toEqual(["one more"]);
+  });
+
+  it("nor for two entries at a time, the same", async () => {
+    const ROOM = 400;
+    const long = "one more ".repeat(20);
+    const { type, outline } = await load("here", { through: (real) => {
+      const used = (but: string) => Array.from({ length: real.length },
+        (_, i) => real.key(i) ?? "").filter((key) => key !== but)
+        .reduce((sum, key) => sum + (real.getItem(key)?.length ?? 0), 0);
+      return {
+        get length() { return real.length; },
+        key: (i) => real.key(i), getItem: (key) => real.getItem(key),
+        removeItem: (key) => real.removeItem(key),
+        setItem: (key, value) => {
+          if (used(key) + value.length > ROOM) throw new Error("full");
+          real.setItem(key, value);
+        },
+      };
+    } });
+    type(long);
+    expect(comesBack()).toEqual([long]);
+    act(() => { outline().handlers.onFlushDraft(); });
+    expect(entries()).toHaveLength(1);
+    expect(comesBack()).toEqual([long]);
+  });
+
+  it("nothing is left once the batch is stored", async () => {
+    let stored!: () => void;
+    const { type, outline } = await load("here", { over: {
+      enqueue: (_, batchId) => new Promise((resolve) => {
+        stored = () => resolve({ pending: 1, batchId });
+      }) } });
+    type("one more");
+    env.full = true;
+    act(() => { outline().handlers.onFlushDraft(); });
+    await turn();
+    expect(comesBack()).toEqual(["one more"]);
+    stored();
+    await turn();
+    expect(entries()).toEqual([]);
+  });
+
+  it("an older text does not stay: it would win over the newer", async () => {
+    const { type, outline } = await load("here");
+    type("one m");
+    env.full = true;
+    type("one more");
+    act(() => { outline().handlers.onFlushDraft(); });
+    expect(entries()).toEqual([]);
+  });
+});
+
+it("a redo over a draft with a copy sends the draft first, by name", async () => {
+  const { type, outline } = await load("here");
+  act(() => { outline().handlers.onSetText(B, "two more"); });
+  act(() => { outline().handlers.onUndo(); });
+  type("one more");
+  const [{ id }] = drafts();
+  act(() => { outline().handlers.onRedo(); });
+  expect(drafts()).toEqual([]);
+  expect(batches().filter((b) => b.takesIn !== null)).toMatchObject(
+    [{ takesIn: id, ops: [{ op: "update_text", uid: A, text: "one more" }] }]);
+  expect(comesBack().at(-1)).toBe("one more");
+});
+
 describe("a reload or a close", () => {
   it.each([["a line", "one more", false], ["a half-typed link", "[[Ha", true]])(
     "asks nothing of %s that is kept, and leaves it a draft",
@@ -405,6 +487,19 @@ describe("a draft with a title the server refuses", () => {
     expect(entries()).toMatchObject([{ kind: "draft", text: BAD }]);
     fireEvent.click(screen.getByText("Dismiss"));
     expect(entries()).toEqual([]);
+  });
+
+  it("is kept whole as it is dropped, when only its start fitted before",
+  async () => {
+    const page = await load("here");
+    page.type(BAD);
+    env.full = true;
+    page.type(`${BAD} and more`);
+    env.full = false;
+    expect(drafts()).toMatchObject([{ text: BAD }]);
+    page.show(null);
+    expect(screen.getByRole("alert")).toHaveTextContent(`${BAD} and more`);
+    expect(entries()).toMatchObject([{ text: `${BAD} and more` }]);
   });
 
   it("comes back in the next page load's notice, and in the one after, until "

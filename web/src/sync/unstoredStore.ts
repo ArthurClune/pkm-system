@@ -45,6 +45,8 @@ export interface UnstoredStore {
    * last stays: half a line put back is better than none, and the false
    * says that the rest is at risk. */
   putDraft(id: BatchId, draft: DraftText): boolean;
+  /** What `putDraft` last wrote for `id`, or null when nothing is there. */
+  draft(id: BatchId): DraftText | null;
   /** Forget an entry this page load wrote or has claimed. */
   remove(id: BatchId): void;
   /** This page load has no usable replica, and had none for what it kept. */
@@ -212,6 +214,10 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     putDraft: (id, { uid, text, base: typedOver, pageTitle }) =>
       put(id, (base) => ({
         kind: "draft", ...base, uid, text, base: typedOver, pageTitle })),
+    draft(id) {
+      const entry = parseEntry(read(entryKey(owner, id)));
+      return entry?.kind === "draft" ? entry : null;
+    },
     remove(id) {
       if (own.delete(id)) erase(entryKey(owner, id));
       claimed.get(id)?.();

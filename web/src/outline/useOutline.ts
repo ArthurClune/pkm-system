@@ -236,34 +236,6 @@ export function useOutline(
     return titleRefusalNotice(findOpTitleViolation(ops)?.reason ?? null);
   }, [pageTitle]);
 
-  /** Hand a draft run() refuses to the app-level notice (droppedDrafts.ts)
-   * and forget it. Called when it can no longer stay on screen to be fixed,
-   * so it neither pins the outline nor is replaced unseen. */
-  const dropRefusedDraft = useCallback((notice: string) => {
-    const pending = pendingRef.current;
-    if (!pending) return;
-    endDraft();
-    stopTimer();
-    draftNoticeRef.current = null;
-    setNoticeSlots((s) => clearNoticeIf(s, "edit", notice));
-    // listed first, so the unload guard is not detached and attached again
-    dropDraft({ pageTitle, text: pending.text, notice,
-                forget: () => sync.forgetDraft(pending.id) });
-    markRefusedPending();
-  }, [pageTitle, sync, markRefusedPending, endDraft, stopTimer]);
-
-  /** Drop a refused draft whose block has left the tree or is hidden under
-   * a collapsed ancestor: no textarea can show it there. */
-  const releaseUnshownDraft = useCallback(() => {
-    const pending = pendingRef.current;
-    if (!pending) return;
-    const blocks = blocksRef.current;
-    if (findNode(blocks, pending.uid)
-        && hidingAncestors(blocks, pending.uid).length === 0) return;
-    const notice = draftRefusal();
-    if (notice !== null) dropRefusedDraft(notice);
-  }, [draftRefusal, dropRefusedDraft]);
-
   /** Make the pending draft's copy on the device what a flush would send, or
    * nothing when it would send nothing. False when it could not be written.
    * It writes only when the copy is out of date, so that the unload guard and
@@ -284,6 +256,36 @@ export function useOutline(
     keptRef.current = { text, pageTitle };
     return true;
   }, [sync, pageTitle]);
+
+  /** Hand a draft run() refuses to the app-level notice (droppedDrafts.ts)
+   * and forget it. Called when it can no longer stay on screen to be fixed,
+   * so it neither pins the outline nor is replaced unseen. */
+  const dropRefusedDraft = useCallback((notice: string) => {
+    const pending = pendingRef.current;
+    if (!pending) return;
+    keepDraftCopy(); // its last write may have failed, and this is the last
+    endDraft();
+    stopTimer();
+    draftNoticeRef.current = null;
+    setNoticeSlots((s) => clearNoticeIf(s, "edit", notice));
+    // listed first, so the unload guard is not detached and attached again
+    dropDraft({ pageTitle, text: pending.text, notice,
+                forget: () => sync.forgetDraft(pending.id) });
+    markRefusedPending();
+  }, [pageTitle, sync, markRefusedPending, keepDraftCopy, endDraft,
+      stopTimer]);
+
+  /** Drop a refused draft whose block has left the tree or is hidden under
+   * a collapsed ancestor: no textarea can show it there. */
+  const releaseUnshownDraft = useCallback(() => {
+    const pending = pendingRef.current;
+    if (!pending) return;
+    const blocks = blocksRef.current;
+    if (findNode(blocks, pending.uid)
+        && hidingAncestors(blocks, pending.uid).length === 0) return;
+    const notice = draftRefusal();
+    if (notice !== null) dropRefusedDraft(notice);
+  }, [draftRefusal, dropRefusedDraft]);
   treeChangedRef.current = () => {
     releaseUnshownDraft();
     keepDraftCopy();
@@ -330,12 +332,11 @@ export function useOutline(
       releaseUnusedAssets(freshAssets);
     }
     const applied = plan.verdict.kind === "applied";
-    // The batch is kept before the draft is forgotten: a page that dies in
-    // between leaves both, and the batch names the draft it stands for.
-    const write = plan.wireOps.length === 0 ? null
-      : sync.enqueue(plan.wireOps, ["page", pageTitle], pending?.id);
-    if (pending) sync.forgetDraft(pending.id);
-    if (write === null) return applied;
+    if (plan.wireOps.length === 0) {
+      if (pending) sync.forgetDraft(pending.id);
+      return applied;
+    }
+    const write = sync.enqueue(plan.wireOps, ["page", pageTitle], pending?.id);
     const handle = sessionRef.current;
     if (handle) handle.applyLocal(write, plan.wireOps);
     else {

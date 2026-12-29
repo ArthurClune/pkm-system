@@ -50,6 +50,9 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
   const rows: PendingBatch[] = [];
   const enqueued: BatchId[] = [];
   let nextId = 1;
+  // What replayLog's ackedInLog finds: a row deleted unpoisoned, until a
+  // window at the journal's head or a snapshot.
+  const acked = new Set<BatchId>();
   const pending = () => rows.filter((r) => !r.poisoned).length;
   const replica: Replica & { rows: PendingBatch[]; enqueued: BatchId[] } = {
     rows,
@@ -57,8 +60,14 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
     init: async () => ({ empty: false, cursor: seqOf(0), generation: GENERATION,
                          schemaMismatch: false, pendingBatches: [],
                          plainSpaceTitleCanonicalization: false }),
-    applySnapshot: async () => ({ status: "applied" }),
-    applyChanges: async () => ({ status: "applied", cursor: seqOf(0) }),
+    applySnapshot: async () => {
+      acked.clear();
+      return { status: "applied" };
+    },
+    applyChanges: async (feed) => {
+      if (feed.next_since >= feed.latest_seq) acked.clear();
+      return { status: "applied", cursor: seqOf(0) };
+    },
     enqueue: async (ops, batchId) => {
       if (ops.length > 0) {
         enqueued.push(batchId);
@@ -68,7 +77,8 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
       return { pending: pending(), batchId };
     },
     putBack: async (batches) => {
-      putBackInto(rows, batches, () => pendingRowIdOf(nextId++));
+      putBackInto(rows, batches.filter((b) => !acked.has(b.batchId)),
+                  () => pendingRowIdOf(nextId++));
       return { pending: pending() };
     },
     nextBatch: async () => rows.find((r) => !r.poisoned) ?? null,
@@ -76,7 +86,10 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
     poisonedBatches: async () => [],
     deleteBatch: async (id, batchId) => {
       const index = rows.findIndex((r) => r.id === id && r.batch_id === batchId);
-      if (index !== -1) rows.splice(index, 1);
+      if (index !== -1) {
+        const [gone] = rows.splice(index, 1);
+        if (!gone.poisoned) acked.add(batchId);
+      }
       return { pending: pending() };
     },
     markPoisoned: async (id, _error, batchId) => {
@@ -87,7 +100,7 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
     pendingCount: async () => pending(),
     localApi: async () => ({ handled: false as const }),
     prepareRecovery: async () => ({ token: "lease-1", batches: [...rows] }),
-    commitRecovery: async () => undefined,
+    commitRecovery: async () => { acked.clear(); },
     renewRecovery: async () => undefined,
     abortRecovery: async () => undefined,
     diagnostics: async () => ({

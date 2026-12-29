@@ -1,11 +1,11 @@
 ---
 # pkm-iaop
 title: A half-typed link is saved when the page is about to go but stays
-status: in-progress
+status: completed
 type: bug
 priority: low
 created_at: 2026-12-27T18:04:12Z
-updated_at: 2026-12-29T15:45:55Z
+updated_at: 2026-12-29T20:13:09Z
 ---
 
 ## Symptom
@@ -26,6 +26,18 @@ It takes one of these while the text box keeps the focus:
 - Ask instead of saving. A `#tag` at the end of a line is held for as long as the caret stays there, so every reload from such a line would ask, with nothing at risk.
 - Save only when the page really goes (`visibilitychange` or `pagehide`). That is what the app did before pkm-sp63, and Firefox then lost a draft in 12 of 12 reloads.
 
-If waiting text is kept in localStorage (option 2 of pkm-rbnt), a held draft could be kept there as text and not saved as a page until it is finished. Decide it with that design.
+Waiting text is now kept in localStorage (option 2 of pkm-rbnt), so a held draft is kept there as text, and not saved as a page until it is finished.
 
-- [ ] Decide with pkm-rbnt
+- [x] Decide with pkm-rbnt
+
+## Summary of Changes
+
+**Symptom.** A page named after a half-typed link, such as "Half ti", appeared when the browser said that the page was about to go and it then stayed.
+
+**Cause.** `beforeunload` flushed the pending draft, held or not, and that event also fires when the page stays.
+
+**Settled.** `beforeunload` no longer flushes a draft that has a copy on the device. If the page stays, the draft is still a draft. If it goes, the next page load sends the text, half-typed link included, since a stray page is better than lost words. A draft whose copy could not be written still follows the old rule. So does hiding the tab, which flushes a half-typed link as before.
+
+**Evidence.** A browser test in Chromium has the caret in a half-typed link and dismisses the browser's question: no page is made. It was not tried in Firefox.
+
+**Rule.** `docs/architecture/frontend-editor.md` § When a draft flushes, and `docs/architecture/contracts/frontend-editor.md` § Drafts and commit points.

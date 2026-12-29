@@ -2138,6 +2138,24 @@ test("a putBack on a file of an older schema installs the tables it lacks", asyn
   });
 });
 
+test("a putBack on a file whose blocks lack a column keeps the queue's order", async () => {
+  const t = await openRawTestDb();
+  const old = buildHandlers({ openDb: async () => t.db });
+  await old.applySnapshot({ snapshot: SNAP, expectedPendingIds: [] });
+  await old.enqueue(typed("s"));
+  t.db.exec("ALTER TABLE blocks DROP COLUMN view_type");
+  setMeta(t.db, "schema_version", "old");
+  const handlers = buildHandlers({ openDb: async () => t.db });
+
+  await expect(handlers.putBack({ batches: [typed("m"), typed("s")] }))
+    .resolves.toEqual({ pending: 2 });
+
+  const { token, batches } = await handlers.prepareRecovery(undefined);
+  expect(batches.map((b) => b.batch_id)).toEqual(["m", "s"]);
+  await handlers.commitRecovery({ token, input: { kind: "reset", snapshot: SNAP } });
+  await expect(handlers.init(undefined)).resolves.toMatchObject({ schemaMismatch: false });
+});
+
 test("a putBack places its batches among the rows of a leftover carry", async () => {
   const t = await openTestDb();
   const carry = createCarryStore(fakeCarryFiles(await openRawTestDb()));

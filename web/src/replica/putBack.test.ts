@@ -49,6 +49,12 @@ const store = (id: string, ops: BlockOp[], nowMs = 100, db: ReplicaDb = t.db) =>
 const rowOf = (id: string) =>
   readPendingRows(t.db).find((r) => r.batch_id === batchIdOf(id))!;
 
+const headWindow = (over: Partial<Changes> = {}): Changes => ({
+  reset: false, generation: "gen-1", plain_space_title_canonicalization: false,
+  next_since: seqOf(9), latest_seq: seqOf(9), pages: [], blocks: [], sidebar: [],
+  tombstones: [], ...over,
+});
+
 const queued = () => allBatches(t.db).map((b) => b.batch_id);
 const textOf = (uid: BlockUid) =>
   t.db.select("SELECT text FROM blocks WHERE uid = ?", ["text"], [uid])[0]?.text;
@@ -234,17 +240,63 @@ describe("putBackBatches", () => {
 
     putBackBatches(t.db, [back("a", ops)], NOW);
 
+    expect(queued()).toEqual([]);
+    expect(graph()).toEqual(before);
+  });
+
+  // P3: with a head window that ships neither row, only the records say what
+  // the lines were before the two batches.
+  test("a batch acked before a later acked one is not stored again", () => {
+    const ops = (text: string): BlockOp[] => [edit(LINE, text), {
+      op: "move", uid: OTHER, parent_uid: null, order_idx: orderIdxOf(0) }];
+    const before = graph().blocks;
+    store("a", ops("A"));
+    store("b", ops("B"));
+    for (const id of ["a", "b"]) deleteBatch(t.db, rowOf(id).id, batchIdOf(id));
+    store("s", [edit(CHILD, "stored")]);
+
+    putBackBatches(t.db, [back("a", ops("A")), back("m", [edit(CHILD, "typed")]),
+                          back("s", [])], NOW);
+
+    expect(queued()).toEqual(["m", "s"]);
+    expect(textOf(LINE)).toBe("B");
+    for (const id of ["m", "s"]) deleteBatch(t.db, rowOf(id).id, batchIdOf(id));
+    applyChanges(t.db, headWindow(), NOW);
+    expect(graph().blocks).toEqual(before);
+  });
+
+  test("the same id twice stores one row, the first", () => {
+    store("s", [edit(OTHER, "stored")]);
+
+    putBackBatches(t.db, [back("m", [edit(LINE, "first")]), back("s", []),
+                          back("m", [edit(LINE, "second")])], NOW);
+
+    expect(queued()).toEqual(["m", "s"]);
+    expect(textOf(LINE)).toBe("first");
+  });
+
+  test.each([
+    ["names the batch", true], ["follows its ack", false],
+  ])("a window that ships nothing and %s restores the newer text", (_, named) => {
+    applyChanges(t.db, headWindow({ blocks: [{ ...SNAP.blocks[0], text: "newer" }] }), NOW);
+    const before = graph();
+    putBackBatches(t.db, [back("a", [edit(LINE, "typed")])], NOW);
+    expect(textOf(LINE)).toBe("typed");
+    if (!named) deleteBatch(t.db, rowOf("a").id, batchIdOf("a"));
+
+    applyChanges(t.db, headWindow({ applied_batches: named
+      ? [{ batch_id: batchIdOf("a"), seq: seqOf(7), skipped: [] }] : [] }), NOW);
+
+    expect(queued()).toEqual([]);
     expect(graph()).toEqual(before);
   });
 
   test("the server's newer text replaces that of a batch it already had", () => {
     putBackBatches(t.db, [back("a", [edit(LINE, "typed")])], NOW);
-    const window: Changes = {
-      reset: false, generation: "gen-1", plain_space_title_canonicalization: false,
-      next_since: seqOf(9), latest_seq: seqOf(9), pages: [], sidebar: [], tombstones: [],
+    const window = headWindow({
       blocks: [{ ...SNAP.blocks[0], text: "newer" }],
       applied_batches: [{ batch_id: batchIdOf("a"), seq: seqOf(7), skipped: [] }],
-    };
+    });
 
     expect(applyChanges(t.db, window, NOW)).toMatchObject({ status: "applied" });
 

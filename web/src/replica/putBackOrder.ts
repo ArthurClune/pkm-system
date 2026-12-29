@@ -12,7 +12,8 @@ export type Queued<Row> = { row: Row } | { batch: PutBackBatch };
  * empty when every batch has one. The rows ahead of it stay where they are.
  *
  * `batches` is in the order the edits were made. A missing one goes before
- * the row of the first batch after it that has one, else at the end. */
+ * the row of the first batch after it that has one, else at the end. Of two
+ * with one id, the first counts. */
 export function queueFromFirstMissing<Row extends { batch_id: BatchId }>(
   rows: readonly Row[], batches: readonly PutBackBatch[],
 ): Queued<Row>[] {
@@ -22,7 +23,9 @@ export function queueFromFirstMissing<Row extends { batch_id: BatchId }>(
   });
   const missingBefore = new Map<number, PutBackBatch[]>();
   let next = rows.length;
-  for (const batch of [...batches].reverse()) {
+  const firsts = batches.filter((batch, at) =>
+    batches.findIndex((b) => b.batchId === batch.batchId) === at);
+  for (const batch of firsts.reverse()) {
     const at = placeOf.get(batch.batchId);
     if (at !== undefined) next = at;
     else missingBefore.set(next, [batch, ...missingBefore.get(next) ?? []]);

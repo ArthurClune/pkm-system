@@ -6,11 +6,12 @@
 
 import { replayPending } from "./apply";
 import type { PutBackBatch } from "./client";
+import { SCHEMA_VERSION } from "./clientSchema";
 import type { ReplicaDb } from "./db";
 import { getMeta } from "./meta";
 import { queueFromFirstMissing } from "./putBackOrder";
 import { type DurablePendingRow, readPendingRows } from "./queue";
-import { recordEnqueue } from "./replayLog";
+import { ackedInLog, recordEnqueue } from "./replayLog";
 import { rewind } from "./rewind";
 
 const append = (db: ReplicaDb, row: Omit<DurablePendingRow, "id">): void => {
@@ -20,11 +21,15 @@ const append = (db: ReplicaDb, row: Omit<DurablePendingRow, "id">): void => {
 };
 
 /** `batches` is everything the page kept, in the order it was made. One that
- * has a row is not stored again: it says where those before it go. Row ids
- * only rise, so every row after a batch put in its place gets a new id. */
+ * has a row is not stored again: it says where those before it go. Nor is one
+ * the server has acked since the last window, which the replica still shows.
+ * Row ids only rise, so every row after a batch put in its place gets a new
+ * id. */
 export function putBackBatches(db: ReplicaDb, batches: readonly PutBackBatch[],
                                nowMs: number): void {
-  const tail = queueFromFirstMissing(readPendingRows(db), batches);
+  const acked = ackedInLog(db);
+  const tail = queueFromFirstMissing(
+    readPendingRows(db), batches.filter((b) => !acked.has(b.batchId)));
   if (tail.length === 0) return;
   const generation = getMeta(db, "generation");
   db.transaction(() => {
@@ -45,8 +50,10 @@ export function putBackBatches(db: ReplicaDb, batches: readonly PutBackBatch[],
                 " VALUES (?, ?)", [batchId, seen.cursor]);
       }
     }
-    // After the rows are in: a batch acked since the last window still has
-    // its effects shown, and the rewind takes off only those of queued ones.
+    // The rewind names today's columns, which a file of another schema may
+    // lack. The reset that file is due sends the queue and rebuilds the rest,
+    // so there the rows alone matter, and a throw would lose them.
+    if (getMeta(db, "schema_version") !== SCHEMA_VERSION) return;
     replayPending(db, nowMs, rewind(db, "pending"));
   });
 }

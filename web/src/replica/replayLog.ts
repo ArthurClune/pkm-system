@@ -134,6 +134,15 @@ export function enqueuedAt(db: ReplicaDb, batchId: BatchId): number | null {
   return rows.length > 0 ? rows[0].enqueued_ms : null;
 }
 
+/** The batches acked since the last head window: a row leaves pending_ops
+ * without its records only by an ack or an applied_batches drop. A poison
+ * repair deletes its row after a snapshot has cleared the log. */
+export function ackedInLog(db: ReplicaDb): Set<BatchId> {
+  return new Set(db.select(
+    `SELECT DISTINCT batch_id FROM replay_log WHERE NOT ${PENDING_BATCH}`,
+    ["batch_id"]).map((r) => r.batch_id));
+}
+
 /** Drops the records on rows a window ships or owes a tombstone for: the
  * server's row is now the base. Only an acked batch's records go; a pending
  * batch is always rewound whole. */

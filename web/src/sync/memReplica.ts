@@ -21,6 +21,8 @@ export const idleQueue = (
   ...over,
 });
 
+const GENERATION = "gen-1";
+
 /** In-memory replica queue mirroring queue.ts semantics. `enqueued` records
  * batch ids in enqueue order: the ids are caller-minted now, so assertions
  * read them back instead of pinning literals. */
@@ -34,7 +36,7 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
   const replica: Replica & { rows: PendingBatch[]; enqueued: BatchId[] } = {
     rows,
     enqueued,
-    init: async () => ({ empty: false, cursor: seqOf(0), generation: "gen-1",
+    init: async () => ({ empty: false, cursor: seqOf(0), generation: GENERATION,
                          schemaMismatch: false, pendingBatches: [],
                          plainSpaceTitleCanonicalization: false }),
     applySnapshot: async () => ({ status: "applied" }),
@@ -53,7 +55,8 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
       rows.splice(rows.length - moved, moved, ...tail.map((next) => {
         const { batch_id, ops, poisoned, seen_seq } = "row" in next ? next.row : {
           batch_id: next.batch.batchId, ops: next.batch.ops, poisoned: false,
-          seen_seq: next.batch.seen?.cursor,
+          seen_seq: next.batch.seen?.generation === GENERATION
+            ? next.batch.seen.cursor : undefined,
         };
         return { id: pendingRowIdOf(nextId++), batch_id, ops, poisoned,
                  ...(seen_seq !== undefined ? { seen_seq } : {}) };

@@ -64,3 +64,11 @@ test("putBack puts a missing batch before the row that follows it, once", async 
     { id: 4, batch_id: "s1", ops: [op("s1")], poisoned: false },
   ]);
 });
+
+test("putBack keeps no cursor of a generation other than its own", async () => {
+  const replica = memReplica();
+  await replica.putBack([{ batchId: bid("m"), ops: [op("m")],
+                           seen: { cursor: seqOf(4), generation: "gen-0" } }]);
+  expect(replica.rows).toEqual([
+    { id: 1, batch_id: "m", ops: [op("m")], poisoned: false }]);
+});

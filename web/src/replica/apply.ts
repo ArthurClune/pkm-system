@@ -101,17 +101,19 @@ const upsertBlock = (db: ReplicaDb, b: SyncBlock): void => {
  *
  * A batch's writes and its applied_batches row commit together, so a named
  * batch is one whose effects the payload's rows already show, however its
- * ack is faring. Replaying it would apply it a second time over its own
+ * ack is faring, or for a window short of the head (`shipsTo`) will show
+ * later. Replaying it would apply it a second time over its own
  * echo. Deleting the row here is what the drain does on the ack; its
  * caller settles the row's delivery as the ack would. A window whose
  * transaction rolls back keeps the rows. */
 function dropAppliedPending(db: ReplicaDb,
                             applied: readonly AppliedBatch[] | undefined,
-                            droppable?: readonly PendingRowId[]): DroppedBatch[] {
+                            droppable?: readonly PendingRowId[],
+                            shipsTo?: SyncSeq): DroppedBatch[] {
   if (applied === undefined || applied.length === 0) return [];
   const dropped = appliedPendingRows(
     allBatches(db), applied,
-    droppable === undefined ? undefined : new Set(droppable));
+    droppable === undefined ? undefined : new Set(droppable), shipsTo);
   for (const row of dropped) deleteBatch(db, row.id, row.batch_id);
   return dropped;
 }
@@ -603,7 +605,8 @@ function applyWindow(db: ReplicaDb, feed: Changes, nowMs: number,
       recordedBlockTombstones(recorded, getMeta(db, "cursor")), feed.blocks,
       tombs.flatMap((tm) => tm.kind === "block" ? [tm.id] : []));
     const atHead = feed.next_since >= feed.latest_seq;
-    const dropped = dropAppliedPending(db, feed.applied_batches, droppable);
+    const dropped = dropAppliedPending(
+      db, feed.applied_batches, droppable, atHead ? undefined : feed.next_since);
     const freed = rewind(db, "pending");
     for (const tomb of tombs) {
       if (tomb.kind !== "block") applyTombstone(db, tomb);

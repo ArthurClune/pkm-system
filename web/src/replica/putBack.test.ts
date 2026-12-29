@@ -1,7 +1,7 @@
 // @vitest-environment node
 import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { BlockUid } from "../api/brands";
+import type { BlockUid, SyncSeq } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { applyChanges, applySnapshot, type Changes } from "./apply";
 import type { PutBackBatch, SeenAt } from "./client";
@@ -408,7 +408,7 @@ describe("a batch the server has already, put back behind one it has not", () =>
   test.each<[string, () => void]>([
     ["named by a window", () => window({ applied_batches: [
       { batch_id: batchIdOf("applied"), seq: seqOf(9), skipped: [] }] })],
-    ["acked, as when it was being posted", () => {
+    ["gone from the queue some other way", () => {
       deleteBatch(t.db, rowOf("applied").id, batchIdOf("applied"));
       window();
     }],
@@ -423,4 +423,70 @@ describe("a batch the server has already, put back behind one it has not", () =>
 
     expect([placeOf(LINE), placeOf(OTHER)]).toEqual([0, 1]);
   });
+});
+
+describe("a window short of the head that names a batch put back behind one "
+  + "still waiting", () => {
+  const texts = () => [LINE, NEW, OTHER].map(textOf);
+  const names = (seq: SyncSeq | null) => ({ applied_batches: [
+    { batch_id: batchIdOf("b"), seq, skipped: [] }] });
+  const window = (over: Partial<Changes>) => applyChanges(t.db, headWindow(over), 200);
+  const short = { next_since: seqOf(1000), latest_seq: seqOf(1500) };
+  const head = { next_since: seqOf(1500), latest_seq: seqOf(1500) };
+  /** What the server has of `b`. */
+  const rowsOfB = [
+    { ...SNAP.blocks[0], order_idx: orderIdxOf(1), text: "B text" },
+    { ...SNAP.blocks[0], uid: NEW, order_idx: orderIdxOf(0), text: "B new" }];
+
+  beforeEach(() => {
+    store("b", [create(NEW, "B new"), edit(LINE, "B text")]);
+    store("d", [edit(NEW, "D typed on")]);
+    putBackBatches(t.db, [back("a", [edit(OTHER, "A text")]), back("b", [])], NOW);
+    expect(queued()).toEqual(["a", "b", "d"]);
+  });
+
+  test.each([["later", seqOf(1400)], ["nowhere it says", null]])(
+  "leaves it queued, and its text shown, with its rows %s", (_, seq) => {
+    expect(window({ ...short, ...names(seq) })).toEqual({ status: "applied", cursor: 1000 });
+    expect(queued()).toEqual(["a", "b", "d"]);
+    expect(texts()).toEqual(["B text", "D typed on", "A text"]);
+
+    expect(window({ ...head, ...names(seq), blocks: rowsOfB }))
+      .toMatchObject({ dropped: [{ batch_id: "b", seq }] });
+    expect(queued()).toEqual(["a", "d"]);
+    expect(texts()).toEqual(["B text", "D typed on", "A text"]);
+  });
+
+  test("takes it from the queue once it has its rows", () => {
+    expect(window({ ...short, ...names(seqOf(900)), blocks: rowsOfB }))
+      .toMatchObject({ dropped: [{ batch_id: "b" }] });
+    expect(texts()).toEqual(["B text", "D typed on", "A text"]);
+  });
+
+  test("and the drain may post it again before the next one", () => {
+    window({ ...short, ...names(seqOf(1400)) });
+    for (const id of ["a", "b"]) deleteBatch(t.db, rowOf(id).id, batchIdOf(id));
+    expect(texts()).toEqual(["B text", "D typed on", "A text"]);
+
+    window({ ...head, blocks: [...rowsOfB,
+      { ...SNAP.blocks[1], order_idx: orderIdxOf(2), text: "A text" }] });
+    expect(texts()).toEqual(["B text", "D typed on", "A text"]);
+    expect(t.db.select("SELECT order_idx FROM blocks WHERE uid = ?", ["order_idx"],
+                       [LINE])).toEqual([{ order_idx: 1 }]);
+  });
+});
+
+test("a window short of the head takes the batches it names from the front of "
+  + "the queue, wherever their rows are", () => {
+  store("b", [edit(LINE, "B text")]);
+  store("d", [edit(OTHER, "D text")]);
+
+  const result = applyChanges(t.db, headWindow({
+    next_since: seqOf(1000), latest_seq: seqOf(1500),
+    applied_batches: [{ batch_id: batchIdOf("b"), seq: seqOf(1400), skipped: [] }],
+  }), 200);
+
+  expect(result).toMatchObject({ dropped: [{ batch_id: "b" }] });
+  expect(queued()).toEqual(["d"]);
+  expect([textOf(LINE), textOf(OTHER)]).toEqual(["B text", "D text"]);
 });

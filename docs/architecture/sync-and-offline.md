@@ -168,13 +168,13 @@ rows, and replays each batch as if it were enqueued again.
 | Step | Why it sits there |
 |---|---|
 | 1. `dropAppliedPending` | A batch the payload already holds stops being pending ([below](#a-payload-that-already-holds-a-pending-batch)) |
-| 2. `rewind("pending")` | Pending effects come off, so step 9 is a first apply. Poisoned batches are rewound and not replayed |
+| 2. `rewind("pending")` | Pending effects come off, so step 9 is a first apply. Poisoned batches are rewound and not replayed. An acked batch applied after a pending one comes off with it, since its pre-images hold the other's effect |
 | 3. Page and sidebar tombstones | Titles are UNIQUE, so a row that gave a title up goes before the row that took it |
 | 4. Page upserts | `reconcilePage` remaps local page ids, replay-log keys included. `parkTakenTitles` parks a swapped title until its own upsert |
 | 5. Block upserts | Deferred FKs make their order irrelevant |
 | 6. `dropWindowRecords` | The server's row is now the base, so an acked batch's record on it has nothing to restore |
 | 7. Block tombstones, head window only | [Below](#block-tombstones) |
-| 8. `rewind("all")`, head window only | Settles acked batches' records. After 6, or rewinding a block an acked batch created would delete the server children shipped under it |
+| 8. `rewind("all")`, head window only | Settles the acked batches' records that are left. After 6, or rewinding a block an acked batch created would delete the server children shipped under it |
 | 9. Sidebar, cursor, meta, `reconcileActivationPageTitles`, `replayPending` | The queue replays over the window's final rows, each batch at its enqueue time |
 | 10. `dropStrandedLocalPages`, head window only | After 9, since a replay re-makes the local pages it needs |
 
@@ -222,13 +222,17 @@ holds.
 |---|---|---|
 | Name | `pendingQuery` (`replicaSync.ts`) | `pending=<batch_id>` for the non-poisoned queue head, at most `PENDING_IDS_CAP` |
 | Answer | `_applied_batches` (`routes_sync.py`) | `applied_batches`: each named id the server has applied, with its stored `seq` and `skipped`. An older server omits it |
-| Drop | `dropAppliedPending` | Deletes the named rows that were in the snapshot, never a poisoned one |
+| Drop | `dropAppliedPending` | Deletes the named rows that were in the snapshot, never a poisoned one. In a window short of the head, one behind a batch still pending stays until a window has its rows |
 | Settle | `settleApplied`, `OpQueue.settleCommitted` | Takes each batch's `skipped`; resolves tickets and lane marks as the ack would, and emits `onSkipped` once if any batch skipped |
 
 **The server reads `applied_batches` inside the read transaction that hydrates
 the payload.** `post_ops` commits a batch's writes and its `applied_batches`
-row together, so a named batch is one the payload shows. Delivery is in queue
-order, so only a head prefix can commit while pending. A recovery snapshot
+row together, so a named batch is one the payload shows, or, in a window short
+of the head, one that a later window will. Delivery is in queue order, so a
+batch that commits while pending is at the head, unless a put-back has placed
+others ahead of it. Step 2 would then take its effect off with theirs, and its
+text would be missing until its rows came: hence the exception at Drop. A
+recovery snapshot
 names nothing; its commit deletes acked rows itself
 ([runRecovery](sync-recovery.md#runrecovery)).
 

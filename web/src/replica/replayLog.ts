@@ -13,7 +13,8 @@
 // minted. A block record with a NULL pre-image is a row the batch created.
 //
 // A batch moves through four states. The records are what a window rewinds,
-// so a batch keeps them past its ack until the server's rows replace them:
+// so a batch keeps them past its ack until the server's rows replace them, or
+// until a batch that was still pending under it is rewound:
 //
 //   state     pending_ops row       replay_log records   moved there by
 //   pending   present, poisoned 0   present              enqueueBatch,
@@ -25,7 +26,9 @@
 //   settled   gone                  gone                 dropWindowRecords on
 //                                                        rows a window ships;
 //                                                        the head window's
-//                                                        rewind of the rest
+//                                                        rewind of the rest;
+//                                                        rewind("pending"),
+//                                                        above a pending one
 //
 // A snapshot clears the log and records the pending batches afresh, so a
 // batch it drops or a rebase settles goes straight to settled. A poisoned

@@ -5,6 +5,7 @@
 // reused for another batch, settles nothing. A sync payload's
 // `applied_batches` settles the rows that carry a named batch id.
 
+import type { SyncSeq } from "../api/brands";
 import type { components } from "../api/types";
 import type { AckedBatch, DroppedBatch, PendingBatch, PendingRowId } from "./client";
 import type { DurablePendingRow } from "./queue";
@@ -31,19 +32,31 @@ export function splitAckedRows(
  * the server refused its batch, and the poison repair owns the row. When
  * `droppable` is given, only rows it lists qualify -- the rows that were
  * pending when the pull read the ids it sent, so a row queued since can
- * never go, whatever the payload says. */
+ * never go, whatever the payload says.
+ *
+ * `shipsTo` is where a window short of the journal's head ends; a payload
+ * that holds everything has none. The rows of a batch with a later seq, or
+ * with none known, may come in a later window, and what the replica shows of
+ * it is taken off here with any batch still pending ahead of it. So behind
+ * such a batch, where a put-back can leave it, it stays pending and is
+ * replayed until a window has its rows. */
 export function appliedPendingRows(
   rows: readonly PendingBatch[], applied: readonly AppliedBatch[],
-  droppable?: ReadonlySet<PendingRowId>,
+  droppable?: ReadonlySet<PendingRowId>, shipsTo?: SyncSeq,
 ): DroppedBatch[] {
   if (applied.length === 0) return [];
   const byBatch = new Map(applied.map((a) => [a.batch_id, a]));
   const out: DroppedBatch[] = [];
+  let behindPending = false;
   for (const row of rows) {
-    if (row.poisoned) continue;
-    if (droppable !== undefined && !droppable.has(row.id)) continue;
-    const named = byBatch.get(row.batch_id);
-    if (named === undefined) continue;
+    const named = row.poisoned || droppable?.has(row.id) === false
+      ? undefined : byBatch.get(row.batch_id);
+    const toCome = shipsTo !== undefined && named !== undefined
+      && (named.seq === null || named.seq > shipsTo);
+    if (named === undefined || (behindPending && toCome)) {
+      behindPending = true;
+      continue;
+    }
     out.push({ id: row.id, batch_id: row.batch_id, seq: named.seq,
                skipped: named.skipped });
   }

@@ -126,10 +126,12 @@ const POISON_OWNS_RECOVERY = "rejected-batch repair in progress";
 export const WINDOW_STRIKES = STALL_AFTER_FAILURES;
 export const PENDING_CHANGED_CAP = 20;
 /** How many pending batch ids a pull names to the server, from the head of
- * the queue. Delivery is in queue order, so only a head prefix can be
- * committed while still pending: the drain holds at most its head in doubt,
- * and only a recovery flush whose commit never ran (then a reload, which
- * loses its held acks) leaves more. The ids ride the GET's query string.
+ * the queue. Delivery is in queue order, so it is mostly a head prefix that
+ * can be committed while still pending: the drain holds at most its head in
+ * doubt, and only a recovery flush whose commit never ran (then a reload,
+ * which loses its held acks) leaves more. A put-back can place others ahead
+ * of one; past the cap it is posted again, and the server replays its ack. The
+ * ids ride the GET's query string.
  * Measured: 100 web batch ids (16 characters) add about 2.5 KB to the URL,
  * and 7.3 KB even at the 64 characters the server accepts, under the 8 KB
  * request line common proxies allow; uvicorn itself took 87 KB. The server's

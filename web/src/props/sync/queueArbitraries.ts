@@ -3,10 +3,13 @@
 // carry their fate with them: how the worker's write goes, whether the queue
 // or the replica refuses it, whether the server rejects it, and whether the
 // device's storage has room for its copy. Each other
-// command answers, holds or releases one thing the queue is waiting on.
+// command answers, holds or releases one thing the queue is waiting on. An
+// example may start with what earlier page loads left (queuePast.ts), and
+// then has other tabs and the lock service to answer for too.
 import * as fc from "fast-check";
 import type { QueueCmd, Respond } from "./queueHarness";
-import type { Mark, Persist, Refusal } from "./queueModel";
+import type { Fate, Mark, Persist, Refusal } from "./queueModel";
+import type { EditKind, PastEdit, PastLoadDraw } from "./queuePast";
 
 /** What a failing example throws: the model's findings and the commands. */
 export class QueueReport extends Error {
@@ -33,7 +36,9 @@ const edit: fc.Arbitrary<QueueCmd> = fc.record({
   full: fc.nat({ max: 3 }).map((n) => n === 0),
 }).map((drawn) => ({ t: "edit", ...drawn }));
 
-const simple = (t: Exclude<QueueCmd["t"], "edit" | "respond" | "repair" | "workerDies">) =>
+type Simple = Exclude<QueueCmd["t"],
+  "edit" | "respond" | "repair" | "workerDies" | "past" | "tabEdit" | "tabDies">;
+const simple = (t: Simple) =>
   fc.constant<QueueCmd>({ t } as QueueCmd);
 
 export const queueCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
@@ -137,10 +142,57 @@ const refusedUnderFlushCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
   { t: "respond", kind: "ack" }, { t: "respond", kind }, ...after,
 ]);
 
+const editKind: fc.Arbitrary<EditKind> = fc.oneof(
+  { weight: 6, arbitrary: fc.constant<EditKind>("batch") },
+  { weight: 3, arbitrary: fc.constantFrom<EditKind>("flushed", "draft") },
+  { weight: 2, arbitrary: fc.constantFrom<EditKind>("refused", "nothing") },
+);
+const fate: fc.Arbitrary<Fate> = fc.oneof(
+  { weight: 4, arbitrary: fc.constant<Fate>("ok") },
+  { weight: 1, arbitrary: fc.constantFrom<Fate>("lostReply", "writeFails") },
+);
+const seldom = fc.nat({ max: 3 }).map((n) => n === 0);
+const pastEdit: fc.Arbitrary<PastEdit> = fc.record({
+  kind: editKind, stored: fc.boolean(), heard: fc.boolean(), bad: seldom,
+});
+const pastLoad: fc.Arbitrary<PastLoadDraw> = fc.record({
+  replica: fc.nat({ max: 3 }).map((n) => n !== 0),
+  sent: fc.oneof({ weight: 3, arbitrary: fc.constant(0) },
+                 { weight: 1, arbitrary: fc.integer({ min: 1, max: 3 }) }),
+  fate,
+  edits: fc.array(pastEdit, { minLength: 1, maxLength: 5 }),
+});
+
+// What earlier page loads left, put back while the rest goes on. Commands
+// that open a hold come nearly as often as those that end one, since a late
+// claim is of interest while something holds the queue.
+const pastCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
+  { weight: 12, arbitrary: queueCommand },
+  { weight: 2, arbitrary: simple("recoveryStart") },
+  { weight: 1, arbitrary: simple("slowLocks") },
+  { weight: 3, arbitrary: simple("answerLocks") },
+  { weight: 2, arbitrary: simple("retryTimer") },
+  { weight: 1, arbitrary: simple("dismiss") },
+  { weight: 5, arbitrary: fc.record({
+      t: fc.constant("tabEdit" as const), tab: fc.nat({ max: 1 }), kind: editKind, bad: seldom }) },
+  { weight: 4, arbitrary: fc.record({
+      t: fc.constant("tabDies" as const), tab: fc.nat({ max: 1 }), fate }) },
+);
+const pastCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
+  fc.record({
+    t: fc.constant("past" as const),
+    loads: fc.array(pastLoad, { maxLength: 3 }),
+    unusable: seldom,
+    slow: fc.boolean(),
+  }),
+  fc.array(pastCommand, { maxLength: 30, size: "max" }),
+).map(([past, cmds]): QueueCmd[] => [past, ...cmds]);
+
 export const queueCommands: fc.Arbitrary<QueueCmd[]> = fc.oneof(
   { weight: 24, arbitrary: fc.array(queueCommand, { minLength: 1, maxLength: 40, size: "max" }) },
   { weight: 4, arbitrary: fc.array(recoveryCommand, { minLength: 1, maxLength: 40, size: "max" })
       .map((cmds): QueueCmd[] => [{ t: "offline" }, ...cmds]) },
   { weight: 1, arbitrary: deathCommands },
   { weight: 1, arbitrary: refusedUnderFlushCommands },
+  { weight: 10, arbitrary: pastCommands },
 );

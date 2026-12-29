@@ -52,6 +52,14 @@ export const EXPECTED_KINDS: readonly ExpectedKind[] = [
         ? "deferred-FK rebootstraps"
         : undefined,
   },
+  {
+    // A lock service drawn slow or dead keeps startup waiting for what
+    // earlier page loads kept until its limit (sync/putBackFlow.ts).
+    match: (args) =>
+      hasPrefix(args, "unstored text from an earlier page load is still waiting")
+        ? "put-backs past startup's limit"
+        : undefined,
+  },
 ];
 
 export interface UnknownWarning {

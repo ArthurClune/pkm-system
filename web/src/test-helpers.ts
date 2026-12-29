@@ -304,6 +304,12 @@ export interface FakeUnstoredEnv {
   kill(owner: ClientId): void;
   /** While true every setItem throws, as a full storage does. */
   full: boolean;
+  /** While true no request for a lock is answered, not even with a no: it
+   * waits for `answer`, as with a lock service that is slow or has stopped.
+   * Otherwise the answer comes within microtasks. */
+  slow: boolean;
+  /** Meets the requests that wait, oldest first, as the locks stand now. */
+  answer(): void;
   /** Who holds each lock, by the lock's name. */
   held(): Record<string, ClientId>;
 }
@@ -314,6 +320,7 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
   const hearing = new Map<(key: string | null) => void, ClientId>();
   // Each lock's holder, then those in line for it.
   const lines = new Map<string, LockAsk[]>();
+  const unanswered: (() => void)[] = [];
 
   const changed = (by: ClientId, key: string): void => {
     for (const [fn, owner] of hearing) {
@@ -335,6 +342,8 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
   const env: FakeUnstoredEnv = {
     storage,
     full: false,
+    slow: false,
+    answer() { unanswered.splice(0).forEach((meet) => { meet(); }); },
     held: () => Object.fromEntries(
       [...lines].map(([name, line]) => [name, line[0].owner])),
     kill(owner) {
@@ -371,23 +380,27 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
           new Promise<T>((resolve, reject) => {
             const run = (lock: Lock | null): Promise<void> =>
               Promise.resolve().then(() => callback(lock)).then(resolve, reject);
-            if (dead.has(owner)) return;
-            const line = lines.get(name) ?? [];
-            if (options.ifAvailable === true && line.length > 0) {
-              void run(null);
-              return;
-            }
-            const ask: LockAsk = {
-              owner,
-              grant: () => queueMicrotask(() => {
-                if (dead.has(owner)) return;
-                void run({ name, mode: "exclusive" })
-                  .then(() => leave(name, ask));
-              }),
+            const meet = (): void => {
+              if (dead.has(owner)) return;
+              const line = lines.get(name) ?? [];
+              if (options.ifAvailable === true && line.length > 0) {
+                void run(null);
+                return;
+              }
+              const ask: LockAsk = {
+                owner,
+                grant: () => queueMicrotask(() => {
+                  if (dead.has(owner)) return;
+                  void run({ name, mode: "exclusive" })
+                    .then(() => leave(name, ask));
+                }),
+              };
+              lines.set(name, line);
+              line.push(ask);
+              if (line.length === 1) ask.grant();
             };
-            lines.set(name, line);
-            line.push(ask);
-            if (line.length === 1) ask.grant();
+            if (env.slow) unanswered.push(meet);
+            else meet();
           }),
       },
       onStorage: (fn) => {

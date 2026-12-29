@@ -32,6 +32,12 @@ describe("classify", () => {
     expect([...t.counts]).toEqual([["stale-title rebootstraps", 1], ["deferred-FK rebootstraps", 1]]);
   });
 
+  test("tallies a startup that stopped waiting for the locks", () => {
+    const t = classify(emptyTally(),
+      ["unstored text from an earlier page load is still waiting"], "x");
+    expect([...t.counts]).toEqual([["put-backs past startup's limit", 1]]);
+  });
+
   test("keeps unknown calls with their context", () => {
     const t = classify(emptyTally(), ["probe:", { a: 1 }], "suite > test seed=7");
     expect(t.unknown).toEqual([{ context: "suite > test seed=7", text: 'probe: {"a":1}' }]);

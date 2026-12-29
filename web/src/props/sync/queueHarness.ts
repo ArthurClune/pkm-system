@@ -23,6 +23,11 @@
 //             startup
 //   storage   the real store of text not yet stored, over storage that an
 //             edit may be drawn to find full
+//   past      what earlier page loads and other tabs kept, put back by the
+//             real flow (queuePast.ts), when the example's first command
+//             says so. This page load may then have no usable replica, and
+//             startup may wait for the lock service: the runtime's startup
+//             runs beside the commands until its poison discovery answers
 //   marks     a bad batch's first mark fails, or finds no row (the
 //             stand-in deletes it first, as a reset would have), as drawn;
 //             the banner's Retry and Discard are commands too, offered
@@ -38,20 +43,22 @@ import type { BlockOp } from "../../api/ops";
 import type { OpBatch, OpsAck } from "../../api/payloads";
 import { MAX_LINK_NESTING } from "../../grammar/textLimits";
 import type { PendingBatch, Replica } from "../../replica/client";
-import { ReplicaError, RpcLifecycleError } from "../../replica/errors";
+import { ReplicaError, ReplicaUnusableError, RpcLifecycleError } from "../../replica/errors";
 import { createClientRuntime } from "../../sync/clientRuntime";
 import { createOutlineRepair } from "../../sync/outlineRepair";
 import { memReplica, putBackInto } from "../../sync/memReplica";
-import { createOpQueue, WriteDiscardedError, type DeliveryOutcome } from "../../sync/opQueue";
+import { createOpQueue, WriteDiscardedError, type DeliveryOutcome,
+         type WriteTicket } from "../../sync/opQueue";
 import { entryKey } from "../../sync/unstoredCore";
 import { createUnstoredStore } from "../../sync/unstoredStore";
 import { batchIdOf, clientIdOf, fakeUnstoredEnv, pendingRowIdOf, seqOf,
          uidOf } from "../../test-helpers";
 import { claimProblems, copyProblems, deliveryProblems, followsLane, heardProblems, heldBy,
-         holders, initialModel, keepsUpProblems, laneProblems, noteApplied,
-         notePoisonRelease, notePost, noteRepairDelete, noteSafe, releaseProblems,
-         ticketProblem, unloadProblems, waitingProblems, type BatchInfo, type Mark, type Owner, type Persist,
-         type Refusal } from "./queueModel";
+         holders, initialModel, keepsUpProblems, keptProblems, laneProblems, lockProblems,
+         noteApplied, notePoisonRelease, notePost, noteRead, noteRepairDelete, noteSafe, releaseProblems,
+         ticketProblem, unloadProblems, waitingProblems, type BatchInfo, type Fate, type Mark,
+         type Owner, type Persist, type Refusal } from "./queueModel";
+import { createPast, type EditKind, type PastLoadDraw } from "./queuePast";
 
 export type Respond = "ack" | "lostAck" | "netFail";
 
@@ -77,7 +84,19 @@ export type QueueCmd =
   | { t: "retryMarks" }
   | { t: "discard" }
   | { t: "recoveryFlush" }
-  | { t: "workerDies" };
+  | { t: "workerDies" }
+  /** Only as the first command. `slow`: the locks do not answer yet. */
+  | { t: "past"; loads: PastLoadDraw[]; unusable: boolean; slow: boolean }
+  | { t: "slowLocks" }
+  | { t: "answerLocks" }
+  | { t: "tabEdit"; tab: number; kind: EditKind; bad: boolean }
+  | { t: "tabDies"; tab: number; fate: Fate }
+  | { t: "dismiss" };
+
+const showLoad = ({ replica, sent, fate, edits }: PastLoadDraw): string =>
+  `${replica ? "load" : "load without a replica"} [${edits.map((e) => e.kind +
+    `${e.stored ? e.heard ? " heard" : " stored" : ""}${e.bad ? " bad" : ""}`).join(", ")}]` +
+  `${sent > 0 ? ` sent ${sent}` : ""}${fate === "ok" ? "" : ` ${fate}`}`;
 
 export const showCmd = (c: QueueCmd): string => {
   switch (c.t) {
@@ -87,6 +106,11 @@ export const showCmd = (c: QueueCmd): string => {
         `${c.full ? ", storage full" : ""})`;
     case "respond": return `respond(${c.kind})`;
     case "repair": return `repair(${c.ok ? "ok" : "fails"})`;
+    case "past":
+      return `past(${c.loads.map(showLoad).join("; ") || "nothing"}` +
+        `${c.unusable ? ", no usable replica" : ""}${c.slow ? ", slow locks" : ""})`;
+    case "tabEdit": return `tabEdit(${c.tab}, ${c.kind}${c.bad ? ", bad" : ""})`;
+    case "tabDies": return `tabDies(${c.tab}${c.fate === "ok" ? "" : `, ${c.fate}`})`;
     default: return c.t;
   }
 };
@@ -130,6 +154,9 @@ export async function runQueueExample(
   let counting = true;
   const count = (key: string): void => { if (counting) tally(key); };
   const model = initialModel();
+  const first = cmds[0]?.t === "past" ? cmds[0] : null;
+  const unusable = first?.unusable === true;
+  model.dead = unusable;
   lostReplyIds.clear();
   const rows: PendingBatch[] = [];
   let nextRow = 1;
@@ -154,7 +181,8 @@ export async function runQueueExample(
         },
         die: () => {
           onDeath?.();
-          reject(new RpcLifecycleError("worker-error", "replica worker failed"));
+          reject(unusable ? new ReplicaUnusableError("no storage for a replica")
+            : new RpcLifecycleError("worker-error", "replica worker failed"));
         },
       });
       pump();
@@ -179,6 +207,14 @@ export async function runQueueExample(
   let flushFailed = false;
   /** The running leased flush discarded a rejected lane entry ahead. */
   let laneAheadRejected = false;
+  /** Startup, which runs beside the commands, still holds the barrier. */
+  let startingUp = false;
+  /** This page load's edits that have not been sent to the replica. */
+  const unsentEdits = new Set<number>();
+  /** Batches acked since the last window, which only a recovery's snapshot
+   * stands for here: the replica does not store them again. */
+  const ackedRows = new Set<BatchId>();
+  const nextRowId = (): PendingBatch["id"] => pendingRowIdOf(nextRow++);
 
   const handOut = (): PendingBatch | null => {
     const row = rows.find((r) => !r.poisoned) ?? null;
@@ -188,13 +224,18 @@ export async function runQueueExample(
           model.batches.get(b)!.idx < model.batches.get(row.batch_id)!.idx)) {
       count("lost reply: its row handed out behind a waiting lane entry");
     }
-    return row === null ? null : { ...row };
+    if (row === null) return null;
+    noteRead(model, row.batch_id);
+    return { ...row };
   };
 
   const replica: Replica = {
     ...memReplica(),
     enqueue: (ops, batchId) => {
       const info = model.batches.get(batchId)!;
+      model.sends += 1;
+      info.sent = model.sends;
+      unsentEdits.delete(info.idx);
       if (model.inLane.size > 0) model.followed.add(info.idx);
       const lost = info.persist === "lostReply" && info.refusal === "none";
       if (lost && gateHeld()) count("lost reply: the row persists after the timeout");
@@ -208,8 +249,7 @@ export async function runQueueExample(
           throw new ReplicaError("unsupported title", { rejected: true });
         }
         if (info.persist === "writeFails") throw new Error("SQLITE_IOERR: disk I/O error");
-        rows.push({ id: pendingRowIdOf(nextRow), batch_id: batchId, ops, poisoned: false });
-        nextRow += 1;
+        rows.push({ id: nextRowId(), batch_id: batchId, ops, poisoned: false });
         // A lost reply's lane copy may have been answered first.
         if (!lost || model.tabOnly.has(info.idx)) noteSafe(model, info.idx, !lost);
         return { pending: live(), batchId };
@@ -225,14 +265,30 @@ export async function runQueueExample(
       stored.catch(() => undefined);
       return Promise.reject(new RpcLifecycleError("timeout", "replica RPC enqueue timed out"));
     },
-    putBack: (batches) => work(() => {
-      putBackInto(rows, batches, () => {
-        const id = pendingRowIdOf(nextRow);
-        nextRow += 1;
-        return id;
+    putBack: (batches) => {
+      const call = past.calling(batches);
+      const stored = work(() => {
+        if (call?.fate === "writeFails") {
+          call.failed();
+          throw new Error("SQLITE_FULL: database or disk is full");
+        }
+        call?.stored();
+        const before = new Map(rows.map((r) => [r.batch_id, r.id]));
+        putBackInto(rows, batches.filter((b) => !ackedRows.has(b.batchId)), nextRowId);
+        if (inFlight.some((p) => rows.some((r) => r.batch_id === p.batchId &&
+            before.get(r.batch_id) !== r.id))) {
+          count("put back: the row being posted gets a new id");
+        }
+        return { pending: live() };
+      }, () => {
+        if (unusable) call?.unusable();
+        else call?.failed();
       });
-      return { pending: live() };
-    }),
+      if (call?.fate !== "lostReply" || model.dead) return stored;
+      stored.catch(() => undefined);
+      return Promise.reject(new RpcLifecycleError("timeout", "replica RPC putBack timed out"));
+    },
+    pendingBatches: () => work(() => rows.map((r) => ({ ...r }))),
     nextBatch: () => {
       reading += 1;
       return work(() => {
@@ -243,6 +299,7 @@ export async function runQueueExample(
     deleteBatch: (id, batchId) => work(() => {
       const at = rows.findIndex((r) => r.id === id && r.batch_id === batchId);
       if (at !== -1) rows.splice(at, 1);
+      if (at !== -1 && !model.poison.has(batchId)) ackedRows.add(batchId);
       if (model.poison.has(batchId)) {
         if (holders(model).length > 1) count("poison released, others held");
         if (model.releaseWithRepair) count("poison left to a repair released by it");
@@ -271,9 +328,19 @@ export async function runQueueExample(
       });
     },
     pendingCount: () => work(live),
-    poisonedBatches: () => work(() => rows.filter((r) => r.poisoned).map((r) => ({
-      id: r.id, batch_id: r.batch_id, ops: r.ops, status: 400, message: "bad batch",
-    }))),
+    poisonedBatches: () => {
+      // Startup's last call before it lets the barrier go.
+      const answered = (): void => {
+        if (startingUp) model.startup = false;
+        startingUp = false;
+      };
+      return work(() => {
+        answered();
+        return rows.filter((r) => r.poisoned).map((r) => ({
+          id: r.id, batch_id: r.batch_id, ops: r.ops, status: 400, message: "bad batch",
+        }));
+      }, answered);
+    },
   };
 
   /** Answered oldest first. Only a leased POST may overlap another. */
@@ -292,6 +359,12 @@ export async function runQueueExample(
     if (leased && body.batch_id === leasing && laneAheadRejected) {
       count("leased batch posted after a rejected lane entry");
     }
+    if (!leased && copy === "durable") {
+      const read = model.readAt.get(body.batch_id)!;
+      if ([...model.batches.values()].some((b) => (b.past?.queuedAt ?? 0) > read)) {
+        count("put back: between the drain's read and its POST");
+      }
+    }
     notePost(model, body.batch_id, copy, leased);
     return new Promise<OpsAck>((resolve, reject) => {
       inFlight.push({ batchId: body.batch_id, copy, leased, resolve, reject });
@@ -303,9 +376,10 @@ export async function runQueueExample(
     .filter((id) => env.storage.getItem(entryKey(OWNER, id)) !== null));
 
   const pending: { minted: BatchInfo[] } = { minted: [] };
+  const store = createUnstoredStore(env.tab(OWNER));
   const queue = createOpQueue(replica, {
     post,
-    unstored: createUnstoredStore(env.tab(OWNER)),
+    unstored: store,
     poisonStore: { read: () => [], write: () => undefined },
     newBatchId: () => {
       const info = pending.minted.shift()!;
@@ -365,8 +439,22 @@ export async function runQueueExample(
 
   const outcomes: { info: BatchInfo; id: BatchId | null;
                     outcome: DeliveryOutcome | null }[] = [];
+  /** The outcome to come of a ticket for `id`, which another load made. */
+  const heardBy = (id: BatchId, ticket: WriteTicket): (typeof outcomes)[number] => {
+    const entry = { info: model.batches.get(id)!, id, outcome: null as DeliveryOutcome | null };
+    void ticket.delivered.then((o) => { entry.outcome = o; });
+    return entry;
+  };
   let online = true;
   let edits = 0;
+  let ended = false;
+  const past = await createPast({
+    env, owner: OWNER, store, model, rows, nextRowId, count,
+    posting: () => inFlight.map((p) => p.batchId),
+    onTicket: (id, ticket) => { outcomes.push(heardBy(id, ticket)); },
+    live: () => !ended,
+  }, first?.loads ?? [], unusable);
+  const flow = past.flowFor(queue, () => Promise.resolve());
 
   /** Stored batches already counted beside the lane: reach only. */
   const besideLane = new Set<BatchId>();
@@ -376,7 +464,7 @@ export async function runQueueExample(
     const stored = new Set(rows.map((r) => r.batch_id));
     for (const id of stored) {
       const info = model.batches.get(id)!;
-      if (model.inLane.size === 0 || besideLane.has(id)) continue;
+      if (info.past || model.inLane.size === 0 || besideLane.has(id)) continue;
       besideLane.add(id);
       const has = now.has(id);
       if (!followsLane(model, info)) {
@@ -391,8 +479,15 @@ export async function runQueueExample(
       }
     }
     return [...unloadProblems(model, asks, stored), ...waitingProblems(model, queue.waiting()),
-            ...copyProblems(model, now, stored), ...laneProblems(model, laneTold)];
+            ...copyProblems(model, now, stored), ...laneProblems(model, laneTold),
+            ...pastProblems()];
   };
+  /** What is wrong now of what other page loads kept. */
+  const pastProblems = (): string[] => [
+    ...keptProblems(model, past.copies()), ...lockProblems(model, past.held()),
+    ...(gateHeld() || past.startupWaits() || unsentEdits.size === 0 ? []
+      : [`typing: edit ${[...unsentEdits].join(", ")} waits to be stored`]),
+  ];
 
   const released = (owner: Owner): void => {
     if (holders(model).some((o) => o !== owner)) count(`${owner} released, others held`);
@@ -414,6 +509,8 @@ export async function runQueueExample(
         if (c.refusal !== "overLimit") {
           pending.minted.push(info);
           model.tabOnly.add(edits);
+          unsentEdits.add(edits);
+          if (past.startupWaits()) count("put back: an edit waits for startup's claims");
           if (c.full) model.noCopy.add(edits);
           if (gateHeld()) {
             heldEdits.add(edits);
@@ -505,13 +602,13 @@ export async function runQueueExample(
         queue.pause("startup");
         return true;
       case "resumeStartup":
-        if (!model.startup) return false;
+        if (!model.startup || startingUp) return false;
         released("startup");
         model.startup = false;
         queue.resume("startup");
         return true;
       case "recoveryStart":
-        if (model.recovery || model.dead) return false;
+        if (model.recovery || model.dead || startingUp) return false;
         if (inFlight.some((p) => p.copy === "lane")) count("recovery started over a lane POST");
         model.recovery = true;
         queue.pause("recovery");
@@ -564,6 +661,7 @@ export async function runQueueExample(
           const at = rows.findIndex((r) => r.batch_id === id);
           if (at !== -1) rows.splice(at, 1);
         }
+        if (!flushFailed) ackedRows.clear();
         recoveryHold = false;
         pump();
         model.recovery = false;
@@ -577,6 +675,7 @@ export async function runQueueExample(
         if (!model.recovery || model.dead || leasing !== null || flushFailed ||
             model.poison.size > 0) return false;
         released("recovery");
+        ackedRows.clear();
         const dropped = rows.splice(0).map(({ batch_id }) => ({ batch_id }));
         for (const { batch_id: id } of dropped) {
           // Its lane copy is not stored, so no reset reaches it.
@@ -657,7 +756,7 @@ export async function runQueueExample(
         return true;
       }
       case "workerDies": {
-        if (model.dead) return false;
+        if (model.dead || startingUp) return false;
         const blocker = holders(model).length > 0 ? "an owner holds"
           : model.offline ? "offline" : null;
         if (reading > 0 && blocker !== null && unsent > 0) {
@@ -670,8 +769,22 @@ export async function runQueueExample(
         return true;
       }
       case "retryTimer":
+        if (past.startupWaits()) count("put back: startup stops waiting");
+        past.limitPassed();
         vi.advanceTimersByTime(10_000);
         return true;
+      case "past":
+        return true;
+      case "slowLocks":
+        return past.slowLocks();
+      case "answerLocks":
+        return past.answerLocks();
+      case "tabEdit":
+        return past.tabEdit(c.tab, c.kind, c.bad);
+      case "tabDies":
+        return past.tabDies(c.tab, c.fate);
+      case "dismiss":
+        return past.dismiss();
       case "drain":
         void queue.drain();
         return true;
@@ -680,7 +793,27 @@ export async function runQueueExample(
 
   const findings: string[] = [];
   try {
-    await runtime.startup();
+    if (first === null) {
+      await runtime.startup();
+    } else {
+      env.slow = first.slow;
+      const putBack = flow.begin();
+      model.startup = true;
+      startingUp = true;
+      // As the session's startup reads the queue, once the text is back.
+      const readQueue = async (): Promise<void> => {
+        for (const { ticket, ops } of await queue.adoptLeftovers()) {
+          const left = rows.find((r) => JSON.stringify(r.ops) === JSON.stringify(ops));
+          if (left === undefined) model.violations.push("put back: told of a row not there");
+          else outcomes.push(heardBy(left.batch_id, ticket));
+        }
+      };
+      if (putBack === null) void readQueue();
+      void runtime.startup(putBack === null ? undefined : async () => {
+        await putBack();
+        void readQueue();
+      });
+    }
     queue.setOnline(true);
     await settle();
     for (const c of cmds) {
@@ -700,6 +833,8 @@ export async function runQueueExample(
     counting = false;
     let quiet = false;
     for (let round = 0; round < QUIESCE_ROUNDS && !quiet; round += 1) {
+      // Its answers come before the timers below pass startup's limit.
+      if (step({ t: "answerLocks" })) await settle();
       if (model.startup) step({ t: "resumeStartup" });
       if (model.recovery) step({ t: "recoveryEnd" });
       if (extraHold) step({ t: "releaseGate" });
@@ -720,12 +855,14 @@ export async function runQueueExample(
         : inFlight.length === 0 && rebases.length === 0 && reads.length === 0 &&
           rows.length === 0 && unsent === 0 && holders(model).length === 0 &&
           outcomes.every((o) => o.outcome !== null || o.info.refusal === "overLimit");
+      quiet &&= holders(model).length > 0 || past.unclaimed().length === 0;
     }
     if (!quiet) {
       findings.push(`not quiescent after ${QUIESCE_ROUNDS} rounds: ` +
         `in flight ${inFlight.map((p) => p.batchId).join(" ") || "none"}, ` +
         `rebases ${rebases.length}, reads ${reads.length}, rows ${rows.length}, ` +
-        `lane ${unsent}, held ${holders(model).join(", ") || "none"}`);
+        `lane ${unsent}, held ${holders(model).join(", ") || "none"}, ` +
+        `not put back ${past.unclaimed().map((l) => `load ${l.at}`).join(", ") || "none"}`);
     }
     findings.push(...releaseProblems(model, queue.holds));
     findings.push(...waitProblems());
@@ -738,8 +875,14 @@ export async function runQueueExample(
       if (problem !== null) findings.push(problem);
     }
   } finally {
+    ended = true;
+    flow.dispose();
     queue.dispose();
     runtime.dispose();
+  }
+  await settle();
+  for (const load of past.held()) {
+    findings.push(`lock: the lock of load ${load.at} is held past the end`);
   }
   return [...model.violations, ...findings];
 }

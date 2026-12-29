@@ -58,10 +58,31 @@
 //   copies not waiting   only batches with no copy count as waiting (waiting)
 //   recovery unheeded    the queue says it keeps up while a recovery holds
 //                        the replica (unload)
+// What other page loads kept:
+//   late unheeding       a late put-back asks nobody who holds the barrier
+//                        (hold)
+//   late in line         a late put-back waits for the holders in the edits'
+//                        way (typing)
+//   startup unlimited    startup waits for a lock service that never answers
+//                        (typing)
+//   place not kept       startup's put-back takes its place once the claims
+//                        have come, behind the edits made meanwhile (order)
+//   at the end always    a missing batch goes behind the stored row that
+//                        follows it (order)
+//   gone on failure      a put-back that failed drops the copies (kept)
+//   gone unshown         a refused draft's copy goes with its claim (kept)
+//   lock outstays        a claim that is left keeps its lock (lock)
+//   draft sent twice     a draft goes back beside the batch that took it in
+//                        (put back)
+//   replica's in lane    without a replica, the entries of a page load that
+//                        had one go to the lane (kept, delivery)
+//   live tab's taken     a lock is taken for granted whoever holds it (put
+//                        back)
 import { afterEach, beforeEach, vi } from "vitest";
 import type { BatchId } from "../../api/brands";
 import type { ClientRuntimeDeps } from "../../sync/clientRuntime";
 import type { BarrierOwner } from "../../sync/queueState";
+import type { Claim } from "../../sync/unstoredStore";
 import { expectMutantsCaught } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
 import { queueCommands } from "./queueArbitraries";
@@ -98,6 +119,17 @@ const mutants = vi.hoisted(() => ({
   fullUnsaid: false,
   copiesLost: false,
   copiesNotWaiting: false,
+  lateUnheeding: false,
+  lateInLine: false,
+  startupUnlimited: false,
+  placeNotKept: false,
+  atTheEnd: false,
+  goneOnFailure: false,
+  goneUnshown: false,
+  lockOutstays: false,
+  draftTwice: false,
+  replicaInLane: false,
+  liveTaken: false,
   /** The drain's read threw, and its next look at the barrier is due. */
   readThrew: false,
   inLeased: false,
@@ -153,6 +185,55 @@ vi.mock("../../sync/rejection", async (importOriginal) => {
   };
 });
 
+vi.mock("../../replica/putBackOrder", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../replica/putBackOrder")>();
+  const atTheEnd: typeof real.queueFromFirstMissing = (rows, batches) => batches
+    .filter((b) => !rows.some((r) => r.batch_id === b.batchId)).map((batch) => ({ batch }));
+  return {
+    ...real,
+    queueFromFirstMissing: (...args: Parameters<typeof real.queueFromFirstMissing>) =>
+      mutants.atTheEnd ? atTheEnd(...args) : real.queueFromFirstMissing(...args),
+  };
+});
+
+vi.mock("../../sync/unstoredCore", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../sync/unstoredCore")>();
+  return {
+    ...real,
+    planPutBack: (...[claims, hasReplica]: Parameters<typeof real.planPutBack>) => {
+      const held = !mutants.draftTwice ? claims : claims.map((entries) =>
+        entries.map((e) => e.kind === "batch" ? { ...e, takesIn: null } : e));
+      const planned = real.planPutBack(held, hasReplica || mutants.replicaInLane);
+      if (!mutants.goneUnshown) return planned;
+      const { plan, left } = planned;
+      return { left, plan: { ...plan, refused: [],
+                             drop: [...plan.drop, ...plan.refused.map((d) => d.id)] } };
+    },
+  };
+});
+
+vi.mock("../../sync/unstoredStore", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../sync/unstoredStore")>();
+  return {
+    ...real,
+    createUnstoredStore: (deps: Parameters<typeof real.createUnstoredStore>[0]) => {
+      const store = real.createUnstoredStore(!mutants.liveTaken ? deps : {
+        ...deps,
+        locks: { request: (name, _options, callback) =>
+          Promise.resolve(callback({ name, mode: "exclusive" })) },
+      });
+      if (!mutants.lockOutstays) return store;
+      const kept = (claim: Claim): Claim => ({ ...claim, release: () => undefined });
+      return {
+        ...store,
+        claimEarlier: async (each) =>
+          (await store.claimEarlier((claim) => each?.(kept(claim)))).map(kept),
+        onLaterClaim: (fn) => store.onLaterClaim((claim) => { fn(kept(claim)); }),
+      } satisfies typeof store;
+    },
+  };
+});
+
 vi.mock("../../sync/opQueue", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../sync/opQueue")>();
   return {
@@ -196,6 +277,10 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
           }
           return stored;
         },
+        putBack: (batches) => replica.putBack(batches).catch((error: unknown) => {
+          if (mutants.goneOnFailure) batches.forEach((b) => { store?.remove(b.batchId); });
+          throw error;
+        }),
         nextBatch: () => replica.nextBatch().catch((error: unknown) => {
           mutants.readThrew = mutants.thrownReadUnasked;
           throw error;
@@ -270,6 +355,24 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         },
         keepsUp: () => queue.keepsUp() ||
           (mutants.recoveryUnheeded && queue.holds("recovery") && !queue.atRisk()),
+        putBack: async (claims: Parameters<typeof queue.putBack>[0]) => {
+          if (mutants.placeNotKept) return queue.putBack(Promise.resolve(await claims));
+          if (!mutants.startupUnlimited) return queue.putBack(claims);
+          // The limit alone ends the wait with nothing claimed.
+          return queue.putBack(claims.then((taken) =>
+            taken.length > 0 ? taken : new Promise<never>(() => undefined)));
+        },
+        putBackLate: (claim: Claim) => {
+          if (mutants.lateUnheeding) return queue.putBack(Promise.resolve([claim]));
+          if (!mutants.lateInLine) return queue.putBackLate(claim);
+          const free = (): boolean => (["startup", "poison", "recovery"] as const)
+            .every((o) => !queue.holds(o));
+          return queue.putBack(new Promise((resolve) => {
+            const look = (): void => { if (free()) resolve([claim]); };
+            queue.onBarrier(look);
+            look();
+          }));
+        },
         waiting: () => mutants.copiesNotWaiting ? queue.atRisk() : queue.waiting(),
         onUnsentInMemory: (fn: Parameters<typeof queue.onUnsentInMemory>[0]) =>
           queue.onUnsentInMemory((lost, kept) => {
@@ -369,6 +472,17 @@ const disarm = (): void => {
   mutants.fullUnsaid = false;
   mutants.copiesLost = false;
   mutants.copiesNotWaiting = false;
+  mutants.lateUnheeding = false;
+  mutants.lateInLine = false;
+  mutants.startupUnlimited = false;
+  mutants.placeNotKept = false;
+  mutants.atTheEnd = false;
+  mutants.goneOnFailure = false;
+  mutants.goneUnshown = false;
+  mutants.lockOutstays = false;
+  mutants.draftTwice = false;
+  mutants.replicaInLane = false;
+  mutants.liveTaken = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -481,6 +595,54 @@ expectMutantsCaught({
     "a queue that forgets its copied batches says none waits": {
       catches: ["waiting"], disarm,
       arm: () => { mutants.copiesNotWaiting = true; },
+    },
+    "a late put-back that asks nobody comes under a holder": {
+      catches: ["hold"], disarm,
+      arm: () => { mutants.lateUnheeding = true; },
+    },
+    "a late put-back that waits in line holds up the edits": {
+      catches: ["typing"], disarm,
+      arm: () => { mutants.lateInLine = true; },
+    },
+    "a startup that waits for ever for the locks holds up the edits": {
+      catches: ["typing"], disarm,
+      arm: () => { mutants.startupUnlimited = true; },
+    },
+    "a startup put-back that keeps no place comes after the edits": {
+      catches: ["order"], disarm,
+      arm: () => { mutants.placeNotKept = true; },
+    },
+    "a batch put back at the end always breaks the order": {
+      catches: ["order"], disarm,
+      arm: () => { mutants.atTheEnd = true; },
+    },
+    "a put-back that fails and drops the copies loses them": {
+      catches: ["kept"], disarm,
+      arm: () => { mutants.goneOnFailure = true; },
+    },
+    "a refused draft's copy that goes with its claim is missed": {
+      catches: ["kept"], disarm,
+      arm: () => { mutants.goneUnshown = true; },
+    },
+    "a copy that outlives its put-back is one too many": {
+      catches: ["kept"], disarm,
+      arm: () => { mutants.copyStays = true; },
+    },
+    "a claim that is left and keeps its lock is noticed": {
+      catches: ["lock"], disarm,
+      arm: () => { mutants.lockOutstays = true; },
+    },
+    "a draft put back beside its batch is noticed": {
+      catches: ["put back"], disarm,
+      arm: () => { mutants.draftTwice = true; },
+    },
+    "a replica's entries put in the lane are noticed": {
+      catches: ["kept", "delivery"], disarm,
+      arm: () => { mutants.replicaInLane = true; },
+    },
+    "a live tab's entries taken are noticed": {
+      catches: ["put back"], disarm,
+      arm: () => { mutants.liveTaken = true; },
     },
     "a reset that does not say what it discarded breaks the discard": {
       catches: ["discard"], disarm,

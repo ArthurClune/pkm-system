@@ -105,6 +105,52 @@ describe("stored entries", () => {
     expect(parseEntry(changed(batch("b1", 1), over))).toBeNull();
   });
 
+  const create = { op: "create", uid: U1, page_title: "P", order_idx: 0,
+                   text: "t" };
+  const move = { op: "move", uid: U1, parent_uid: null, order_idx: 0 };
+  it.each([
+    ["a create's parent_uid", { ...create, parent_uid: "((" }],
+    ["a create's heading", { ...create, heading: 4 }],
+    ["a create's view_type", { ...create, view_type: "table" }],
+    ["an edit's base_text_hash",
+     { op: "update_text", uid: U1, text: "t", base_text_hash: "abc" }],
+    ["an edit's page_title",
+     { op: "update_text", uid: U1, text: "t", page_title: 3 }],
+    ["a move's page_title", { ...move, page_title: 3 }],
+    ["a delete's base_subtree_hash",
+     { op: "delete", uid: U1, base_subtree_hash: "abc" }],
+    ["a delete's copy_unless", { op: "delete", uid: U1, copy_unless: "never" }],
+    ["a set_heading's heading", { op: "set_heading", uid: U1, heading: "1" }],
+    ["a set_view_type's view_type",
+     { op: "set_view_type", uid: U1, view_type: "table" }],
+  ])("a batch with %s damaged is no entry", (_name, op) => {
+    expect(parseEntry(changed(batch("b1", 1), { ops: [op] }))).toBeNull();
+  });
+
+  it("an op may hold null or a value in each optional member", () => {
+    const sha = sha256Hex("x");
+    const ops: BlockOp[] = [
+      { op: "create", uid: U1, page_title: rawTitleOf("P"), text: "t",
+        order_idx: orderIdxOf(0), parent_uid: U1, heading: 3,
+        view_type: "document" },
+      { op: "create", uid: U1, page_title: rawTitleOf("P"), text: "t",
+        order_idx: orderIdxOf(0), parent_uid: null, heading: null,
+        view_type: null },
+      { op: "update_text", uid: U1, text: "t", base_text_hash: sha,
+        page_title: rawTitleOf("P") },
+      { op: "update_text", uid: U1, text: "t", base_text_hash: null,
+        page_title: null },
+      { op: "move", uid: U1, parent_uid: U1, order_idx: orderIdxOf(0),
+        page_title: null },
+      { op: "delete", uid: U1, base_subtree_hash: null, copy_unless: null },
+      { op: "delete", uid: U1, base_subtree_hash: sha,
+        copy_unless: "placed_here" },
+      { op: "set_heading", uid: U1 },
+    ];
+    const entry = batch("b1", 1, { ops });
+    expect(parseEntry(serialiseEntry(entry))).toEqual(entry);
+  });
+
   it("a draft of no block is no entry", () => {
     expect(parseEntry(changed(draft("d1", 1), { uid: "((" }))).toBeNull();
   });

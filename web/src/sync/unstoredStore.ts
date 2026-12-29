@@ -35,11 +35,12 @@ export interface Claim {
 
 export interface UnstoredStore {
   /** Keep a batch, naming the draft it was flushed from. Like `putDraft`,
-   * false when it is not kept: no lock yet, or no room. */
+   * false when it is not kept: no lock yet, or no room. What the id held
+   * before then stays. */
   putBatch(id: BatchId, ops: BlockOp[], takesIn: BatchId | null): boolean;
   /** Keep a draft's present text in place of its last. When that fails the
-   * last goes too: put back later, it would pass for what the user had
-   * typed. */
+   * last stays: half a line put back is better than none, and the false
+   * says that the rest is at risk. */
   putDraft(id: BatchId, draft: DraftText): boolean;
   /** Forget an entry this page load wrote or has claimed. */
   remove(id: BatchId): void;
@@ -52,7 +53,10 @@ export interface UnstoredStore {
   /** Claims of the page loads whose lock is free now. */
   claimEarlier(): Promise<Claim[]>;
   /** Hear of the claims that come free later: page loads alive now, and
-   * those that start while anyone listens. */
+   * those that start while anyone listens. `fn` must remove every entry or
+   * call `release()` on every path, a failing one included: an error it
+   * throws goes no further, and the lock would stay held for as long as this
+   * page lives. */
   onLaterClaim(fn: (claim: Claim) => void): () => void;
 }
 
@@ -106,7 +110,8 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     readAll().reduce((most, { entry }) => Math.max(most, entry.order), 0) + 1;
   /** This page load's entries, with the place each keeps when rewritten. */
   const own = new Map<BatchId, number>();
-  /** What removing each claimed entry does. */
+  /** What removing each claimed entry does. The id alone is the key: an
+   * entry is never copied to a new owner, so no two owners hold one id. */
   const claimed = new Map<BatchId, () => void>();
   /** Page loads not to ask for: asked already, claimed, or done with. */
   const asked = new Set<ClientId>([owner]);
@@ -134,12 +139,8 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     const order = own.get(id) ?? nextOrder++;
     own.set(id, order);
     const seen = parsePosition(read(POSITION_KEY));
-    const key = entryKey(owner, id);
-    if (write(key, serialiseEntry(entryOf({ id, order, replica, seen })))) {
-      return true;
-    }
-    erase(key);
-    return false;
+    return write(entryKey(owner, id),
+                 serialiseEntry(entryOf({ id, order, replica, seen })));
   };
 
   /** The claim on a page load whose lock this one now holds, and when to give

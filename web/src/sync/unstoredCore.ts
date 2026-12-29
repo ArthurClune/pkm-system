@@ -7,6 +7,7 @@ import type { BlockOp } from "../api/ops";
 import { parseBlockUid, parseSyncSeq } from "../ids";
 import { draftOp } from "../outline/draft";
 import type { PutBackBatch, SeenAt } from "../replica/client";
+import { parseSha256Hex } from "../replica/sha256";
 import { linkedTitleRefusal } from "../replica/titles";
 import { wellFormedOp } from "../replica/wellFormed";
 
@@ -71,33 +72,51 @@ type Fields = Readonly<Record<string, unknown>>;
 const isObject = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const isText = (value: unknown): boolean => typeof value === "string";
-const isNumber = (value: unknown): boolean => typeof value === "number";
-const isUid = (value: unknown): boolean =>
-  typeof value === "string" && parseBlockUid(value) !== null;
+type Fits = (value: unknown) => boolean;
 
-/** The members each op cannot do without, and what each must be. */
-const OP_NEEDS: {
-  readonly [K in BlockOp["op"]]: Readonly<
-    Record<string, (value: unknown) => boolean>>;
+const isText: Fits = (value) => typeof value === "string";
+const isNumber: Fits = (value) => typeof value === "number";
+const isFlag: Fits = (value) => typeof value === "boolean";
+const isUid: Fits = (value) =>
+  typeof value === "string" && parseBlockUid(value) !== null;
+const isSha: Fits = (value) =>
+  typeof value === "string" && parseSha256Hex(value) !== null;
+const isHeading: Fits = (value) => value === 1 || value === 2 || value === 3;
+const isViewType: Fits = (value) => value === "numbered" || value === "document";
+const isCopyUnless: Fits = (value) =>
+  value === "made_here" || value === "placed_here";
+const orNull = (fits: Fits): Fits => (value) => value === null || fits(value);
+const optional = (fits: Fits): Fits => (value) =>
+  value === undefined || value === null || fits(value);
+
+/** What each member of each op must be. The type asks for every member, so
+ * one added to the contract does not compile until it is checked here. */
+const OP_MEMBERS: {
+  readonly [K in BlockOp["op"]]: {
+    readonly [M in Exclude<keyof Extract<BlockOp, { op: K }>, "op">]-?: Fits;
+  };
 } = {
-  create: { uid: isUid, page_title: isText, order_idx: isNumber, text: isText },
-  update_text: { uid: isUid, text: isText },
-  move: { uid: isUid, order_idx: isNumber,
-          parent_uid: (v) => v === null || isUid(v) },
-  delete: { uid: isUid },
-  set_collapsed: { uid: isUid, collapsed: (v) => typeof v === "boolean" },
-  set_heading: { uid: isUid },
-  set_view_type: { uid: isUid, view_type: isText },
+  create: { uid: isUid, page_title: isText, parent_uid: optional(isUid),
+            order_idx: isNumber, text: isText, heading: optional(isHeading),
+            view_type: optional(isViewType) },
+  update_text: { uid: isUid, text: isText, base_text_hash: optional(isSha),
+                 page_title: optional(isText) },
+  move: { uid: isUid, parent_uid: orNull(isUid), order_idx: isNumber,
+          page_title: optional(isText) },
+  delete: { uid: isUid, base_subtree_hash: optional(isSha),
+            copy_unless: optional(isCopyUnless) },
+  set_collapsed: { uid: isUid, collapsed: isFlag },
+  set_heading: { uid: isUid, heading: optional(isHeading) },
+  set_view_type: { uid: isUid, view_type: isViewType },
   create_page: { page_title: isText },
 };
 
 const isOpName = (name: unknown): name is BlockOp["op"] =>
-  typeof name === "string" && Object.hasOwn(OP_NEEDS, name);
+  typeof name === "string" && Object.hasOwn(OP_MEMBERS, name);
 
 const isOp = (value: unknown): value is BlockOp =>
   isObject(value) && isOpName(value.op)
-  && Object.entries(OP_NEEDS[value.op]).every(([key, fits]) => fits(value[key]));
+  && Object.entries(OP_MEMBERS[value.op]).every(([key, fits]) => fits(value[key]));
 
 const parseId = (value: unknown): BatchId | null =>
   typeof value === "string" && value !== "" ? value as BatchId : null;

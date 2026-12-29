@@ -92,16 +92,28 @@ describe("keeping an entry", () => {
     expect(keys(env)).toEqual([]);
   });
 
-  it("a failed write takes the draft's older text with it, and the next one "
-     + "takes its place again", async () => {
+  it("a failed write is reported and keeps what the id held before, for a "
+     + "later claim", async () => {
     const env = fakeUnstoredEnv();
     const store = await open(env);
     store.putDraft(D1, typed("x"));
     store.putBatch(B1, OPS, null);
     env.full = true;
     expect(store.putDraft(D1, typed("xy"))).toBe(false);
-    expect(entry(env, A, D1)).toBeNull();
-    expect(entry(env, A, B1)).not.toBeNull();
+    expect(store.putBatch(B1, [...OPS, ...OPS], null)).toBe(false);
+    env.kill(A);
+    const [claim] = await (await open(env, B)).claimEarlier();
+    expect(claim.entries).toMatchObject([{ id: D1, text: "x" },
+                                         { id: B1, ops: OPS }]);
+  });
+
+  it("a draft kept again after a failed write takes its old place", async () => {
+    const env = fakeUnstoredEnv();
+    const store = await open(env);
+    store.putDraft(D1, typed("x"));
+    store.putBatch(B1, OPS, null);
+    env.full = true;
+    store.putDraft(D1, typed("xy"));
     env.full = false;
     expect(store.putDraft(D1, typed("xyz"))).toBe(true);
     expect(entry(env, A, D1)).toMatchObject({ text: "xyz", order: 1 });

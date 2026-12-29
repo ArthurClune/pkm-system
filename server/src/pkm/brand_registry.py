@@ -108,6 +108,9 @@ _WEB_WIRE = "web/src/sync/wire.ts"
 _WEB_PENDING_OPS = "web/src/replica/pendingOps.ts"
 # A stored poison intent is shape-checked, then read as a `PoisonEvent`.
 _WEB_POISON = "web/src/sync/poisonIntents.ts"
+# A stored entry of text not yet stored by the replica is shape-checked, then
+# read as an `Entry`; its key names the page load that made it.
+_WEB_UNSTORED = "web/src/sync/unstoredCore.ts"
 MINT_SITES: dict[str, tuple[str, ...]] = {
     "BlockUid": (
         _CONTRACTS,
@@ -130,6 +133,7 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
         # The seeder mints fixed fixture ids.
         "server/tooling/proptest/sync_server.py",
         _WEB_ROWS, _WEB_WIRE, _WEB_PENDING_OPS, _WEB_POISON,
+        _WEB_UNSTORED,
     ),
     "PageId": (
         _CONTRACTS,
@@ -149,12 +153,13 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
     "ClientId": (_CONTRACTS, "server/src/pkm/client/api.py",
                  "server/tooling/perfcheck/build.py",
                  "server/tooling/proptest/sync_server.py",
-                 "web/src/uid.ts", _WEB_ROWS, _WEB_WIRE),
+                 "web/src/uid.ts", _WEB_ROWS, _WEB_WIRE, _WEB_UNSTORED),
     # `_batch_id` mints one id per client batch; so does `newBatchId`.
     "BatchId": (_CONTRACTS, "server/src/pkm/client/workflows.py",
                 "server/tooling/perfcheck/build.py",
                 "server/tooling/proptest/sync_server.py",
-                "web/src/uid.ts", _WEB_ROWS, _WEB_WIRE, _WEB_POISON),
+                "web/src/uid.ts", _WEB_ROWS, _WEB_WIRE, _WEB_POISON,
+                _WEB_UNSTORED),
     # Order keys are assigned where a position becomes a key: the planner
     # (`next_order_idx`, `_land`), the importer (export order) and the
     # conflict/copy effects (a fresh child list starts at 0). The web's
@@ -164,7 +169,8 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
                  "server/src/pkm/server/ops_core.py",
                  "server/tooling/proptest/sync_server.py",
                  "web/src/outline/orderIdx.ts",
-                 _WEB_ROWS, _WEB_WIRE, _WEB_PENDING_OPS, _WEB_POISON),
+                 _WEB_ROWS, _WEB_WIRE, _WEB_PENDING_OPS, _WEB_POISON,
+                 _WEB_UNSTORED),
     # The sidebar route appends one past the current max.
     "SidebarOrderIdx": (_CONTRACTS, "server/src/pkm/server/sidebar_core.py",
                         _WEB_ROWS, _WEB_WIRE),
@@ -173,7 +179,8 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
     "Sha256Hex": (_CONTRACTS, "server/src/pkm/assets_core.py",
                   "server/src/pkm/title_migration_core.py",
                   "web/src/replica/sha256.ts",
-                  _WEB_ROWS, _WEB_WIRE, _WEB_PENDING_OPS, _WEB_POISON),
+                  _WEB_ROWS, _WEB_WIRE, _WEB_PENDING_OPS, _WEB_POISON,
+                  _WEB_UNSTORED),
     # `parseSyncSeq` reads a cursor out of an untrusted value.
     "SyncSeq": (_CONTRACTS, "web/src/ids.ts", _WEB_ROWS, _WEB_WIRE),
     # A fresh random id per assistant conversation.
@@ -188,12 +195,12 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
                     "web/src/components/goodlinks.ts"),
     # `as_raw_title` / `asRawTitle` are the mints of RawTitle, the root of
     # the title hierarchy; refs.py wraps the text it normalizes. Stored op
-    # lists and poison intents carry op `page_title`s, so their readers
-    # declare it as they do the other brands a BlockOp holds.
+    # lists, poison intents and unstored entries carry op `page_title`s, so
+    # their readers declare it as they do the other brands a BlockOp holds.
     "RawTitle": (_CONTRACTS, "server/src/pkm/refs.py",
                  "server/tooling/proptest/sync_server.py",
                  "web/src/replica/titles.ts", _WEB_WIRE,
-                 _WEB_PENDING_OPS, _WEB_POISON),
+                 _WEB_PENDING_OPS, _WEB_POISON, _WEB_UNSTORED),
     # `normalizeRefTitle` and `canonicalizeTitle` are the normalisers; the
     # tokenizer's hashtag match holds no whitespace.
     "NormalizedTitle": (_CONTRACTS, "server/src/pkm/refs.py",
@@ -211,7 +218,7 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
                        "web/src/replica/meta.ts", "web/src/replica/daily.ts",
                        "web/src/replica/titles.ts",
                        "web/src/assistant/writePreview.ts",
-                       _WEB_ROWS, _WEB_WIRE),
+                       _WEB_ROWS, _WEB_WIRE, _WEB_UNSTORED),
     # Web-only brands. A pending row's id is the row's own autoincrement key.
     "PendingRowId": (_WEB_ROWS, _WEB_POISON),
     # `mintTicketId` numbers the write tickets of one tab.

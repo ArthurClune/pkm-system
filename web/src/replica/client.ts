@@ -41,6 +41,22 @@ export interface PendingBatch {
   seen_seq?: SyncSeq;
 }
 
+/** A replica's sync cursor, with the generation of the journal it counts
+ * in. A cursor of another generation says nothing about this one. */
+export interface SeenAt {
+  cursor: SyncSeq;
+  generation: string;
+}
+
+/** A batch an earlier page load made and did not get stored, on its way back
+ * into the queue. `seen` is where that page load's replica was, null when it
+ * was not known. */
+export interface PutBackBatch {
+  batchId: BatchId;
+  ops: BlockOp[];
+  seen: SeenAt | null;
+}
+
 /** Durable rejected-row details used to resume authoritative repair after a
  * reload. The worker reconstructs these from pending_ops, including rows
  * written by the pre-typed poison implementation. Same `id`/`batch_id`

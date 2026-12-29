@@ -325,7 +325,8 @@
       "web/src/replica/db.ts",
       "web/src/sync/wire.ts",
       "web/src/replica/pendingOps.ts",
-      "web/src/sync/poisonIntents.ts"
+      "web/src/sync/poisonIntents.ts",
+      "web/src/sync/unstoredCore.ts"
     ],
     "PageId": [
       "server/src/pkm/contracts/",
@@ -346,7 +347,8 @@
       "server/tooling/proptest/sync_server.py",
       "web/src/uid.ts",
       "web/src/replica/db.ts",
-      "web/src/sync/wire.ts"
+      "web/src/sync/wire.ts",
+      "web/src/sync/unstoredCore.ts"
     ],
     "BatchId": [
       "server/src/pkm/contracts/",
@@ -356,7 +358,8 @@
       "web/src/uid.ts",
       "web/src/replica/db.ts",
       "web/src/sync/wire.ts",
-      "web/src/sync/poisonIntents.ts"
+      "web/src/sync/poisonIntents.ts",
+      "web/src/sync/unstoredCore.ts"
     ],
     "OrderIdx": [
       "server/src/pkm/contracts/",
@@ -368,7 +371,8 @@
       "web/src/replica/db.ts",
       "web/src/sync/wire.ts",
       "web/src/replica/pendingOps.ts",
-      "web/src/sync/poisonIntents.ts"
+      "web/src/sync/poisonIntents.ts",
+      "web/src/sync/unstoredCore.ts"
     ],
     "SidebarOrderIdx": [
       "server/src/pkm/contracts/",
@@ -384,7 +388,8 @@
       "web/src/replica/db.ts",
       "web/src/sync/wire.ts",
       "web/src/replica/pendingOps.ts",
-      "web/src/sync/poisonIntents.ts"
+      "web/src/sync/poisonIntents.ts",
+      "web/src/sync/unstoredCore.ts"
     ],
     "SyncSeq": [
       "server/src/pkm/contracts/",
@@ -412,7 +417,8 @@
       "web/src/replica/titles.ts",
       "web/src/sync/wire.ts",
       "web/src/replica/pendingOps.ts",
-      "web/src/sync/poisonIntents.ts"
+      "web/src/sync/poisonIntents.ts",
+      "web/src/sync/unstoredCore.ts"
     ],
     "NormalizedTitle": [
       "server/src/pkm/contracts/",
@@ -429,7 +435,8 @@
       "web/src/replica/titles.ts",
       "web/src/assistant/writePreview.ts",
       "web/src/replica/db.ts",
-      "web/src/sync/wire.ts"
+      "web/src/sync/wire.ts",
+      "web/src/sync/unstoredCore.ts"
     ],
     "PendingRowId": [
       "web/src/replica/db.ts",

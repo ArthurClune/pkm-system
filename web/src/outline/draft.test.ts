@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { sha256Hex } from "../replica/sha256";
 import { block, canonicalTitleOf, uidOf } from "../test-helpers";
-import { openDraft, pendingTextOps } from "./draft";
+import { draftOp, openDraft, pendingTextOps } from "./draft";
 
 describe("pendingTextOps", () => {
   it("flushes a changed pending draft before a structural op", () => {
@@ -60,5 +60,15 @@ describe("openDraft", () => {
   it("opens on the shown text as both base and text", () => {
     expect(openDraft(uidOf("tuid-u1"), "shown"))
       .toEqual({ uid: "tuid-u1", text: "shown", base: "shown" });
+  });
+});
+
+describe("draftOp", () => {
+  it("guards the text with the hash of the text it was typed over", () => {
+    expect(draftOp({ uid: uidOf("tuid-u1"), text: "new", base: "old" },
+                   canonicalTitleOf("Page"))).toEqual({
+      op: "update_text", uid: "tuid-u1", text: "new",
+      base_text_hash: sha256Hex("old"), page_title: "Page",
+    });
   });
 });

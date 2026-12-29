@@ -22,14 +22,24 @@ export function openDraft(uid: BlockUid, shown: string): PendingDraft {
   return { uid, text: shown, base: shown };
 }
 
-/** The text op a draft flushes. It carries the hash of the text the draft was
+/** The edit a draft makes. It carries the hash of the text the draft was
  * typed over (its base), not of whatever the tree holds now, so a remote edit
  * that landed under the draft forks a conflict copy instead of being
- * overwritten. It ships even when the block has left this tree (a remote
- * delete or cross-page move): the server applies it wherever the block now
- * lives, and lands an edit to a deleted block on today's daily note. Empty
- * only when nothing changed (the text equals the base) or the tree already
- * holds the text. */
+ * overwritten. */
+export function draftOp(
+  { uid, text, base }: PendingDraft, pageTitle: CanonicalTitle,
+): UpdateTextOp {
+  return {
+    op: "update_text", uid, text, base_text_hash: sha256Hex(base),
+    page_title: pageTitle,
+  };
+}
+
+/** The text op a draft flushes. It ships even when the block has left this
+ * tree (a remote delete or cross-page move): the server applies it wherever
+ * the block now lives, and lands an edit to a deleted block on today's daily
+ * note. Empty only when nothing changed (the text equals the base) or the
+ * tree already holds the text. */
 export function pendingTextOps(
   pending: PendingDraft | null,
   blocks: BlockNode[],
@@ -40,8 +50,5 @@ export function pendingTextOps(
   if (text === base) return [];
   const node = findNode(blocks, uid);
   if (node && node.text === text) return [];
-  return [{
-    op: "update_text", uid, text, base_text_hash: sha256Hex(base),
-    page_title: pageTitle,
-  }];
+  return [draftOp(pending, pageTitle)];
 }

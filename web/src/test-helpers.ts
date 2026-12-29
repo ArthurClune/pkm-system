@@ -5,10 +5,11 @@ import { applyOps, findNode } from "./outline/tree";
 import type { Outline } from "./outline/useOutline";
 import type { BlockOp } from "./api/ops";
 import type { Backlinks, BlockNode, PagePayload } from "./api/payloads";
-import type { BatchId, BlockUid, CanonicalTitle, NormalizedTitle } from "./api/brands";
+import type { BatchId, BlockUid, CanonicalTitle, ClientId, NormalizedTitle } from "./api/brands";
 import type { WsBatch } from "./sync/socket";
 import type { LocalBatch, Sync, SyncStatus } from "./sync/SyncProvider";
 import type { WriteTicket } from "./sync/opQueue";
+import type { EntryLocks, EntryStorage, UnstoredDeps } from "./sync/unstoredStore";
 import { batchIdOf, normalizedTitleOf, orderIdxOf, pageIdOf, ticketIdOf, uidOf } from "./test-mint";
 
 export * from "./test-mint";
@@ -283,6 +284,118 @@ export class FakeLocalStorage {
   setItem(key: string, value: string): void { this.store.set(key, String(value)); }
   removeItem(key: string): void { this.store.delete(key); }
   clear(): void { this.store.clear(); }
+  key(index: number): string | null { return [...this.store.keys()][index] ?? null; }
+  get length(): number { return this.store.size; }
+}
+
+interface LockAsk { owner: ClientId; grant(): void }
+
+/** The localStorage and Web Locks that several page loads share, for
+ * createUnstoredStore. */
+export interface FakeUnstoredEnv {
+  /** The shared storage itself. A write here is heard by no tab. */
+  storage: FakeLocalStorage;
+  /** What the page load `owner` is given: the shared storage, whose changes
+   * the other live tabs hear, and the locks, held in its name. */
+  tab(owner: ClientId): UnstoredDeps & { storage: EntryStorage; locks: EntryLocks };
+  /** The page load goes: its locks and its place in every line are given up,
+   * and nothing it still runs reaches the storage. */
+  kill(owner: ClientId): void;
+  /** While true every setItem throws, as a full storage does. */
+  full: boolean;
+  /** Who holds each lock, by the lock's name. */
+  held(): Record<string, ClientId>;
+}
+
+export function fakeUnstoredEnv(): FakeUnstoredEnv {
+  const storage = new FakeLocalStorage();
+  const dead = new Set<ClientId>();
+  const hearing = new Map<(key: string | null) => void, ClientId>();
+  // Each lock's holder, then those in line for it.
+  const lines = new Map<string, LockAsk[]>();
+
+  const changed = (by: ClientId, key: string): void => {
+    for (const [fn, owner] of hearing) {
+      if (owner === by) continue;
+      queueMicrotask(() => {
+        if (!dead.has(owner) && hearing.has(fn)) fn(key);
+      });
+    }
+  };
+  const leave = (name: string, ask: LockAsk): void => {
+    const line = lines.get(name) ?? [];
+    const at = line.indexOf(ask);
+    if (at === -1) return;
+    line.splice(at, 1);
+    if (line.length === 0) lines.delete(name);
+    else if (at === 0) line[0].grant();
+  };
+
+  const env: FakeUnstoredEnv = {
+    storage,
+    full: false,
+    held: () => Object.fromEntries(
+      [...lines].map(([name, line]) => [name, line[0].owner])),
+    kill(owner) {
+      dead.add(owner);
+      for (const [name, line] of [...lines]) {
+        // from the back, so none of its own asks is granted on the way
+        for (const ask of line.filter((a) => a.owner === owner).reverse()) {
+          leave(name, ask);
+        }
+      }
+    },
+    tab: (owner) => ({
+      owner,
+      storage: {
+        get length() { return storage.length; },
+        key: (index) => storage.key(index),
+        getItem: (key) => storage.getItem(key),
+        setItem: (key, value) => {
+          if (dead.has(owner)) return;
+          if (env.full) throw new DOMException("full", "QuotaExceededError");
+          if (storage.getItem(key) === value) return;
+          storage.setItem(key, value);
+          changed(owner, key);
+        },
+        removeItem: (key) => {
+          if (dead.has(owner) || storage.getItem(key) === null) return;
+          storage.removeItem(key);
+          changed(owner, key);
+        },
+      },
+      locks: {
+        request: <T>(name: string, options: LockOptions,
+                     callback: LockGrantedCallback<T>): Promise<T> =>
+          new Promise<T>((resolve, reject) => {
+            const run = (lock: Lock | null): Promise<void> =>
+              Promise.resolve().then(() => callback(lock)).then(resolve, reject);
+            if (dead.has(owner)) return;
+            const line = lines.get(name) ?? [];
+            if (options.ifAvailable === true && line.length > 0) {
+              void run(null);
+              return;
+            }
+            const ask: LockAsk = {
+              owner,
+              grant: () => queueMicrotask(() => {
+                if (dead.has(owner)) return;
+                void run({ name, mode: "exclusive" })
+                  .then(() => leave(name, ask));
+              }),
+            };
+            lines.set(name, line);
+            line.push(ask);
+            if (line.length === 1) ask.grant();
+          }),
+      },
+      onStorage: (fn) => {
+        hearing.set(fn, owner);
+        return () => { hearing.delete(fn); };
+      },
+    }),
+  };
+  return env;
 }
 
 export interface SyncFake extends Sync {

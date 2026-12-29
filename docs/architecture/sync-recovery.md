@@ -63,7 +63,7 @@ So the page keeps a copy of each in `localStorage`
 page load puts back what a dead one left
 ([contract](contracts/sync-recovery.md#the-copy-on-the-device)). The write is
 made as the text changes, not as the page goes. iOS kills an app it has frozen
-without running any event, and a write there needs no worker.
+without running any event, and a write to `localStorage` needs no worker.
 
 **Holding a page load's Web Lock is the only licence to touch its entries.**
 Each page load holds a lock named after its `clientId` for its whole life, and
@@ -85,9 +85,11 @@ writer's own lock is granted.
 not finish. A claim it forgot would keep that text from every other page load
 for as long as this page lives.
 
-A reload asks only about what has no entry: the storage was full or refused, the
-browser has no Web Locks, or the page's lock was not granted yet. For those,
-`useUnloadGuard` asks unless `SyncSession.keepsUp`, which is true for the moment
+A reload asks about a batch only when it has no entry: the storage was full or
+refused, the browser has no Web Locks, or the page's lock was not granted yet.
+When it asks about a draft, a refused one included, is in
+[contracts/frontend-editor.md § Drafts and commit points](contracts/frontend-editor.md#drafts-and-commit-points).
+For a batch, `useUnloadGuard` asks unless `SyncSession.keepsUp`, which is true for the moment
 every ordinary edit takes to be stored. That silence is a judgement, not a
 promise. Chromium's worker stores a batch it has been sent even as the page
 goes. WebKit can end the worker first, and a worker blocked for seconds can lose

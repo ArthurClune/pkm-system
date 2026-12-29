@@ -118,8 +118,9 @@ edits that predate a page delete
 ([write-path.md § Stale batches](write-path.md#stale-batches)). `enqueueBatch`
 records it in `pending_seen` only when the replica has a generation. A batch
 with no row, such as a carried one, posts without it and counts as current. A
-batch put back from the device keeps the cursor it was made at, never today's
-([sync-recovery.md](sync-recovery.md#the-copy-on-the-device)).
+batch put back from the device posts with the cursor it was made at, never
+today's, or without one
+([contract](contracts/sync-recovery.md#putting-it-back)).
 
 ## The changes feed
 
@@ -328,8 +329,9 @@ sequenceDiagram
 `reconnectFlow.ts` first retries a failed repair (`retryFailedRepair`;
 [sync-recovery.md § A batch the server rejects](sync-recovery.md#a-batch-the-server-rejects)),
 then drains, then pulls, so the pull sees this client's offline edits. A
-socket reconnect and the queue's `onDrain`
-(`reconnect.observeDrain`) share one completion, under the late-caller rule in
+socket reconnect, the queue's `onDrain` (`reconnect.observeDrain`) and the
+delivery of text put back in mid-session (`reconnect.refresh`) share one
+completion, under the late-caller rule in
 [sync-recovery.md § Calls that arrive during a run](sync-recovery.md#calls-that-arrive-during-a-run).
 A connect that joins it gets one more pull before the resync decision, because
 the running one may be past its pull and the server sends no seq frame on
@@ -377,6 +379,7 @@ edits elsewhere on a page survive a bump.
 |---|---|---|
 | A reconnect completes | its catch-up moved data (`replicaSync.appliedVersion()`), no pass served its last pull (`start()` resolved false), or there is no usable replica | `reconnectFlow.ts` |
 | A first connect | `begin({ viewsAreStale: true })`: the queue holds an earlier page load's rows, or `replicaSync.hasStarted()` is false | `session.ts` |
+| Text put back late, or into the lane, is delivered ([sync-recovery.md](sync-recovery.md#the-copy-on-the-device)) | always | `putBackFlow.ts`, through `reconnectFlow.refresh()` |
 | An ack lists skipped ops | always, whatever the replica state | `opQueue.ts` alone, through `readOpsAck` (`onSkipped`, folded as `ops-skipped` by `session.ts`) |
 | A repair or reset succeeds | always | `syncState.ts` |
 | The replica turns ready while disconnected | always, at the mode report, reading the socket status then | `syncState.ts` (`replica-state`) |

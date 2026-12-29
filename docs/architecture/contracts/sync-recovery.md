@@ -79,9 +79,12 @@ draft's entry stands in for it:
 | stored otherwise, delivered or not | no |
 | refused by the replica or over a text limit | no |
 
+A batch waits (`OpQueue.waiting`) while the replica has not stored it, and while
+it is in the lane, with an entry or without.
+
 `useUnloadGuard` (`sync/unloadGuard.ts`) is attached exactly while a batch is
 at risk. Attached, it asks unless the session keeps up
-(`SyncSession.keepsUp`), which counts every batch, with an entry or without:
+(`SyncSession.keepsUp`), which counts every batch that waits:
 
 | At a reload, a batch at risk | The browser asks |
 |---|---|
@@ -107,6 +110,13 @@ A page load's entries are claimed together, with its lock:
 | any, and the replica's `putBack` fails otherwise or times out | all left. A later page load tries again, and the batch ids keep what was stored from being stored twice |
 | any, and the session ends first | all left |
 
+`EntryBase.replica` is true until the page's queue finds its replica `unusable`,
+which re-marks the entries it has. So a page killed while its replica was still
+opening, or one whose replica was only `unreachable`, counts as made with one.
+
+The lock goes back once the last of the entries is removed or left. One in the
+lane, or a refused draft whose notice is up, holds it until then.
+
 `planPutBack` puts all the claims of one call in one list: the batches in the
 order they were made, then the drafts in theirs.
 
@@ -127,6 +137,7 @@ order they were made, then the drafts in theirs.
 | has no row | goes before the row of the first batch after it that has one, else at the end. The rows behind it get new ids |
 | was acked since the last window (`ackedInLog`) | is not stored again |
 | has an op with no base hash | keeps it so |
+| has a row that the drain had read before a late put-back | is posted first, and may be posted once more under its new row id |
 
 | A batch put back | Posts |
 |---|---|
@@ -144,7 +155,7 @@ order they were made, then the drafts in theirs.
 
 | Case | Outcome |
 |---|---|
-| Text typed before the page's own lock is granted, and the page killed | A batch is lost if the replica had not stored it. A draft is lost unless a later change of it or of the tree wrote its entry |
+| The page is killed with text that has no entry: the storage was full, the browser has no Web Locks, or the page's own lock was not granted yet | A batch the replica had not stored is lost, unless its draft's entry stands in for it. A draft comes back as its entry last held it, if it had one |
 | This page load gets no usable replica | It leaves the entries of one that had a replica, so their text does not show until a page load that has one |
 | The device or the browser's storage process dies just after a write | The browser may not have put that write on disk |
 

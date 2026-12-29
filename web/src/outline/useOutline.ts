@@ -157,7 +157,7 @@ export function useOutline(
   // changed under it. The session subscription is wired once per page.
   const treeChangedRef = useRef(() => {});
   /** Tell the unload guard whether the pending draft holds a refused title:
-   * a reload would lose it, since run() will not save it. */
+   * after a reload it could come back only as a notice (droppedDrafts.ts). */
   const markRefusedPending = useCallback(() => {
     const pending = pendingRef.current;
     setRefusedDraftPending(unloadOwner, pending !== null

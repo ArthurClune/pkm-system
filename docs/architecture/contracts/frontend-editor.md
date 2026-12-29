@@ -293,7 +293,7 @@ by row:
 | a structural edit, blur, undo, tab hide (`visibilitychange`), or in-editor navigation (`onFlushDraft`) | flushes first |
 | the caret inside a half-typed `[[ref` or `#tag` | is held |
 | a reload or closing the tab (`beforeunload`), its copy on the device holding its text | stays pending, held or not, and nothing is asked |
-| the same, no such copy and none can be written, the session keeping up and no batch waiting (`storesAtOnce`) | flushes, held or not, and nothing is asked |
+| the same, no such copy and none can be written, the session keeping up and [no batch waiting](sync-recovery.md#the-copy-on-the-device) (`storesAtOnce`) | flushes, held or not, and nothing is asked |
 | the same, `storesAtOnce` false | stays pending, and the browser asks |
 | the same, the draft sending nothing (`draftSends`) | stays pending, and nothing is asked |
 | the same, the draft linking to a title the server refuses, with a copy or without | stays pending, and the browser asks |

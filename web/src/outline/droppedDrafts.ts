@@ -7,7 +7,8 @@
 // text outlives the outline that dropped it.
 //
 // While a dropped draft is listed, or an outline holds a pending draft with a
-// refused title, the unload guard asks before a reload or close loses it.
+// refused title, the unload guard asks before a reload or close: even with a
+// copy on the device, the text would come back only as a notice.
 import type { CanonicalTitle } from "../api/brands";
 import { guardUnload } from "../sync/unloadGuard";
 

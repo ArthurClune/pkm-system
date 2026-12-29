@@ -469,8 +469,9 @@ When its block can no longer show it (`droppedDrafts.ts` lists when),
 `releaseUnshownDraft` and the unmount flush hand the draft to
 `droppedDrafts.ts`. Its list feeds `DroppedDraftNotice`, which outlives the
 outline. The command or focus change that met the draft then goes ahead. The
-draft's copy on the device outlives the tab too: each later page load shows the
-notice again until it is dismissed.
+draft's copy on the device outlives the tab too: each later page load that
+[may take it](contracts/sync-recovery.md#putting-it-back) shows the notice
+again, until it is dismissed.
 
 #### When a draft flushes
 
@@ -484,9 +485,9 @@ sidebar panel) takes the editor lease already showing the last edit.
 
 `beforeunload` does not flush a draft that has a copy on the device. The event
 also fires when the page then stays, and a flush would have made a page from a
-half-typed title. Only a draft with no copy is flushed there, while there is
-still time to send it to the replica; if something is in its way, the browser
-asks instead.
+half-typed title. Only a draft whose text could not be copied is flushed there,
+while there is still time to send it to the replica; if something is in its way,
+the browser asks instead.
 
 ### Keyboard policy
 

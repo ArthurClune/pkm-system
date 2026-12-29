@@ -322,7 +322,7 @@ describe("when there is no room for the batch's entry", () => {
   });
 
   it("nor for two entries at a time, the same", async () => {
-    const ROOM = 400;
+    const ROOM = 450;
     const long = "one more ".repeat(20);
     const { type, outline } = await load("here", { through: (real) => {
       const used = (but: string) => Array.from({ length: real.length },

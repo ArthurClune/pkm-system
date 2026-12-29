@@ -3445,16 +3445,88 @@ describe("the copy a batch has on the device", () => {
     q.dispose();
   });
 
-  test("a stored batch behind a lane entry is not at risk without one",
+  /** b1 in the lane with an entry, b2 stored behind it with none, and b3 in
+   * the lane with one. `heard` has each answer that onAtRisk told of. */
+  async function storedWithoutACopy(answer?: (body: OpBatch) => OpsAck) {
+    const replica = replicaThat("lane", "ok", "lane");
+    const made = await keeping(replica, answer);
+    const heard: boolean[] = [];
+    made.q.onAtRisk(() => heard.push(made.q.atRisk()));
+    const counts: [number, number][] = [];
+    made.q.onUnsentInMemory((lost, kept) => counts.push([lost, kept]));
+    made.q.enqueue([op("tuid-a")]);
+    made.env.full = true;
+    made.q.enqueue([op("tuid-b")]);
+    made.env.full = false;
+    made.q.enqueue([op("tuid-c")]);
+    await made.q.settled();
+    await turn(); // the drain that each write kicked has met "offline"
+    expect(made.kept()).toEqual([B1, B3]);
+    return { ...made, replica, heard, counts };
+  }
+
+  test("a stored batch behind a lane entry is at risk without one: its " +
+       "place goes with the page", async () => {
+    const { q, heard, counts } = await storedWithoutACopy();
+    expect(q.atRisk()).toBe(true);
+    expect(heard).toEqual([true]);
+    expect(q.keepsUp()).toBe(false);
+    expect(counts.at(-1)).toEqual([0, 2]); // the row itself is not lost
+  });
+
+  type Stored = Awaited<ReturnType<typeof storedWithoutACopy>>;
+  const drained = async ({ q }: Stored) => {
+    q.setOnline(true);
+    await q.drain();
+  };
+  test.each<[string, (made: Stored) => unknown, BatchId?]>([
+    ["is acked by the drain", drained],
+    ["is found gone by the drain", async (made) => {
+      made.replica.rows.splice(0, 1);
+      await drained(made);
+    }],
+    ["is refused by the server", drained, B2],
+    ["is refused under a lease", ({ q, replica }) =>
+      q.deliverLeased(replica.rows[0], () => undefined).catch(() => undefined), B2],
+    ["is settled by a commit, the replica gone", async ({ q, replica }) => {
+      replica.pendingCount = async () => {
+        throw new RpcLifecycleError("worker-error", "replica worker failed");
+      };
+      await q.refreshPending();
+      q.settleCommitted([{ batch_id: B2, skipped: [] }]);
+    }],
+    ["is discarded by a reset", ({ q }) =>
+      q.settleDiscarded([{ batch_id: B2 }])],
+  ])("one at risk for its place stops, and says so, once it %s",
+     async (_, end, refused) => {
+    const made = await storedWithoutACopy(
+      refused === undefined ? undefined : refusing(refused));
+    expect(made.heard).toEqual([true]);
+    await end(made);
+    expect(made.q.atRisk()).toBe(false);
+    expect(made.heard).toEqual([true, false]);
+    made.q.dispose();
+  });
+
+  test("one at risk for its place stops, and says so, once the lane empties",
   async () => {
-    const { q, env, kept } = await keeping(replicaThat("lane"));
+    let atPost: boolean | null = null;
+    const { q, env } = await keeping(replicaThat("lane"), ({ batch_id: id }) => {
+      if (id === B2) atPost = q.atRisk();
+      return ACK;
+    });
+    const heard: boolean[] = [];
+    q.onAtRisk(() => heard.push(q.atRisk()));
     q.enqueue([op("tuid-a")]);
     env.full = true;
     q.enqueue([op("tuid-b")]);
-    expect(q.atRisk()).toBe(true);
     await q.settled();
-    expect(kept()).toEqual([B1]);
-    expect(q.atRisk()).toBe(false);
+    await turn();
+    expect(heard).toEqual([true]);
+    q.setOnline(true);
+    await q.drain();
+    expect(atPost).toBe(false);
+    expect(heard).toEqual([true, false]);
   });
 
   test("a stored batch's goes when the server refuses it", async () => {

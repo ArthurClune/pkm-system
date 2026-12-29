@@ -40,11 +40,11 @@ export function guardUnload(owner: symbol, asks: Asks | null): void {
   else window.removeEventListener("beforeunload", onBeforeUnload);
 }
 
-/** Asks while the queue holds a batch that is only in this tab, with no copy
- * on the device, unless it `keepsUp`: where nothing can be copied, every
- * edit is such a batch for a moment. Heard from the queue
- * directly, not through React state, which would render every outline twice
- * more for each edit. */
+/** Asks while the queue holds something that a reload would lose
+ * (OpQueue.atRisk), unless it `keepsUp`: where nothing can be copied to the
+ * device, every edit is at risk for a moment. Heard from the queue directly,
+ * not through React state, which would render every outline twice more for
+ * each edit. */
 export function useUnloadGuard(
   queue: Pick<OpQueue, "atRisk" | "onAtRisk">,
   keepsUp: () => boolean,

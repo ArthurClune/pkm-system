@@ -18,8 +18,9 @@
 // settleCommitted emits onSkipped synchronously, for a sync payload
 // replicaSync has just applied. All are sound only because the method is
 // reached from effects and async paths, never from a render. enqueue emits
-// onAtRisk synchronously, so that a reload right behind it is guarded; its
-// one listener attaches a DOM listener and sets no state. Any other
+// onAtRisk synchronously, so that a reload right behind it is guarded, and
+// settleCommitted and settleDiscarded do when nothing is at risk any more;
+// its one listener moves a DOM listener and sets no state. Any other
 // synchronous emission needs the same check.
 import { ApiError } from "../api/client";
 import type { BatchId, ClientId, SyncSeq } from "../api/brands";
@@ -175,17 +176,20 @@ export interface OpQueue {
    * the replica is still opening), or is in the lane. False once each is
    * stored, delivered or refused. */
   waiting(): boolean;
-  /** Whether a reload now would lose a batch: one that is `waiting` and has
-   * no entry in `OpQueueDeps.unstored`. This is the gate a beforeunload
-   * guard must use: onPending also counts durable rows, and gating on it
-   * would interrupt an ordinary offline reload that risks nothing. */
+  /** Whether a reload now would lose something of a batch that has no entry
+   * in `OpQueueDeps.unstored`: the whole of one that is `waiting`, or the
+   * place of a stored one that follows a lane entry, since that entry would
+   * then be put back after it. This is the gate a beforeunload guard must
+   * use: onPending also counts durable rows, and gating on it would
+   * interrupt an ordinary offline reload that risks nothing. */
   atRisk(): boolean;
-  /** Whether a batch at risk is on its way to being stored, so that a
-   * reload need not ask: the lane is empty, no recovery holds the replica,
-   * and at most one batch waits, for no longer than an ordinary write takes
-   * (KEEPS_UP_MS). That one has been sent, and Chromium's worker stores it
-   * even as the page goes; WebKit's may not. A second is sent only once the
-   * first has its reply, and the page does not live that long. */
+  /** Whether whatever waits, with an entry or without, is on its way to being
+   * stored, so that a reload need not ask: the lane is empty, no recovery
+   * holds the replica, and at most one batch waits, for no longer than an
+   * ordinary write takes (KEEPS_UP_MS). That one has been sent, and
+   * Chromium's worker stores it even as the page goes; WebKit's may not. A
+   * second is sent only once the first has its reply, and the page does not
+   * live that long. */
   keepsUp(): boolean;
   /** atRisk() changed. Emitted synchronously inside enqueue (see the
    * header). */
@@ -377,7 +381,8 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   let lastKept: number | null = null;
   // When each batch whose persist has not finished was enqueued, oldest first.
   const waitingSince: number[] = [];
-  /** The batches that are waiting or in the lane with no entry. */
+  /** The batches with no entry that are waiting, in the lane, or
+   * `storedBehindLane`. */
   const notKept = new Set<BatchId>();
   /** The stored batches that follow a lane entry. Each keeps its own entry
    * while it does: `follows` alone says which of the two goes first, and it
@@ -429,6 +434,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       if (outbox.follows.has(batchId)) continue;
       storedBehindLane.delete(batchId);
       dropCopy(batchId);
+      emitAtRisk();
     }
   };
 
@@ -924,12 +930,8 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         setOutbox(markFollows(outbox, batchId));
         try {
           const result = await replica.enqueue(ops, batchId);
-          if (outbox.follows.has(batchId)) {
-            notKept.delete(batchId);
-            storedBehindLane.add(batchId);
-          } else {
-            dropCopy(batchId);
-          }
+          if (outbox.follows.has(batchId)) storedBehindLane.add(batchId);
+          else dropCopy(batchId);
           if (qstate.disposed) {
             resolveDelivery({
               status: "failed", error: new QueueDisposedError(),

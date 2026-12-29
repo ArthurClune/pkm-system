@@ -167,9 +167,13 @@ order they were made, then the drafts in theirs.
 | The device or the browser's storage process dies just after a write | The browser may not have put that write on disk |
 
 The rest need a draft's entry that stands in for its batch's, because the
-storage was full at the flush. The batch is then stored, and the app is killed
-before the entry is removed. The draft is put back under an id of its own, after
-every batch:
+storage was full at the flush. The app is then killed in one of two states:
+
+- the batch is stored, and the entry not yet removed;
+- the batch's write to the replica failed, so it was never stored, and a later
+  batch was stored with no entry of its own.
+
+The draft is put back under an id of its own, after every batch:
 
 | The line by then | Outcome |
 |---|---|

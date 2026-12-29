@@ -292,9 +292,26 @@ by row:
 | plain typing | debounces (`TEXT_DEBOUNCE_MS` in `useOutline.ts`) |
 | a structural edit, blur, undo, tab hide (`visibilitychange`), or in-editor navigation (`onFlushDraft`) | flushes first |
 | the caret inside a half-typed `[[ref` or `#tag` | is held |
-| a reload or closing the tab (`beforeunload`), the session keeping up and no batch waiting (`storesAtOnce`) | flushes, held or not, and nothing is asked |
+| a reload or closing the tab (`beforeunload`), its copy on the device holding its text | stays pending, held or not, and nothing is asked |
+| the same, no such copy and none can be written, the session keeping up and no batch waiting (`storesAtOnce`) | flushes, held or not, and nothing is asked |
 | the same, `storesAtOnce` false | stays pending, and the browser asks |
-| the same, the draft sending nothing (`pendingTextOps`) | stays pending, and nothing is asked |
+| the same, the draft sending nothing (`draftSends`) | stays pending, and nothing is asked |
+| the same, the draft linking to a title the server refuses, with a copy or without | stays pending, and the browser asks |
+
+The draft's copy is an entry of its own
+([contracts/sync-recovery.md § The copy on the device](sync-recovery.md#the-copy-on-the-device)):
+
+| The draft | Its copy |
+|---|---|
+| changes, held or not, or the tree changes under it | holds the text a flush would send, with its `base` (`keepDraftCopy`) |
+| would send nothing | is removed, and comes back if the tree moves on |
+| changes, and the write fails | stays as it was. The write is tried again when the draft or the tree next changes, at `beforeunload`, and as a refused draft goes to its notice |
+| flushes, and the batch's entry is written | is removed after that write. The batch's entry names the draft (`takesIn`), so a death between the two brings the text back once |
+| flushes, the batch's entry cannot be written, and the copy holds the text sent | stands in for the batch's entry, and goes when that would have gone |
+| the same, and a later batch that has an entry was typed over exactly that text (`base_text_hash`) | is removed then: drafts are put back after every batch, so the older text would win |
+| flushes, the batch's entry cannot be written, and the copy holds an older text | is removed |
+| flushes in a batch over a text limit, or sends nothing | is removed |
+| goes to `DroppedDraftNotice` | stays until the notice is dismissed |
 
 | Case | Rule | Reason |
 |---|---|---|

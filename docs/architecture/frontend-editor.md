@@ -440,6 +440,13 @@ over the text the command spliced in. `handlers.subscribeDraftEnd` tells it when
 a draft ends, because a flush that sends nothing leaves the tree's text
 unchanged and gives it no other cue.
 
+Each change of a draft also writes a
+[copy on the device](sync-recovery.md#the-copy-on-the-device), held or not, so
+that a killed page loses no typing. A later page load sends that copy, a
+half-typed title included: a stray page is better than lost words. When a flush
+sends the draft, the queue removes the copy, not `run()`, because only the queue
+knows whether the batch got an entry of its own.
+
 #### Refused drafts
 
 `admit` leaves out the title the caret is in (`heldCaret`). The user is still
@@ -456,14 +463,14 @@ is never sent. It stays on screen to be fixed while its block can show it:
 | Undo or redo | refused in the textarea, leaving the draft open. From another outline's textarea, `performUndo` does nothing and that outline shows `HISTORY_BLOCKED_NOTICE`, since the draft's own notice may be out of view. With no textarea focused (`UndoRedoKeys`), only the draft's own notice shows |
 | Focus leaving the block (click, arrow, blur, block selection) | refused, so the textarea stays mounted and shows the draft |
 | `Ctrl-O` / `Ctrl-Shift-O` (`onFlushDraft` returns false) | no page is created and nothing opens |
-| A reload or closing the tab | the unload guard (`sync/unloadGuard.ts`) asks first, where the browser shows that prompt |
+| A reload or closing the tab | the unload guard (`sync/unloadGuard.ts`) asks first, where the browser shows that prompt, even with a copy on the device: that copy comes back only as a notice to copy from |
 
 When its block can no longer show it (`droppedDrafts.ts` lists when),
 `releaseUnshownDraft` and the unmount flush hand the draft to
 `droppedDrafts.ts`. Its list feeds `DroppedDraftNotice`, which outlives the
-outline. The command or focus change that met the draft then goes ahead. A
-refused draft is lost only when the tab is killed or reloaded. Desktop asks
-before a reload; iPad Safari does not.
+outline. The command or focus change that met the draft then goes ahead. The
+draft's copy on the device outlives the tab too: each later page load shows the
+notice again until it is dismissed.
 
 #### When a draft flushes
 
@@ -473,9 +480,13 @@ sees (the `Ctrl-Shift-D` chord, back/forward). That flush is a layout cleanup
 declared before the session effect's, so another surface of the page (a
 sidebar panel) takes the editor lease already showing the last edit.
 `ensureRefPageThenOpen` (`Ctrl-O` over a `[[ref]]`) flushes before
-`POST /api/pages`. A reload flushes at `beforeunload`, while there is still time
-to send the draft to the replica; if something is in its way, the browser asks
-instead.
+`POST /api/pages`.
+
+`beforeunload` does not flush a draft that has a copy on the device. The event
+also fires when the page then stays, and a flush would have made a page from a
+half-typed title. Only a draft with no copy is flushed there, while there is
+still time to send it to the replica; if something is in its way, the browser
+asks instead.
 
 ### Keyboard policy
 

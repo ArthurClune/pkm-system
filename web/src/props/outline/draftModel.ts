@@ -8,17 +8,17 @@
 // it; with none the textarea shows the tree. While a composition is in
 // progress the textarea adopts nothing, and catches up when it ends.
 //
-// And from docs/superpowers/specs/2026-12-29-unstored-copy-design.md: the
-// device holds a copy of what a flush of the pending draft would send, held
-// or not, and none when it would send nothing. A write that does not fit
-// leaves the copy before it, and is tried again when the draft or the tree
-// next changes and at an unload. A batch has a copy of its own while there is
-// room, which names the draft it takes in, and the draft's copy goes only
-// then. With no room the draft's stands in for the batch's, if it is up to
-// date, until a batch with a copy is typed over its text. An unload leaves a
-// draft with a copy alone and asks nothing. One without is flushed, or with
-// the replica behind is left and asked about; nothing is asked about a draft
-// that would send nothing.
+// And from contracts/frontend-editor.md § Drafts and commit points, its rows
+// for the draft's copy: the device holds a copy of what a flush of the pending
+// draft would send, held or not, and none when it would send nothing. A write
+// that does not fit leaves the copy before it, and is tried again when the
+// draft or the tree next changes and at an unload. A batch has a copy of its
+// own while there is room, which names the draft it takes in, and the draft's
+// copy goes only then. With no room the draft's stands in for the batch's, if
+// it is up to date, until a batch with a copy is typed over its text. An
+// unload leaves a draft with a copy alone and asks nothing. One without is
+// flushed, or with the replica behind is left and asked about; nothing is
+// asked about a draft that would send nothing.
 //
 // And from contracts/frontend-editor.md § Keyboard policy: a keydown the IME
 // owns decides nothing: one sent mid-composition, or the first keydown after

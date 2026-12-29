@@ -1,7 +1,7 @@
 # A copy on the device of text not yet stored
 
-Fixes pkm-rbnt and pkm-jt6q, and settles pkm-iaop. The idea was agreed with
-Arthur on 2026-12-29; this document awaits his approval.
+Approved by Arthur on 2026-12-29. Fixes pkm-rbnt and pkm-jt6q, and settles
+pkm-iaop.
 
 ## Intent
 

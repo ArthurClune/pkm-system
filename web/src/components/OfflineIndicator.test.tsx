@@ -143,17 +143,25 @@ describe("unsent changes with a copy on the device", () => {
 
   const unusable = { kind: "replica-unusable", error: "worker died" } as const;
 
-  it("are named by an online-only session that is offline or paused", () => {
-    const { unmount } = renderWith({ status: "reconnecting", problem: unusable,
-                                     pending: 1, keptOnDevice: 1 });
+  it("are named by an online-only session that is offline", () => {
+    renderWith({ status: "reconnecting", problem: unusable, pending: 1,
+                 keptOnDevice: 1 });
     expect(screen.getAllByRole("status")[0]).toHaveTextContent(
       `You are offline: ${KEPT_ONE}`);
-    unmount();
-    renderWith({ problem: { ...unusable, paused: true }, pending: 1,
-                 keptOnDevice: 1 });
-    expect(screen.getByRole("status")).toHaveTextContent(
-      `Changes are paused until you reload. ${KEPT_ONE}`);
   });
+
+  it.each([
+    [1, "1 unsent change is kept on this device, and is sent after you reload."],
+    [3, "3 unsent changes are kept on this device, and are sent after you reload."],
+  ])("paused, %i kept waits for the reload, not for the server",
+     (keptOnDevice, sentence) => {
+       renderWith({ problem: { ...unusable, paused: true }, pending: 3,
+                    keptOnDevice });
+       const banner = screen.getByRole("status");
+       expect(banner).toHaveTextContent(
+         `Changes are paused until you reload. ${sentence}`);
+       expect(banner).not.toHaveTextContent("when the server can be reached");
+     });
 
   it("Reload goes ahead unasked when every change is kept", async () => {
     const reload = vi.fn();

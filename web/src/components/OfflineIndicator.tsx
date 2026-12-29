@@ -39,15 +39,18 @@ function PoisonDiscoveryBanner({ problem, actions }: {
   );
 }
 
+type Unsent = Pick<SyncHealth, "unsentInMemory" | "keptOnDevice">;
+
 /** The sentences about the edits that neither the replica nor the server has:
  * first those that live only in this tab's memory, then those with a copy on
  * the device, which the next page load puts back. Shared by the
  * replica-unusable banner and the offline connectivity banner (a replica can
  * keep failing writes to the fallback lane beside healthy durable rows), so
- * both say it in the same words. Null when there are none. */
+ * both say it in the same words. `sentWhen` says when the kept ones go out.
+ * Null when there are none. */
 function unsentSentences(
-  { unsentInMemory: lost, keptOnDevice: kept }:
-    Pick<SyncHealth, "unsentInMemory" | "keptOnDevice">,
+  { unsentInMemory: lost, keptOnDevice: kept }: Unsent,
+  sentWhen: "when the server can be reached" | "after you reload",
 ): string | null {
   const sentences: string[] = [];
   if (lost > 0) {
@@ -58,7 +61,7 @@ function unsentSentences(
   if (kept > 0) {
     sentences.push(
       `${kept} unsent change${kept === 1 ? " is" : "s are"} kept on this device, `
-      + `and ${kept === 1 ? "is" : "are"} sent when the server can be reached.`);
+      + `and ${kept === 1 ? "is" : "are"} sent ${sentWhen}.`);
   }
   return sentences.length === 0 ? null : sentences.join(" ");
 }
@@ -76,22 +79,24 @@ function unsentSentences(
  * stands alone. A paused problem delivers nothing whatever the socket does,
  * so it says so and names what is unsent, without "You are offline". */
 function onlineOnlySafetyCopy(
-  status: SyncStatus, unsent: string | null, paused: boolean,
+  status: SyncStatus, unsent: Unsent, paused: boolean,
 ): string | null {
   if (paused) {
+    const sentences = unsentSentences(unsent, "after you reload");
     return " Changes are paused until you reload."
-      + (unsent === null ? "" : ` ${unsent}`);
+      + (sentences === null ? "" : ` ${sentences}`);
   }
   if (status === "connected") {
     return " Your changes are still being saved to the server.";
   }
-  return unsent === null ? null : ` You are offline: ${unsent}`;
+  const sentences = unsentSentences(unsent, "when the server can be reached");
+  return sentences === null ? null : ` You are offline: ${sentences}`;
 }
 
 function ReplicaUnusableBanner({ problem, status, unsent, actions }: {
   problem: ProblemOf<"replica-unusable">;
   status: SyncStatus;
-  unsent: string | null;
+  unsent: Unsent;
   actions: BannerActions;
 }) {
   // Reload, not Retry: the worker latches a failed open for the session,
@@ -243,7 +248,7 @@ function ReplicaStalledBanner({ problem, actions }: {
 function DeliveryProblemBanner({ problem, status, unsent, actions }: {
   problem: SyncProblem;
   status: SyncStatus;
-  unsent: string | null;
+  unsent: Unsent;
   actions: BannerActions;
 }) {
   switch (problem.kind) {
@@ -266,7 +271,7 @@ function ConnectivityBanner({ status, canEdit, pending, unsent,
   status: SyncStatus;
   canEdit: boolean;
   pending: number;
-  unsent: string | null;
+  unsent: Unsent;
   readOnlyReason?: string;
   syncingAfterReconnect: boolean;
 }) {
@@ -278,17 +283,18 @@ function ConnectivityBanner({ status, canEdit, pending, unsent,
       </div>
     );
   }
-  // `unsent` is about the lane's share of `pending` (a replica that opens and
+  // `unsent` counts the lane's share of `pending` (a replica that opens and
   // then fails every write), so it is named regardless of whether editing is
   // currently allowed.
+  const sentences = unsentSentences(unsent, "when the server can be reached");
   if (!canEdit) {
     // A full stop already closing readOnlyReason must not double up when
-    // `unsent` is appended after it.
+    // the unsent sentences are appended after it.
     const reasonEndsSentence = readOnlyReason?.trim().endsWith(".") ?? false;
     return (
       <div className="ws-banner" role="status">
         Offline — editing paused: {readOnlyReason}
-        {unsent !== null && (reasonEndsSentence ? ` ${unsent}` : `. ${unsent}`)}
+        {sentences !== null && (reasonEndsSentence ? ` ${sentences}` : `. ${sentences}`)}
       </div>
     );
   }
@@ -296,14 +302,14 @@ function ConnectivityBanner({ status, canEdit, pending, unsent,
     <div className="ws-banner" role="status">
       Offline — {pending === 0 ? "changes will sync on reconnect"
         : `${pending} change${pending === 1 ? "" : "s"} pending`}
-      {unsent !== null && `. ${unsent}`}
+      {sentences !== null && `. ${sentences}`}
     </div>
   );
 }
 
 export function OfflineIndicator() {
   const { status, pending, unsentInMemory, keptOnDevice, problem } = useSyncHealth();
-  const unsent = unsentSentences({ unsentInMemory, keptOnDevice });
+  const unsent = { unsentInMemory, keptOnDevice };
   const { canEdit, readOnlyReason } = useSyncEditability();
   const { retryProblem, dismissProblem, discardProblem,
           resetReplica } = useSyncActions();

@@ -198,6 +198,11 @@ renders `NotFound`. `App.tsx` maps each route id to its view through `VIEWS`,
 which the compiler checks for completeness. TopBar and `useRouteTitle.ts`
 read the same array, so a route is labelled everywhere or nowhere.
 
+`SearchBar` offers these routes beside the pages, marked "App view", and does
+not offer to create a page called the same as one: no page is behind a route,
+so `/todos` and a page "Todos" would be two places of one name. A `[[Todos]]`
+link still makes such a page, and search then lists both.
+
 `/todos`, `/help` and `/files` load on the first visit
 (`views/LazyPage.tsx`). Help (`help/HelpPage.tsx`) carries the whole of
 `docs/keyboard.md`, so in the entry chunk every word added there would count

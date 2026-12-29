@@ -12,11 +12,12 @@ import { pagePath } from "../paths";
 import { PAGE_TEMPLATES } from "../templates/load";
 import { seedTemplateState } from "../templates/pageTemplates";
 import { asRawTitle } from "../replica/titles";
+import { routesMatching } from "../routeMeta";
 import { useDismiss } from "../useDismiss";
 import { useStaleGuard } from "../useStaleGuard";
 import { SearchIcon } from "./icons";
 
-interface ResultRow {
+interface PageRow {
   key: string;
   title: RawTitle;        // navigation target (page title)
   label: string;
@@ -24,15 +25,38 @@ interface ResultRow {
   uid?: BlockUid;         // block hits only: jump-to-block target on the page
 }
 
-function toRows(p: SearchPayload): ResultRow[] {
-  const pages: ResultRow[] = p.pages.map((h) => ({
+/** One of the app's own views, which no page is behind. */
+interface ViewRow {
+  key: string;
+  path: string;
+  label: string;
+}
+
+type ResultRow = PageRow | ViewRow;
+
+const NO_HITS: SearchPayload = { pages: [], blocks: [] };
+
+const sameText = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/** A view named in full comes first. One named in part comes below the pages,
+ * so that "todo" still opens the page TODO. */
+function toRows(p: SearchPayload, query: string): ResultRow[] {
+  const views = routesMatching(query).map((r): ViewRow => ({
+    key: `v-${r.id}`, path: r.path, label: r.label,
+  }));
+  const pages = p.pages.map((h): PageRow => ({
     key: `p-${h.id}`, title: h.title, label: h.title, snippet: null,
   }));
-  const blocks: ResultRow[] = p.blocks.map((h) => ({
+  const blocks = p.blocks.map((h): PageRow => ({
     key: `b-${h.uid}`, title: h.page_title, label: h.page_title,
     snippet: h.snippet, uid: h.uid,
   }));
-  return [...pages, ...blocks]; // pages ranked first, then block snippets
+  return [
+    ...views.filter((v) => sameText(v.label, query)),
+    ...pages,
+    ...views.filter((v) => !sameText(v.label, query)),
+    ...blocks,
+  ];
 }
 
 const CREATE_ROW_KEY = "create";
@@ -42,12 +66,12 @@ const CREATE_ROW_KEY = "create";
 // paired keyboard.
 const IS_MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform);
 
-/** True when some PAGE hit's title equals `query` case-insensitively.
- * Block hits don't count -- their `title` is the containing page, not
- * necessarily a title match for the query itself. */
-function hasExactPageMatch(rows: ResultRow[], query: string): boolean {
-  const needle = query.toLowerCase();
-  return rows.some((r) => r.key.startsWith("p-") && r.title.toLowerCase() === needle);
+/** True when some page or view is called `query`, in any case. A page called
+ * the same as a view would be a second "Todos" to the user. Block hits don't
+ * count -- their `title` is the containing page, not necessarily a title
+ * match for the query itself. */
+function hasExactMatch(rows: ResultRow[], query: string): boolean {
+  return rows.some((r) => !r.key.startsWith("b-") && sameText(r.label, query));
 }
 
 /** Inline search bar for the top bar: a real input that owns focus, with a
@@ -62,7 +86,7 @@ export function SearchBar() {
   const [createError, setCreateError] = useState<string | null>(null);
   // The query whose results `rows` currently reflects -- null while a fetch
   // for the current query hasn't settled yet. Gates the create-page row so
-  // it only appears once we actually know there's no exact page match,
+  // it only appears once we actually know there's no exact match,
   // instead of flashing on for a query whose real results haven't arrived.
   const [resultsQuery, setResultsQuery] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -120,13 +144,13 @@ export function SearchBar() {
       apiGet("/api/search", { query: { q: query } })
         .then((p) => {
           if (guard.isStale(token)) return; // stale response: drop
-          setRows(toRows(p));
+          setRows(toRows(p, trimmed));
           setResultsQuery(trimmed);
           setSelected(0);
         })
         .catch(() => {
           if (guard.isStale(token)) return;
-          setRows([]);
+          setRows(toRows(NO_HITS, trimmed));
           setResultsQuery(trimmed);
         });
     }, 150);
@@ -135,7 +159,7 @@ export function SearchBar() {
 
   const trimmedQuery = query.trim();
   const showCreateRow = trimmedQuery !== "" && resultsQuery === trimmedQuery
-    && !hasExactPageMatch(rows, trimmedQuery);
+    && !hasExactMatch(rows, trimmedQuery);
   const displayRows: ResultRow[] = showCreateRow
     ? [{ key: CREATE_ROW_KEY, title: asRawTitle(trimmedQuery),
          label: `Create page "${trimmedQuery}"`, snippet: null }, ...rows]
@@ -144,8 +168,14 @@ export function SearchBar() {
   // `sidebar`: open the row's page in the sidebar instead of navigating the
   // main view -- same semantics as shift-clicking a wiki link (PageLink.tsx).
   // A not-yet-existing page isn't "a chosen result", so the create row always
-  // takes its normal create+navigate path regardless of the shift flag.
+  // takes its normal create+navigate path regardless of the shift flag. So
+  // does a view: a sidebar panel shows a page by title.
   const go = async (row: ResultRow, sidebar: boolean) => {
+    if ("path" in row) {
+      cancel();
+      void navigate(row.path);
+      return;
+    }
     if (row.key === CREATE_ROW_KEY) {
       try {
         await apiPost("/api/pages", { body: { title: row.title } });
@@ -213,7 +243,9 @@ export function SearchBar() {
                 onMouseEnter={() => setSelected(i)}
                 onClick={(e) => void go(row, e.shiftKey)}>
               <span className="result-page">{row.label}</span>
-              {row.snippet !== null && (
+              {"path" in row ? (
+                <span className="result-snippet">App view</span>
+              ) : row.snippet !== null && (
                 <span className="result-snippet">
                   <Snippet text={row.snippet} />
                 </span>

@@ -111,6 +111,14 @@ const MUTANTS: Record<string, DraftMutant> = {
         return real.enqueue(ops, scope, takesIn);
       },
     })),
+  "a draft forgotten though its batch has no copy":
+    storeMutant(["copy"], (real) => ({
+      enqueue: (ops, scope, takesIn) => {
+        const write = real.enqueue(ops, scope, takesIn);
+        if (takesIn !== undefined) real.forgetDraft(takesIn);
+        return write;
+      },
+    })),
   "a batch that does not name its draft": storeMutant(["takes"], (real) => ({
     enqueue: (ops, scope) => real.enqueue(ops, scope),
   })),

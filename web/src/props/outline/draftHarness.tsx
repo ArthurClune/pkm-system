@@ -16,13 +16,17 @@ import { peekOutlineSession } from "../../outline/outlineSessions";
 import { resetHistory } from "../../outline/undoManager";
 import { imeClock } from "../../outline/useBlockDraft";
 import { useOutline, type Outline } from "../../outline/useOutline";
+import { memReplica } from "../../sync/memReplica";
+import { createOpQueue } from "../../sync/opQueue";
 import type { SyncActions } from "../../sync/session";
 import { SyncContext } from "../../sync/SyncProvider";
-import { block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf,
-         uidOf, confirmYes, type SyncFake } from "../../test-helpers";
+import { parseEntry, type DraftText, type Entry } from "../../sync/unstoredCore";
+import { createUnstoredStore } from "../../sync/unstoredStore";
+import { block, canonicalTitleOf, clientIdOf, fakeUnstoredEnv, makeSync,
+         orderIdxOf, uidOf, confirmYes, type SyncFake } from "../../test-helpers";
 import { afterCopying, afterEdit, afterFlush, afterLanded, copied, displayed,
          flushOpMatches, flushSend, imeOwns, initialModel, serverApply, shown,
-         undoProblem, type DraftCommand, type DraftExample,
+         standInsAfter, undoProblem, type DraftCommand, type DraftExample,
          type DraftModel, type Made } from "./draftModel";
 
 const UID = uidOf("tuid-draft");
@@ -90,24 +94,50 @@ function blockText(): HTMLElement {
 
 /** One batch the outline sent, with the draft it names, and whether that
  * draft's copy was still there as it was sent. */
-interface Handed { takesIn: BatchId | undefined; stillCopied: boolean }
+interface Handed {
+  ops: BlockOp[]; takesIn: BatchId | undefined; stillCopied: boolean;
+}
 
-/** The device's side of `sync`: copies that fail while it is `full`, and a
- * record of each batch. */
-function storing(sync: SyncFake, storage: { full: boolean }): {
-  store: DraftStore; handed: Handed[];
-} {
-  const { keepDraft, forgetDraft, enqueue, drafts } = sync;
+interface Device {
+  /** `sync`'s calls, over the real queue and store. */
+  store: DraftStore;
+  handed: Handed[];
+  /** What is in storage, in the order it was first written. */
+  entries(): Entry[];
+  setFull(full: boolean): void;
+  end(): void;
+}
+
+/** The device's side of `sync`. Its replica never answers, so a copy never
+ * goes because its batch was stored. */
+function deviceUnder(sync: SyncFake): Device {
+  const owner = clientIdOf("drafts");
+  const env = fakeUnstoredEnv();
+  const unstored = createUnstoredStore(env.tab(owner));
+  const never = () => new Promise<never>(() => undefined);
+  const queue = createOpQueue(memReplica({ enqueue: never }), {
+    unstored, post: never, clientId: owner,
+    poisonStore: { read: () => [], write: () => undefined },
+  });
   const handed: Handed[] = [];
-  return { handed, store: {
-    forgetDraft,
-    keepDraft: (id, draft) => !storage.full && keepDraft(id, draft),
-    enqueue: (ops, scope, takesIn) => {
-      handed.push({ takesIn, stillCopied:
-        takesIn !== undefined && drafts.has(takesIn) });
-      return enqueue(ops, scope, takesIn);
+  const { enqueue } = sync;
+  const entries = (): Entry[] => Array.from({ length: env.storage.length },
+    (_, i) => parseEntry(env.storage.getItem(env.storage.key(i) ?? "")))
+    .filter((entry) => entry !== null).sort((a, b) => a.order - b.order);
+  return {
+    handed, entries, setFull: (full) => { env.full = full; },
+    end: () => { queue.dispose(); },
+    store: {
+      keepDraft: (id, draft) => unstored.putDraft(id, draft),
+      forgetDraft: (id) => { unstored.remove(id); },
+      enqueue: (ops, scope, takesIn) => {
+        handed.push({ ops, takesIn, stillCopied:
+          entries().some((e) => e.id === takesIn) });
+        queue.enqueue(ops, scope, takesIn);
+        return enqueue(ops, scope, takesIn);
+      },
     },
-  } };
+  };
 }
 
 async function settle(): Promise<void> {
@@ -126,13 +156,14 @@ export async function runDraftExample(example: DraftExample,
     new Response(JSON.stringify({ detail: "not found" }), { status: 404 })));
   resetHistory();
   const title = canonicalTitleOf(`Draft Props ${++pageCount}`);
-  const storage: Storage = { behind: false, full: false,
-    copy: () => [...sync.drafts.values()].at(0)?.text };
+  const storage: Storage = { behind: false,
+    setFull: (full) => { device.setFull(full); },
+    copy: () => draftCopies(device).pending.at(0)?.text };
   const at: StepUnderWay = { held: false, landing: false };
   const sync = makeSync("connected", { storesAtOnce: () =>
     seam.storesAtOnce?.(!storage.behind) ?? !storage.behind });
-  const { store, handed } = storing(sync, storage);
-  Object.assign(sync, seam.wrapStore?.(store, at) ?? store);
+  const device = deviceUnder(sync);
+  Object.assign(sync, seam.wrapStore?.(device.store, at) ?? device.store);
   const outlineRef: { current: Outline | null } = { current: null };
   const labels: string[] = [];
   const problems: string[] = [];
@@ -150,20 +181,32 @@ export async function runDraftExample(example: DraftExample,
     let model = initialModel(example.start);
     for (const [i, command] of example.commands.entries()) {
       const mark = sync.sent.length;
-      const copyId = [...sync.drafts.keys()].at(0);
-      const wasCopied = model.copy !== null;
+      const copyId = draftCopies(device).pending.at(0)?.id;
+      const before = model;
       const step = await apply(command, model, outlineRef, title, sync.emit,
                                labels, storage, at);
       await settle();
       const sent = sync.sent.slice(mark);
       const found = check(step, sent, outlineRef.current!, labels);
       if (step.unload !== undefined) found.problems.unshift(step.unload);
-      found.problems.push(...copyProblems(step, found.model, title, sync,
-        copyId, handed.slice(mark), labels));
+      for (const [n, { ops }] of device.handed.slice(mark).entries()) {
+        const flushes = n === 0 && before.pending !== null;
+        const standIns = standInsAfter(
+          { ...before, standIns: found.model.standIns }, ops, flushes);
+        const gained = standIns.length - found.model.standIns.length;
+        if (gained > 0) labels.push("copy-stands-in-for-batch");
+        else if (gained < 0) labels.push("stand-in-typed-over");
+        else if (flushes && before.full && before.copy !== null) {
+          labels.push("older-copy-goes-at-flush");
+        }
+        found.model = { ...found.model, standIns };
+      }
+      found.problems.push(...copyProblems(step, found.model, title, device,
+        copyId, sent.length, labels));
       if (command.k === "remote" || command.k === "replay") {
-        if (wasCopied && found.model.copy === null) {
+        if (before.copy !== null && found.model.copy === null) {
           labels.push("copy-gone-as-tree-has-it");
-        } else if (!wasCopied && found.model.copy !== null) {
+        } else if (before.copy === null && found.model.copy !== null) {
           labels.push("copy-back-as-tree-moves-on");
         }
       }
@@ -177,6 +220,7 @@ export async function runDraftExample(example: DraftExample,
     }
   } finally {
     cleanup();
+    device.end();
     clock.mockRestore();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -228,8 +272,8 @@ function flushStep(model: DraftModel, labels: string[], then: Step["then"],
 
 interface Storage {
   behind: boolean;
-  full: boolean;
-  /** The text the device holds now. */
+  setFull(full: boolean): void;
+  /** The text the device holds of the pending draft now. */
   copy(): string | undefined;
 }
 
@@ -374,7 +418,7 @@ async function apply(command: DraftCommand, model: DraftModel,
         : { ...step, unload: `unload: asked ${event.defaultPrevented}, want ${asks}` };
     }
     case "storage": {
-      storage.full = command.full;
+      storage.setFull(command.full);
       return { ...idle, model: { ...model, full: command.full } };
     }
     case "refocus": {
@@ -444,13 +488,23 @@ async function apply(command: DraftCommand, model: DraftModel,
   }
 }
 
-/** What the device holds after a step, and whether the batch that took in a
- * draft with a copy, `copyId`, was handed over by name before the copy went. */
+/** The drafts' copies by whether a batch has taken the draft in. */
+function draftCopies({ entries, handed }: Device) {
+  const taken = new Set(handed.map((h) => h.takesIn));
+  const drafts = entries().filter((e) => e.kind === "draft");
+  return { pending: drafts.filter((d) => !taken.has(d.id)),
+           standIns: drafts.filter((d) => taken.has(d.id)) };
+}
+
+/** What the device holds after a step that handed over the last `batches` of
+ * `device.handed`, and whether the batch that took in a draft with a copy,
+ * `copyId`, was handed over by name before the copy went. */
 function copyProblems(step: Step, model: DraftModel, title: CanonicalTitle,
-                      sync: SyncFake, copyId: BatchId | undefined,
-                      handed: readonly Handed[], labels: string[]): string[] {
+                      device: Device, copyId: BatchId | undefined,
+                      batches: number, labels: string[]): string[] {
   const problems: string[] = [];
   const split = step.then === "split";
+  const handed = device.handed.slice(device.handed.length - batches);
   if (copyId !== undefined && (split || step.flush !== null)) {
     labels.push(split ? "enter-takes-in-copied-draft"
                       : "batch-takes-in-copied-draft");
@@ -460,14 +514,27 @@ function copyProblems(step: Step, model: DraftModel, title: CanonicalTitle,
         + `while its copy was there, got ${JSON.stringify(handed)}`);
     }
   }
-  const held = [...sync.drafts.values()];
+  const names = device.entries().flatMap((e) =>
+    e.kind === "batch" ? [e.takesIn] : []);
+  const wanted = model.full ? [] : handed.map((h) => h.takesIn ?? null);
+  const written = names.slice(names.length - wanted.length);
+  if (JSON.stringify(written) !== JSON.stringify(wanted)) {
+    problems.push(`takes: the batches' copies name ${JSON.stringify(written)}, `
+      + `expected ${JSON.stringify(wanted)}`);
+  }
+  const { pending, standIns } = draftCopies(device);
   const want = split || model.copy === null ? []
     : [{ uid: UID, ...model.copy, pageTitle: title }];
-  const plain = (copies: typeof held) => JSON.stringify(
+  const plain = (copies: readonly DraftText[]) => JSON.stringify(
     copies.map((c) => [c.uid, c.text, c.base, c.pageTitle]));
-  if (plain(held) !== plain(want)) {
-    problems.push(`copy: the device holds ${plain(held)}, `
+  if (plain(pending) !== plain(want)) {
+    problems.push(`copy: the device holds ${plain(pending)}, `
       + `expected ${plain(want)}`);
+  }
+  const texts = JSON.stringify(standIns.map((d) => d.text));
+  if (texts !== JSON.stringify(model.standIns)) {
+    problems.push(`copy: ${texts} stand in for a batch's own, expected `
+      + JSON.stringify(model.standIns));
   }
   return problems;
 }

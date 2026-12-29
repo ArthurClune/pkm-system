@@ -12,8 +12,10 @@
 // device holds a copy of what a flush of the pending draft would send, held
 // or not, and none when it would send nothing. A write that does not fit
 // leaves the copy before it, and is tried again when the draft or the tree
-// next changes and at an unload. A batch names the draft it takes in, whose
-// copy goes only once the batch has been handed over. An unload leaves a
+// next changes and at an unload. A batch has a copy of its own while there is
+// room, which names the draft it takes in, and the draft's copy goes only
+// then. With no room the draft's stands in for the batch's, if it is up to
+// date, until a batch with a copy is typed over its text. An unload leaves a
 // draft with a copy alone and asks nothing. One without is flushed, or with
 // the replica behind is left and asked about; nothing is asked about a draft
 // that would send nothing.
@@ -123,6 +125,16 @@ const unloadWhenFullArb: fc.Arbitrary<DraftCommand[]> = fc.record({
   { k: "storage", full }, { k: "type", ch, held },
   { k: "storage", full: full && !freed }, { k: "unload", behind }]);
 
+/** A draft with a copy flushed when its batch has no room for one, then
+ * perhaps an edit typed over it that has. */
+const flushWhenFullArb: fc.Arbitrary<DraftCommand[]> = fc.record({
+  ch: fc.constantFrom("a" as const, "b" as const), held: fc.boolean(),
+  full: fc.boolean(),
+}).map(({ ch, held, full }) => [{ k: "refocus" },
+  { k: "storage", full: false }, { k: "type", ch, held },
+  { k: "storage", full: true }, { k: "blur" }, { k: "storage", full },
+  { k: "refocus" }, { k: "type", ch, held }, { k: "blur" }]);
+
 /** Another device types the draft's text too, and then something else. */
 const sameTextArb: fc.Arbitrary<DraftCommand[]> = fc.record({
   ch: fc.constantFrom("a" as const, "b" as const),
@@ -137,6 +149,7 @@ export const draftExampleArb = fc.record({
     { weight: 30, arbitrary: draftCommandArb.map((command) => [command]) },
     { weight: 1, arbitrary: undoOverLaterArb },
     { weight: 1, arbitrary: unloadWhenFullArb },
+    { weight: 1, arbitrary: flushWhenFullArb },
     { weight: 1, arbitrary: sameTextArb },
   ), { minLength: 1, maxLength: 24 }).map((moves) => moves.flat()),
 });
@@ -156,6 +169,9 @@ export interface DraftModel {
   copy: Pending | null;
   /** No copy can be written. */
   full: boolean;
+  /** The texts of the drafts whose copies stand in for a batch's own, oldest
+   * first. */
+  standIns: string[];
   /** A remote edit or replay landed while the pending draft was. */
   landedUnderDraft: boolean;
   /** The undoable batches, newest last. */
@@ -170,7 +186,7 @@ export interface DraftModel {
 }
 
 export function initialModel(start: string): DraftModel {
-  return { server: start, pending: null, copy: null, full: false,
+  return { server: start, pending: null, copy: null, full: false, standIns: [],
            landedUnderDraft: false, undo: [],
            now: 0, due: null, display: start, composing: false,
            endedAt: null };
@@ -217,6 +233,19 @@ export function copied(m: DraftModel): boolean {
 export function afterFlush(m: DraftModel): DraftModel {
   return { ...m, pending: null, copy: null, landedUnderDraft: false,
            due: null };
+}
+
+/** The drafts' copies left standing in once `ops` are handed over, `m` being
+ * the model before that. `flushes`: they begin with the pending draft. No
+ * batch is stored here, so none goes for that. */
+export function standInsAfter(m: DraftModel, ops: readonly BlockOp[],
+                              flushes: boolean): string[] {
+  const send = flushes ? flushSend(m) : null;
+  if (m.full) {
+    return send !== null && copied(m) ? [...m.standIns, send.text] : m.standIns;
+  }
+  return m.standIns.filter((text) => !ops.some((op) =>
+    op.op === "update_text" && op.base_text_hash === sha256Hex(text)));
 }
 
 /** The model after the user's edit made the textarea show `text`. A clean

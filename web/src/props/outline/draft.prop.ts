@@ -10,8 +10,9 @@
 // exactly when the model does, the textarea shows that draft or else the
 // tree's text (or, mid-composition, what it showed), the device holds a copy
 // of what a flush would send while there is room for it, a batch names the
-// draft it takes in before that draft's copy goes, an unload leaves a draft
-// with a copy alone and asks exactly when one without could not be stored,
+// draft it takes in before that draft's copy goes, which stays when the batch
+// has no room for its own, an unload leaves a draft with a copy alone and asks
+// exactly when one without could not be stored,
 // every flush hashes the text its draft was typed over, a conflict arises only
 // under a remote edit or replay, an undo loses no word written since its edit,
 // and a keydown the IME owns sends and splits nothing while any other Enter
@@ -37,7 +38,7 @@ const tally: Tally = new Map();
 /** Where each label must stay above its share of EXAMPLES. */
 const REACH: Reach = {
   per: EXAMPLES,
-  // Floors: half the lowest share over 30 unseeded gate runs, 2026-12-29.
+  // Floors: about half the lowest share over 30 unseeded gate runs, 2026-12-29.
   // No floor, about ten or fewer in some run, so half of it is noise:
   //   "Enter-229-late", "Escape-229-late", "unload-nothing-to-lose"
   floors: {
@@ -45,7 +46,7 @@ const REACH: Reach = {
     "Enter-right-after-end": 0.0014,
     "Escape-229-unowned": 0.034,
     "Escape-right-after-end": 0.0022,
-    "batch-takes-in-copied-draft": 0.22,
+    "batch-takes-in-copied-draft": 0.33,
     "compose-end": 0.043,
     "compose-end-adopts": 0.0051,
     "conflict": 0.044,
@@ -53,26 +54,29 @@ const REACH: Reach = {
     "copy-catches-up": 0.044,
     "copy-gone-as-tree-has-it": 0.081,
     "copy-gone-as-typed-back": 0.043,
-    "copy-lags-when-full": 0.1,
+    "copy-lags-when-full": 0.15,
+    "copy-stands-in-for-batch": 0.08,
     "debounce-flush": 0.1,
     "enter-splits": 0.058,
     "enter-takes-in-copied-draft": 0.017,
     "erase-to-base": 0.01,
     "flush-sends-nothing": 0.012,
     "flush-then-splice": 0.041,
-    "held-draft-copied": 0.21,
+    "held-draft-copied": 0.26,
     "ime-Enter-after-end": 0.0027,
     "ime-Enter-composing": 0.015,
     "ime-Enter-flagged": 0.018,
     "ime-Escape-after-end": 0.003,
     "ime-Escape-composing": 0.014,
     "ime-Escape-flagged": 0.02,
+    "older-copy-goes-at-flush": 0.013,
     "remote-under-draft": 0.2,
     "remote-while-composing": 0.061,
     "replay-under-draft": 0.043,
     "replay-while-composing": 0.021,
     "skip": 0.84,
     "splice-over-unsent-draft": 0.0028,
+    "stand-in-typed-over": 0.037,
     "typed-over-held-text": 0.016,
     "undo-applied": 0.11,
     "undo-over-draft": 0.035,

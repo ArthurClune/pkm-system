@@ -7,7 +7,7 @@ import { act, cleanup, createEvent, fireEvent, render,
          screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { vi } from "vitest";
-import type { CanonicalTitle } from "../../api/brands";
+import type { BatchId, CanonicalTitle } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import { EditableBlockTree } from "../../components/EditableBlockTree";
@@ -16,11 +16,12 @@ import { peekOutlineSession } from "../../outline/outlineSessions";
 import { resetHistory } from "../../outline/undoManager";
 import { imeClock } from "../../outline/useBlockDraft";
 import { useOutline, type Outline } from "../../outline/useOutline";
+import type { SyncActions } from "../../sync/session";
 import { SyncContext } from "../../sync/SyncProvider";
 import { block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf,
-         uidOf, confirmYes } from "../../test-helpers";
-import { afterEdit, afterFlush, afterLanded, displayed, flushOpMatches,
-         flushSend, imeOwns, initialModel, serverApply, shown,
+         uidOf, confirmYes, type SyncFake } from "../../test-helpers";
+import { afterCopying, afterEdit, afterFlush, afterLanded, copied, displayed,
+         flushOpMatches, flushSend, imeOwns, initialModel, serverApply, shown,
          undoProblem, type DraftCommand, type DraftExample,
          type DraftModel, type Made } from "./draftModel";
 
@@ -34,6 +35,17 @@ export interface DraftSeam {
   wrapHandlers(h: OutlineHandlers, treeText: () => string): OutlineHandlers;
   /** What the outline hears of storage, given the truth. */
   storesAtOnce?(real: boolean): boolean;
+  /** What the outline calls to keep and send a draft, given the real ones and
+   * the step under way. */
+  wrapStore?(real: DraftStore, at: StepUnderWay): DraftStore;
+}
+export type DraftStore =
+  Pick<SyncActions, "keepDraft" | "forgetDraft" | "enqueue">;
+export interface StepUnderWay {
+  /** The edit under way is held. */
+  held: boolean;
+  /** Another device's text is reaching the tree. */
+  landing: boolean;
 }
 export const REAL_SEAM: DraftSeam = { wrapHandlers: (h) => h };
 
@@ -45,8 +57,16 @@ export interface DraftRun {
 
 let pageCount = 0;
 
-function Page({ title, initial, seam, outlineRef }: {
+/** The editor's own handlers, but that an edit is held when the step says so:
+ * a link in the text would open the completion list, which takes keys. */
+function holding(h: OutlineHandlers, at: StepUnderWay): OutlineHandlers {
+  return { ...h, onDraftChange: (uid, text) =>
+    h.onDraftChange(uid, text, at.held) };
+}
+
+function Page({ title, initial, seam, at, outlineRef }: {
   title: CanonicalTitle; initial: BlockNode[]; seam: DraftSeam;
+  at: StepUnderWay;
   outlineRef: { current: Outline | null };
 }) {
   const o = useOutline(title, initial, confirmYes);
@@ -55,7 +75,7 @@ function Page({ title, initial, seam, outlineRef }: {
     outlineRef.current?.blocks.find((b) => b.uid === UID)?.text ?? "";
   return <EditableBlockTree blocks={o.blocks} focus={o.focus}
                             selection={o.selection}
-                            handlers={seam.wrapHandlers(o.handlers, treeText)}
+                            handlers={seam.wrapHandlers(holding(o.handlers, at), treeText)}
                             readOnly={o.readOnly} />;
 }
 
@@ -66,6 +86,28 @@ function textarea(): HTMLTextAreaElement | null {
 function blockText(): HTMLElement {
   return screen.getAllByText(
     (_, el) => el?.classList.contains("block-text") ?? false)[0];
+}
+
+/** One batch the outline sent, with the draft it names, and whether that
+ * draft's copy was still there as it was sent. */
+interface Handed { takesIn: BatchId | undefined; stillCopied: boolean }
+
+/** The device's side of `sync`: copies that fail while it is `full`, and a
+ * record of each batch. */
+function storing(sync: SyncFake, storage: { full: boolean }): {
+  store: DraftStore; handed: Handed[];
+} {
+  const { keepDraft, forgetDraft, enqueue, drafts } = sync;
+  const handed: Handed[] = [];
+  return { handed, store: {
+    forgetDraft,
+    keepDraft: (id, draft) => !storage.full && keepDraft(id, draft),
+    enqueue: (ops, scope, takesIn) => {
+      handed.push({ takesIn, stillCopied:
+        takesIn !== undefined && drafts.has(takesIn) });
+      return enqueue(ops, scope, takesIn);
+    },
+  } };
 }
 
 async function settle(): Promise<void> {
@@ -84,9 +126,13 @@ export async function runDraftExample(example: DraftExample,
     new Response(JSON.stringify({ detail: "not found" }), { status: 404 })));
   resetHistory();
   const title = canonicalTitleOf(`Draft Props ${++pageCount}`);
-  const storage = { behind: false };
+  const storage: Storage = { behind: false, full: false,
+    copy: () => [...sync.drafts.values()].at(0)?.text };
+  const at: StepUnderWay = { held: false, landing: false };
   const sync = makeSync("connected", { storesAtOnce: () =>
     seam.storesAtOnce?.(!storage.behind) ?? !storage.behind });
+  const { store, handed } = storing(sync, storage);
+  Object.assign(sync, seam.wrapStore?.(store, at) ?? store);
   const outlineRef: { current: Outline | null } = { current: null };
   const labels: string[] = [];
   const problems: string[] = [];
@@ -94,7 +140,7 @@ export async function runDraftExample(example: DraftExample,
     render(
       <SyncContext.Provider value={sync}>
         <MemoryRouter>
-          <Page title={title} seam={seam} outlineRef={outlineRef}
+          <Page title={title} seam={seam} at={at} outlineRef={outlineRef}
                 initial={[block(UID, example.start,
                                 { order_idx: orderIdxOf(0) })]} />
         </MemoryRouter>
@@ -104,12 +150,23 @@ export async function runDraftExample(example: DraftExample,
     let model = initialModel(example.start);
     for (const [i, command] of example.commands.entries()) {
       const mark = sync.sent.length;
+      const copyId = [...sync.drafts.keys()].at(0);
+      const wasCopied = model.copy !== null;
       const step = await apply(command, model, outlineRef, title, sync.emit,
-                               labels, storage);
+                               labels, storage, at);
       await settle();
       const sent = sync.sent.slice(mark);
       const found = check(step, sent, outlineRef.current!, labels);
       if (step.unload !== undefined) found.problems.unshift(step.unload);
+      found.problems.push(...copyProblems(step, found.model, title, sync,
+        copyId, handed.slice(mark), labels));
+      if (command.k === "remote" || command.k === "replay") {
+        if (wasCopied && found.model.copy === null) {
+          labels.push("copy-gone-as-tree-has-it");
+        } else if (!wasCopied && found.model.copy !== null) {
+          labels.push("copy-back-as-tree-moves-on");
+        }
+      }
       model = found.model;
       if (found.problems.length > 0) {
         problems.push(...found.problems.map(
@@ -169,12 +226,20 @@ function flushStep(model: DraftModel, labels: string[], then: Step["then"],
            conflictAllowed: model.landedUnderDraft, then, undone };
 }
 
+interface Storage {
+  behind: boolean;
+  full: boolean;
+  /** The text the device holds now. */
+  copy(): string | undefined;
+}
+
 async function apply(command: DraftCommand, model: DraftModel,
                      outlineRef: { current: Outline | null },
                      title: CanonicalTitle,
                      emit: ReturnType<typeof makeSync>["emit"],
                      labels: string[],
-                     storage: { behind: boolean }): Promise<Step> {
+                     storage: Storage,
+                     at: StepUnderWay): Promise<Step> {
   const idle: Step = { model, flush: null, conflictAllowed: false,
                        then: "nothing", undone: null };
   const ta = textarea();
@@ -192,11 +257,21 @@ async function apply(command: DraftCommand, model: DraftModel,
       if (model.pending === null && model.display !== model.server) {
         labels.push("typed-over-held-text");
       }
+      const held = command.k === "type" && command.held;
+      at.held = held;
       act(() => {
         fireEvent.change(ta, { target: { value } });
         ta.setSelectionRange(value.length, value.length);
       });
-      return { ...idle, model: afterEdit(model, value) };
+      at.held = false;
+      const edited = afterEdit(model, value, held);
+      if (!copied(edited)) labels.push("copy-lags-when-full");
+      else if (!copied(model)) labels.push("copy-catches-up");
+      else if (held && edited.copy !== null) labels.push("held-draft-copied");
+      else if (model.copy !== null && edited.copy === null) {
+        labels.push("copy-gone-as-typed-back");
+      }
+      return { ...idle, model: edited };
     }
     case "tick": {
       act(() => { vi.advanceTimersByTime(command.ms); });
@@ -209,12 +284,14 @@ async function apply(command: DraftCommand, model: DraftModel,
     }
     case "remote":
     case "replay": {
+      const text = command.text ?? model.display;
       if (model.pending !== null) labels.push(`${command.k}-under-draft`);
       if (model.composing) labels.push(`${command.k}-while-composing`);
+      at.landing = true;
       if (command.k === "remote") {
         act(() => emit({
           client_id: clientIdOf("other"), ts: 1,
-          ops: [{ op: "update_text", uid: UID, text: command.text }],
+          ops: [{ op: "update_text", uid: UID, text }],
         }));
       } else {
         const handle = peekOutlineSession(title)!;
@@ -223,13 +300,15 @@ async function apply(command: DraftCommand, model: DraftModel,
           act(() => {
             const token = handle.beginAuthoritativeRead();
             handle.receiveAuthoritative(token, current.map((b) =>
-              b.uid === UID ? { ...b, text: command.text } : b));
+              b.uid === UID ? { ...b, text } : b));
           });
         } finally {
           handle.release();
         }
       }
-      return { ...idle, model: afterLanded(model, command.text) };
+      at.landing = false;
+      return { ...idle, model: afterLanded(model, text,
+        storage.copy() === flushSend(model)?.text) };
     }
     case "splice": {
       if (ta !== null && model.pending !== null) {
@@ -274,18 +353,29 @@ async function apply(command: DraftCommand, model: DraftModel,
                        "nothing");
     }
     case "unload": {
-      const unsaved = flushSend(model) !== null;
+      const last = afterCopying(model);
+      const kept = copied(last);
+      const unsaved = flushSend(last) !== null && !kept;
       const asks = unsaved && command.behind;
       if (asks) labels.push("unload-asks");
+      else if (kept && last.copy !== null) {
+        labels.push(copied(model) ? "unload-leaves-copied-draft"
+                                  : "unload-copies");
+      }
       else if (unsaved) labels.push("unload-flushes");
       else if (model.pending !== null) labels.push("unload-nothing-to-lose");
       storage.behind = command.behind;
       const event = new Event("beforeunload", { cancelable: true });
       act(() => { window.dispatchEvent(event); });
       storage.behind = false;
-      const step = unsaved && !asks ? flushStep(model, labels, "nothing") : idle;
+      const step = unsaved && !asks ? flushStep(model, labels, "nothing")
+        : { ...idle, model: last };
       return event.defaultPrevented === asks ? step
         : { ...step, unload: `unload: asked ${event.defaultPrevented}, want ${asks}` };
+    }
+    case "storage": {
+      storage.full = command.full;
+      return { ...idle, model: { ...model, full: command.full } };
     }
     case "refocus": {
       if (ta !== null) {
@@ -321,7 +411,7 @@ async function apply(command: DraftCommand, model: DraftModel,
       const ended = { ...model, composing: false,
                       endedAt: model.now - command.gapMs };
       return apply(command.key, { ...ended, display: shown(ended) },
-                   outlineRef, title, emit, labels, storage);
+                   outlineRef, title, emit, labels, storage, at);
     }
     case "key": {
       if (ta === null) {
@@ -352,6 +442,34 @@ async function apply(command: DraftCommand, model: DraftModel,
       return { ...idle, model: keydown(), then: "split" };
     }
   }
+}
+
+/** What the device holds after a step, and whether the batch that took in a
+ * draft with a copy, `copyId`, was handed over by name before the copy went. */
+function copyProblems(step: Step, model: DraftModel, title: CanonicalTitle,
+                      sync: SyncFake, copyId: BatchId | undefined,
+                      handed: readonly Handed[], labels: string[]): string[] {
+  const problems: string[] = [];
+  const split = step.then === "split";
+  if (copyId !== undefined && (split || step.flush !== null)) {
+    labels.push(split ? "enter-takes-in-copied-draft"
+                      : "batch-takes-in-copied-draft");
+    const named = handed.filter((h) => h.takesIn === copyId);
+    if (named.length !== 1 || !named[0].stillCopied) {
+      problems.push(`takes: expected one batch to name the draft ${copyId} `
+        + `while its copy was there, got ${JSON.stringify(handed)}`);
+    }
+  }
+  const held = [...sync.drafts.values()];
+  const want = split || model.copy === null ? []
+    : [{ uid: UID, ...model.copy, pageTitle: title }];
+  const plain = (copies: typeof held) => JSON.stringify(
+    copies.map((c) => [c.uid, c.text, c.base, c.pageTitle]));
+  if (plain(held) !== plain(want)) {
+    problems.push(`copy: the device holds ${plain(held)}, `
+      + `expected ${plain(want)}`);
+  }
+  return problems;
 }
 
 /** Check one step's sends and the editor after it; returns the model with

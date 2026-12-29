@@ -169,6 +169,37 @@ test.describe("with no service worker", () => {
       await expectDelivered(page, ownPage.title, [text]);
     });
 
+  for (const [how, flush] of [
+    ["blur", (page: Page) => editor(page).press("Escape")],
+    ["the tab hiding", (page: Page) => page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState",
+                            { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+    })],
+  ] as const) {
+    test(`text typed before the storage filled outlives its flush by ${how}`,
+      async ({ page, context, ownPage }) => {
+        const release = await reloadHoldingWasm(page);
+        const text = `typed with room ${Date.now()}`;
+        await typeLine(page, text);
+        const kept = await keptKeys(page);
+        await page.evaluate(() => {
+          Storage.prototype.setItem = () => {
+            throw new DOMException("full", "QuotaExceededError");
+          };
+        });
+        await flush(page);
+        // Nothing new fits, so only what was there can bring the text back.
+        expect((await keptKeys(page)).sort()).toEqual(kept.sort());
+        await killPage(page);
+
+        const next = await context.newPage();
+        await next.goto(pageUrl(ownPage.title));
+        release();
+        await expectDelivered(next, ownPage.title, [text]);
+      });
+  }
+
   test("a half-typed link makes no page when the browser asks and the page stays",
     async ({ page, ownPage }) => {
       await page.reload({ waitUntil: "networkidle" });

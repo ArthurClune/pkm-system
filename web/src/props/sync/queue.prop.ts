@@ -43,7 +43,8 @@ const REACH: Reach = {
   // "lane rejected after an outline repair's onStable" counts leased lane
   // rejections too since 2026-11-12, a few per ten thousand.
   // The unload labels were measured over 30 runs on 2026-12-27, the dying
-  // worker's over 65 on 2026-12-28, and the reset's over 30 that day.
+  // worker's over 65 on 2026-12-28, the reset's over 30 that day, and those
+  // of the copies on the device over 30 on 2026-12-29.
   // No floor, under ten in some run of those 30: the leased lane copy's
   // answers ("respond ... (leased lane)"), and a reset that drops a row the
   // server acked or is still being sent.
@@ -51,6 +52,9 @@ const REACH: Reach = {
   // mark meets a running repair here; a repair holds poison, so no
   // rejection, and so no mark, comes while it runs.
   floors: {
+    "copy: a lane entry has none": 0.118,
+    "copy: a lane entry has one": 0.439,
+    "copy: a stored batch keeps its own behind the lane": 0.138,
     "desync: lane rejection": 0.031,
     "desync: local refusal": 0.345,
     "discard": 0.009,
@@ -134,6 +138,7 @@ const REACH: Reach = {
     "startup released, others held": 0.032,
     "unload: a held batch leaves the gate": 0.136,
     "unload: an edit waits for the replica": 0.499,
+    "unload: an edit with no copy waits for the replica": 0.092,
     "unmatched round, no repair": 0.003,
     "worker dies under the drain's read, the lane waiting: an owner holds": 0.008,
     "worker dies under the drain's read, the lane waiting: offline": 0.003,

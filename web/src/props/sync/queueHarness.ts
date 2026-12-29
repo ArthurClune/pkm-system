@@ -21,6 +21,8 @@
 //             does, whose commit drops every row. It starts only once
 //             startup has let go, as replicaSync starts after the runtime's
 //             startup
+//   storage   the real store of text not yet stored, over storage that an
+//             edit may be drawn to find full
 //   marks     a bad batch's first mark fails, or finds no row (the
 //             stand-in deletes it first, as a reset would have), as drawn;
 //             the banner's Retry and Discard are commands too, offered
@@ -41,17 +43,21 @@ import { createClientRuntime } from "../../sync/clientRuntime";
 import { createOutlineRepair } from "../../sync/outlineRepair";
 import { memReplica } from "../../sync/memReplica";
 import { createOpQueue, WriteDiscardedError, type DeliveryOutcome } from "../../sync/opQueue";
-import { batchIdOf, pendingRowIdOf, seqOf, uidOf } from "../../test-helpers";
-import { claimProblems, deliveryProblems, heardProblems, heldBy, holders, initialModel,
-         keepsUpProblems, noteApplied,
+import { entryKey } from "../../sync/unstoredCore";
+import { createUnstoredStore } from "../../sync/unstoredStore";
+import { batchIdOf, clientIdOf, fakeUnstoredEnv, pendingRowIdOf, seqOf,
+         uidOf } from "../../test-helpers";
+import { claimProblems, copyProblems, deliveryProblems, followsLane, heardProblems, heldBy,
+         holders, initialModel, keepsUpProblems, laneProblems, noteApplied,
          notePoisonRelease, notePost, noteRepairDelete, noteSafe, releaseProblems,
-         ticketProblem, unloadProblems, type BatchInfo, type Mark, type Owner, type Persist,
+         ticketProblem, unloadProblems, waitingProblems, type BatchInfo, type Mark, type Owner, type Persist,
          type Refusal } from "./queueModel";
 
 export type Respond = "ack" | "lostAck" | "netFail";
 
 export type QueueCmd =
-  | { t: "edit"; persist: Persist; refusal: Refusal; bad: boolean; mark: Mark }
+  | { t: "edit"; persist: Persist; refusal: Refusal; bad: boolean; mark: Mark;
+      full: boolean }
   | { t: "respond"; kind: Respond }
   | { t: "offline" }
   | { t: "online" }
@@ -77,7 +83,8 @@ export const showCmd = (c: QueueCmd): string => {
   switch (c.t) {
     case "edit":
       return `edit(${c.persist}${c.refusal === "none" ? "" : `, ${c.refusal}`}` +
-        `${c.bad ? ", bad" : ""}${c.bad && c.mark !== "ok" ? `, mark ${c.mark}` : ""})`;
+        `${c.bad ? ", bad" : ""}${c.bad && c.mark !== "ok" ? `, mark ${c.mark}` : ""}` +
+        `${c.full ? ", storage full" : ""})`;
     case "respond": return `respond(${c.kind})`;
     case "repair": return `repair(${c.ok ? "ok" : "fails"})`;
     default: return c.t;
@@ -90,6 +97,7 @@ export const lostReplyIds = new Set<BatchId>();
 
 const NESTED = `${"[[".repeat(MAX_LINK_NESTING + 1)}x${"]]".repeat(MAX_LINK_NESTING + 1)}`;
 const QUIESCE_ROUNDS = 60;
+const OWNER = clientIdOf("queue-tab");
 
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 4; i += 1) {
@@ -281,9 +289,14 @@ export async function runQueueExample(
     });
   };
 
+  const env = fakeUnstoredEnv();
+  const copies = (): Set<BatchId> => new Set([...model.batches.keys()]
+    .filter((id) => env.storage.getItem(entryKey(OWNER, id)) !== null));
+
   const pending: { minted: BatchInfo[] } = { minted: [] };
   const queue = createOpQueue(replica, {
     post,
+    unstored: createUnstoredStore(env.tab(OWNER)),
     poisonStore: { read: () => [], write: () => undefined },
     newBatchId: () => {
       const info = pending.minted.shift()!;
@@ -294,7 +307,11 @@ export async function runQueueExample(
     },
   });
   let unsent = 0;
-  queue.onUnsentInMemory((n) => { unsent = n; });
+  let laneTold = { lost: 0, kept: 0 };
+  queue.onUnsentInMemory((lost, kept) => {
+    unsent = lost + kept;
+    laneTold = { lost, kept };
+  });
   // As useUnloadGuard hears it: asked only when the queue says it changed.
   let asks = queue.atRisk();
   queue.onAtRisk(() => { asks = queue.atRisk(); });
@@ -342,6 +359,22 @@ export async function runQueueExample(
   let online = true;
   let edits = 0;
 
+  /** Stored batches seen to keep a copy behind the lane: reach only. */
+  const keptBehind = new Set<BatchId>();
+  /** What is wrong now of the batches that wait, and of their copies. */
+  const waitProblems = (): string[] => {
+    const now = copies();
+    const stored = new Set(rows.map((r) => r.batch_id));
+    for (const id of stored) {
+      if (!now.has(id) || keptBehind.has(id) ||
+          !followsLane(model, model.batches.get(id)!)) continue;
+      keptBehind.add(id);
+      count("copy: a stored batch keeps its own behind the lane");
+    }
+    return [...unloadProblems(model, asks), ...waitingProblems(model, queue.waiting()),
+            ...copyProblems(model, now, stored), ...laneProblems(model, laneTold)];
+  };
+
   const released = (owner: Owner): void => {
     if (holders(model).some((o) => o !== owner)) count(`${owner} released, others held`);
   };
@@ -353,6 +386,7 @@ export async function runQueueExample(
         edits += 1;
         const info: BatchInfo = {
           idx: edits, persist: c.persist, refusal: c.refusal, bad: c.bad, mark: c.mark,
+          full: c.full,
         };
         const uid = uidOf(`tuid-q${edits}`);
         const ops: BlockOp[] = c.refusal === "overLimit"
@@ -361,9 +395,11 @@ export async function runQueueExample(
         if (c.refusal !== "overLimit") {
           pending.minted.push(info);
           model.tabOnly.add(edits);
+          if (c.full) model.noCopy.add(edits);
           if (gateHeld()) {
             heldEdits.add(edits);
             count("unload: an edit waits for the replica");
+            if (c.full) count("unload: an edit with no copy waits for the replica");
           }
         }
         const entry = {
@@ -371,8 +407,15 @@ export async function runQueueExample(
           outcome: null as DeliveryOutcome | null,
         };
         outcomes.push(entry);
+        env.full = c.full;
         const ticket = queue.enqueue(ops);
+        env.full = false;
         void ticket.delivered.then((o) => { entry.outcome = o; });
+        void ticket.settled.then((o) => {
+          if (o.status !== "failed" || info.refusal !== "none") return;
+          model.inLane.add(info.idx);
+          count(`copy: a lane entry has ${info.full ? "none" : "one"}`);
+        });
         if (c.persist !== "ok" && c.refusal === "none") {
           void ticket.settled.then(() => {
             if (info.persist !== "ok") laneWaiting.add(batchIdOf(`q-${info.idx}`));
@@ -397,6 +440,7 @@ export async function runQueueExample(
             }
             if (p.leased) laneAheadRejected = true;
             laneWaiting.delete(p.batchId);
+            model.inLane.delete(info.idx);
             noteSafe(model, info.idx, true);
             model.lane = true;
           }
@@ -411,6 +455,7 @@ export async function runQueueExample(
         noteApplied(model, p.batchId);
         if (p.copy === "lane") {
           laneWaiting.delete(p.batchId);
+          if (c.kind === "ack") model.inLane.delete(info.idx);
           noteSafe(model, info.idx, c.kind === "ack");
         }
         if (c.kind === "ack") model.acked.add(p.batchId);
@@ -623,7 +668,7 @@ export async function runQueueExample(
       await settle();
       for (const problem of [...claimProblems(model, queue.holds),
                              ...heardProblems(heard, queue.holds),
-                             ...unloadProblems(model, asks),
+                             ...waitProblems(),
                              ...keepsUpProblems(model, queue.keepsUp())]) {
         if (!model.violations.includes(problem)) model.violations.push(problem);
       }
@@ -661,7 +706,7 @@ export async function runQueueExample(
         `lane ${unsent}, held ${holders(model).join(", ") || "none"}`);
     }
     findings.push(...releaseProblems(model, queue.holds));
-    findings.push(...unloadProblems(model, asks));
+    findings.push(...waitProblems());
     findings.push(...deliveryProblems(model, new Set(rows.map((r) => r.batch_id))));
     for (const { info, id, outcome } of outcomes) {
       if (outcome === null) continue;

@@ -39,6 +39,15 @@
 //                        the barrier again (barrier, offline)
 //   discard as gone      a reset does not say what it discarded, so the
 //                        drain takes the missing rows for delivered (discard)
+//   copy gone at once    a batch's copy goes as it is enqueued (copy)
+//   copy gone stored     a stored batch's copy goes though it follows a lane
+//                        entry (copy)
+//   copy kept for good   a batch's copy never goes (copy)
+//   full unsaid          a batch the storage had no room for counts as
+//                        copied (unload)
+//   copies as lost       a lane entry with a copy is counted as one without
+//                        (lane)
+//   copies not waiting   only batches with no copy count as waiting (waiting)
 //   recovery unheeded    the queue says it keeps up while a recovery holds
 //                        the replica (unload)
 import { afterEach, beforeEach, vi } from "vitest";
@@ -70,6 +79,12 @@ const mutants = vi.hoisted(() => ({
   thrownReadUnasked: false,
   discardUnsaid: false,
   claimUnsaid: false,
+  copyGoneAtOnce: false,
+  copyGoneStored: false,
+  copyStays: false,
+  fullUnsaid: false,
+  copiesLost: false,
+  copiesNotWaiting: false,
   /** The drain's read threw, and its next look at the barrier is due. */
   readThrew: false,
   inLeased: false,
@@ -126,8 +141,14 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
     ...real,
     createOpQueue: (...[replica, deps]: Parameters<typeof real.createOpQueue>) => {
       const post = deps?.post;
-      const read = {
+      const store = deps?.unstored;
+      const read: typeof replica = {
         ...replica,
+        enqueue: async (ops, id) => {
+          const stored = await replica.enqueue(ops, id);
+          if (mutants.copyGoneStored) store?.remove(id);
+          return stored;
+        },
         nextBatch: () => replica.nextBatch().catch((error: unknown) => {
           mutants.readThrew = mutants.thrownReadUnasked;
           throw error;
@@ -135,6 +156,15 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
       };
       const queue = real.createOpQueue(read, post === undefined ? deps : {
         ...deps,
+        unstored: store && {
+          ...store,
+          putBatch: (id, ops, takesIn) => {
+            const kept = store.putBatch(id, ops, takesIn);
+            if (mutants.copyGoneAtOnce) store.remove(id);
+            return kept || mutants.fullUnsaid;
+          },
+          remove: (id) => { if (!mutants.copyStays) store.remove(id); },
+        },
         post: (body) => {
           const sent = post(body);
           const misjudged = mutants.inLeased && (mutants.leasedNotTerminal ||
@@ -168,6 +198,12 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         },
         keepsUp: () => queue.keepsUp() ||
           (mutants.recoveryUnheeded && queue.holds("recovery") && !queue.atRisk()),
+        waiting: () => mutants.copiesNotWaiting ? queue.atRisk() : queue.waiting(),
+        onUnsentInMemory: (fn: Parameters<typeof queue.onUnsentInMemory>[0]) =>
+          queue.onUnsentInMemory((lost, kept) => {
+            if (mutants.copiesLost) fn(lost + kept, 0);
+            else fn(lost, kept);
+          }),
         settleDiscarded: (batches: Parameters<typeof queue.settleDiscarded>[0]) => {
           if (!mutants.discardUnsaid) queue.settleDiscarded(batches);
         },
@@ -248,6 +284,12 @@ const disarm = (): void => {
   mutants.readThrew = false;
   mutants.discardUnsaid = false;
   mutants.claimUnsaid = false;
+  mutants.copyGoneAtOnce = false;
+  mutants.copyGoneStored = false;
+  mutants.copyStays = false;
+  mutants.fullUnsaid = false;
+  mutants.copiesLost = false;
+  mutants.copiesNotWaiting = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -320,6 +362,30 @@ expectMutantsCaught({
     "a queue that keeps up under a recovery asks nothing about a draft": {
       catches: ["unload"], disarm,
       arm: () => { mutants.recoveryUnheeded = true; },
+    },
+    "a copy that goes at the enqueue is missed": {
+      catches: ["copy"], disarm,
+      arm: () => { mutants.copyGoneAtOnce = true; },
+    },
+    "a stored batch's copy that goes under a lane entry is missed": {
+      catches: ["copy"], disarm,
+      arm: () => { mutants.copyGoneStored = true; },
+    },
+    "a copy that never goes is one too many": {
+      catches: ["copy"], disarm,
+      arm: () => { mutants.copyStays = true; },
+    },
+    "a batch with no copy that counts as copied is not asked about": {
+      catches: ["unload"], disarm,
+      arm: () => { mutants.fullUnsaid = true; },
+    },
+    "a lane entry with a copy that is told as lost miscounts the lane": {
+      catches: ["lane"], disarm,
+      arm: () => { mutants.copiesLost = true; },
+    },
+    "a queue that forgets its copied batches says none waits": {
+      catches: ["waiting"], disarm,
+      arm: () => { mutants.copiesNotWaiting = true; },
     },
     "a reset that does not say what it discarded breaks the discard": {
       catches: ["discard"], disarm,

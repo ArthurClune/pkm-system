@@ -43,11 +43,21 @@
 //             quiescence names each owner the queue holds and the model
 //             does not
 //   unload    after every command settles, a reload asks first while a
-//             batch is only in this tab, and asks nothing once each batch is
-//             stored, delivered or refused. A stored row whose reply was
-//             lost may go either way until its lane copy is answered. The
-//             queue keeps up when nothing is at risk and no recovery holds
-//             the replica, and not while one does or two batches wait
+//             batch is only in this tab and has no copy on the device, and
+//             asks nothing once each such batch is stored, delivered or
+//             refused. A stored row whose reply was lost may go either way
+//             until its lane copy is answered. The queue keeps up when no
+//             batch waits and no recovery holds the replica, and not while
+//             one does or two batches wait
+//   waiting   the queue says that a batch waits while one is only in this
+//             tab, copy or not, with the same either-way for a lost reply
+//   copy      after every command settles, a batch the storage had room for
+//             has its copy while it is only in this tab, and once stored
+//             while an earlier lane entry is unanswered. It has none once it
+//             is refused, answered, or stored with the lane empty, and one
+//             the storage had no room for never has any
+//   lane      the banners are told how many lane entries have a copy, and
+//             how many have none
 import type { BatchId } from "../../api/brands";
 
 export type Owner = "startup" | "poison" | "recovery" | "lane";
@@ -66,6 +76,8 @@ export interface BatchInfo {
   /** The server rejects this batch whenever it is posted. */
   bad: boolean;
   mark: Mark;
+  /** The device's storage has no room as this edit is made. */
+  full: boolean;
 }
 
 export interface QueueModel {
@@ -80,8 +92,13 @@ export interface QueueModel {
   offline: boolean;
   /** The replica's worker died: no replica call answers again. */
   dead: boolean;
-  /** Edits, by enqueue position, that exist only in this tab. */
+  /** Edits, by enqueue position, that exist only in this tab, but for a copy
+   * on the device. */
   tabOnly: Set<number>;
+  /** Edits that the storage had no room to copy. */
+  noCopy: Set<number>;
+  /** Edits the queue holds in its lane, not answered yet. */
+  inLane: Set<number>;
   /** Edits safe by now that the queue was never told are. */
   untold: Set<number>;
   batches: Map<BatchId, BatchInfo>;
@@ -98,6 +115,7 @@ export function initialModel(): QueueModel {
   return {
     startup: false, recovery: false, poison: new Set(), releaseWithRepair: false,
     lane: false, offline: false, dead: false, tabOnly: new Set(), untold: new Set(),
+    noCopy: new Set(), inLane: new Set(),
     batches: new Map(), applied: [], acked: new Set(), discarded: new Set(), violations: [],
   };
 }
@@ -196,13 +214,57 @@ export function noteSafe(m: QueueModel, idx: number, told: boolean): void {
 
 /** After a command settles: whether a reload would ask. */
 export function unloadProblems(m: QueueModel, asks: boolean): string[] {
-  if (!asks && m.tabOnly.size > 0) {
-    return [`unload: edit ${[...m.tabOnly].join(", ")} only in this tab, and a reload asks nothing`];
+  const lost = [...m.tabOnly].filter((idx) => m.noCopy.has(idx));
+  if (!asks && lost.length > 0) {
+    return [`unload: edit ${lost.join(", ")} only in this tab, and a reload asks nothing`];
   }
-  if (asks && m.tabOnly.size === 0 && m.untold.size === 0) {
+  if (asks && lost.length === 0 && ![...m.untold].some((idx) => m.noCopy.has(idx))) {
     return ["unload: a reload asks with nothing to lose"];
   }
   return [];
+}
+
+/** After a command settles: whether the queue says that a batch waits. */
+export function waitingProblems(m: QueueModel, waiting: boolean): string[] {
+  if (!waiting && m.tabOnly.size > 0) {
+    return [`waiting: edit ${[...m.tabOnly].join(", ")} waits, and the queue says none does`];
+  }
+  if (waiting && m.tabOnly.size === 0 && m.untold.size === 0) {
+    return ["waiting: the queue says a batch waits, and none does"];
+  }
+  return [];
+}
+
+/** Whether `info`'s batch, its row stored, follows an unanswered lane entry. */
+export function followsLane(m: QueueModel, info: BatchInfo): boolean {
+  return !m.inLane.has(info.idx) && [...m.inLane].some((idx) => idx < info.idx);
+}
+
+/** After a command settles: which batches have a copy on the device.
+ * `stored`: those whose durable row is there. Once the lane entries that a
+ * stored batch follows are answered, its copy may stay while later ones are
+ * in the lane. */
+export function copyProblems(m: QueueModel, copies: ReadonlySet<BatchId>,
+                             stored: ReadonlySet<BatchId>): string[] {
+  return [...m.batches].flatMap(([id, info]) => {
+    const { idx } = info;
+    const has = copies.has(id);
+    if (m.noCopy.has(idx)) return has ? [`copy: ${id} has one, with the storage full`] : [];
+    if (m.tabOnly.has(idx)) return has ? [] : [`copy: ${id} only in this tab, and has none`];
+    if (stored.has(id) && followsLane(m, info)) {
+      return has ? [] : [`copy: ${id} stored behind a lane entry, and has none`];
+    }
+    const may = m.untold.has(idx) || m.inLane.has(idx) || (stored.has(id) && m.inLane.size > 0);
+    return has && !may ? [`copy: ${id} needs none, and has one`] : [];
+  });
+}
+
+/** After a command settles: what the banners were last told of the lane. */
+export function laneProblems(m: QueueModel, told: { lost: number; kept: number }): string[] {
+  const lost = [...m.inLane].filter((idx) => m.noCopy.has(idx)).length;
+  const kept = m.inLane.size - lost;
+  return told.lost === lost && told.kept === kept ? []
+    : [`lane: ${lost} without a copy and ${kept} with one, told ${told.lost} and ${told.kept}`];
 }
 
 /** After a command settles: whether the queue may say it keeps up. One

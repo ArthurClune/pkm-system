@@ -1,7 +1,8 @@
 // pattern: Functional Core
 // The queue property's command alphabet (queueHarness.ts runs it). Edits
 // carry their fate with them: how the worker's write goes, whether the queue
-// or the replica refuses it, and whether the server rejects it. Each other
+// or the replica refuses it, whether the server rejects it, and whether the
+// device's storage has room for its copy. Each other
 // command answers, holds or releases one thing the queue is waiting on.
 import * as fc from "fast-check";
 import type { QueueCmd, Respond } from "./queueHarness";
@@ -29,7 +30,8 @@ const edit: fc.Arbitrary<QueueCmd> = fc.record({
     { weight: 6, arbitrary: fc.constant<Mark>("ok") },
     { weight: 1, arbitrary: fc.constantFrom<Mark>("fails", "unmatched") },
   ),
-}).map(({ persist, refusal, bad, mark }) => ({ t: "edit", persist, refusal, bad, mark }));
+  full: fc.nat({ max: 3 }).map((n) => n === 0),
+}).map((drawn) => ({ t: "edit", ...drawn }));
 
 const simple = (t: Exclude<QueueCmd["t"], "edit" | "respond" | "repair" | "workerDies">) =>
   fc.constant<QueueCmd>({ t } as QueueCmd);
@@ -58,7 +60,7 @@ export const queueCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
 );
 
 const fixedEdit = (persist: Persist, bad: boolean): fc.Arbitrary<QueueCmd> =>
-  fc.constant<QueueCmd>({ t: "edit", persist, refusal: "none", bad, mark: "ok" });
+  fc.constant<QueueCmd>({ t: "edit", persist, refusal: "none", bad, mark: "ok", full: false });
 
 // A recovery's leased flush meets a rejected lane entry ahead of its row only
 // when the drain never posted that entry: it needs a bad lane-only edit, a
@@ -75,7 +77,8 @@ const recoveryCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
   { weight: 2, arbitrary: fixedEdit("ok", false) },
   { weight: 4, arbitrary: fixedEdit("writeFails", true) },
   { weight: 2, arbitrary: fc.constantFrom<Mark>("ok", "ok", "fails", "unmatched")
-      .map((mark): QueueCmd => ({ t: "edit", persist: "ok", refusal: "none", bad: true, mark })) },
+      .map((mark): QueueCmd =>
+        ({ t: "edit", persist: "ok", refusal: "none", bad: true, mark, full: false })) },
   { weight: 6, arbitrary: fc.constantFrom<Respond>("ack", "ack", "lostAck", "netFail")
       .map((kind): QueueCmd => ({ t: "respond", kind })) },
   { weight: 1, arbitrary: simple("offline") },
@@ -111,7 +114,7 @@ const deathCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
   fc.array(queueCommand, { maxLength: 20 }),
 ).map(([before, persist, between, blocker, after]): QueueCmd[] => [
   { t: "offline" }, ...before,
-  { t: "edit", persist, refusal: "none", bad: false, mark: "ok" },
+  { t: "edit", persist, refusal: "none", bad: false, mark: "ok", full: false },
   { t: "holdGate" }, { t: "online" }, ...between, blocker, { t: "workerDies" }, ...after,
 ]);
 

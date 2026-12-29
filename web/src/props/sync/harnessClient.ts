@@ -259,9 +259,8 @@ interface Life {
   offs: (() => void)[];
   /** This life's view of the shared database. */
   handle: LifeDb;
-  /** One slot per non-empty enqueue, in call order: the queue mints ids in
-   * the same order on its persist chain, and each mint fills the oldest
-   * empty slot. */
+  /** One slot per non-empty enqueue, in call order: the queue mints each id
+   * inside the enqueue, and the mint fills the oldest empty slot. */
   idSlots: { id?: BatchId }[];
   kill(): void;
 }
@@ -740,8 +739,6 @@ export async function startClient(
       l.idSlots.push(slot);
       const ticket = l.session.actions.enqueue(ops);
       await ticket.settled;
-      // The mint precedes the replica write that settles the ticket, so the
-      // slot is filled unless the queue was disposed before persisting.
       if (slot.id === undefined) throw new Error("the queue minted no batch id");
       return slot.id;
     },

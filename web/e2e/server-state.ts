@@ -14,13 +14,18 @@ function flattenText(blocks: BlockNode[]): string[] {
   return blocks.flatMap((b) => [b.text, ...flattenText(b.children)]);
 }
 
+/** Every block's text in the server's copy of `pageTitle`, in order; none
+ * when it has no such page. */
+export async function serverTexts(page: Page, pageTitle: RawTitle): Promise<string[]> {
+  const res = await page.request.get(`/api/page/${encodeURIComponent(pageTitle)}`);
+  if (!res.ok()) return [];
+  return flattenText((await serverJson<PagePayload>(res)).blocks);
+}
+
 /** Polls the server's copy of `pageTitle` until some block contains `text`
  * verbatim. Deliveries are ordered (single offline queue), so waiting for
  * the last edit implies every earlier one has landed too. */
 export async function waitForServerText(page: Page, pageTitle: RawTitle, text: string) {
-  await expect.poll(async () => {
-    const res = await page.request.get(`/api/page/${encodeURIComponent(pageTitle)}`);
-    if (!res.ok()) return [];
-    return flattenText((await serverJson<PagePayload>(res)).blocks);
-  }, { timeout: 20_000 }).toContain(text);
+  await expect.poll(() => serverTexts(page, pageTitle), { timeout: 20_000 })
+    .toContain(text);
 }

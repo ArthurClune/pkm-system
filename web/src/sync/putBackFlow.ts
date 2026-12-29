@@ -112,7 +112,11 @@ export function createPutBackFlow(deps: {
         clearTimeout(limit);
         resolve(inTime);
       };
-      const limit = setTimeout(close, CLAIM_LIMIT_MS);
+      const limit = setTimeout(() => {
+        console.warn(
+          "unstored text from an earlier page load is still waiting");
+        close();
+      }, CLAIM_LIMIT_MS);
       stopWaiting = close;
       store.claimEarlier((claim) => {
         if (!waiting) {

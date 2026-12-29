@@ -30,7 +30,7 @@ import { planRetry } from "./retryPolicy";
 import type { WsBatch, WsSeq } from "./socket";
 import { heldForPoison, shownProblem, transitionSync, type SyncEvent,
          type SyncProblem, type SyncState, type SyncStatus } from "./syncState";
-import type { DraftEntry } from "./unstoredCore";
+import type { DraftEntry, DraftText } from "./unstoredCore";
 
 /** One write of this tab's: as `enqueue` was given it, or, a `leftover`, as an
  * earlier page load left it in the queue. */
@@ -61,6 +61,12 @@ export interface SyncActions {
   resetReplica(discardPending?: boolean): Promise<void>;
   /** `takesIn`: the draft that these ops were flushed from. */
   enqueue(ops: BlockOp[], scope?: readonly string[], takesIn?: BatchId): WriteTicket;
+  /** Keep a copy of a draft's present text on the device, in place of its
+   * last, for a later page load to send if this one dies. False when it could
+   * not be, and the last stays. */
+  keepDraft(id: BatchId, draft: DraftText): boolean;
+  /** Drop that copy: the draft has been enqueued, or has nothing to send. */
+  forgetDraft(id: BatchId): void;
   attachOutlineReplay(ticket: WriteTicket, title: RawTitle,
                       replay: readonly OutlineReplayAction[]): void;
   /** Remote batches only — own echoes are filtered out here. */
@@ -505,6 +511,9 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       local.emit({ ticket, ops });
       return ticket;
     },
+    keepDraft: (id, draft) =>
+      deps.queue?.unstored?.putDraft(id, draft) ?? false,
+    forgetDraft: (id) => { deps.queue?.unstored?.remove(id); },
     attachOutlineReplay: (ticket, title, replay) => {
       outlines.attachReplay(ticket, title, replay);
     },

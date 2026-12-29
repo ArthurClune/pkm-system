@@ -17,6 +17,9 @@ export interface DroppedDraft {
   text: string;
   /** Why it could not be saved: the refused title's notice. */
   notice: string;
+  /** Drops the copy kept on the device, which a later page load shows again
+   * until then. */
+  forget?: () => void;
 }
 
 let drafts: readonly DroppedDraft[] = [];
@@ -50,7 +53,9 @@ export function dropDraft(draft: Omit<DroppedDraft, "id">): void {
 }
 
 export function dismissDroppedDraft(id: number): void {
-  publish(drafts.filter((d) => d.id !== id));
+  const dismissed = drafts.find((d) => d.id === id);
+  publish(drafts.filter((d) => d !== dismissed));
+  dismissed?.forget?.();
 }
 
 export function droppedDrafts(): readonly DroppedDraft[] {

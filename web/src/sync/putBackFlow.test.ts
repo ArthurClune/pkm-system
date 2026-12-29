@@ -12,7 +12,10 @@ import { createUnstoredStore, type Claim, type UnstoredStore }
 // The real one, for the tests that hold the clock.
 const later = setTimeout;
 const turn = () => new Promise((done) => { later(done, 0); });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 /** The flow beside a tab that keeps one batch, over a queue that answers as
  * `status` says, with one ticket. */
@@ -127,6 +130,7 @@ describe("the wait for the locks at startup", () => {
   test("ends at the limit with the claims that came, and later ones go in "
     + "when they come", async () => {
     const { made, answer, atStartup, late } = await waiting();
+    const warned = vi.spyOn(console, "warn").mockReturnValue();
     let done = false;
     void made.begin()?.().then(() => { done = true; });
     answer.b.resolve();
@@ -134,36 +138,47 @@ describe("the wait for the locks at startup", () => {
     vi.advanceTimersByTime(CLAIM_LIMIT_MS - 1);
     await turn();
     expect(done).toBe(false);
+    expect(warned).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     await turn();
     expect(done).toBe(true);
+    expect(warned.mock.calls).toEqual([
+      ["unstored text from an earlier page load is still waiting"]]);
     expect(atStartup).toEqual([["of-b"]]);
     expect(late).toEqual([]);
     answer.a.resolve();
     await turn();
     expect(atStartup).toEqual([["of-b"]]);
     expect(late).toEqual([["of-a"]]);
+    vi.advanceTimersByTime(CLAIM_LIMIT_MS);
+    expect(warned).toHaveBeenCalledTimes(1);
   });
 
   test("ends with the last answer, and leaves no timer", async () => {
     const { made, answer, atStartup } = await waiting();
+    const warned = vi.spyOn(console, "warn").mockReturnValue();
     const done = made.begin()?.();
     answer.a.resolve();
     answer.b.resolve();
     await done;
     expect(atStartup[0].sort()).toEqual(["of-a", "of-b"]);
     expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(CLAIM_LIMIT_MS);
+    expect(warned).not.toHaveBeenCalled();
   });
 
   test("ends with the session, whose timer goes; a claim that comes after is "
     + "given back", async () => {
     const { made, answer, late, locks, end } = await waiting();
+    const warned = vi.spyOn(console, "warn").mockReturnValue();
     const done = made.begin()?.();
     answer.b.resolve();
     await turn();
     expect(locks()).toContain("b");
     end();
     expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(CLAIM_LIMIT_MS);
+    expect(warned).not.toHaveBeenCalled();
     await done;
     answer.a.resolve();
     await turn();

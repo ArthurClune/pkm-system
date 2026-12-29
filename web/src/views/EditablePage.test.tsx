@@ -1585,8 +1585,9 @@ test("the unload prompt covers a held refused draft and a dropped one, and "
   expect(unloadCalls(removed)).toBe(1);
 });
 
-test("a draft is saved as the page unloads, and nothing is asked", () => {
-  const sync = makeSync();
+test("a draft with no copy is saved as the page unloads, and nothing is asked",
+     () => {
+  const sync = makeSync("connected", { keepDraft: () => false });
   mountRouted(sync);
   focusBlock("first");
   typeKeys("!");
@@ -1597,8 +1598,10 @@ test("a draft is saved as the page unloads, and nothing is asked", () => {
     { op: "update_text", text: "first!" })]);
 });
 
-test("a draft is asked about, and left alone, while storage is behind", () => {
-  const sync = makeSync("connected", { storesAtOnce: () => false });
+test("a draft with no copy is asked about, and left alone, while the replica "
+     + "is behind", () => {
+  const sync = makeSync("connected",
+                        { storesAtOnce: () => false, keepDraft: () => false });
   mountRouted(sync);
   focusBlock("first");
   typeKeys("!");

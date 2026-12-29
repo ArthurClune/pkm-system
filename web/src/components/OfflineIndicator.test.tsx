@@ -22,6 +22,8 @@ function syncWith(overrides: Partial<Sync>): Sync {
       settled: Promise.resolve({ status: "persisted", pending: 0 }),
       delivered: Promise.resolve({ status: "delivered" }),
     }),
+    keepDraft: () => true,
+    forgetDraft: () => undefined,
     attachOutlineReplay: () => undefined,
     subscribe: () => () => undefined,
     subscribeLocal: () => () => undefined,

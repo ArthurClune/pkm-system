@@ -81,6 +81,8 @@ const DEFAULT_ACTIONS: SyncActions = {
     // a silent default would drop writes without a trace
     throw new Error("enqueue called outside <SyncProvider>");
   },
+  keepDraft: () => false,
+  forgetDraft: () => undefined,
   attachOutlineReplay: () => undefined,
   subscribe: () => () => undefined,
   subscribeLocal: () => () => undefined,
@@ -200,8 +202,8 @@ export function SyncProvider({ children, replica }: {
       track: trackActiveOutlineWrite,
       trackLeftover: trackLeftoverWrite,
       forgetLeftovers: forgetLeftoverWrites,
-      showRefused: ({ pageTitle, text }) => dropDraft({
-        pageTitle, text,
+      showRefused: ({ pageTitle, text }, forget) => dropDraft({
+        pageTitle, text, forget,
         notice: titleRefusalNotice(linkedTitleRefusal(text)) ?? "",
       }),
       hear: hearOutlineBatch,

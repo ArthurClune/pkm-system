@@ -7,7 +7,7 @@ import type { PendingBatch, Replica } from "../replica/client";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError }
   from "../replica/errors";
 import { LEASE_EXPIRED } from "../replica/recoveryLease";
-import { batchIdOf, clientIdOf, defer, fakeUnstoredEnv, pendingRowIdOf,
+import { batchIdOf, canonicalTitleOf, clientIdOf, defer, fakeUnstoredEnv, pendingRowIdOf,
          rawTitleOf, seqOf, uidOf } from "../test-helpers";
 import type { ClientRuntime, ClientRuntimeDeps } from "./clientRuntime";
 import { memReplica } from "./memReplica";
@@ -544,6 +544,33 @@ describe("whether a reload is safe", () => {
     expect(session.queue.atRisk()).toBe(false);
     expect(session.actions.storesAtOnce()).toBe(false);
     expect(reported.unsent.at(-1)).toEqual([0, 1]);
+  });
+
+  test("a draft is kept in the store, and forgotten there", async () => {
+    const owner = clientIdOf("session-test");
+    const env = fakeUnstoredEnv();
+    const { session } = rig({ unstored: createUnstoredStore(env.tab(owner)) });
+    await session.startup();
+    const id = batchIdOf("draft-1");
+    const draft = { uid: uidOf("aaaaaaaa"), text: "on", base: "o",
+                    pageTitle: canonicalTitleOf("P") };
+    const kept = () => parseEntry(env.storage.getItem(entryKey(owner, id)));
+    expect(session.actions.keepDraft(id, draft)).toBe(true);
+    expect(kept()).toMatchObject({ kind: "draft", id, ...draft });
+    env.full = true;
+    expect(session.actions.keepDraft(id, { ...draft, text: "one" })).toBe(false);
+    expect(kept()).toMatchObject(draft);
+    session.actions.forgetDraft(id);
+    expect(kept()).toBeNull();
+  });
+
+  test("with no store no draft is kept", () => {
+    const { session } = rig();
+    const id = batchIdOf("draft-1");
+    expect(session.actions.keepDraft(id, {
+      uid: uidOf("aaaaaaaa"), text: "on", base: "o",
+      pageTitle: canonicalTitleOf("P") })).toBe(false);
+    expect(() => session.actions.forgetDraft(id)).not.toThrow();
   });
 
   test("not while a recovery holds the replica, whose mode stays ready",

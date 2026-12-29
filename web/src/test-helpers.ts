@@ -9,6 +9,7 @@ import type { BatchId, BlockUid, CanonicalTitle, ClientId, NormalizedTitle } fro
 import type { WsBatch } from "./sync/socket";
 import type { LocalBatch, Sync, SyncStatus } from "./sync/SyncProvider";
 import type { WriteTicket } from "./sync/opQueue";
+import type { DraftText } from "./sync/unstoredCore";
 import type { EntryLocks, EntryStorage, UnstoredDeps } from "./sync/unstoredStore";
 import { batchIdOf, normalizedTitleOf, orderIdxOf, pageIdOf, ticketIdOf, uidOf } from "./test-mint";
 
@@ -401,6 +402,8 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
 export interface SyncFake extends Sync {
   sent: BlockOp[][];
   tickets: WriteTicket[];
+  /** What keepDraft holds, by the draft's id. */
+  drafts: Map<BatchId, DraftText>;
   emit(batch: WsBatch): void;
   /** Tells subscribeLocal's listeners of a batch without sending it, for a
    * test that settles the ticket itself. */
@@ -427,6 +430,7 @@ export function makeSync(status: SyncStatus = "connected",
   const otherWriteSubs = new Set<() => void>();
   const sent: BlockOp[][] = [];
   const tickets: WriteTicket[] = [];
+  const drafts = new Map<BatchId, DraftText>();
   let nextTicket = 1;
   return {
     status,
@@ -452,6 +456,8 @@ export function makeSync(status: SyncStatus = "connected",
       emitLocal({ ticket: write, ops });
       return write;
     },
+    keepDraft: (id, draft) => { drafts.set(id, draft); return true; },
+    forgetDraft: (id) => { drafts.delete(id); },
     attachOutlineReplay: () => undefined,
     subscribe: (fn) => { subs.add(fn); return () => { subs.delete(fn); }; },
     subscribeLocal: (fn) => {
@@ -466,6 +472,7 @@ export function makeSync(status: SyncStatus = "connected",
     storesAtOnce: () => true,
     sent,
     tickets,
+    drafts,
     emit: (batch) => {
       hearOutlineBatch(batch);
       subs.forEach((fn) => fn(batch));

@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BlockNode } from "../api/payloads";
 import { sha256Hex } from "../replica/sha256";
-import { block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf, uidOf,
+import { batchIdOf, block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf, uidOf,
          type SyncFake } from "../test-helpers";
 import { pagePath } from "../paths";
 import { planCommand } from "./command";
@@ -21,6 +21,7 @@ import { historyIdle, performRedo, performUndo, recordHistory,
 let PAGE = canonicalTitleOf("Undo Text");
 let n = 0;
 const A = uidOf("tuid-a");
+const DRAFT = batchIdOf("draft");
 const B = uidOf("tuid-b");
 const NEW = uidOf("tuid-new");
 
@@ -66,7 +67,7 @@ function open(...texts: string[]): Open {
     edit: (text, then = noop) => {
       const pre = blocks();
       const plan = planCommand(
-        pre, { ...openDraft(A, pre[0].text), text }, then, PAGE,
+        pre, { ...openDraft(DRAFT, A, pre[0].text), text }, then, PAGE,
         { uid: A, cursor: pre[0].text.length }, []);
       handle.applyLocal(sync.enqueue(plan.wireOps, ["page", PAGE]),
                         plan.wireOps);
@@ -296,7 +297,7 @@ describe("undo of words that were changed again since", () => {
       const other = canonicalTitleOf(`${PAGE} other`);
       const entry = (title: typeof PAGE, from: string, to: string) => {
         const pre = [at("tuid-a", from, 0)];
-        return planCommand(pre, { ...openDraft(A, from), text: to }, noop,
+        return planCommand(pre, { ...openDraft(DRAFT, A, from), text: to }, noop,
                            title, null, []).entry!;
       };
       recordHistory(entry(other, "tea", "black tea"));
@@ -325,7 +326,7 @@ describe("undo of words that were changed again since", () => {
     async () => {
       const other = canonicalTitleOf(`${PAGE} other`);
       const entry = (title: typeof PAGE, from: string, to: string) =>
-        planCommand([at("tuid-a", from, 0)], { ...openDraft(A, from), text: to },
+        planCommand([at("tuid-a", from, 0)], { ...openDraft(DRAFT, A, from), text: to },
                     noop, title, null, []).entry!;
       recordHistory(entry(other, "tea", "black tea"));
       recordHistory(entry(PAGE, "milk", "oat milk"));

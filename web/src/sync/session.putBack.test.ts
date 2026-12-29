@@ -565,7 +565,9 @@ describe("when the locks do not answer at startup", () => {
     void next.session.onSocketStatus(true);
     await turn();
     expect(started).toBe(false);
+    const warned = vi.spyOn(console, "warn").mockReturnValue();
     vi.advanceTimersByTime(CLAIM_LIMIT_MS);
+    expect(warned).toHaveBeenCalledTimes(1);
     return { next, own, answer };
   }
   /** Once `check` holds, by the real clock. */

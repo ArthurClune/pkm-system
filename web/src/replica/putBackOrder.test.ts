@@ -33,8 +33,10 @@ describe("a missing batch goes", () => {
      ["d", "e"], ["b", "c"], { d: "b", e: "c" }, "B d C e"],
     ["before the earlier of a kept row and a row stored behind it",
      ["c", "y", "d"], ["b", "d"], { c: "b" }, "B c y d"],
-    ["in the order made, when the rows are not in theirs",
-     ["d", "y", "b"], ["a", "b", "c", "d"], {}, "A C d y b"],
+    ["before the next kept batch, though the last, a draft, has an earlier row",
+     ["draft", "x", "c"], ["b", "c", "draft"], {}, "draft x B c"],
+    ["the same, with a row stored behind the draft",
+     ["draft", "y", "x", "c"], ["b", "c", "draft"], { y: "draft" }, "draft y x B c"],
     ["as if nothing were said, when the row names one that is gone",
      ["x", "c"], ["b"], { c: "gone" }, "x c B"],
   ])("%s", (_, rows, batches, follows, want) => {

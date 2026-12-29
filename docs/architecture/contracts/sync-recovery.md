@@ -141,8 +141,8 @@ order they were made, then the drafts in theirs.
 
 | A row known to come after a batch | How |
 |---|---|
-| that of a batch later in the list | the list is in the order made |
-| one stored behind that batch, or behind a batch later in the list | `enqueue` names the last lane entry that has a copy (`ahead`), and the worker keeps the pair in `sync_client_meta` (`pending_follows`) with the row. It is needed when the row's own batch has no entry |
+| that of the next batch in the list that has one | the list is in the order made. A row of one further on may be older: a draft is last in the list, whenever it got its row |
+| one stored behind that batch, or behind one with no row that comes before that next one | `enqueue` names the last lane entry that has a copy (`ahead`), and the worker keeps the pair in `sync_client_meta` (`pending_follows`) with the row. It is needed when the row's own batch has no entry |
 
 | A batch put back | Posts |
 |---|---|

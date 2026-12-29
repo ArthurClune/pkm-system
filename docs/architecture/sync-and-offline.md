@@ -32,6 +32,7 @@ time.
 | WS hub | `ws.py`, `notify.py` | Post-commit nudges and op echoes ([write-path.md § Post-commit nudges](write-path.md#post-commit-nudges)) |
 | Replica | `web/src/replica/` | sqlite-wasm in a worker, on the OPFS SAHPool VFS |
 | Op queue | `sync/opQueue.ts`, `replica/queue.ts`, `sync/outbox.ts` | Durable `pending_ops`, optimistic apply, the drain, and every `/api/ops` POST |
+| Copy of unstored text | `sync/unstoredCore.ts`, `unstoredStore.ts`, `putBackFlow.ts`, `replica/putBack.ts` | Keeps in `localStorage` what the replica has not stored, for a later page load to put back ([sync-recovery.md](sync-recovery.md#the-copy-on-the-device)) |
 | Orchestration | `sync/session.ts` (`createSyncSession`), built from `clientRuntime.ts`, `reconnectFlow.ts`, `replicaSync.ts`, `outlineRepair.ts` | The one composition (connect ordering, pull loop, recovery, banner fold), also run by the sync property harness |
 | React shell | `sync/SyncProvider.tsx`, `useSocketLifecycle.ts` | State, contexts, the owned worker and the offline gateway; the socket and the deferred teardown |
 | Offline API shim | `replica/localApi/` | Serves the read API's JSON shapes from the replica |
@@ -116,7 +117,9 @@ row delete, so a pull already in flight can accept its window
 edits that predate a page delete
 ([write-path.md § Stale batches](write-path.md#stale-batches)). `enqueueBatch`
 records it in `pending_seen` only when the replica has a generation. A batch
-with no row, such as a carried one, posts without it and counts as current.
+with no row, such as a carried one, posts without it and counts as current. A
+batch put back from the device keeps the cursor it was made at, never today's
+([sync-recovery.md](sync-recovery.md#the-copy-on-the-device)).
 
 ## The changes feed
 

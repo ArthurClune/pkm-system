@@ -43,24 +43,47 @@ policy as durable rows. `headPrecedes` (`sync/outbox.ts`) orders the two:
 | any path that posts durable rows | asks the queue first; the recovery flush does through `OpQueue.deliverLeased`, posting the lane entries a batch follows ahead of it |
 | `opQueue.enqueue` | mints the `batch_id` and sets the `follows` mark before the persist RPC |
 | a persist reply is lost | the durable row and its lane copy share one id, and whichever arrives second replays, since `batch_replay_hash` leaves out the fields the worker fills ([write-path.md § Planning](../write-path.md#planning), Idempotency) |
-| a lane copy posts | without `seen_seq`, so it is never treated as stale |
+| a lane copy posts, one [put back](#putting-it-back) included | without `seen_seq`, so it is never treated as stale |
 | a terminal 4xx on a lane entry | discards it and runs `onDesync`'s outline repair (`sync/outlineRepair.ts`) |
-| a reload | destroys the lane, and every batch not yet sent to the replica |
+| the page goes, by a reload or a kill | the lane goes with it, and so does every batch the replica has not stored. What has [a copy on the device](#the-copy-on-the-device) is put back by a later page load |
 
-A batch is at risk (`OpQueue.atRisk`) while it is only in this tab.
-`useUnloadGuard` (`sync/unloadGuard.ts`) is attached exactly then:
+## The copy on the device
 
-| A batch | At risk |
+An entry is the copy in `localStorage` of one batch or one draft, under the
+name of the page load that made it (`entryKey` in `sync/unstoredCore.ts`). The
+rows for a draft's entry while its page lives are in
+[contracts/frontend-editor.md § Drafts and commit points](frontend-editor.md#drafts-and-commit-points).
+
+| A batch | Its entry |
+|---|---|
+| enqueued | written before `enqueue` returns |
+| over a text limit | none is written |
+| enqueued before the page's own lock is granted, or when the write fails | none, and it is not tried again |
+| stored, with no mark in `follows` | removed |
+| stored behind a lane entry (a mark in `follows`) | stays until the mark goes: the lane is empty, or the batch itself is delivered, refused or gone from the replica |
+| in the lane | stays until the server acks or refuses it |
+| refused by the replica | removed |
+| its stored row dropped by Reset local data | removed; a lane entry's stays |
+| held by a queue that is disposed | stays, unless the batch is stored or acked after all |
+
+A batch is at risk (`OpQueue.atRisk`) while a reload would lose something of it.
+One with an entry never is. One without counts as having none even while its
+draft's entry stands in for it:
+
+| A batch with no entry | At risk |
 |---|---|
 | enqueued, its persist not finished, the replica still opening included | yes |
-| stored, delivered or not | no |
-| refused by the replica or over a text limit | no |
 | in the lane | until it is acked or discarded |
 | in the lane after a lost persist reply, its row stored | yes until the lane copy is answered, though a reload would lose nothing |
+| stored behind a lane entry | until its mark goes, since that entry would be put back after it |
+| stored otherwise, delivered or not | no |
+| refused by the replica or over a text limit | no |
 
-Attached, it asks unless the session keeps up (`SyncSession.keepsUp`):
+`useUnloadGuard` (`sync/unloadGuard.ts`) is attached exactly while a batch is
+at risk. Attached, it asks unless the session keeps up
+(`SyncSession.keepsUp`), which counts every batch, with an entry or without:
 
-| At a reload | The browser asks |
+| At a reload, a batch at risk | The browser asks |
 |---|---|
 | `ReplicaState.mode` is not `ready` | yes |
 | the lane holds an entry | yes |
@@ -70,8 +93,77 @@ Attached, it asks unless the session keeps up (`SyncSession.keepsUp`):
 | one batch waits, for `KEEPS_UP_MS` or longer | yes |
 | one batch waits, for less | no |
 
-A draft is asked about under the same rows, and also when any batch waits
-(`storesAtOnce`).
+### Putting it back
+
+A page load's entries are claimed together, with its lock:
+
+| The page load that made them | Its entries |
+|---|---|
+| gone, its lock granted within `CLAIM_LIMIT_MS` of this one's startup | put back at startup: once the retained poison marks have succeeded or failed, before poison discovery and the first drain, and ahead of every edit of this page load |
+| gone, its lock granted later | put back then, behind the edits already made here, and not while `startup`, `poison` or `recovery` is held |
+| alive | untouched |
+| made any of them with a replica (`EntryBase.replica`), and this one's is `unusable` | all left |
+| made them all without one, and this one's is `unusable` | put in the lane |
+| any, and the replica's `putBack` fails otherwise or times out | all left. A later page load tries again, and the batch ids keep what was stored from being stored twice |
+| any, and the session ends first | all left |
+
+`planPutBack` puts all the claims of one call in one list: the batches in the
+order they were made, then the drafts in theirs.
+
+| Entry | What is put back |
+|---|---|
+| a batch | its ops as enqueued, under its `batch_id` |
+| a draft that a claimed batch names (`takesIn`) | nothing, and the entry is removed |
+| a draft whose text is its base | the same |
+| a draft linking to a title the server refuses | nothing. `DroppedDraftNotice` shows it, and the entry stays until that is dismissed |
+| any other draft | the op its flush would have sent, under the draft's own id |
+| one that does not parse, or is of another version | nothing, and it is left where it is |
+
+`putBackBatches` (`replica/putBack.ts`) stores the list in one transaction:
+
+| A batch | In the replica |
+|---|---|
+| has a row in `pending_ops` | keeps it, and marks the place of those before it |
+| has no row | goes before the row of the first batch after it that has one, else at the end. The rows behind it get new ids |
+| was acked since the last window (`ackedInLog`) | is not stored again |
+| has an op with no base hash | keeps it so |
+
+| A batch put back | Posts |
+|---|---|
+| into the replica, its position (`EntryBase.seen`) of the replica's generation | with that `seen_seq` |
+| into the replica, with no position or one of another generation | without `seen_seq`, so it counts as current, and can bring back a page deleted since |
+| into the lane | the same |
+
+| A batch put back | Its entry goes | It shows |
+|---|---|---|
+| into the replica at startup | once stored | as a leftover of an earlier page load (`adoptLeftovers`) |
+| into the replica later | once stored | once delivered, by a pull and a refetch |
+| into the lane | once acked or refused | the same |
+
+### What the copy does not cover
+
+| Case | Outcome |
+|---|---|
+| Text typed before the page's own lock is granted, and the page killed | A batch is lost if the replica had not stored it. A draft is lost unless a later change of it or of the tree wrote its entry |
+| This page load gets no usable replica | It leaves the entries of one that had a replica, so their text does not show until a page load that has one |
+| The device or the browser's storage process dies just after a write | The browser may not have put that write on disk |
+
+The rest need a draft's entry that stands in for its batch's, because the
+storage was full at the flush. The batch is then stored, and the app is killed
+before the entry is removed. The draft is put back under an id of its own, after
+every batch:
+
+| The line by then | Outcome |
+|---|---|
+| still holds the draft's text | the second send changes nothing |
+| holds a newer text | the line shows the older text, and the newer is in a conflict copy |
+| holds a newer edit that had put it back to the text the draft started from | the older text applies, with no conflict copy |
+| was split or deleted by the batch | words can show twice |
+
+The rule that removes a stand-in looks one step back only. Of three texts
+flushed in one line, the first two with no room and the third with room, the
+third is put back and then the first. The line shows the first, and the third is
+in a conflict copy.
 
 ## What the UI shows
 
@@ -114,13 +206,15 @@ The `replica-unusable` banner's wording (`OfflineIndicator.tsx`):
 
 | State | The banner says |
 |---|---|
-| `paused`: `heldForPoison` holds, a `poison` or `startup` claim only a reload releases once the replica is gone | changes are paused until a reload, and names in-memory changes whether connected or not |
+| `paused`: `heldForPoison` holds, a `poison` or `startup` claim only a reload releases once the replica is gone | changes are paused until a reload, and names the lane's changes whether connected or not |
 | connected | changes are still being saved |
-| offline, `unsentInMemory > 0` | names them (`memoryOnlySentence`); Reload asks to confirm |
+| offline, the lane holding entries | names them (`unsentSentences`): first those with no copy on the device, which a reload loses, then those with one |
+| `unsentInMemory > 0`, in any state | Reload asks to confirm |
 | the replica opens, then fails every write | no problem banner mounts; the offline `ConnectivityBanner` gives the same warning |
 
-`unsentInMemory` is the lane's share of `pending`. A batch waiting for the
-replica is in neither. The session reads the
+`unsentInMemory` counts the lane entries with no copy on the device, and
+`keptOnDevice` those with one. Both are part of `pending`. A batch waiting for
+the replica is in none of the three. The session reads the
 claim from the queue (`onBarrier`), not from the problem that took it.
 
 ## Replica mode

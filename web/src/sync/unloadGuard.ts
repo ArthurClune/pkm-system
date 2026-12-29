@@ -1,17 +1,18 @@
 // pattern: Imperative Shell
 // The page's one beforeunload listener: the only hook a browser gives before
 // a reload or tab close discards what is only in this tab. Each owner says
-// what it would lose when the page is about to go, and may save it there
-// instead of asking.
+// whether it would lose something as the page is about to go, and may save it
+// there instead of asking. Text with a copy on the device (unstoredStore.ts)
+// is not lost, so what is asked about is text that could not be copied, and a
+// draft that the server would refuse.
 //
 // The listener is attached only while an owner has something to lose: one
 // that stays attached keeps the page out of Firefox's back/forward cache.
 //
 // This is a desktop-only protection. beforeunload is unreliable in an iOS
 // standalone PWA — the same sandboxing that suppresses window.confirm there
-// (see useConfirm) — so this guard must not be described as covering the
-// hazard everywhere; OfflineIndicator's own Reload confirm exists precisely
-// because this does not hold on iPad.
+// (see useConfirm) — so there the copy is all that protects text, and
+// OfflineIndicator's own Reload confirm asks about what has none.
 import { useEffect } from "react";
 import type { OpQueue } from "./opQueue";
 

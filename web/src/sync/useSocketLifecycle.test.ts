@@ -17,6 +17,7 @@ function startedSession(): SyncSession {
     outlines: {
       track: () => undefined,
       trackLeftover: () => undefined,
+      showRefused: () => undefined,
       hear: () => undefined,
       forgetLeftovers: () => undefined,
       retryPutOffReads: () => undefined,

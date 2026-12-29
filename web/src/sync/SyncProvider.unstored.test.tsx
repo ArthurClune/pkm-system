@@ -2,7 +2,9 @@
 // publishes how much of what is unsent has a copy there.
 import { act, render } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { clientIdOf, fakeUnstoredEnv, uidOf } from "../test-helpers";
+import { droppedDrafts, resetDroppedDrafts } from "../outline/droppedDrafts";
+import { batchIdOf, canonicalTitleOf, clientIdOf, fakeUnstoredEnv, uidOf }
+  from "../test-helpers";
 import { memReplica } from "./memReplica";
 import { SyncProvider, useSyncActions, useSyncHealth, type SyncHealth }
   from "./SyncProvider";
@@ -15,8 +17,7 @@ vi.mock("./appUnstored", () => ({
 }));
 
 /** A provider with a full disk, its socket closed, and what it publishes. */
-async function mounted() {
-  const env = fakeUnstoredEnv();
+async function mounted(env = fakeUnstoredEnv()) {
   page.store = createUnstoredStore(env.tab(clientIdOf("tab-a")));
   await new Promise((done) => { setTimeout(done, 0); });
   const seen: { actions?: SyncActions; health?: SyncHealth } = {};
@@ -61,4 +62,23 @@ async () => {
   expect(health()).toMatchObject(
     { pending: 1, unsentInMemory: 1, keptOnDevice: 0 });
   expect(unloadAsks()).toBe(true);
+});
+
+test("a draft an earlier page load kept, which the server would refuse, is in " +
+     "the notice of dropped drafts", async () => {
+  const env = fakeUnstoredEnv();
+  const dead = clientIdOf("dead");
+  const store = createUnstoredStore(env.tab(dead));
+  await new Promise((done) => { setTimeout(done, 0); });
+  store.putDraft(batchIdOf("d1"), {
+    uid: uidOf("tuid-u1"), text: "a [[bad#title]]", base: "a",
+    pageTitle: canonicalTitleOf("P") });
+  env.kill(dead);
+  await mounted(env);
+  await vi.waitFor(() => {
+    expect(droppedDrafts()).toMatchObject([{
+      pageTitle: "P", text: "a [[bad#title]]",
+      notice: expect.stringContaining("can't contain") as string }]);
+  });
+  act(() => { resetDroppedDrafts(); });
 });

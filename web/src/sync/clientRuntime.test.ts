@@ -207,6 +207,63 @@ describe("clientRuntime startup", () => {
     expect(h.runtime.discoveringPoison()).toBe(true);
   });
 
+  /** A put-back in the calls' order, which ends as `end` does. */
+  const puttingBack = (calls: string[], end: Promise<void>) => () => {
+    calls.push("putBack");
+    return end.then(() => { calls.push("put back"); });
+  };
+
+  test("a put-back runs between the marks and discovery", async () => {
+    const marks = deferred<readonly PoisonEvent[]>();
+    const end = deferred<void>();
+    const h = setup({ marks: () => marks.promise });
+    const run = h.runtime.startup(puttingBack(h.calls, end.promise));
+    await flush();
+    const before = ["setOnline(false)", "pause(startup)", "retryPoisonMarks"];
+    expect(h.calls).toEqual(before);
+    marks.resolve([]);
+    await flush();
+    expect(h.calls).toEqual([...before, "putBack"]);
+    end.resolve();
+    await run;
+    expect(h.calls).toEqual([
+      ...before, "putBack", "put back",
+      "poisonedBatches", "resume(poison)", "resume(startup)", "start",
+    ]);
+  });
+
+  test("a put-back that rejects does not stop startup", async () => {
+    const h = setup();
+    await h.runtime.startup(() => Promise.reject(new Error("timed out")));
+    expect(h.calls.slice(3)).toEqual([
+      "poisonedBatches", "resume(poison)", "resume(startup)", "start",
+    ]);
+  });
+
+  test("a put-back runs though the marks fail, and a Retry's discovery waits "
+    + "for it", async () => {
+    const end = deferred<void>();
+    let fail = true;
+    const h = setup({ marks: async () => {
+      if (fail) throw new Error("mark rpc");
+      return [];
+    } });
+    const run = h.runtime.startup(puttingBack(h.calls, end.promise));
+    await flush();
+    expect(h.calls.slice(3)).toEqual(["putBack"]);
+    fail = false;
+    const retry = h.runtime.runRetry(
+      { kind: "retry-poison-marks", continueStartup: true });
+    await flush();
+    expect(h.calls.slice(3)).toEqual(["putBack", "retryPoisonMarks"]);
+    end.resolve();
+    await Promise.all([run, retry]);
+    expect(h.calls.slice(3)).toEqual([
+      "putBack", "retryPoisonMarks", "put back",
+      "poisonedBatches", "resume(poison)", "resume(startup)", "start",
+    ]);
+  });
+
   test("a failed mark retry holds the gate without discovery", async () => {
     const h = setup({ marks: async () => { throw new Error("mark rpc"); } });
     await h.runtime.startup();

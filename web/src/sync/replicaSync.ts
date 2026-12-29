@@ -13,7 +13,7 @@ import type { ApiFetchOptions } from "../api/client";
 import type { BatchId, SyncSeq } from "../api/brands";
 import type { SkippedOp } from "../api/payloads";
 import type { ApplyResult, Changes, Snapshot } from "../replica/apply";
-import type { ReplicaDiagnostics } from "../replica/client";
+import type { ReplicaDiagnostics, SeenAt } from "../replica/client";
 import type {
   AckedBatch, PendingBatch, RecoveryCommit, RecoveryLease, Replica, ReplicaInit,
 } from "../replica/client";
@@ -153,6 +153,8 @@ export interface ReplicaSyncDeps {
     path: string, init?: RequestInit, opts?: ApiFetchOptions,
   ) => Promise<unknown>;
   onState: (s: ReplicaState) => void;
+  /** Where the replica is, told as it opens and each time it moves. */
+  notePosition?: (seen: SeenAt) => void;
   /** Delivery is paused while the worker recovery lease owns the database.
    * The recovery flush posts each leased batch through `deliverLeased`, so
    * it goes out after the lane entries it follows, and every POST and
@@ -364,8 +366,12 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   /** Local data now reflects `seq`. A `"snapshot"` always replaced the
    * database; a `"window"` only moved it if the feed had rows to apply, which
    * is exactly when `next_since` advances past the cursor we asked from. */
-  const adoptCursor = (seq: SyncSeq, source: "window" | "snapshot"): void => {
-    if (source === "snapshot" || seq > cursor) appliedVersion += 1;
+  const adoptCursor = (seq: SyncSeq, generation: string,
+                       source: "window" | "snapshot"): void => {
+    if (source === "snapshot" || seq > cursor) {
+      appliedVersion += 1;
+      deps.notePosition?.({ cursor: seq, generation });
+    }
     cursor = seq;
     // Whatever window was failing, it is not the one we will ask for next.
     windowFailure = null;
@@ -422,7 +428,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       const snap = await fetchSnapshot(attempt);
       const res = await replica.applySnapshot(snap, attempt.map((b) => b.id));
       if (res.status === "applied") {
-        adoptCursor(snap.seq, "snapshot");
+        adoptCursor(snap.seq, snap.generation, "snapshot");
         settleApplied(snap.applied_batches ?? []);
         return;
       }
@@ -588,7 +594,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         throw error;
       }
       token = null; // commit released the worker gate
-      adoptCursor(snapshot.seq, "snapshot");
+      adoptCursor(snapshot.seq, snapshot.generation, "snapshot");
       // The queue knows which of the leased rows the server has.
       if (kind === "reset") queue.settleDiscarded(lease.batches);
       if (options.forceReadyOnSuccess) noteSuccess("started");
@@ -817,7 +823,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         if (!await recoverInPass(() => recover("rebase"))) break;
         done = feed.latest_seq <= cursor;
       } else {
-        adoptCursor(res.cursor, "window");
+        adoptCursor(res.cursor, feed.generation, "window");
         pendingChangedRetries = 0;
         settleApplied(res.dropped ?? []);
         done = feed.next_since >= feed.latest_seq;
@@ -874,6 +880,9 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     // Not adoptCursor: this reads the cursor the database already holds, so
     // nothing moved and no view has anything new to fetch.
     cursor = init.cursor;
+    if (init.generation !== null) {
+      deps.notePosition?.({ cursor, generation: init.generation });
+    }
     setPlainSpaceTitleCanonicalization(init.plainSpaceTitleCanonicalization);
     if (init.schemaMismatch) {
       // deploy changed the DDL: one coordinator flushes and rebuilds under

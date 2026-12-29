@@ -40,8 +40,11 @@ export type PoisonRetryPlan = Exclude<RetryPlan, { kind: "outline-repair" }>;
 
 export interface ClientRuntime {
   /** The startup effect's body: setOnline(false), pause, retryPoisonMarks,
-   * then continueStartup. Resolves with startupRun(). */
-  startup(): Promise<void>;
+   * then continueStartup. Resolves with startupRun(). `putBack` puts back
+   * what dead page loads kept. It gives stored rows new ids, so it is called
+   * once the marks, which name rows by id, have succeeded or failed, and
+   * discovery, which reads the ids, waits for it. How it ends stops nothing. */
+  startup(putBack?: () => Promise<void>): Promise<void>;
   /** The promise of the current/last startup run, which the session's first
    * connect waits on; resolved before the first startup(). */
   startupRun(): Promise<void>;
@@ -96,6 +99,7 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   // edit until a click on Retry or a reload.
   let lastRepair: "none" | "failed" | "succeeded" = "none";
   let discovering = true;
+  let puttingBack: Promise<void> | null = null;
 
   /** The queue's latch hears only the queue's own replica calls, so a
    * session-fatal error met by one of the runtime's is reported here. Not
@@ -161,6 +165,8 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   };
 
   const continueStartup = async (marked: readonly PoisonEvent[]): Promise<void> => {
+    // A Retry or a Discard can come while startup still puts back.
+    if (puttingBack !== null) await puttingBack;
     let discovered: PoisonEvent[] = [];
     try {
       discovered = await replica.poisonedBatches();
@@ -278,11 +284,11 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
   ];
 
   return {
-    startup: () => {
+    startup: (putBack) => {
       queue.setOnline(false);
       queue.pause("startup");
       startupRunPromise = (async () => {
-        let marked: readonly PoisonEvent[];
+        let marked: readonly PoisonEvent[] | null = null;
         try {
           // Reload fallback intents are marked before any database discovery,
           // initialization, or delivery. This path never calls /api/ops.
@@ -290,9 +296,12 @@ export function createClientRuntime(deps: ClientRuntimeDeps): ClientRuntime {
         } catch {
           // The typed failure listener owns the visible Retry state; retain
           // the startup gate and recovery barrier until marking succeeds.
-          return;
         }
-        if (!live()) return;
+        if (putBack !== undefined) {
+          puttingBack = putBack().catch(() => undefined);
+          await puttingBack;
+        }
+        if (marked === null || !live()) return;
         await continueStartup(marked);
       })().catch(() => undefined);
       return startupRunPromise;

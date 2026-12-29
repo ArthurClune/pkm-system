@@ -576,6 +576,7 @@ export async function startClient(
       outlines: {
         track: () => undefined,
         trackLeftover: () => undefined,
+        showRefused: () => undefined,
         hear: () => undefined,
         forgetLeftovers: () => undefined,
         retryPutOffReads: () => undefined,

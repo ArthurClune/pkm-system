@@ -3809,3 +3809,62 @@ describe("the recovery lease's renewals", () => {
       .toBeLessThan(RECOVERY_LEASE_MS);
   });
 });
+
+describe("the position the replica is at", () => {
+  /** What a session tells of, the server's answers given by path. */
+  function noting(over: Partial<Replica>, init: Partial<ReplicaInit>,
+                  answer: (path: string) => unknown) {
+    const noted: unknown[] = [];
+    const sync = createReplicaSync({
+      replica: fakeReplica(over, init), onState: () => undefined,
+      fetchJson: async (path) => answer(path),
+      notePosition: (seen) => { noted.push(seen); },
+    });
+    return { sync, noted };
+  }
+
+  test("is told as it opens and at each window that moves it", async () => {
+    let latest = 5;
+    const { sync, noted } = noting({}, {}, () =>
+      feed({ next_since: seqOf(latest), latest_seq: seqOf(latest) }));
+    await sync.start();
+    expect(noted).toEqual([{ cursor: 5, generation: "gen-1" }]);
+    latest = 8;
+    await sync.start();
+    await sync.start();
+    expect(noted.slice(1)).toEqual([{ cursor: 8, generation: "gen-1" }]);
+  });
+
+  test("is told at the first snapshot, not of an empty replica", async () => {
+    const { sync, noted } = noting(
+      {}, { empty: true, cursor: seqOf(0), generation: null },
+      (path) => path.startsWith("/api/sync/snapshot") ? SNAP : EMPTY_FEED);
+    await sync.start();
+    expect(noted).toEqual([{ cursor: 5, generation: "gen-1" }]);
+  });
+
+  test("is told at a recovery's snapshot, with its generation", async () => {
+    let first = true;
+    const { sync, noted } = noting({
+      applyChanges: async (f) => {
+        if (!first) return { status: "applied", cursor: f.next_since };
+        first = false;
+        return { status: "needs-bootstrap" };
+      },
+    }, { cursor: seqOf(9) }, (path) => path.startsWith("/api/sync/snapshot")
+      ? { ...SNAP, generation: "gen-2" } : feed({ generation: "gen-2" }));
+    await sync.start();
+    // A rebuilt server counts from its own start.
+    expect(noted).toEqual([{ cursor: 9, generation: "gen-1" },
+                           { cursor: 5, generation: "gen-2" }]);
+  });
+
+  test("is not told of a window that was refused", async () => {
+    const { sync, noted } = noting(
+      { applyChanges: async () => { throw new ReplicaError("no"); } }, {},
+      () => feed({ next_since: seqOf(8), latest_seq: seqOf(8) }));
+    await sync.start();
+    expect(noted).toEqual([{ cursor: 5, generation: "gen-1" }]);
+    sync.stop();
+  });
+});

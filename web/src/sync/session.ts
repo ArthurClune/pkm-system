@@ -22,6 +22,7 @@ import { listeners } from "./listeners";
 import { createOutlineRepair } from "./outlineRepair";
 import { createOpQueue, type OpQueue, type OpQueueDeps, type QueuedWrite,
          type WriteTicket } from "./opQueue";
+import { createPutBackFlow } from "./putBackFlow";
 import { createReconnectFlow } from "./reconnectFlow";
 import { createReplicaSync, ResetBlockedError, type ReplicaState,
          type ReplicaSync, type ReplicaSyncDeps } from "./replicaSync";
@@ -29,6 +30,7 @@ import { planRetry } from "./retryPolicy";
 import type { WsBatch, WsSeq } from "./socket";
 import { heldForPoison, shownProblem, transitionSync, type SyncEvent,
          type SyncProblem, type SyncState, type SyncStatus } from "./syncState";
+import type { DraftEntry } from "./unstoredCore";
 
 /** One write of this tab's: as `enqueue` was given it, or, a `leftover`, as an
  * earlier page load left it in the queue. */
@@ -115,6 +117,10 @@ export interface OutlineHooks {
   hear(batch: WsBatch): void;
   /** The replica is gone for the session, and no leftover will be delivered. */
   forgetLeftovers(): void;
+  /** A draft an earlier page load kept, linking to a title the server refuses:
+   * for the user to copy. `forget` drops what is kept of it, which a page load
+   * after this one shows again otherwise. */
+  showRefused(draft: DraftEntry, forget: () => void): void;
   attachReplay(ticket: WriteTicket, title: RawTitle,
                replay: readonly OutlineReplayAction[]): void;
   /** outlineRepair's repairSessions. */
@@ -268,6 +274,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     // resumes it once the status flips back.
     isOffline: () => status === "reconnecting",
     onState: reportMode,
+    notePosition: (seen) => deps.queue?.unstored?.notePosition(seen),
     retryBaseMs: deps.retryBaseMs,
     recoveryTiming: deps.recoveryTiming,
     clock: deps.clock,
@@ -294,6 +301,14 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       await (runtime?.retryFailedRepair() ?? Promise.resolve());
       await outlineRepair.retryFailed();
     },
+  });
+
+  const putBackFlow = createPutBackFlow({
+    unstored: deps.queue?.unstored,
+    queue,
+    live,
+    showRefused: (draft, forget) => outlines.showRefused(draft, forget),
+    refresh: () => reconnect.refresh(),
   });
 
   const offs = [
@@ -324,37 +339,48 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   let initialPending: Promise<number> | null = null;
   let everConnected = false;
 
+  /** Reads what the durable queue holds from earlier page loads, before the
+   * runtime lets the queue deliver any of it. Resolves with the count. The
+   * queue is asked for that, not the replica: report.pending has one writer,
+   * the queue's listener, because the queue suppresses a re-emit of an
+   * unchanged count and a second writer would turn that suppression into a
+   * stuck banner (see opQueue's emitPending). */
+  const readQueue = (): Promise<number> => {
+    const count = queue.refreshPending();
+    void queue.adoptLeftovers().then((writes) => {
+      if (!live()) return;
+      writes.forEach((write) => local.emit({ ...write, leftover: true }));
+      outlinesUntold = writes;
+      tellOutlines();
+    });
+    return count;
+  };
+
   const startup = (): Promise<void> => {
     if (startupRun !== null) return startupRun;
     // A reload's retained mark intents claim "poison" as the queue is built,
     // before this listened.
     noteBarrier();
-    // A durable queue may be non-empty from a previous session. Asked of the
-    // queue, not of the replica: report.pending has one writer, the queue's
-    // listener, because the queue suppresses a re-emit of an unchanged count
-    // and a second writer would turn that suppression into a stuck banner
-    // (see opQueue's emitPending).
-    if (replica !== null) void queue.refreshPending();
-    // Asked before the runtime starts, whose barrier keeps the queue from
-    // delivering any of them first.
-    if (replica !== null) {
-      void queue.adoptLeftovers().then((writes) => {
-        if (!live()) return;
-        writes.forEach((write) => local.emit({ ...write, leftover: true }));
-        outlinesUntold = writes;
-        tellOutlines();
-      });
-    }
+    const putBack = putBackFlow.begin();
     if (runtime === null) {
       reportMode({ mode: "no-replica", error: NO_REPLICA });
-      startupRun = Promise.resolve();
-    } else {
+      startupRun = putBack?.() ?? Promise.resolve();
+      initialPending = Promise.resolve(0);
+    } else if (putBack === null) {
+      void readQueue();
       startupRun = runtime.startup();
+      // Leftovers from a previous page load (a reload can kill an in-flight
+      // POST): read before the first connect can start draining them.
+      initialPending = queue.refreshPending();
+    } else {
+      // What is put back is a leftover too, so the queue is read after it.
+      let read!: (n: Promise<number>) => void;
+      initialPending = new Promise((resolve) => { read = resolve; });
+      startupRun = runtime.startup(async () => {
+        await putBack();
+        read(readQueue());
+      });
     }
-    // Leftovers from a previous page load (a reload can kill an in-flight
-    // POST): read before the first connect can start draining them.
-    initialPending = replica === null
-      ? Promise.resolve(0) : queue.refreshPending();
     return startupRun;
   };
 
@@ -515,6 +541,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
       // A stopped instance's in-flight pull may still finish, but must not
       // reschedule another backoff retry that outlives the session.
       replicaSync?.stop();
+      putBackFlow.dispose();
       queue.dispose();
       runtime?.dispose();
       offs.forEach((off) => off());

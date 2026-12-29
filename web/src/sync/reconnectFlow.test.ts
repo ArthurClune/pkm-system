@@ -54,6 +54,7 @@ function harness(opts: {
   mounted?: () => boolean;
   /** Runs after the resync is traced, inside the completion's decision. */
   onResync?: (flow: ReconnectFlow) => void;
+  retryFailedRepair?: () => Promise<undefined>;
 } = {}) {
   const trace: string[] = [];
   const drain = opts.drain ?? (async () => {
@@ -71,10 +72,31 @@ function harness(opts: {
       trace.push("resync");
       opts.onResync?.(flow);
     },
-    retryFailedRepair: async () => undefined,
+    retryFailedRepair: opts.retryFailedRepair ?? (async () => undefined),
   });
   return { flow, trace };
 }
+
+test("a refresh drains, pulls and resyncs though nothing moved, and reruns no "
+  + "failed repair", async () => {
+  const retryFailedRepair = vi.fn(async () => undefined);
+  const { flow, trace } = harness({ replicaSync: unmovedReplica, retryFailedRepair });
+  await flow.refresh();
+  expect(trace).toEqual(["drain", "start", "idle", "resync"]);
+  expect(retryFailedRepair).not.toHaveBeenCalled();
+});
+
+test("a refresh whose drain is blocked is finished by the drain that gets "
+  + "through", async () => {
+  const { flow, trace } = harness({
+    replicaSync: unmovedReplica,
+    drain: async () => ({ status: "blocked", reason: "offline", pending: 1 }),
+  });
+  await flow.refresh();
+  expect(trace).toEqual([]);
+  flow.observeDrain({ status: "drained" });
+  await vi.waitFor(() => { expect(trace).toEqual(["start", "idle", "resync"]); });
+});
 
 test("a reconnect flushes, pulls the feed, then bumps resync in that order", async () => {
   const { flow, trace } = harness();

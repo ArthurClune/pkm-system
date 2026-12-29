@@ -154,6 +154,7 @@ function rig(options: RigOptions = {}) {
   const outlines = {
     track: vi.fn<OutlineHooks["track"]>(),
     trackLeftover: vi.fn<OutlineHooks["trackLeftover"]>(),
+    showRefused: vi.fn<OutlineHooks["showRefused"]>(),
     hear: vi.fn<OutlineHooks["hear"]>(),
     forgetLeftovers: vi.fn<OutlineHooks["forgetLeftovers"]>(),
     attachReplay: vi.fn<OutlineHooks["attachReplay"]>(),
@@ -614,6 +615,33 @@ describe("startup", () => {
     const run = session.startup();
     expect(trace.log).toEqual(["pendingCount", "runtime.startup", "pendingCount"]);
     await run;
+  });
+
+  test("with nothing left by an earlier page load, startup makes the same " +
+       "calls, none later than before", async () => {
+    let turn = 0;
+    const calls: [name: string, turn: number][] = [];
+    const real = memReplica();
+    const names = Object.keys(real) as (keyof typeof real)[];
+    const replica = Object.assign({ ...real }, Object.fromEntries(
+      names.filter((name) => typeof real[name] === "function").map((name) => [
+        name, (...args: unknown[]) => {
+          calls.push([name, turn]);
+          return (real[name] as (...a: unknown[]) => unknown)(...args);
+        },
+      ])));
+    const unstored =
+      createUnstoredStore(fakeUnstoredEnv().tab(clientIdOf("session-test")));
+    const { session } = rig({ replica, unstored });
+    let done = false;
+    void session.startup().then(() => { done = true; });
+    for (; !done; turn += 1) await Promise.resolve();
+    // The second number is how many promise turns went by before the call.
+    expect(calls).toEqual([
+      ["pendingCount", 0], ["pendingBatches", 0], ["pendingCount", 0],
+      ["poisonedBatches", 0], ["init", 1], ["pendingBatches", 2],
+      ["pendingCount", 3], ["applyChanges", 4],
+    ]);
   });
 
   test("a second startup returns the first run and starts nothing", async () => {

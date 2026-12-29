@@ -10,12 +10,14 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState,
          type ReactNode } from "react";
 import { apiFetch } from "../api/client";
 import { setOfflineGateway } from "../api/offlineGateway";
+import { dropDraft } from "../outline/droppedDrafts";
 import { attachActiveOutlineWriteReplay, forgetLeftoverWrites,
          hearOutlineBatch, repairActiveOutlineSessions, trackActiveOutlineWrite,
          retryPutOffReads, trackLeftoverWrite }
   from "../outline/outlineSessions";
 import { createReplica, type Replica } from "../replica/client";
 import { toPortLike } from "../replica/rpc";
+import { linkedTitleRefusal, titleRefusalNotice } from "../replica/titles";
 import { appUnstored } from "./appUnstored";
 import { clientId } from "./opQueue";
 import { catchUpReplica } from "./replicaCatchUp";
@@ -198,6 +200,10 @@ export function SyncProvider({ children, replica }: {
       track: trackActiveOutlineWrite,
       trackLeftover: trackLeftoverWrite,
       forgetLeftovers: forgetLeftoverWrites,
+      showRefused: ({ pageTitle, text }) => dropDraft({
+        pageTitle, text,
+        notice: titleRefusalNotice(linkedTitleRefusal(text)) ?? "",
+      }),
       hear: hearOutlineBatch,
       attachReplay: attachActiveOutlineWriteReplay,
       repairSessions: repairActiveOutlineSessions,

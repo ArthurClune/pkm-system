@@ -16,6 +16,7 @@ import { attachActiveOutlineWriteReplay, forgetLeftoverWrites,
   from "../outline/outlineSessions";
 import { createReplica, type Replica } from "../replica/client";
 import { toPortLike } from "../replica/rpc";
+import { appUnstored } from "./appUnstored";
 import { clientId } from "./opQueue";
 import { catchUpReplica } from "./replicaCatchUp";
 import type { ReplicaState } from "./replicaSync";
@@ -38,12 +39,14 @@ export interface SyncHealth {
   replicaMode: ReplicaState["mode"];
   /** Queued (non-poisoned) batches not yet acknowledged by the server. */
   pending: number;
-  /** Ops stranded in the queue's in-memory lane — the subset of `pending` a
-   * reload actually destroys. Durable replica rows count toward `pending`
-   * too but survive a reload fine. The beforeunload guard is gated on the
-   * queue's atRisk() instead, which also covers a batch the replica has not
-   * stored yet. */
+  /** Batches stranded in the queue's in-memory lane with no copy on the
+   * device — the subset of `pending` a reload actually destroys. Durable
+   * replica rows count toward `pending` too but survive a reload fine. The
+   * beforeunload guard is gated on the queue's atRisk() instead, which also
+   * covers a batch the replica has not stored yet. */
   unsentInMemory: number;
+  /** The lane's other batches: a later page load puts them back. */
+  keptOnDevice: number;
   /** Delivery health is separate from websocket connectivity. */
   problem?: SyncProblem;
 }
@@ -85,6 +88,7 @@ const DEFAULT_ACTIONS: SyncActions = {
 };
 const DEFAULT_HEALTH: SyncHealth = {
   status: "connecting", replicaMode: "starting", pending: 0, unsentInMemory: 0,
+  keptOnDevice: 0,
 };
 const DEFAULT_EDITABILITY: SyncEditability = { canEdit: false };
 
@@ -167,6 +171,7 @@ export function SyncProvider({ children, replica }: {
     useState<ReplicaState>({ mode: "starting" });
   const [pending, setPending] = useState(0);
   const [unsentInMemory, setUnsentInMemory] = useState(0);
+  const [keptOnDevice, setKeptOnDevice] = useState(0);
   const [problem, setProblem] = useState<SyncProblem>();
   const mountedRef = useRef(true);
 
@@ -188,6 +193,7 @@ export function SyncProvider({ children, replica }: {
     replica: replicaRef.current ?? null,
     clientId,
     fetchJson: apiFetch,
+    queue: { unstored: appUnstored },
     outlines: {
       track: trackActiveOutlineWrite,
       trackLeftover: trackLeftoverWrite,
@@ -204,7 +210,10 @@ export function SyncProvider({ children, replica }: {
       problem: setProblem,
       resync: () => setResyncGeneration((n) => n + 1),
       pending: setPending,
-      unsentInMemory: setUnsentInMemory,
+      unsentInMemory: (lost, kept) => {
+        setUnsentInMemory(lost);
+        setKeptOnDevice(kept);
+      },
     },
   }), []);
 
@@ -279,8 +288,8 @@ export function SyncProvider({ children, replica }: {
 
   const health = useMemo<SyncHealth>(
     () => ({ status, replicaMode: replicaState.mode, pending, unsentInMemory,
-             problem }),
-    [status, replicaState.mode, pending, unsentInMemory, problem]);
+             keptOnDevice, problem }),
+    [status, replicaState.mode, pending, unsentInMemory, keptOnDevice, problem]);
   // Value-equal by construction: both fields are primitives, so a flap that
   // does not change what the editor may do publishes the same identity.
   const editability = useMemo<SyncEditability>(

@@ -7,8 +7,8 @@ import type { PendingBatch, Replica } from "../replica/client";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError }
   from "../replica/errors";
 import { LEASE_EXPIRED } from "../replica/recoveryLease";
-import { batchIdOf, clientIdOf, defer, pendingRowIdOf, rawTitleOf, seqOf,
-         uidOf } from "../test-helpers";
+import { batchIdOf, clientIdOf, defer, fakeUnstoredEnv, pendingRowIdOf,
+         rawTitleOf, seqOf, uidOf } from "../test-helpers";
 import type { ClientRuntime, ClientRuntimeDeps } from "./clientRuntime";
 import { memReplica } from "./memReplica";
 import type { PoisonEvent } from "./opQueue";
@@ -18,6 +18,8 @@ import { createSyncSession, type LocalBatch, type OutlineHooks,
          type SyncSession, type SyncSessionDeps } from "./session";
 import type { WsBatch } from "./socket";
 import type { SyncEvent, SyncProblem, SyncStatus } from "./syncState";
+import { entryKey, parseEntry } from "./unstoredCore";
+import { createUnstoredStore, type UnstoredStore } from "./unstoredStore";
 
 // One log for the replica's calls, the runtime's and the fakes', so a test
 // can read their relative order.
@@ -106,7 +108,8 @@ interface Reported {
   problems: (SyncProblem | undefined)[];
   resyncs: number;
   pending: number[];
-  unsent: number[];
+  /** Lane entries without a copy on the device, and with one. */
+  unsent: [lost: number, kept: number][];
   events: SyncEvent[];
 }
 
@@ -119,6 +122,7 @@ interface RigOptions {
   repairSessions?: OutlineHooks["repairSessions"];
   /** The mark intents a previous page load left; none by default. */
   retained?: readonly PoisonEvent[];
+  unstored?: UnstoredStore;
 }
 
 const sessions: SyncSession[] = [];
@@ -168,6 +172,7 @@ function rig(options: RigOptions = {}) {
       post,
       poisonStore: { read: () => [...(options.retained ?? [])], write: () => undefined },
       newBatchId: () => { minted += 1; return batchIdOf(`batch-${minted}`); },
+      unstored: options.unstored,
     },
     retryBaseMs: options.retryBaseMs,
     outlines,
@@ -178,7 +183,7 @@ function rig(options: RigOptions = {}) {
       problem: (p) => { reported.problems.push(p); },
       resync: () => { reported.resyncs += 1; },
       pending: (n) => { reported.pending.push(n); },
-      unsentInMemory: (n) => { reported.unsent.push(n); },
+      unsentInMemory: (lost, kept) => { reported.unsent.push([lost, kept]); },
       event: (e) => { reported.events.push(e); },
     },
   });
@@ -515,6 +520,29 @@ describe("whether a reload is safe", () => {
     await session.startup();
     session.actions.enqueue([op("aaaaaaaa")]);
     expect(answers(session)).toEqual({ keepsUp: true, storesAtOnce: false });
+  });
+
+  test("with a copy of it on the device, though a draft is not stored at once",
+  async () => {
+    const owner = clientIdOf("session-test");
+    const env = fakeUnstoredEnv();
+    const unstored = createUnstoredStore(env.tab(owner));
+    const { session, reported } = rig({
+      unstored,
+      replica: loggingReplica({
+        enqueue: async () => { throw new Error("SQLITE_IOERR"); },
+      }),
+    });
+    await session.startup();
+    session.actions.enqueue([op("aaaaaaaa")], undefined, batchIdOf("draft-1"));
+    expect(parseEntry(env.storage.getItem(
+      entryKey(owner, batchIdOf("batch-1"))))).toMatchObject({
+      takesIn: "draft-1", ops: [op("aaaaaaaa")],
+    });
+    await session.actions.settled();
+    expect(session.queue.atRisk()).toBe(false);
+    expect(session.actions.storesAtOnce()).toBe(false);
+    expect(reported.unsent.at(-1)).toEqual([0, 1]);
   });
 
   test("not while a recovery holds the replica, whose mode stays ready",

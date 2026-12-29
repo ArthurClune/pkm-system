@@ -12,12 +12,14 @@ import { ReplicaError, ReplicaUnusableError,
          RpcLifecycleError } from "../replica/errors";
 import {
   jsonResponse, canonicalTitleOf, uidOf, batchIdOf, pendingRowIdOf, seqOf, bodyBatchId, jsonRecord,
-  objectContaining, sentBody, clientIdOf,
+  objectContaining, sentBody, clientIdOf, fakeUnstoredEnv,
 } from "../test-helpers";
 import { memReplica } from "./memReplica";
 import { parseStoredIntents } from "./poisonIntents";
 import { clientId, createOpQueue, QueueDisposedError, type Desync,
          type PoisonEvent } from "./opQueue";
+import { entryKey, parseEntry } from "./unstoredCore";
+import { createUnstoredStore } from "./unstoredStore";
 
 const op = (rawUid: string): BlockOp => ({ op: "delete", uid: uidOf(rawUid) });
 // Every test here picks an arbitrary batch-id string, same shape as the
@@ -3236,5 +3238,400 @@ describe("a listener subscribed in the same tick as the call still hears it", ()
     q.onSkipped(spy);
     await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the copy a batch has on the device", () => {
+  const ACK: OpsAck = { ok: true, ts: 1, applied: 1, seq: seqOf(7) };
+  const [B1, B2, B3, B4] = ["b1", "b2", "b3", "b4"].map(bid);
+  const turn = () => new Promise((done) => { setTimeout(done, 0); });
+
+  /** An offline queue over `replica` that keeps its batches, named b1, b2 and
+   * so on. `posts` has each POST's batch, and `keptAt` the batches that had
+   * an entry as it went out. */
+  async function keeping(
+    replica: Replica = memReplica(),
+    answer: (body: OpBatch) => OpsAck | Promise<OpsAck> = () => ACK,
+    { granted = true } = {},
+  ) {
+    const env = fakeUnstoredEnv();
+    const elsewhere = deferred<void>();
+    if (!granted) {
+      void env.tab(clientIdOf("other")).locks.request(
+        `pkm.unstored.${clientId}`, {}, () => elsewhere.promise);
+    }
+    const unstored = createUnstoredStore(env.tab(clientId));
+    await turn();
+    const entryOf = (id: BatchId) =>
+      parseEntry(env.storage.getItem(entryKey(clientId, id)));
+    let minted = 0;
+    const kept = (): BatchId[] => Array.from({ length: minted },
+      (_, i) => bid(`b${i + 1}`)).filter((id) => entryOf(id) !== null);
+    const posts: BatchId[] = [];
+    const keptAt: BatchId[][] = [];
+    const q = createOpQueue(replica, {
+      unstored,
+      newBatchId: () => bid(`b${minted += 1}`),
+      post: async (body) => {
+        posts.push(body.batch_id);
+        keptAt.push(kept());
+        return answer(body);
+      },
+    });
+    q.setOnline(false);
+    return { env, q, entryOf, kept, posts, keptAt,
+             grant: () => elsewhere.resolve() };
+  }
+
+  /** A replica whose next enqueues go as `next` says, in turn: "lane" fails,
+   * "lost" stores the row and loses the reply. The rest are stored. */
+  function replicaThat(...next: ("ok" | "lane" | "lost")[]) {
+    const replica = memReplica();
+    const store = replica.enqueue.bind(replica);
+    replica.enqueue = async (ops, id) => {
+      const how = next.shift() ?? "ok";
+      if (how === "lane") throw new Error(CANTOPEN);
+      const stored = await store(ops, id);
+      if (how === "lost") throw new RpcLifecycleError("timeout", "timed out");
+      return stored;
+    };
+    return replica;
+  }
+
+  /** b1 in the lane, b2 and b3 stored behind it, and b4 in the lane. */
+  async function laneAroundTwoStored(
+    answer?: (body: OpBatch) => OpsAck | Promise<OpsAck>,
+  ) {
+    const replica = replicaThat("lane", "ok", "ok", "lane");
+    const made = await keeping(replica, answer);
+    for (const uid of ["tuid-a", "tuid-b", "tuid-c", "tuid-d"]) {
+      made.q.enqueue([op(uid)]);
+    }
+    await made.q.settled();
+    await turn(); // the drain that each write kicked has met "offline"
+    expect(made.kept()).toEqual([B1, B2, B3, B4]);
+    return { ...made, replica };
+  }
+
+  /** The server refuses `id` and takes the rest. */
+  const refusing = (id: BatchId) => (body: OpBatch): OpsAck => {
+    if (body.batch_id === id) throw new ApiError(400, "/api/ops", "bad op");
+    return ACK;
+  };
+
+  test("is there when enqueue returns, under the id it is posted with",
+  async () => {
+    const { q, entryOf, kept, posts } = await keeping();
+    q.enqueue([{ op: "update_text", uid: uidOf("tuid-u1"), text: "x\uD800" }],
+              undefined, bid("draft-1"));
+    expect(entryOf(B1)).toMatchObject({
+      kind: "batch", takesIn: "draft-1", replica: true,
+      ops: [{ op: "update_text", uid: "tuid-u1", text: "x\uFFFD" }],
+    });
+    q.enqueue([op("tuid-u2")]);
+    expect(entryOf(B2)).toMatchObject({ takesIn: null });
+    await q.settled();
+    expect(kept()).toEqual([]); // stored, though not delivered
+    q.setOnline(true);
+    await q.drain();
+    expect(posts).toEqual([B1, B2]);
+  });
+
+  test("each batch's goes once that batch is stored", async () => {
+    const first = deferred<void>();
+    const replica = memReplica();
+    const store = replica.enqueue.bind(replica);
+    const second = deferred<void>();
+    const waits = [first.promise, second.promise];
+    replica.enqueue = async (ops, id) => {
+      await waits.shift();
+      return store(ops, id);
+    };
+    const { q, kept } = await keeping(replica);
+    const one = q.enqueue([op("tuid-u1")]);
+    q.enqueue([op("tuid-u2")]);
+    first.resolve();
+    await one.settled;
+    await vi.waitFor(() => { expect(kept()).toEqual([B2]); });
+    second.resolve();
+    await q.settled();
+    expect(kept()).toEqual([]);
+  });
+
+  test("a lane entry's stays through a failed POST and goes at the ack",
+  async () => {
+    let down = true;
+    const { q, kept } = await keeping(laneOnlyReplica(), () => {
+      if (down) throw new ApiError(503, "/api/ops");
+      return ACK;
+    });
+    q.enqueue([op("tuid-u1")]);
+    await q.settled();
+    expect(kept()).toEqual([B1]);
+    q.setOnline(true);
+    await q.drain();
+    expect(kept()).toEqual([B1]);
+    down = false;
+    await q.drain();
+    expect(kept()).toEqual([]);
+  });
+
+  test("a lane entry's goes when the server refuses it", async () => {
+    const { q, kept } = await keeping(laneOnlyReplica(), refusing(B1));
+    q.enqueue([op("tuid-u1")]);
+    q.enqueue([op("tuid-u2")]);
+    await q.settled();
+    q.setOnline(true);
+    await q.drain();
+    expect(q.holds("lane")).toBe(true);
+    expect(kept()).toEqual([B2]);
+  });
+
+  test("a stored batch behind a lane entry keeps its own until the lane " +
+       "empties", async () => {
+    const { q, kept, keptAt } = await keeping(replicaThat("lane"));
+    q.enqueue([op("tuid-a")]);
+    q.enqueue([op("tuid-b")]);
+    await q.settled();
+    expect(kept()).toEqual([B1, B2]);
+    q.setOnline(true);
+    await q.drain();
+    expect(keptAt).toEqual([[B1, B2], []]);
+  });
+
+  test("a stored batch's goes at its ack, with the lane still in use",
+  async () => {
+    const { q, posts, keptAt } = await laneAroundTwoStored();
+    q.setOnline(true);
+    await q.drain();
+    expect(posts).toEqual([B1, B2, B3, B4]);
+    expect(keptAt).toEqual([[B1, B2, B3, B4], [B2, B3, B4], [B3, B4], [B4]]);
+  });
+
+  test("a stored batch's goes when the drain finds its row gone", async () => {
+    const { q, replica, posts, keptAt } = await laneAroundTwoStored();
+    replica.rows.splice(0, 1); // b2, delivered by someone else
+    q.setOnline(true);
+    await q.drain();
+    expect(posts).toEqual([B1, B3, B4]);
+    expect(keptAt.at(-1)).toEqual([B4]);
+  });
+
+  test("a leased batch's stays until the commit that drops its row",
+  async () => {
+    const { q, kept, replica } = await laneAroundTwoStored();
+    await q.deliverLeased(replica.rows[0], () => undefined);
+    expect(kept()).toEqual([B2, B3, B4]);
+    q.settleCommitted([{ batch_id: B2, skipped: [] }]);
+    expect(kept()).toEqual([B3, B4]);
+    q.dispose();
+  });
+
+  test("a stored batch's goes when a reset discards it, and a lane entry's " +
+       "does not", async () => {
+    const { q, kept } = await laneAroundTwoStored();
+    q.settleDiscarded([{ batch_id: B2 }, { batch_id: B3 }]);
+    expect(kept()).toEqual([B1, B4]);
+  });
+
+  test("a stored batch's goes when a reset discards it with its POST out",
+  async () => {
+    const { q, kept, posts } = await laneAroundTwoStored(
+      ({ batch_id: id }) => id === B2 ? new Promise(() => undefined) : ACK);
+    q.setOnline(true);
+    await vi.waitFor(() => { expect(posts).toEqual([B1, B2]); });
+    q.settleDiscarded([{ batch_id: B2 }]);
+    expect(kept()).toEqual([B3, B4]);
+    q.dispose();
+  });
+
+  test("a stored batch behind a lane entry is not at risk without one",
+  async () => {
+    const { q, env, kept } = await keeping(replicaThat("lane"));
+    q.enqueue([op("tuid-a")]);
+    env.full = true;
+    q.enqueue([op("tuid-b")]);
+    expect(q.atRisk()).toBe(true);
+    await q.settled();
+    expect(kept()).toEqual([B1]);
+    expect(q.atRisk()).toBe(false);
+  });
+
+  test("a stored batch's goes when the server refuses it", async () => {
+    const { q, kept } = await laneAroundTwoStored(refusing(B2));
+    q.setOnline(true);
+    await q.drain();
+    expect(q.holds("poison")).toBe(true);
+    expect(kept()).toEqual([B3, B4]);
+    q.dispose();
+  });
+
+  test("a leased batch's goes when the server refuses it", async () => {
+    const { q, kept, replica } = await laneAroundTwoStored(refusing(B2));
+    await expect(q.deliverLeased(replica.rows[0], () => undefined))
+      .rejects.toMatchObject({ status: 400 });
+    expect(kept()).toEqual([B3, B4]);
+    q.dispose();
+  });
+
+  test("a batch whose persist reply was lost keeps its own until the lane " +
+       "copy is answered", async () => {
+    const { q, kept, posts, keptAt } = await keeping(replicaThat("lost"));
+    q.enqueue([op("tuid-a")]);
+    await q.settled();
+    q.setOnline(true);
+    await q.drain();
+    expect(posts).toEqual([B1, B1]); // the row, then the lane copy
+    expect(keptAt).toEqual([[B1], [B1]]);
+    expect(kept()).toEqual([]);
+  });
+
+  test("a lost reply's goes at the lane copy's ack, with the lane still in " +
+       "use", async () => {
+    const { q, posts, keptAt } =
+      await keeping(replicaThat("lane", "lost", "lane"));
+    for (const uid of ["tuid-a", "tuid-b", "tuid-c"]) q.enqueue([op(uid)]);
+    await q.settled();
+    q.setOnline(true);
+    await q.drain();
+    expect(posts.at(-1)).toBe(B3);
+    expect(keptAt.at(-1)).toEqual([B3]);
+  });
+
+  test("an over-limit batch has none, and is not at risk behind one that " +
+       "waits", async () => {
+    const opened = deferred<void>();
+    const replica = memReplica();
+    const store = replica.enqueue.bind(replica);
+    replica.enqueue = async (...args) => {
+      await opened.promise;
+      return store(...args);
+    };
+    const { q, env } = await keeping(replica);
+    q.enqueue([op("tuid-u1")]);
+    const refused = q.enqueue([{ op: "update_text", uid: uidOf("tuid-u2"),
+                                 text: "x".repeat(MAX_BLOCK_TEXT_CHARS + 1) }]);
+    expect(env.storage.length).toBe(1);
+    expect(q.atRisk()).toBe(false);
+    opened.resolve();
+    await expect(refused.settled).resolves.toMatchObject({ status: "failed" });
+    expect(env.storage.length).toBe(0);
+  });
+
+  test("one the replica refuses leaves none", async () => {
+    const { q, kept } = await keeping(memReplica({
+      enqueue: async () => {
+        throw new ReplicaError("unsupported title", { rejected: true });
+      },
+    }));
+    q.enqueue([op("tuid-u1")]);
+    expect(kept()).toEqual([B1]);
+    await q.settled();
+    expect(kept()).toEqual([]);
+    expect(q.waiting()).toBe(false);
+  });
+
+  test("dispose leaves every one, for a batch that fails after it too",
+  async () => {
+    const stop = deferred<void>();
+    let calls = 0;
+    const { q, kept } = await keeping(memReplica({
+      enqueue: async () => {
+        calls += 1;
+        if (calls > 1) await stop.promise;
+        throw new Error(CANTOPEN);
+      },
+    }));
+    const lane = q.enqueue([op("tuid-a")]);
+    await lane.settled;
+    q.enqueue([op("tuid-b")]); // with the replica
+    await vi.waitFor(() => { expect(calls).toBe(2); });
+    q.enqueue([op("tuid-c")]); // not sent yet
+    q.dispose();
+    expect(kept()).toEqual([B1, B2, B3]);
+    stop.resolve();
+    await q.settled();
+    expect(calls).toBe(2);
+    expect(kept()).toEqual([B1, B2, B3]);
+  });
+
+  test("a replica that cannot be opened marks every one", async () => {
+    const { q, entryOf } = await keeping(memReplica({
+      enqueue: async () => { throw new ReplicaUnusableError("no opfs"); },
+    }));
+    q.enqueue([op("tuid-a")]);
+    q.enqueue([op("tuid-b")]);
+    expect(entryOf(B1)).toMatchObject({ replica: true });
+    await q.settled();
+    q.enqueue([op("tuid-c")]);
+    for (const id of [B1, B2, B3]) {
+      expect(entryOf(id)).toMatchObject({ replica: false });
+    }
+  });
+
+  test("a replica that stops answering marks none: it may hold rows",
+  async () => {
+    const { q, entryOf } = await keeping(memReplica({
+      enqueue: async () => {
+        throw new RpcLifecycleError("worker-error", "replica worker failed");
+      },
+    }));
+    q.enqueue([op("tuid-a")]);
+    await q.settled();
+    expect(entryOf(B1)).toMatchObject({ replica: true });
+  });
+
+  test("a kept batch waits but is not at risk", async () => {
+    const { q } = await keeping(laneOnlyReplica());
+    const heard = vi.fn();
+    q.onAtRisk(heard);
+    const counts: [number, number][] = [];
+    q.onUnsentInMemory((lost, kept) => counts.push([lost, kept]));
+    expect(q.waiting()).toBe(false);
+    q.enqueue([op("tuid-u1")]);
+    expect([q.waiting(), q.atRisk()]).toEqual([true, false]);
+    await q.settled();
+    expect([q.waiting(), q.atRisk()]).toEqual([true, false]);
+    q.setOnline(true);
+    await q.drain();
+    expect(q.waiting()).toBe(false);
+    expect(counts).toEqual([[0, 1], [0, 0]]);
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  test("with the storage full a batch is still delivered, and is at risk " +
+       "until then", async () => {
+    const { q, env, posts } = await keeping(laneOnlyReplica());
+    const heard: boolean[] = [];
+    q.onAtRisk(() => heard.push(q.atRisk()));
+    const counts: [number, number][] = [];
+    q.onUnsentInMemory((lost, kept) => counts.push([lost, kept]));
+    q.enqueue([op("tuid-u1")]);
+    await q.settled();
+    env.full = true;
+    const lost = q.enqueue([op("tuid-u2")]);
+    expect(heard).toEqual([true]); // before anything is awaited
+    await q.settled();
+    expect(counts).toEqual([[0, 1], [1, 1]]);
+    expect(q.keepsUp()).toBe(false);
+    q.setOnline(true);
+    await expect(lost.delivered).resolves.toEqual({ status: "delivered" });
+    expect(posts).toEqual([B1, B2]);
+    expect(heard).toEqual([true, false]);
+    expect(counts.at(-1)).toEqual([0, 0]);
+  });
+
+  test("a batch made before the page load has its lock is not kept, then or " +
+       "later", async () => {
+    const { q, kept, grant } = await keeping(laneOnlyReplica(), undefined,
+                                             { granted: false });
+    q.enqueue([op("tuid-u1")]);
+    expect(q.atRisk()).toBe(true);
+    await q.settled();
+    grant();
+    await turn();
+    q.enqueue([op("tuid-u2")]);
+    expect(kept()).toEqual([B2]);
+    expect(q.atRisk()).toBe(true);
   });
 });

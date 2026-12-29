@@ -3,8 +3,12 @@
 // disables Firefox's back/forward cache).
 import { act, render } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
+import { clientIdOf, fakeUnstoredEnv, uidOf } from "../test-helpers";
 import { listeners } from "./listeners";
+import { memReplica } from "./memReplica";
+import { createOpQueue, type OpQueue } from "./opQueue";
 import { guardUnload, useUnloadGuard } from "./unloadGuard";
+import { createUnstoredStore } from "./unstoredStore";
 
 function fakeQueue(risk: boolean) {
   const changed = listeners<void>();
@@ -16,7 +20,7 @@ function fakeQueue(risk: boolean) {
 }
 
 function Harness({ queue, keepsUp = () => false }: {
-  queue: ReturnType<typeof fakeQueue>; keepsUp?: () => boolean;
+  queue: Pick<OpQueue, "atRisk" | "onAtRisk">; keepsUp?: () => boolean;
 }) {
   useUnloadGuard(queue, keepsUp);
   return null;
@@ -75,4 +79,40 @@ test("an owner that saves as the page goes does not make another ask", () => {
   expect(unloadAsks()).toBe(false);
   expect(unloadAsks()).toBe(true); // still waiting by the next one
   guardUnload(queue, null);
+});
+
+/** A mounted guard over a queue whose replica never answers. */
+async function guardedQueue(keepsUp: () => boolean) {
+  const owner = clientIdOf("tab-a");
+  const env = fakeUnstoredEnv();
+  const unstored = createUnstoredStore(env.tab(owner));
+  await new Promise((done) => { setTimeout(done, 0); });
+  const queue = createOpQueue(
+    memReplica({ enqueue: () => new Promise(() => undefined) }), { unstored });
+  render(<Harness queue={queue} keepsUp={keepsUp} />);
+  const write = () => queue.enqueue([{ op: "delete", uid: uidOf("tuid-u1") }]);
+  return { env, queue, write };
+}
+
+test("a batch with a copy on the device is not asked about, and attaches " +
+     "no listener", async () => {
+  const added = vi.spyOn(window, "addEventListener");
+  const { queue, write } = await guardedQueue(() => false);
+  write();
+  expect([queue.waiting(), queue.atRisk()]).toEqual([true, false]);
+  expect(unloadAsks()).toBe(false);
+  expect(added.mock.calls.map(([type]) => String(type)))
+    .not.toContain("beforeunload");
+});
+
+test("a batch the storage had no room for is asked about, unless it is " +
+     "about to be stored", async () => {
+  let keepsUp = true;
+  const { env, queue, write } = await guardedQueue(() => keepsUp);
+  env.full = true;
+  write();
+  expect(queue.atRisk()).toBe(true);
+  expect(unloadAsks()).toBe(false);
+  keepsUp = false;
+  expect(unloadAsks()).toBe(true);
 });

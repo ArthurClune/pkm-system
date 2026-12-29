@@ -12,6 +12,7 @@ function syncWith(overrides: Partial<Sync>): Sync {
     canEdit: true,
     pending: 0,
     unsentInMemory: 0,
+    keptOnDevice: 0,
     retryProblem: () => Promise.resolve(),
     dismissProblem: () => undefined,
     discardProblem: () => Promise.resolve(),

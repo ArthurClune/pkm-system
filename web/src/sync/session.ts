@@ -12,7 +12,7 @@
 // only effects reach. Every listener and report checks live() first, because
 // an owner's isMounted turns false at unmount, a microtask before the
 // deferred dispose() a StrictMode replay may cancel.
-import type { ClientId, RawTitle } from "../api/brands";
+import type { BatchId, ClientId, RawTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { OutlineReplayAction } from "../outline/outlineState";
 import type { Replica } from "../replica/client";
@@ -57,7 +57,8 @@ export interface SyncActions {
    * then rebuilds from a fresh snapshot. Pass discardPending=true to proceed
    * even when the flush cannot be delivered. */
   resetReplica(discardPending?: boolean): Promise<void>;
-  enqueue(ops: BlockOp[], scope?: readonly string[]): WriteTicket;
+  /** `takesIn`: the draft that these ops were flushed from. */
+  enqueue(ops: BlockOp[], scope?: readonly string[], takesIn?: BatchId): WriteTicket;
   attachOutlineReplay(ticket: WriteTicket, title: RawTitle,
                       replay: readonly OutlineReplayAction[]): void;
   /** Remote batches only — own echoes are filtered out here. */
@@ -132,7 +133,8 @@ export interface SyncReports {
   resync(): void;
   /** The queue's count; refreshPending is the only way to re-read it. */
   pending(n: number): void;
-  unsentInMemory(n: number): void;
+  /** The queue's onUnsentInMemory. */
+  unsentInMemory(lost: number, kept: number): void;
   /** Every event the session folds, in order. */
   event?(event: SyncEvent): void;
 }
@@ -304,7 +306,9 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     // desync: the batch committed.
     queue.onSkipped(() => fold({ type: "ops-skipped" })),
     queue.onPending((n) => { if (live()) report.pending(n); }),
-    queue.onUnsentInMemory((n) => { if (live()) report.unsentInMemory(n); }),
+    queue.onUnsentInMemory((lost, kept) => {
+      if (live()) report.unsentInMemory(lost, kept);
+    }),
     queue.onBarrier(noteBarrier),
     // Drains completing out of band finish a reconnect waiting on them.
     queue.onDrain((outcome) => {
@@ -465,8 +469,8 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
         }
       }
     },
-    enqueue: (ops, scope) => {
-      const ticket = queue.enqueue(ops, scope);
+    enqueue: (ops, scope, takesIn) => {
+      const ticket = queue.enqueue(ops, scope, takesIn);
       outlines.track(ticket, ops);
       local.emit({ ticket, ops });
       return ticket;
@@ -481,7 +485,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     subscribeLocal: local.add,
     subscribeOtherWrites: otherWrites.add,
     settled: () => queue.settled(),
-    storesAtOnce: () => keepsUp() && !queue.atRisk(),
+    storesAtOnce: () => keepsUp() && !queue.waiting(),
   };
 
   return {

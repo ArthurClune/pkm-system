@@ -26,9 +26,9 @@ const GENERATION = "gen-1";
 /** Puts `batches` where they belong among `rows`, in place. */
 export function putBackInto(
   rows: PendingBatch[], batches: readonly PutBackBatch[],
-  nextId: () => PendingBatch["id"],
+  follows: ReadonlyMap<BatchId, BatchId>, nextId: () => PendingBatch["id"],
 ): void {
-  const tail = queueFromFirstMissing(rows, batches);
+  const tail = queueFromFirstMissing(rows, batches, follows);
   const moved = tail.filter((next) => "row" in next).length;
   rows.splice(rows.length - moved, moved, ...tail.map((next) => {
     const { batch_id, ops, poisoned, seen_seq } = "row" in next ? next.row : {
@@ -53,6 +53,7 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
   // What replayLog's ackedInLog finds: a row deleted unpoisoned, until a
   // window at the journal's head or a snapshot.
   const acked = new Set<BatchId>();
+  const follows = new Map<BatchId, BatchId>();
   const pending = () => rows.filter((r) => !r.poisoned).length;
   const replica: Replica & { rows: PendingBatch[]; enqueued: BatchId[] } = {
     rows,
@@ -68,8 +69,9 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
       if (feed.next_since >= feed.latest_seq) acked.clear();
       return { status: "applied", cursor: seqOf(0) };
     },
-    enqueue: async (ops, batchId) => {
+    enqueue: async (ops, batchId, ahead) => {
       if (ops.length > 0) {
+        if (ahead !== undefined) follows.set(batchId, ahead);
         enqueued.push(batchId);
         rows.push({ id: pendingRowIdOf(nextId), batch_id: batchId, ops, poisoned: false });
         nextId += 1;
@@ -78,7 +80,7 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
     },
     putBack: async (batches) => {
       putBackInto(rows, batches.filter((b) => !acked.has(b.batchId)),
-                  () => pendingRowIdOf(nextId++));
+                  follows, () => pendingRowIdOf(nextId++));
       return { pending: pending() };
     },
     nextBatch: async () => rows.find((r) => !r.poisoned) ?? null,

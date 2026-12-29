@@ -668,14 +668,14 @@ export async function startClient(
       },
       // A lost reply rejects on this side while the worker's write goes on.
       // Not with a write failure armed, whose INSERT would store nothing.
-      enqueue: (ops, batchId) => {
+      enqueue: (ops, batchId, ahead) => {
         if (!loseArmed || writeArmed || state.workerDead) {
-          return deadLane(batchId, replica.enqueue(ops, batchId));
+          return deadLane(batchId, replica.enqueue(ops, batchId, ahead));
         }
         loseArmed = false;
         lostReplies += 1;
         lostReplyBatches.push(batchId);
-        replica.enqueue(ops, batchId).catch(() => undefined);
+        replica.enqueue(ops, batchId, ahead).catch(() => undefined);
         return Promise.reject(new RpcLifecycleError(
           "timeout", "proptest: replica RPC enqueue timed out"));
       },

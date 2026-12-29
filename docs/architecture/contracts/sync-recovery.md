@@ -134,10 +134,15 @@ order they were made, then the drafts in theirs.
 | A batch | In the replica |
 |---|---|
 | has a row in `pending_ops` | keeps it, and marks the place of those before it |
-| has no row | goes before the row of the first batch after it that has one, else at the end. The rows behind it get new ids |
+| has no row | goes before the first row known to come after it, else at the end. The rows behind it get new ids |
 | was acked since the last window (`ackedInLog`) | is not stored again |
 | has an op with no base hash | keeps it so |
 | has a row that the drain had read before a late put-back | is posted first, and may be posted once more under its new row id |
+
+| A row known to come after a batch | How |
+|---|---|
+| that of a batch later in the list | the list is in the order made |
+| one stored behind that batch, or behind a batch later in the list | `enqueue` names the last lane entry that has a copy (`ahead`), and the worker keeps the pair in `sync_client_meta` (`pending_follows`) with the row. It is needed when the row's own batch has no entry |
 
 | A batch put back | Posts |
 |---|---|
@@ -157,6 +162,7 @@ order they were made, then the drafts in theirs.
 |---|---|
 | The page is killed with text that has no entry: the storage was full, the browser has no Web Locks, or the page's own lock was not granted yet | A batch the replica had not stored is lost, unless its draft's entry stands in for it. A draft comes back as its entry last held it, if it had one |
 | This page load gets no usable replica | It leaves the entries of one that had a replica, so their text does not show until a page load that has one |
+| The replica's file is damaged and replaced between a batch with no entry being stored behind the lane and the put-back | The rows move to the new file, the `pending_follows` pairs do not. The lane's batches go behind that row, and an older text can win the line |
 | The device or the browser's storage process dies just after a write | The browser may not have put that write on disk |
 
 The rest need a draft's entry that stands in for its batch's, because the

@@ -1106,8 +1106,15 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
         // stop the worker persisting the row later, and an unmarked row
         // counts as ahead of the whole lane.
         setOutbox(markFollows(outbox, batchId));
+        // The mark ends with the page. This batch may have no copy to say
+        // that it came after the lane's, so the replica is told: of the last
+        // that has a copy, since no page load can put another back.
+        const ahead = outbox.entries
+          .filter((e) => !notKept.has(e.batchId)).at(-1);
         try {
-          const result = await replica.enqueue(ops, batchId);
+          const result = await (ahead === undefined
+            ? replica.enqueue(ops, batchId)
+            : replica.enqueue(ops, batchId, ahead.batchId));
           if (outbox.follows.has(batchId)) storedBehindLane.add(batchId);
           else dropCopy(batchId);
           if (qstate.disposed) {

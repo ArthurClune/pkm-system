@@ -10,7 +10,7 @@ import { SCHEMA_VERSION } from "./clientSchema";
 import type { ReplicaDb } from "./db";
 import { getMeta } from "./meta";
 import { queueFromFirstMissing } from "./putBackOrder";
-import { type DurablePendingRow, readPendingRows } from "./queue";
+import { type DurablePendingRow, readFollows, readPendingRows } from "./queue";
 import { ackedInLog, recordEnqueue } from "./replayLog";
 import { rewind } from "./rewind";
 
@@ -29,7 +29,8 @@ export function putBackBatches(db: ReplicaDb, batches: readonly PutBackBatch[],
                                nowMs: number): void {
   const acked = ackedInLog(db);
   const tail = queueFromFirstMissing(
-    readPendingRows(db), batches.filter((b) => !acked.has(b.batchId)));
+    readPendingRows(db), batches.filter((b) => !acked.has(b.batchId)),
+    readFollows(db));
   if (tail.length === 0) return;
   const generation = getMeta(db, "generation");
   db.transaction(() => {

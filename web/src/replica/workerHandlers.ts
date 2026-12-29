@@ -509,8 +509,9 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
   };
 
   return {
-    async enqueue({ ops, batchId }) {
-      return gate.run(() => withQueue((d) => enqueueBatch(d, ops, nowMs(), batchId)));
+    async enqueue({ ops, batchId, ahead }) {
+      return gate.run(() => withQueue((d) =>
+        enqueueBatch(d, ops, nowMs(), batchId, ahead)));
     },
     async putBack({ batches }) {
       return gate.run(() => withQueue((d) => {

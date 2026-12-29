@@ -394,6 +394,17 @@ test("enqueue round-trips: persisted, optimistic, drainable", async () => {
   });
 });
 
+test("a batch stored behind an unstored one is found behind it by a put-back", async () => {
+  const { replica } = await setup();
+  await replica.applySnapshot(SNAP);
+  const op = (text: string): BlockOp =>
+    ({ op: "update_text", uid: uidOf("uid_b1"), text });
+  await replica.enqueue([op("newer")], bid("newer"), bid("older"));
+  await replica.putBack([{ batchId: bid("older"), ops: [op("older")], seen: null }]);
+  expect((await replica.pendingBatches()).map((b) => b.batch_id))
+    .toEqual(["older", "newer"]);
+});
+
 test("a recovery lease gates enqueue and offline POST until the fresh database is ready", async () => {
   const t = await openRawTestDb();
   const enqueueDispatched = deferred();

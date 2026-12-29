@@ -258,11 +258,11 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
       };
       const read: typeof replica = {
         ...replica,
-        enqueue: async (ops, id) => {
+        enqueue: async (ops, id, ahead) => {
           if (laneAll === 0) leading.add(id);
           let stored;
           try {
-            stored = await replica.enqueue(ops, id);
+            stored = await replica.enqueue(ops, id, ahead);
           } catch (error: unknown) {
             leading.delete(id);
             if (mutants.copyGoneLost && laneAll > 0 && lostReplyIds.has(id)) {

@@ -214,6 +214,8 @@ export async function runQueueExample(
   /** Batches acked since the last window, which only a recovery's snapshot
    * stands for here: the replica does not store them again. */
   const ackedRows = new Set<BatchId>();
+  /** The lane entry each row was stored behind, as the queue named it. */
+  const follows = new Map<BatchId, BatchId>();
   const nextRowId = (): PendingBatch["id"] => pendingRowIdOf(nextRow++);
 
   const handOut = (): PendingBatch | null => {
@@ -231,7 +233,7 @@ export async function runQueueExample(
 
   const replica: Replica = {
     ...memReplica(),
-    enqueue: (ops, batchId) => {
+    enqueue: (ops, batchId, ahead) => {
       const info = model.batches.get(batchId)!;
       model.sends += 1;
       info.sent = model.sends;
@@ -250,6 +252,7 @@ export async function runQueueExample(
         }
         if (info.persist === "writeFails") throw new Error("SQLITE_IOERR: disk I/O error");
         rows.push({ id: nextRowId(), batch_id: batchId, ops, poisoned: false });
+        if (ahead !== undefined) follows.set(batchId, ahead);
         // A lost reply's lane copy may have been answered first.
         if (!lost || model.tabOnly.has(info.idx)) noteSafe(model, info.idx, !lost);
         return { pending: live(), batchId };
@@ -274,7 +277,8 @@ export async function runQueueExample(
         }
         call?.stored();
         const before = new Map(rows.map((r) => [r.batch_id, r.id]));
-        putBackInto(rows, batches.filter((b) => !ackedRows.has(b.batchId)), nextRowId);
+        putBackInto(rows, batches.filter((b) => !ackedRows.has(b.batchId)), follows,
+                    nextRowId);
         if (inFlight.some((p) => rows.some((r) => r.batch_id === p.batchId &&
             before.get(r.batch_id) !== r.id))) {
           count("put back: the row being posted gets a new id");

@@ -161,9 +161,11 @@ export interface Replica {
    * ALWAYS mints batchId BEFORE this call: if the reply is lost after the row
    * was persisted, the copy the caller retains still shares the row's id, so
    * a duplicate delivery hits the server's replay dedup instead of a
-   * create-collision 400. */
-  enqueue(ops: BlockOp[],
-          batchId: BatchId): Promise<{ pending: number; batchId: BatchId }>;
+   * create-collision 400. `ahead` names the last batch made before this one
+   * that is not stored and has a copy on the device, if there is one: a later
+   * page load's putBack then puts that one ahead of this. */
+  enqueue(ops: BlockOp[], batchId: BatchId,
+          ahead?: BatchId): Promise<{ pending: number; batchId: BatchId }>;
   /** Store the batches an earlier page load did not get stored, each where
    * it belongs, exactly as given. `batches` is everything that page load
    * kept, in the order it was made: one that has a row already is left as
@@ -228,7 +230,7 @@ export type ReplicaRpc = {
     result: ApplyResult;
   };
   enqueue: {
-    payload: { ops: BlockOp[]; batchId: BatchId };
+    payload: { ops: BlockOp[]; batchId: BatchId; ahead?: BatchId };
     result: { pending: number; batchId: BatchId };
   };
   putBack: {
@@ -290,7 +292,8 @@ export function createReplica(port: PortLike, terminate?: () => void,
     applyChanges: (feed, expectedPendingIds = []) => rpc.call("applyChanges", {
       feed, expectedPendingIds,
     }),
-    enqueue: (ops, batchId) => rpc.call("enqueue", { ops, batchId }),
+    enqueue: (ops, batchId, ahead) => rpc.call(
+      "enqueue", { ops, batchId, ...(ahead !== undefined ? { ahead } : {}) }),
     putBack: (batches) => rpc.call("putBack", { batches }),
     nextBatch: () => rpc.call("nextBatch"),
     pendingBatches: () => rpc.call("pendingBatches"),

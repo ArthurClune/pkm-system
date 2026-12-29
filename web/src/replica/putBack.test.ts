@@ -6,6 +6,7 @@ import type { BlockOp } from "../api/ops";
 import { applyChanges, applySnapshot, type Changes } from "./apply";
 import type { PutBackBatch, SeenAt } from "./client";
 import type { ReplicaDb } from "./db";
+import { getMeta, setMeta } from "./meta";
 import { putBackBatches } from "./putBack";
 import { allBatches, deleteBatch, enqueueBatch, markPoisoned, nextBatch,
          poisonedBatches, readPendingRows } from "./queue";
@@ -331,5 +332,54 @@ describe("putBackBatches", () => {
     } finally {
       whole.close();
     }
+  });
+});
+
+describe("a batch stored behind one that was not", () => {
+  const behind = (id: string, after: string, text = id) =>
+    enqueueBatch(t.db, [edit(LINE, text)], 100, batchIdOf(id), batchIdOf(after));
+  const recorded = () => getMeta(t.db, "pending_follows");
+
+  test("goes out after it, though only the replica knows of it", () => {
+    behind("newer", "older");
+    putBackBatches(t.db, [back("older", [edit(LINE, "older")])], NOW);
+    expect(queued()).toEqual(["older", "newer"]);
+    expect(textOf(LINE)).toBe("newer");
+  });
+
+  test("still does after a rebase in the same file", () => {
+    behind("newer", "older");
+    applySnapshot(t.db, SNAP, 200);
+    putBackBatches(t.db, [back("older", [edit(LINE, "older")])], NOW);
+    expect(queued()).toEqual(["older", "newer"]);
+  });
+
+  test("a batch with nothing ahead of it records nothing", () => {
+    store("s", [edit(LINE, "s")]);
+    expect(recorded()).toBeNull();
+  });
+
+  test("records of rows that are gone go at the next one", () => {
+    behind("first", "older");
+    deleteBatch(t.db, rowOf("first").id, batchIdOf("first"));
+    behind("second", "older");
+    expect(recorded()).not.toContain("first");
+    expect(recorded()).toContain("second");
+  });
+
+  test("a record that fails to be stored takes its row with it", () => {
+    const failing = failingOnce(t.db, /sync_client_meta/, "disk I/O error");
+    expect(() => enqueueBatch(failing, [edit(LINE, "x")], 100, batchIdOf("newer"),
+                              batchIdOf("older"))).toThrow();
+    expect(queued()).toEqual([]);
+  });
+
+  test("a damaged record places nothing and stops nothing", () => {
+    behind("newer", "older");
+    setMeta(t.db, "pending_follows", "[[");
+    putBackBatches(t.db, [back("older", [edit(LINE, "older")])], NOW);
+    expect(queued()).toEqual(["newer", "older"]);
+    behind("last", "older");
+    expect(queued()).toEqual(["newer", "older", "last"]);
   });
 });

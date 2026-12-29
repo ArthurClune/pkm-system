@@ -9,7 +9,7 @@ import type { OpBatch, OpsAck } from "../api/payloads";
 import type { Replica } from "../replica/client";
 import { ReplicaUnusableError, RpcLifecycleError } from "../replica/errors";
 import { batchIdOf, canonicalTitleOf, clientIdOf, defer, fakeUnstoredEnv,
-         pendingRowIdOf, seqOf, uidOf } from "../test-helpers";
+         type FakeUnstoredEnv, pendingRowIdOf, seqOf, uidOf } from "../test-helpers";
 import { memReplica } from "./memReplica";
 import { createOpQueue, type OpQueueDeps } from "./opQueue";
 import { entryKey, parseEntry } from "./unstoredCore";
@@ -415,4 +415,70 @@ describe("a claim that comes later", () => {
     await expect(back).resolves.toEqual({ status: "left" });
     expect(kept()).toEqual(["b1"]);
   });
+});
+
+describe("what an earlier page load stored behind its lane", () => {
+  /** A page load over `replica` that makes `edits` in turn, offline, and dies:
+   * "lane" is not stored, "bare" is stored or not with no room for a copy. */
+  async function died(replica: ReturnType<typeof memReplica>,
+                      edits: [id: string, how: "lane" | "bare" | "bare lane"][]) {
+    const env = fakeUnstoredEnv();
+    const owner = clientIdOf("before");
+    const unstored = createUnstoredStore(env.tab(owner));
+    await turn();
+    const ids = edits.map(([id]) => bid(id));
+    const store = replica.enqueue.bind(replica);
+    let how: string = "";
+    const q = createOpQueue({ ...replica, enqueue: (...args) =>
+      how.endsWith("lane") ? Promise.reject(new Error("disk I/O error")) : store(...args) }, {
+      unstored, clientId: owner, newBatchId: () => ids.shift()!,
+      poisonStore: { read: () => [], write: () => undefined },
+      post: () => new Promise(() => undefined),
+    });
+    q.setOnline(false);
+    for (const [id, next] of edits) {
+      how = next;
+      env.full = next.startsWith("bare");
+      await q.enqueue([op(id)]).settled;
+    }
+    env.full = false;
+    q.dispose();
+    env.kill(owner);
+    return env;
+  }
+  async function sent(replica: Replica, env: FakeUnstoredEnv): Promise<BatchId[]> {
+    const unstored = createUnstoredStore(env.tab(HERE));
+    await turn();
+    const posts: BatchId[] = [];
+    const q = createOpQueue(replica, { unstored, clientId: HERE,
+      poisonStore: { read: () => [], write: () => undefined },
+      post: async (body) => { posts.push(body.batch_id); return ACK; } });
+    q.setOnline(false);
+    await q.putBack(unstored.claimEarlier());
+    q.setOnline(true);
+    await q.drain();
+    return posts;
+  }
+
+  test("goes out behind it, though there was no room to keep it", async () => {
+    const replica = memReplica();
+    const env = await died(replica, [["older", "lane"], ["newer", "bare"]]);
+    expect(await sent(replica, env)).toEqual(["older", "newer"]);
+  });
+
+  test("goes out behind it when a later one in the lane had no copy either",
+  async () => {
+    const replica = memReplica();
+    const env = await died(replica, [["older", "lane"], ["lost", "bare lane"],
+                                     ["newer", "bare"]]);
+    expect(await sent(replica, env)).toEqual(["older", "newer"]);
+  });
+});
+
+test("a batch stored with the lane empty goes to the replica as it always did",
+async () => {
+  const enqueue = vi.fn(memReplica().enqueue);
+  const { q } = await after([], memReplica({ enqueue }));
+  await q.enqueue([op("x")]).settled;
+  expect(enqueue.mock.calls).toEqual([[[op("x")], bid("own-1")]]);
 });

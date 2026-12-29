@@ -1,11 +1,11 @@
 ---
 # pkm-rbnt
 title: An iOS home-screen app can lose text not yet stored, with no warning
-status: todo
+status: in-progress
 type: bug
 priority: normal
 created_at: 2026-12-27T16:38:11Z
-updated_at: 2026-12-27T18:04:12Z
+updated_at: 2026-12-29T15:45:55Z
 ---
 
 ## Symptom

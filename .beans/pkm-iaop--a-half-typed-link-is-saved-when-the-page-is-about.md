@@ -1,11 +1,11 @@
 ---
 # pkm-iaop
 title: A half-typed link is saved when the page is about to go but stays
-status: todo
+status: in-progress
 type: bug
 priority: low
 created_at: 2026-12-27T18:04:12Z
-updated_at: 2026-12-27T18:04:12Z
+updated_at: 2026-12-29T15:45:55Z
 ---
 
 ## Symptom

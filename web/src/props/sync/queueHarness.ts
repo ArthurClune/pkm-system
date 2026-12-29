@@ -53,7 +53,7 @@ import { entryKey } from "../../sync/unstoredCore";
 import { createUnstoredStore } from "../../sync/unstoredStore";
 import { batchIdOf, clientIdOf, fakeUnstoredEnv, pendingRowIdOf, seqOf,
          uidOf } from "../../test-helpers";
-import { claimProblems, copyProblems, deliveryProblems, followsLane, heardProblems, heldBy,
+import { behindProblems, claimProblems, copyProblems, deliveryProblems, followsLane, heardProblems, heldBy,
          holders, initialModel, keepsUpProblems, keptProblems, laneProblems, lockProblems,
          noteApplied, notePoisonRelease, notePost, noteRead, noteRepairDelete, noteSafe, releaseProblems,
          ticketProblem, unloadProblems, waitingProblems, type BatchInfo, type Fate, type Mark,
@@ -216,6 +216,8 @@ export async function runQueueExample(
   const ackedRows = new Set<BatchId>();
   /** The lane entry each row was stored behind, as the queue named it. */
   const follows = new Map<BatchId, BatchId>();
+  /** What is wrong with what the queue has named so. */
+  const misnamed: string[] = [];
   const nextRowId = (): PendingBatch["id"] => pendingRowIdOf(nextRow++);
 
   const handOut = (): PendingBatch | null => {
@@ -239,6 +241,15 @@ export async function runQueueExample(
       info.sent = model.sends;
       unsentEdits.delete(info.idx);
       if (model.inLane.size > 0) model.followed.add(info.idx);
+      if (ahead !== undefined) {
+        count("behind: a batch names a lane entry");
+        const last = [...model.inLane].at(-1);
+        if (last !== undefined && model.noCopy.has(last)) {
+          count("behind: a batch passes over a lane entry with no copy");
+        }
+      }
+      misnamed.push(...behindProblems(model, batchId, ahead,
+                                      new Set([...copies(), ...past.copies()])));
       const lost = info.persist === "lostReply" && info.refusal === "none";
       if (lost && gateHeld()) count("lost reply: the row persists after the timeout");
       if (lost && [...laneWaiting].some((b) => model.batches.get(b)!.idx < info.idx)) {
@@ -483,6 +494,7 @@ export async function runQueueExample(
     }
     return [...unloadProblems(model, asks, stored), ...waitingProblems(model, queue.waiting()),
             ...copyProblems(model, now, stored), ...laneProblems(model, laneTold),
+            ...misnamed,
             ...pastProblems()];
   };
   /** What is wrong now of what other page loads kept. */

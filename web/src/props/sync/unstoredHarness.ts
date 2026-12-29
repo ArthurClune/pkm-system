@@ -20,10 +20,14 @@
 //             claim that came late, or after a put-back that failed, may find
 //             a later one gone out before it is stored. So may one put back
 //             after a page load that started with the locks silent, and sent
-//             the later one, had no answer about it before it died. And
-//             nothing on the device says where one put back goes beside a
-//             later one that was stored with no copy
+//             the later one, had no answer about it before it died. A draft
+//             put back lands after them all. The rule leaves out one thing,
+//             and counts it: a draft standing in for its batch is judged by
+//             the table in § What the copy does not cover, not by this
 //   hold      no late put-back goes while a recovery or a poison repair runs
+//   hidden    a window that names a batch the server has takes no text off
+//             the replica that the server has and it brought no row for
+//             (harnessClient.ts)
 //   taken     no tab removes an entry of a page that is alive
 //             (harnessClient.ts)
 //   left      once the locks have answered, what a dead page load kept is put
@@ -47,7 +51,7 @@ import { batchIdOf, canonicalTitleOf, orderIdxOf, uidOf } from "../../test-helpe
 import { cancellable } from "./cancel";
 import { BAD_UID, FIXTURE_PAGE, type OpDraft, pageTitle, resolveOps, showOp, targetPool }
   from "./arbitraries";
-import { type HarnessClient, newDevice, startClient } from "./harnessClient";
+import { type HarnessClient, newDevice, type PutBackRecord, startClient } from "./harnessClient";
 import { initialModel } from "./model";
 import { checkQuiescent, OracleError } from "./oracle";
 import { quiesce, QuiesceError, TIMED_OUT, within } from "./quiesce";
@@ -324,12 +328,102 @@ async function runUnstored(
       tabs[at].failNextWrite();
       const first = enqueue(tabs[at], resolve(tabs[at].name, c.first), false);
       await first.settled;
-      const second = enqueue(tabs[at], resolve(tabs[at].name, c.second), false);
+      const second = enqueue(tabs[at], resolve(tabs[at].name, c.second), c.full);
       await second.settled;
       await die(at, c.hard);
       return `${first.id} not stored, then ${second.id}`;
     } finally {
       release();
+    }
+  };
+
+  /** The tab with the replica, when both can edit, send and claim. */
+  const holderAtEase = (): number => {
+    const at = tabs.findIndex((t) => t.hasReplica());
+    if (at === -1 || !online[0] || !online[1] || env.slow) return -1;
+    const it = tabs[at];
+    return it.canEdit() && !it.writeFailArmed() && !it.lostReplyArmed() ? at : -1;
+  };
+
+  const ackedAhead = async (
+    c: Extract<UnstoredCmd, { t: "ackedAhead" }>,
+  ): Promise<string | null> => {
+    const at = holderAtEase();
+    if (at === -1) return null;
+    const it = tabs[at];
+    const release = it.transport.stall("/api/ops");
+    const edit = async (drawn: OpDraft[], full: boolean): Promise<BatchId> => {
+      const { id, settled } = enqueue(it, resolve(it.name, drawn), full);
+      await settled;
+      return id;
+    };
+    try {
+      it.failNextWrite();
+      const first = await edit(c.first, false);
+      it.loseNextReply();
+      const second = await edit(c.second, false);
+      const third = await edit(c.third, true);
+      await die(at, true);
+      release();
+      env.slow = true;
+      it.goOfflineAfterPost(true);
+      loading();
+      await it.open();
+      loaded(it);
+      const calls = it.putBacks.length;
+      await waitUntil(() => !rows().has(second), 200);
+      it.goOfflineAfterPost(false);
+      online[at] = false;
+      it.offline();
+      await step({ t: "answerLocks" });
+      await waitUntil(() => it.putBacks.length > calls &&
+        it.putBacks.at(-1)?.outcome !== "waiting", 200);
+      await it.online();
+      online[at] = true;
+      return `${first} not stored, ${second} stored and sent, then ${third}`;
+    } finally {
+      release();
+    }
+  };
+
+  const shortWindows = async (
+    c: Extract<UnstoredCmd, { t: "shortWindows" }>,
+  ): Promise<string | null> => {
+    const at = holderAtEase();
+    if (at === -1) return null;
+    const [holder, dying] = [tabs[at], tabs[1 - at]];
+    if (dying.closed()) await dying.open();
+    if (!dying.canEdit()) return null;
+    const releases = [holder.transport.stall("/api/ops")];
+    const putBack = (id: BatchId): Promise<unknown> => waitUntil(() =>
+      holder.putBacks.some((call) => call.storedAt !== null && call.ids.includes(id)), 200);
+    try {
+      holder.failNextWrite();
+      const first = enqueue(holder, resolve(holder.name, c.first), false);
+      await first.settled;
+      await die(at, true);
+      releases.splice(0).forEach((release) => { release(); });
+      env.slow = true;
+      loading();
+      await holder.open();
+      loaded(holder);
+      releases.push(holder.transport.stall("/api/ops"));
+      await step({ t: "answerLocks" });
+      await putBack(first.id);
+      const before = await step({ t: "otherEdit", drafts: c.other });
+      await waitUntil(() => [...made.values()].every((m) =>
+        m.load !== other.loadId() || committed(m.id)), 200);
+      dying.transport.arm("dropAck");
+      const second = enqueue(dying, await stamped(resolve(dying.name, c.second)), false);
+      await waitUntil(() => dying.transport.committed.has(second.id), 200);
+      await die(1 - at, true);
+      await putBack(second.id);
+      holder.transport.limitWindows(1);
+      await holder.pull();
+      return `${before}; ${first.id} not stored, ${second.id} sent`;
+    } finally {
+      holder.transport.limitWindows(undefined);
+      releases.forEach((release) => { release(); });
     }
   };
 
@@ -348,6 +442,8 @@ async function runUnstored(
         return "";
       case "lateClaim": return lateClaim(c);
       case "storedBehind": return storedBehind(c);
+      case "ackedAhead": return ackedAhead(c);
+      case "shortWindows": return shortWindows(c);
       case "otherEdit": {
         const ops = resolve("B", c.drafts);
         const id = await other.edit(ops);
@@ -589,18 +685,42 @@ async function runUnstored(
     if (sent === undefined || sent.at > (storedAt ?? 0)) return false;
     return late || failed || unanswered.has(sent.by);
   };
-  const inOrder = [...made.values()].filter((m) => m.what === "batch" && landed.has(m.id));
+  const standIns = new Map(either.map(([batch, draft]) => [draft, batch]));
+  const landing = [...made.values()].filter((m) => landed.has(m.id) && !standIns.has(m.id));
+  const inOrder = [...landing.filter((m) => m.what === "batch"),
+                   ...landing.filter((m) => m.what === "draft")];
   inOrder.forEach((x, i) => inOrder.slice(i + 1).forEach((y) => {
     if (x.load !== y.load || order.indexOf(x.id) < order.indexOf(y.id)) return;
     if (overtaken(x.id, y.id)) count("a batch is overtaken by a later one");
-    else if (!y.kept && calls.some((call) => call.stored.includes(x.id))) {
-      count("a batch is put behind a later one that has no copy");
-    } else findings.push(`order: ${y.id} landed before ${x.id}`);
+    else findings.push(`order: ${y.id} landed before ${x.id}`);
   }));
+  for (const [draft, batch] of standIns) {
+    const later = inOrder.slice(inOrder.findIndex((m) => m.id === batch) + 1);
+    const of = made.get(batch)!;
+    const all = [...made.values()];
+    if (landed.has(draft) && later.some((m) => m.load === of.load && m.what === "batch" &&
+        all.indexOf(m) > all.indexOf(of) && order.indexOf(m.id) < order.indexOf(draft))) {
+      count("left out of the order rule: a stand-in draft after a later batch");
+    }
+  }
+  /** Whether `call` stored `x` with a row there of a later batch with no copy,
+   * and no row of a later one that it names. */
+  const aheadOfNoCopy = (call: PutBackRecord, x: BatchId): boolean => {
+    const from = made.get(x);
+    const all = [...made.values()];
+    return from?.what === "batch"
+      && !call.ids.slice(call.ids.indexOf(x)).some((id) => call.hadRow.includes(id))
+      && all.slice(all.indexOf(from) + 1).some((y) =>
+        y.load === from.load && y.what === "batch" && !y.kept && call.rows.includes(y.id));
+  };
 
   for (const call of calls) {
     if (call.late) count("put back: late");
     if (call.aheadOfRow) count("put back: ahead of a stored row");
+    if (call.stored.some((id) => aheadOfNoCopy(call, id))) {
+      count("put back: only the replica knows of a later one");
+      if (call.acked.length > 0) count("put back: beside one the server has acked");
+    }
     if (call.hadRow.length > 0) count("put back: its row is there");
     if (call.onServer.length > 0) count("put back: the server has it, its row gone");
     if (call.cutOff) {
@@ -611,6 +731,7 @@ async function runUnstored(
     if (call.outcome === "unusable") count("put back: no replica");
   }
   for (const c of tabs) if (c.putBackNamed() > 0) count("put back: named by a sync payload");
+  if (device.keptForRows) count("a window leaves queued a batch whose rows are to come");
   findings.push(...device.findings, ...tabs[0].deviceFindings().map((f) => `device: ${f}`));
   try {
     await checkQuiescent([tabs[0], other], server, { good: new Map(), bad: new Set() }, {

@@ -4,6 +4,12 @@
 // catch it (unstoredHarness.ts lists the rules).
 //   at the end always    a missing batch goes behind the stored row that
 //                        follows it (order)
+//   replica unasked      a missing batch is placed by the kept list alone,
+//                        whatever the replica stored behind it (order)
+//   acked unheard        a batch the server has acked is taken out of the list
+//                        before the order is worked out (order)
+//   rows not waited for  a window takes every batch it names off the queue,
+//                        its rows come or not (hidden)
 //   worker's position    a batch put back is stored as made at the replica's
 //                        own cursor (as kept)
 //   hashes filled        a missing base hash is taken from the replica's text
@@ -31,19 +37,40 @@ import { shortenClaimLimit, unstoredExamples, type UnstoredExamples } from "./un
 captureFaultWarnings("unstored text teeth");
 
 const mutants = vi.hoisted(() => ({
-  armed: null as "atTheEnd" | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
+  armed: null as "atTheEnd" | "replicaUnasked" | "ackedUnheard" | "rowsNotWaitedFor"
+    | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
     | "draftTwice" | "refusedUnshown" | "keptNowhere" | "lateUnclaimed" | "lateUnheeding"
     | "outstays" | null,
 }));
 
 vi.mock("../../replica/putBackOrder", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../replica/putBackOrder")>();
-  const atTheEnd: typeof real.queueFromFirstMissing = (rows, batches) => batches
-    .filter((b) => !rows.some((r) => r.batch_id === b.batchId)).map((batch) => ({ batch }));
+  const atTheEnd: typeof real.queueFromFirstMissing = (rows, batches, _, acked) => batches
+    .filter((b) => !acked.has(b.batchId) && !rows.some((r) => r.batch_id === b.batchId))
+    .map((batch) => ({ batch }));
   return {
     ...real,
-    queueFromFirstMissing: (...args: Parameters<typeof real.queueFromFirstMissing>) =>
-      mutants.armed === "atTheEnd" ? atTheEnd(...args) : real.queueFromFirstMissing(...args),
+    queueFromFirstMissing: (...args: Parameters<typeof real.queueFromFirstMissing>) => {
+      if (mutants.armed === "atTheEnd") return atTheEnd(...args);
+      const [rows, batches, follows, acked] = args;
+      if (mutants.armed === "ackedUnheard") {
+        return real.queueFromFirstMissing(
+          rows, batches.filter((b) => !acked.has(b.batchId)), follows, acked);
+      }
+      return real.queueFromFirstMissing(
+        rows, batches, mutants.armed === "replicaUnasked" ? new Map() : follows, acked);
+    },
+  };
+});
+
+vi.mock("../../replica/ackedRows", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../replica/ackedRows")>();
+  return {
+    ...real,
+    appliedPendingRows: (
+      ...[rows, applied, droppable, shipsTo]: Parameters<typeof real.appliedPendingRows>
+    ) => real.appliedPendingRows(
+      rows, applied, droppable, mutants.armed === "rowsNotWaitedFor" ? undefined : shipsTo),
   };
 });
 
@@ -157,6 +184,9 @@ expectMutantsCaught({
   suite: "unstored text property",
   mutants: {
     "a batch put back at the end always": mutant("atTheEnd", "order"),
+    "a batch put back with the replica's record unread": mutant("replicaUnasked", "order"),
+    "a batch put back with an acked one left out": mutant("ackedUnheard", "order"),
+    "a window that takes off what it has no rows of": mutant("rowsNotWaitedFor", "hidden"),
     "a batch put back at the worker's own position": mutant("workersPosition", "as kept"),
     "a missing hash filled in": mutant("hashesFilled", "as kept"),
     "a live tab's entries claimed": mutant("liveTaken", "taken"),

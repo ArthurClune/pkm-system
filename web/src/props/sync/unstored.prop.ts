@@ -26,8 +26,6 @@ const tally: Tally = new Map();
 // No floor, under ten in some run, so half of it is noise:
 //   "online"
 //   "put back: its page load dies first, stored"
-// No floor, seen only while shrinking: "a batch is put behind a later one that
-// has no copy". It is the one gap in the order rule (unstoredHarness.ts).
 // The "skipped" labels have none, since skipping less is no loss of reach.
 const REACH: Reach = {
   per: EXAMPLES,
@@ -37,6 +35,8 @@ const REACH: Reach = {
     "a draft is put back": 0.057,
     "a draft's copy stands in for its batch": 0.037,
     "a refused draft is shown": 0.025,
+    "a window leaves queued a batch whose rows are to come": 0.01,
+    "ackedAhead": 0.01,
     "answerLocks": 0.008,
     "bad": 0.014,
     "close": 0.08,
@@ -62,14 +62,17 @@ const REACH: Reach = {
     "page load with something to put back": 0.342,
     "pull": 0.032,
     "put back: ahead of a stored row": 0.092,
+    "put back: beside one the server has acked": 0.01,
     "put back: fails": 0.015,
     "put back: its page load dies first, not stored": 0.019,
     "put back: its row is there": 0.226,
     "put back: late": 0.369,
     "put back: named by a sync payload": 0.067,
     "put back: no replica": 0.168,
+    "put back: only the replica knows of a later one": 0.01,
     "put back: stored after a timeout": 0.031,
     "put back: the server has it, its row gone": 0.063,
+    "shortWindows": 0.01,
     "slowLocks": 0.05,
     "startup stops waiting for the locks": 0.017,
     "storedBehind": 0.105,

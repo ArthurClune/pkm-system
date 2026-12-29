@@ -63,6 +63,9 @@
 //             has any
 //   lane      the banners are told how many lane entries have a copy, and
 //             how many have none
+//   behind    (contracts/sync-recovery.md § Putting it back) a batch sent to
+//             the replica names the last lane entry that has a copy, and
+//             none that has no copy
 //
 // What earlier page loads kept (contracts/sync-recovery.md § Putting it
 // back). A load is dead at the start, or a tab that dies later; each edit of
@@ -428,6 +431,20 @@ export function lockProblems(m: QueueModel, held: ReadonlySet<PastLoad>): string
       ? [past.load] : []));
   return [...held].filter((load) => !inUse.has(load))
     .map((load) => `lock: the lock of load ${load.at} is held, ${load.state}`);
+}
+
+/** As the batch `id` is sent to the replica, `ahead` said to be before it. An
+ * entry that the lane took or lost this moment may be named or not. */
+export function behindProblems(m: QueueModel, id: BatchId, ahead: BatchId | undefined,
+                               copies: ReadonlySet<BatchId>): string[] {
+  if (ahead !== undefined && !copies.has(ahead)) {
+    return [`behind: ${id} is said to follow ${ahead}, which has no copy`];
+  }
+  const at = new Map([...m.batches].map(([batch, info]) => [info.idx, batch]));
+  const last = [...m.inLane].map((idx) => at.get(idx)!).filter((b) => copies.has(b)).at(-1);
+  const known = ahead === undefined || m.inLane.has(m.batches.get(ahead)!.idx);
+  return last === undefined || last === ahead || !known ? []
+    : [`behind: ${id} is said to follow ${ahead ?? "nothing"}, with ${last} in the lane`];
 }
 
 /** After a command settles: what the banners were last told of the lane. */

@@ -43,8 +43,17 @@ export type UnstoredCmd =
    * other is busy. */
   | { t: "lateClaim"; busy: Busy; own: OpDraft[]; drafts: OpDraft[]; fault: PutBackFault }
   /** The tab with the replica dies with one edit that was not stored and a
-   * later one that was, both unsent. */
-  | { t: "storedBehind"; first: OpDraft[]; second: OpDraft[]; hard: boolean }
+   * later one that was, both unsent; `full`, and the later has no copy. */
+  | { t: "storedBehind"; first: OpDraft[]; second: OpDraft[]; full: boolean; hard: boolean }
+  /** As storedBehind with three edits: the second is stored with its reply
+   * lost, the third has no copy. The next page load sends the second and goes
+   * offline, and only then do the locks answer. */
+  | { t: "ackedAhead"; first: OpDraft[]; second: OpDraft[]; third: OpDraft[] }
+  /** The tab with the replica dies with an edit that was not stored, and its
+   * next page load puts it back but can send nothing. The other tab dies with
+   * a later edit that the server took, which goes back behind it. The first
+   * then catches up by windows of one change. */
+  | { t: "shortWindows"; other: OpDraft[]; first: OpDraft[]; second: OpDraft[] }
   | { t: "otherEdit"; drafts: OpDraft[] }
   | { t: "otherRename"; from: number; to: number }
   | { t: "otherDelete"; at: number };
@@ -77,7 +86,12 @@ export function showUnstored(c: UnstoredCmd): string {
       return `lateClaim(${c.busy}, own ${ops(c.own)}, ${ops(c.drafts)}` +
         `${c.fault === null ? "" : `, ${c.fault}`})`;
     case "storedBehind":
-      return `storedBehind(${ops(c.first)}, ${ops(c.second)}${flag(c.hard, "hard")})`;
+      return `storedBehind(${ops(c.first)}, ${ops(c.second)}` +
+        `${flag(c.full, "storage full")}${flag(c.hard, "hard")})`;
+    case "ackedAhead":
+      return `ackedAhead(${ops(c.first)}, ${ops(c.second)}, ${ops(c.third)})`;
+    case "shortWindows":
+      return `shortWindows(other ${ops(c.other)}, ${ops(c.first)}, ${ops(c.second)})`;
     case "otherEdit": return `otherEdit(${ops(c.drafts)})`;
     case "otherRename":
       return `otherRename(${PAGE_TITLES[c.from]} -> ${PAGE_TITLES[c.to]})`;
@@ -140,7 +154,13 @@ const command: fc.Arbitrary<UnstoredCmd> = fc.oneof(
       own: editDrafts, drafts: editDrafts, fault: putBackFault }) },
   { weight: 3, arbitrary: fc.record({
       t: fc.constant("storedBehind" as const), first: editDrafts, second: editDrafts,
-      hard: fc.boolean() }) },
+      full: fc.boolean(), hard: fc.boolean() }) },
+  { weight: 2, arbitrary: fc.record({
+      t: fc.constant("ackedAhead" as const), first: editDrafts, second: editDrafts,
+      third: editDrafts }) },
+  { weight: 2, arbitrary: fc.record({
+      t: fc.constant("shortWindows" as const), other: editDrafts, first: editDrafts,
+      second: editDrafts }) },
   { weight: 3, arbitrary: fc.record({
       t: fc.constant("otherEdit" as const), drafts: editDrafts }) },
   { weight: 1, arbitrary: fc.tuple(title, fc.integer({ min: 1, max: PAGE_TITLES.length - 1 }))

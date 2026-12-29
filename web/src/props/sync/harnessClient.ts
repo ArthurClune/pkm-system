@@ -55,8 +55,9 @@
 // first connect then waits on the startup's pending read and the startup
 // run itself. A load given connectAt connects that many ticks after its
 // mount begins instead, whether or not the startup has finished.
-import type { BatchId, ClientId, SyncSeq } from "../../api/brands";
+import type { BatchId, BlockUid, ClientId, SyncSeq } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
+import type { Changes } from "../../replica/apply";
 import { createReplica, type PutBackBatch, type Replica } from "../../replica/client";
 import { ReplicaUnusableError, RpcLifecycleError } from "../../replica/errors";
 import { computeEditability, heldForPoison, type ReplicaMode, type SyncEvent,
@@ -64,6 +65,7 @@ import { computeEditability, heldForPoison, type ReplicaMode, type SyncEvent,
 import type { ReplicaDb } from "../../replica/db";
 import { getMeta } from "../../replica/meta";
 import { allBatches } from "../../replica/queue";
+import { ackedInLog } from "../../replica/replayLog";
 import { serveRpc, toPortLike } from "../../replica/rpc";
 import { failingOnce, openRawTestDb, type TestDb } from "../../replica/testDb";
 import { LEASE_EXPIRED } from "../../replica/recoveryLease";
@@ -132,11 +134,14 @@ export interface Device {
   posted: Map<BatchId, { at: number; by: ClientId }>;
   /** Every tab's batches the server took, by the body it took first. */
   committed: Map<BatchId, string>;
+  /** A window short of the head left queued a batch it named. */
+  keptForRows: boolean;
 }
 
 export async function newDevice(): Promise<Device> {
   return { raw: await openRawTestDb(), env: fakeUnstoredEnv(), holder: null, alive: new Set(),
-           poisonIntents: [], findings: [], clock: 0, posted: new Map(), committed: new Map() };
+           poisonIntents: [], findings: [], clock: 0, posted: new Map(), committed: new Map(),
+           keptForRows: false };
 }
 
 /** One call that puts batches back, as the page load that made it saw it. */
@@ -151,6 +156,10 @@ export interface PutBackRecord {
   /** Of `ids`: those with a row before it, and those it gave one. */
   hadRow: BatchId[];
   stored: BatchId[];
+  /** Every row before it, in order. */
+  rows: BatchId[];
+  /** Of `ids`: those with no row whose ack the replica still remembers. */
+  acked: BatchId[];
   /** Of `ids`: those with no row that the server had already. */
   onServer: BatchId[];
   /** One it stored went ahead of a row that was there. */
@@ -210,6 +219,9 @@ export interface HarnessClient {
   online(): Promise<void>;
   /** The socket going down. */
   offline(): void;
+  /** Armed, the socket goes down as the next POST is acked, before the queue
+   * hears of it. */
+  goOfflineAfterPost(armed: boolean): void;
   /** Enqueues `ops` and waits for persistence only; delivery runs in the
    * background, as in the app. */
   edit(ops: BlockOp[]): Promise<BatchId>;
@@ -492,10 +504,33 @@ export async function startClient(
   };
 
   /** The stored batches, in their order; none in a file with no schema. */
-  const storedIds = (): BatchId[] => db.select("SELECT 1 AS n FROM sqlite_master WHERE " +
-    "type = 'table' AND name = 'pending_ops'", ["n"]).length === 0 ? []
+  const hasSchema = (): boolean => db.select("SELECT 1 AS n FROM sqlite_master WHERE " +
+    "type = 'table' AND name = 'pending_ops'", ["n"]).length > 0;
+  const ackedIds = (): Set<BatchId> => hasSchema() ? ackedInLog(db) : new Set();
+  const storedIds = (): BatchId[] => !hasSchema() ? []
     : db.select("SELECT batch_id FROM pending_ops ORDER BY id", ["batch_id"])
       .map((row) => batchIdOf(String(row.batch_id)));
+
+  const shownTexts = (): Map<BlockUid, string> => new Map(
+    db.select("SELECT uid, text FROM blocks", ["uid", "text"]).map((r) => [r.uid, r.text]));
+  /** Texts the server has that a window took off the replica, though it
+   * brought nothing of their block or of one above it. Where it did, a delete
+   * still pending may take the block with the parent it has now. */
+  const noteHidden = async (feed: Changes, before: ReadonlyMap<BlockUid, string>,
+                            now: ReadonlyMap<BlockUid, string>): Promise<void> => {
+    const { blocks } = await server.snapshot();
+    const above = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
+    const brought = new Set<string>([...feed.blocks.map((b) => b.uid),
+                                     ...feed.tombstones.map((t) => t.entity_id)]);
+    for (const { uid, text } of blocks) {
+      if (before.get(uid) !== text || now.get(uid) === text) continue;
+      let at: BlockUid | null = uid;
+      while (at !== null && !brought.has(at)) at = above.get(at) ?? null;
+      if (at !== null) continue;
+      device.findings.push(`hidden: a window took ${JSON.stringify(text)} off ${uid}, ` +
+        "which the server has and the window did not bring");
+    }
+  };
 
   /** What the row of a batch just put back changed of it: a put-back sends
    * the ops as they were made, and the position they were made at or none. */
@@ -611,12 +646,14 @@ export async function startClient(
         const call: PutBackRecord = {
           life: clientId, late: !session.queue.holds("startup"),
           ids: batches.map((b) => b.batchId), outcome: "waiting", storedAt: null,
-          hadRow: [], stored: [], onServer: [], aheadOfRow: false, cutOff: false,
+          hadRow: [], stored: [], rows: [], acked: [], onServer: [], aheadOfRow: false, cutOff: false,
           error: null,
         };
         putBacks.push(call);
         const before = storedIds();
+        call.rows = before;
         call.hadRow = call.ids.filter((id) => before.includes(id));
+        call.acked = call.ids.filter((id) => ackedIds().has(id));
         call.onServer = call.ids.filter((id) => !before.includes(id) &&
           device.committed.has(id));
         const sent = replica.putBack(batches).then((result) => {
@@ -684,7 +721,18 @@ export async function startClient(
         return replica.init();
       },
       applyChanges: async (feed, expectedPendingIds) => {
+        const named = new Set((feed.applied_batches ?? []).map((b) => b.batch_id));
+        const queued = storedIds();
+        const first = queued.findIndex((id) => !named.has(id));
+        // A batch the server has, behind one it has not, whose rows a window
+        // short of the head may not have.
+        const before = feed.next_since < feed.latest_seq && first !== -1 &&
+          queued.slice(first).some((id) => named.has(id)) ? shownTexts() : null;
         const res = await replica.applyChanges(feed, expectedPendingIds);
+        if (before !== null && res.status === "applied") {
+          if (storedIds().some((id) => named.has(id))) device.keptForRows = true;
+          await noteHidden(feed, before, shownTexts());
+        }
         if (killOnNeedsBootstrap && res.status === "needs-bootstrap") {
           killOnNeedsBootstrap = false;
           killCurrent();
@@ -774,7 +822,13 @@ export async function startClient(
           if (!device.posted.has(body.batch_id)) {
             device.posted.set(body.batch_id, { at: device.clock, by: clientId });
           }
-          return doors.post(body);
+          const sent = doors.post(body);
+          if (!offlineAfterPost) return sent;
+          offlineAfterPost = false;
+          return sent.then((ack) => {
+            if (!state.ended) goOffline(current());
+            return ack;
+          });
         },
         unstored: createUnstoredStore({ ...tab, storage: {
           get length() { return tab.storage.length; },
@@ -893,6 +947,7 @@ export async function startClient(
   if (firstStart === "fails") transport.arm("snapshot5xx");
   let life = buildLife(transport.newLife());
   let offline = false;
+  let offlineAfterPost = false;
   let closed = false;
 
   // The harness awaits the connect chain the app's socket handler leaves
@@ -902,6 +957,8 @@ export async function startClient(
     transport.setOffline(false);
     return l.session.onSocketStatus(true);
   };
+
+  const current = (): Life => life;
 
   const goOffline = (l: Life): void => {
     offline = true;
@@ -1004,6 +1061,7 @@ export async function startClient(
     unsentInMemory: () => life.state.unsentInMemory,
     online: () => goOnline(life),
     offline: () => goOffline(life),
+    goOfflineAfterPost(armed) { offlineAfterPost = armed; },
     async edit(ops) {
       if (ops.length === 0) throw new Error("an edit needs at least one op");
       const l = life;

@@ -59,6 +59,8 @@ export interface Transport extends TransportLife {
   setOffline(offline: boolean): void;
   arm(fault: Fault): void;
   clearFaults(): void;
+  /** As the option windowLimit, from now on. */
+  limitWindows(limit: number | undefined): void;
   /** Request bodies of every POST /api/ops the server answered 2xx, first
    * time only, keyed by batch id. Recorded on arrival, so a reply then
    * dropped, or discarded because its life ended, is still here. */
@@ -148,8 +150,10 @@ export function withWindowLimit(path: string, windowLimit?: number): string {
 }
 
 export function createTransport(server: ServerControl, broken?: Broken,
-                                { windowLimit, signal, pacing, committed = new Map() }: TransportOptions = {},
+                                { windowLimit: firstLimit, signal, pacing,
+                                  committed = new Map() }: TransportOptions = {},
 ): Transport {
+  let windowLimit = firstLimit;
   let offline = false;
   let faults: Fault[] = [];
   const firedCounts: Record<Fault, number> = {
@@ -388,6 +392,7 @@ export function createTransport(server: ServerControl, broken?: Broken,
     setOffline: (next) => { offline = next; },
     arm: (fault) => { faults = [...faults, fault]; },
     clearFaults: () => { faults = []; },
+    limitWindows: (limit) => { windowLimit = limit; },
     stall: (prefix) => {
       let release = (): void => undefined;
       const stall = {

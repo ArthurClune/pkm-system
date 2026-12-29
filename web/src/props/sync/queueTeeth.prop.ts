@@ -55,6 +55,9 @@
 //                        copied (unload)
 //   copies as lost       a lane entry with a copy is counted as one without
 //                        (lane)
+//   order unsaid         a batch stored behind the lane does not name what is
+//                        ahead of it (behind)
+//   bare entry named     it names one that has no copy (behind)
 //   copies not waiting   only batches with no copy count as waiting (waiting)
 //   recovery unheeded    the queue says it keeps up while a recovery holds
 //                        the replica (unload)
@@ -119,6 +122,7 @@ const mutants = vi.hoisted(() => ({
   fullUnsaid: false,
   copiesLost: false,
   copiesNotWaiting: false,
+  orderUnsaid: false,
   lateUnheeding: false,
   lateInLine: false,
   startupUnlimited: false,
@@ -187,8 +191,9 @@ vi.mock("../../sync/rejection", async (importOriginal) => {
 
 vi.mock("../../replica/putBackOrder", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../replica/putBackOrder")>();
-  const atTheEnd: typeof real.queueFromFirstMissing = (rows, batches) => batches
-    .filter((b) => !rows.some((r) => r.batch_id === b.batchId)).map((batch) => ({ batch }));
+  const atTheEnd: typeof real.queueFromFirstMissing = (rows, batches, _, acked) => batches
+    .filter((b) => !acked.has(b.batchId) && !rows.some((r) => r.batch_id === b.batchId))
+    .map((batch) => ({ batch }));
   return {
     ...real,
     queueFromFirstMissing: (...args: Parameters<typeof real.queueFromFirstMissing>) =>
@@ -262,7 +267,8 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
           if (laneAll === 0) leading.add(id);
           let stored;
           try {
-            stored = await replica.enqueue(ops, id, ahead);
+            stored = await replica.enqueue(
+              ops, id, mutants.orderUnsaid ? undefined : ahead);
           } catch (error: unknown) {
             leading.delete(id);
             if (mutants.copyGoneLost && laneAll > 0 && lostReplyIds.has(id)) {
@@ -472,6 +478,7 @@ const disarm = (): void => {
   mutants.fullUnsaid = false;
   mutants.copiesLost = false;
   mutants.copiesNotWaiting = false;
+  mutants.orderUnsaid = false;
   mutants.lateUnheeding = false;
   mutants.lateInLine = false;
   mutants.startupUnlimited = false;
@@ -591,6 +598,14 @@ expectMutantsCaught({
     "a lane entry with a copy that is told as lost miscounts the lane": {
       catches: ["lane"], disarm,
       arm: () => { mutants.copiesLost = true; },
+    },
+    "a batch that does not say what it follows leaves its place unknown": {
+      catches: ["behind"], disarm,
+      arm: () => { mutants.orderUnsaid = true; },
+    },
+    "a batch said to follow one with no copy leaves its place unknown": {
+      catches: ["behind"], disarm,
+      arm: () => { mutants.fullUnsaid = true; },
     },
     "a queue that forgets its copied batches says none waits": {
       catches: ["waiting"], disarm,

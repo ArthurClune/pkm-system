@@ -11,7 +11,7 @@
 // else is `role="status"`.
 import { useEffect, useState } from "react";
 import { useSyncActions, useSyncEditability, useSyncHealth,
-         type SyncProblem, type SyncStatus } from "../sync/SyncProvider";
+         type SyncHealth, type SyncProblem, type SyncStatus } from "../sync/SyncProvider";
 import { useConfirm } from "./ConfirmDialog";
 
 type ProblemOf<K extends SyncProblem["kind"]> = Extract<SyncProblem, { kind: K }>;
@@ -39,16 +39,28 @@ function PoisonDiscoveryBanner({ problem, actions }: {
   );
 }
 
-/** The sentence naming edits that live only in this tab's memory: shared by
- * the replica-unusable banner (every pending op is in-memory there) and
- * the offline connectivity banner (a replica can keep failing writes to the
- * fallback lane beside healthy durable rows), so both name the same risk in
- * the same words. */
-function memoryOnlySentence(unsentInMemory: number): string | null {
-  if (unsentInMemory === 0) return null;
-  return `${unsentInMemory} unsent change`
-    + `${unsentInMemory === 1 ? " exists" : "s exist"} only in memory here. `
-    + `Reloading or closing this tab discards ${unsentInMemory === 1 ? "it" : "them"}.`;
+/** The sentences about the edits that neither the replica nor the server has:
+ * first those that live only in this tab's memory, then those with a copy on
+ * the device, which the next page load puts back. Shared by the
+ * replica-unusable banner and the offline connectivity banner (a replica can
+ * keep failing writes to the fallback lane beside healthy durable rows), so
+ * both say it in the same words. Null when there are none. */
+function unsentSentences(
+  { unsentInMemory: lost, keptOnDevice: kept }:
+    Pick<SyncHealth, "unsentInMemory" | "keptOnDevice">,
+): string | null {
+  const sentences: string[] = [];
+  if (lost > 0) {
+    sentences.push(
+      `${lost} unsent change${lost === 1 ? " exists" : "s exist"} only in memory here.`,
+      `Reloading or closing this tab discards ${lost === 1 ? "it" : "them"}.`);
+  }
+  if (kept > 0) {
+    sentences.push(
+      `${kept} unsent change${kept === 1 ? " is" : "s are"} kept on this device, `
+      + `and ${kept === 1 ? "is" : "are"} sent when the server can be reached.`);
+  }
+  return sentences.length === 0 ? null : sentences.join(" ");
 }
 
 /** The second sentence turns on connectivity, because the truth does.
@@ -56,32 +68,30 @@ function memoryOnlySentence(unsentInMemory: number): string | null {
  * that died), which is never `rejected`, so opQueue always retains here —
  * but retained ops live in the in-memory fallback lane. So "still being
  * saved" is true while the socket is up and delivering, and false the moment
- * it is not: a refresh or a closed tab then takes them. The copy stays
- * conditional even with useUnloadGuard installed, because the guard does not
- * hold on iPad, so the unconditional reassurance would be a promise we cannot
- * keep there. Offline with nothing pending is neither a promise to make nor a
- * loss to warn about, so the first sentence stands alone. A paused problem
- * delivers nothing whatever the socket does, so it says so and names what
- * only memory holds, without "You are offline". */
+ * it is not: a refresh or a closed tab then takes those with no copy on the
+ * device. The copy stays conditional even with useUnloadGuard installed,
+ * because the guard does not hold on iPad, so the unconditional reassurance
+ * would be a promise we cannot keep there. Offline with nothing pending is
+ * neither a promise to make nor a loss to warn about, so the first sentence
+ * stands alone. A paused problem delivers nothing whatever the socket does,
+ * so it says so and names what is unsent, without "You are offline". */
 function onlineOnlySafetyCopy(
-  status: SyncStatus, unsentInMemory: number, paused: boolean,
+  status: SyncStatus, unsent: string | null, paused: boolean,
 ): string | null {
   if (paused) {
-    const sentence = memoryOnlySentence(unsentInMemory);
     return " Changes are paused until you reload."
-      + (sentence === null ? "" : ` ${sentence}`);
+      + (unsent === null ? "" : ` ${unsent}`);
   }
   if (status === "connected") {
     return " Your changes are still being saved to the server.";
   }
-  const sentence = memoryOnlySentence(unsentInMemory);
-  return sentence === null ? null : ` You are offline: ${sentence}`;
+  return unsent === null ? null : ` You are offline: ${unsent}`;
 }
 
-function ReplicaUnusableBanner({ problem, status, unsentInMemory, actions }: {
+function ReplicaUnusableBanner({ problem, status, unsent, actions }: {
   problem: ProblemOf<"replica-unusable">;
   status: SyncStatus;
-  unsentInMemory: number;
+  unsent: string | null;
   actions: BannerActions;
 }) {
   // Reload, not Retry: the worker latches a failed open for the session,
@@ -92,7 +102,7 @@ function ReplicaUnusableBanner({ problem, status, unsentInMemory, actions }: {
   return (
     <div className="ws-banner" role="status">
       Working online only — offline editing is unavailable for now.
-      {onlineOnlySafetyCopy(status, unsentInMemory, problem.paused === true)}
+      {onlineOnlySafetyCopy(status, unsent, problem.paused === true)}
       <button type="button" onClick={actions.reload}>
         Reload
       </button>
@@ -230,10 +240,10 @@ function ReplicaStalledBanner({ problem, actions }: {
 
 /** One banner per problem kind, dispatched exhaustively: a new SyncProblem
  * kind fails to typecheck here rather than rendering nothing. */
-function DeliveryProblemBanner({ problem, status, unsentInMemory, actions }: {
+function DeliveryProblemBanner({ problem, status, unsent, actions }: {
   problem: SyncProblem;
   status: SyncStatus;
-  unsentInMemory: number;
+  unsent: string | null;
   actions: BannerActions;
 }) {
   switch (problem.kind) {
@@ -241,8 +251,7 @@ function DeliveryProblemBanner({ problem, status, unsentInMemory, actions }: {
       return <PoisonDiscoveryBanner problem={problem} actions={actions} />;
     case "replica-unusable":
       return <ReplicaUnusableBanner problem={problem} status={status}
-                                    unsentInMemory={unsentInMemory}
-                                    actions={actions} />;
+                                    unsent={unsent} actions={actions} />;
     case "outline-rejected":
       return <OutlineRejectedBanner problem={problem} actions={actions} />;
     case "rejected-batch":
@@ -252,12 +261,12 @@ function DeliveryProblemBanner({ problem, status, unsentInMemory, actions }: {
   }
 }
 
-function ConnectivityBanner({ status, canEdit, pending, unsentInMemory,
+function ConnectivityBanner({ status, canEdit, pending, unsent,
                               readOnlyReason, syncingAfterReconnect }: {
   status: SyncStatus;
   canEdit: boolean;
   pending: number;
-  unsentInMemory: number;
+  unsent: string | null;
   readOnlyReason?: string;
   syncingAfterReconnect: boolean;
 }) {
@@ -269,18 +278,17 @@ function ConnectivityBanner({ status, canEdit, pending, unsentInMemory,
       </div>
     );
   }
-  // unsentInMemory is the lane's share of `pending` (a replica that opens
-  // and then fails every write): edits held only in memory, so it is named
-  // regardless of whether editing is currently allowed.
-  const memoryOnly = memoryOnlySentence(unsentInMemory);
+  // `unsent` is about the lane's share of `pending` (a replica that opens and
+  // then fails every write), so it is named regardless of whether editing is
+  // currently allowed.
   if (!canEdit) {
-    // A full stop already closing readOnlyReason must not double up when the
-    // memory-only sentence is appended after it.
+    // A full stop already closing readOnlyReason must not double up when
+    // `unsent` is appended after it.
     const reasonEndsSentence = readOnlyReason?.trim().endsWith(".") ?? false;
     return (
       <div className="ws-banner" role="status">
         Offline — editing paused: {readOnlyReason}
-        {memoryOnly !== null && (reasonEndsSentence ? ` ${memoryOnly}` : `. ${memoryOnly}`)}
+        {unsent !== null && (reasonEndsSentence ? ` ${unsent}` : `. ${unsent}`)}
       </div>
     );
   }
@@ -288,21 +296,21 @@ function ConnectivityBanner({ status, canEdit, pending, unsentInMemory,
     <div className="ws-banner" role="status">
       Offline — {pending === 0 ? "changes will sync on reconnect"
         : `${pending} change${pending === 1 ? "" : "s"} pending`}
-      {memoryOnly !== null && `. ${memoryOnly}`}
+      {unsent !== null && `. ${unsent}`}
     </div>
   );
 }
 
 export function OfflineIndicator() {
-  const { status, pending, unsentInMemory, problem } = useSyncHealth();
+  const { status, pending, unsentInMemory, keptOnDevice, problem } = useSyncHealth();
+  const unsent = unsentSentences({ unsentInMemory, keptOnDevice });
   const { canEdit, readOnlyReason } = useSyncEditability();
   const { retryProblem, dismissProblem, discardProblem,
           resetReplica } = useSyncActions();
   const { confirm, dialog } = useConfirm();
 
-  // A reload destroys the in-memory fallback lane, which in an online-only
-  // session is the only place undelivered ops live. Ask first, the way
-  // resetReplica does. useUnloadGuard now covers this button
+  // A reload destroys what of the fallback lane has no copy on the device.
+  // Ask first, the way resetReplica does. useUnloadGuard now covers this button
   // too, but it does not replace this confirm: beforeunload is unreliable in an
   // iOS standalone PWA, and this wording says what is actually at stake.
   const reloadForOnlineOnly = async (): Promise<void> => {
@@ -335,11 +343,10 @@ export function OfflineIndicator() {
     <>
       {problem !== undefined && (
         <DeliveryProblemBanner problem={problem} status={status}
-                               unsentInMemory={unsentInMemory}
-                               actions={actions} />
+                               unsent={unsent} actions={actions} />
       )}
       <ConnectivityBanner status={status} canEdit={canEdit} pending={pending}
-                          unsentInMemory={unsentInMemory}
+                          unsent={unsent}
                           readOnlyReason={readOnlyReason}
                           syncingAfterReconnect={syncingAfterReconnect} />
       {dialog}

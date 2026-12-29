@@ -42,6 +42,12 @@
 //   copy gone at once    a batch's copy goes as it is enqueued (copy)
 //   copy gone stored     a stored batch's copy goes though it follows a lane
 //                        entry (copy)
+//   copy gone, lost      a lost reply's copy goes once its row is stored,
+//                        though its lane copy waits behind another (copy)
+//   copy outstays        a stored batch that followed no lane entry keeps its
+//                        copy once the lane fills after it (copy)
+//   place unsaid         a stored batch with no copy, behind a lane entry,
+//                        does not count as at risk (unload)
 //   copy kept for good   a batch's copy never goes (copy)
 //   full unsaid          a batch the storage had no room for counts as
 //                        copied (unload)
@@ -51,6 +57,7 @@
 //   recovery unheeded    the queue says it keeps up while a recovery holds
 //                        the replica (unload)
 import { afterEach, beforeEach, vi } from "vitest";
+import type { BatchId } from "../../api/brands";
 import type { ClientRuntimeDeps } from "../../sync/clientRuntime";
 import type { BarrierOwner } from "../../sync/queueState";
 import { expectMutantsCaught } from "../gate";
@@ -81,6 +88,9 @@ const mutants = vi.hoisted(() => ({
   claimUnsaid: false,
   copyGoneAtOnce: false,
   copyGoneStored: false,
+  copyGoneLost: false,
+  copyOutstays: false,
+  placeUnsaid: false,
   copyStays: false,
   fullUnsaid: false,
   copiesLost: false,
@@ -142,11 +152,40 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
     createOpQueue: (...[replica, deps]: Parameters<typeof real.createOpQueue>) => {
       const post = deps?.post;
       const store = deps?.unstored;
+      /** Every lane entry, copied or not. */
+      let laneAll = 0;
+      /** What `placeUnsaid` counts as at risk, and whom it tells. */
+      const bare = new Set<BatchId>();
+      const riskHeard = new Set<() => void>();
+      /** Batches sent with the lane empty, and removals `copyOutstays` has
+       * put off until it is again, or until the batch is posted or discarded:
+       * past that any rule sees them. */
+      const leading = new Set<BatchId>();
+      const putOff = new Set<BatchId>();
+      const ended = new Set<BatchId>();
+      const end = (id: BatchId): void => {
+        ended.add(id);
+        if (putOff.delete(id)) store?.remove(id);
+      };
       const read: typeof replica = {
         ...replica,
         enqueue: async (ops, id) => {
-          const stored = await replica.enqueue(ops, id);
+          if (laneAll === 0) leading.add(id);
+          let stored;
+          try {
+            stored = await replica.enqueue(ops, id);
+          } catch (error: unknown) {
+            leading.delete(id);
+            if (mutants.copyGoneLost && laneAll > 0 && lostReplyIds.has(id)) {
+              // Answered once the row is stored, since the worker is a FIFO.
+              replica.pendingCount().then(() => store?.remove(id), () => undefined);
+            }
+            throw error;
+          }
           if (mutants.copyGoneStored) store?.remove(id);
+          if (mutants.placeUnsaid && bare.delete(id)) {
+            queueMicrotask(() => riskHeard.forEach((fn) => { fn(); }));
+          }
           return stored;
         },
         nextBatch: () => replica.nextBatch().catch((error: unknown) => {
@@ -161,11 +200,25 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
           putBatch: (id, ops, takesIn) => {
             const kept = store.putBatch(id, ops, takesIn);
             if (mutants.copyGoneAtOnce) store.remove(id);
+            if (!kept) bare.add(id);
             return kept || mutants.fullUnsaid;
           },
-          remove: (id) => { if (!mutants.copyStays) store.remove(id); },
+          remove: (id) => {
+            bare.delete(id);
+            if (mutants.copyStays) return;
+            if (!mutants.copyOutstays || !leading.delete(id)) {
+              store.remove(id);
+              return;
+            }
+            // By then a batch sent in the same step may have reached the lane.
+            setImmediate(() => {
+              if (laneAll > 0 && !ended.has(id)) putOff.add(id);
+              else store.remove(id);
+            });
+          },
         },
         post: (body) => {
+          end(body.batch_id);
           const sent = post(body);
           const misjudged = mutants.inLeased && (mutants.leasedNotTerminal ||
             (mutants.laneAheadNotTerminal && body.batch_id !== mutants.leasedBatch));
@@ -177,7 +230,13 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         },
       });
       let lane = 0;
-      queue.onUnsentInMemory((n) => { lane = n; });
+      queue.onUnsentInMemory((lost, kept) => {
+        lane = lost;
+        laneAll = lost + kept;
+        if (laneAll > 0) return;
+        putOff.forEach((id) => { store?.remove(id); });
+        putOff.clear();
+      });
       let armed = false;
       let called = false;
       const calling = (run: () => void): void => {
@@ -194,7 +253,12 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         atRisk: () => {
           armed ||= queue.atRisk();
           if (mutants.guardStays) return armed;
+          if (mutants.placeUnsaid) return bare.size > 0;
           return mutants.waitingNotCounted ? lane > 0 : queue.atRisk();
+        },
+        onAtRisk: (fn: () => void) => {
+          riskHeard.add(fn);
+          return queue.onAtRisk(fn);
         },
         keepsUp: () => queue.keepsUp() ||
           (mutants.recoveryUnheeded && queue.holds("recovery") && !queue.atRisk()),
@@ -205,6 +269,7 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
             else fn(lost, kept);
           }),
         settleDiscarded: (batches: Parameters<typeof queue.settleDiscarded>[0]) => {
+          batches.forEach((b) => { end(b.batch_id); });
           if (!mutants.discardUnsaid) queue.settleDiscarded(batches);
         },
         holds: (o: BarrierOwner) => !mutants.holdsNothing && queue.holds(o),
@@ -286,6 +351,9 @@ const disarm = (): void => {
   mutants.claimUnsaid = false;
   mutants.copyGoneAtOnce = false;
   mutants.copyGoneStored = false;
+  mutants.copyGoneLost = false;
+  mutants.copyOutstays = false;
+  mutants.placeUnsaid = false;
   mutants.copyStays = false;
   mutants.fullUnsaid = false;
   mutants.copiesLost = false;
@@ -370,6 +438,18 @@ expectMutantsCaught({
     "a stored batch's copy that goes under a lane entry is missed": {
       catches: ["copy"], disarm,
       arm: () => { mutants.copyGoneStored = true; },
+    },
+    "a lost reply's copy that goes under its lane entry is missed": {
+      catches: ["copy"], disarm,
+      arm: () => { mutants.copyGoneLost = true; },
+    },
+    "a stored batch's copy that waits for a lane it never followed stays": {
+      catches: ["copy"], disarm,
+      arm: () => { mutants.copyOutstays = true; },
+    },
+    "a stored batch with no copy whose place is not counted is missed": {
+      catches: ["unload"], disarm,
+      arm: () => { mutants.placeUnsaid = true; },
     },
     "a copy that never goes is one too many": {
       catches: ["copy"], disarm,

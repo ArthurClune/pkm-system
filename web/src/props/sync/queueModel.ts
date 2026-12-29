@@ -43,19 +43,23 @@
 //             quiescence names each owner the queue holds and the model
 //             does not
 //   unload    after every command settles, a reload asks first while a
-//             batch is only in this tab and has no copy on the device, and
-//             asks nothing once each such batch is stored, delivered or
-//             refused. A stored row whose reply was lost may go either way
-//             until its lane copy is answered. The queue keeps up when no
+//             batch with no copy on the device is only in this tab, or is
+//             stored behind an unanswered lane entry, since its place goes
+//             with the page. It asks nothing once each such batch is stored
+//             with the lane empty, delivered or refused. A stored row whose
+//             reply was lost may go either way until its lane copy is
+//             answered, and one that followed the lane until the lane
+//             empties. The queue keeps up when no
 //             batch waits and no recovery holds the replica, and not while
 //             one does or two batches wait
 //   waiting   the queue says that a batch waits while one is only in this
 //             tab, copy or not, with the same either-way for a lost reply
 //   copy      after every command settles, a batch the storage had room for
-//             has its copy while it is only in this tab, and once stored
-//             while an earlier lane entry is unanswered. It has none once it
-//             is refused, answered, or stored with the lane empty, and one
-//             the storage had no room for never has any
+//             has its copy while it is only in this tab or in the lane, and
+//             once stored while an earlier lane entry is unanswered. It has
+//             none once it is refused or answered, or stored with the lane
+//             empty then or now, and one the storage had no room for never
+//             has any
 //   lane      the banners are told how many lane entries have a copy, and
 //             how many have none
 import type { BatchId } from "../../api/brands";
@@ -99,6 +103,8 @@ export interface QueueModel {
   noCopy: Set<number>;
   /** Edits the queue holds in its lane, not answered yet. */
   inLane: Set<number>;
+  /** Edits sent to the replica while the lane held an earlier one. */
+  followed: Set<number>;
   /** Edits safe by now that the queue was never told are. */
   untold: Set<number>;
   batches: Map<BatchId, BatchInfo>;
@@ -115,7 +121,7 @@ export function initialModel(): QueueModel {
   return {
     startup: false, recovery: false, poison: new Set(), releaseWithRepair: false,
     lane: false, offline: false, dead: false, tabOnly: new Set(), untold: new Set(),
-    noCopy: new Set(), inLane: new Set(),
+    noCopy: new Set(), inLane: new Set(), followed: new Set(),
     batches: new Map(), applied: [], acked: new Set(), discarded: new Set(), violations: [],
   };
 }
@@ -212,13 +218,29 @@ export function noteSafe(m: QueueModel, idx: number, told: boolean): void {
   else m.untold.add(idx);
 }
 
-/** After a command settles: whether a reload would ask. */
-export function unloadProblems(m: QueueModel, asks: boolean): string[] {
-  const lost = [...m.tabOnly].filter((idx) => m.noCopy.has(idx));
+/** Whether `info`'s batch, its row stored, goes behind an unanswered lane
+ * entry. */
+export function followsLane(m: QueueModel, info: BatchInfo): boolean {
+  return m.followed.has(info.idx) && [...m.inLane].some((idx) => idx < info.idx);
+}
+
+/** Whether the queue may still take it to: it may wait for the lane to empty,
+ * later entries included. */
+const mayFollowLane = (m: QueueModel, info: BatchInfo): boolean =>
+  m.followed.has(info.idx) && m.inLane.size > 0;
+
+/** After a command settles: whether a reload would ask. `stored`: the
+ * batches whose durable row is there. */
+export function unloadProblems(m: QueueModel, asks: boolean,
+                               stored: ReadonlySet<BatchId>): string[] {
+  const bare = [...m.batches].filter(([, info]) => m.noCopy.has(info.idx));
+  const lost = bare.filter(([id, info]) => m.tabOnly.has(info.idx) ||
+    (stored.has(id) && followsLane(m, info))).map(([id]) => id);
   if (!asks && lost.length > 0) {
-    return [`unload: edit ${lost.join(", ")} only in this tab, and a reload asks nothing`];
+    return [`unload: a reload loses ${lost.join(", ")} or its place, and asks nothing`];
   }
-  if (asks && lost.length === 0 && ![...m.untold].some((idx) => m.noCopy.has(idx))) {
+  if (asks && lost.length === 0 && !bare.some(([id, info]) => m.untold.has(info.idx) ||
+      (stored.has(id) && mayFollowLane(m, info)))) {
     return ["unload: a reload asks with nothing to lose"];
   }
   return [];
@@ -235,15 +257,8 @@ export function waitingProblems(m: QueueModel, waiting: boolean): string[] {
   return [];
 }
 
-/** Whether `info`'s batch, its row stored, follows an unanswered lane entry. */
-export function followsLane(m: QueueModel, info: BatchInfo): boolean {
-  return !m.inLane.has(info.idx) && [...m.inLane].some((idx) => idx < info.idx);
-}
-
 /** After a command settles: which batches have a copy on the device.
- * `stored`: those whose durable row is there. Once the lane entries that a
- * stored batch follows are answered, its copy may stay while later ones are
- * in the lane. */
+ * `stored`: those whose durable row is there. */
 export function copyProblems(m: QueueModel, copies: ReadonlySet<BatchId>,
                              stored: ReadonlySet<BatchId>): string[] {
   return [...m.batches].flatMap(([id, info]) => {
@@ -251,10 +266,11 @@ export function copyProblems(m: QueueModel, copies: ReadonlySet<BatchId>,
     const has = copies.has(id);
     if (m.noCopy.has(idx)) return has ? [`copy: ${id} has one, with the storage full`] : [];
     if (m.tabOnly.has(idx)) return has ? [] : [`copy: ${id} only in this tab, and has none`];
+    if (m.inLane.has(idx)) return has ? [] : [`copy: ${id} in the lane, and has none`];
     if (stored.has(id) && followsLane(m, info)) {
       return has ? [] : [`copy: ${id} stored behind a lane entry, and has none`];
     }
-    const may = m.untold.has(idx) || m.inLane.has(idx) || (stored.has(id) && m.inLane.size > 0);
+    const may = stored.has(id) && mayFollowLane(m, info);
     return has && !may ? [`copy: ${id} needs none, and has one`] : [];
   });
 }

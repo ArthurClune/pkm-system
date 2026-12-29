@@ -52,8 +52,10 @@ const REACH: Reach = {
   // mark meets a running repair here; a repair holds poison, so no
   // rejection, and so no mark, comes while it runs.
   floors: {
+    "copy: a batch stored before the lane filled has none": 0.099,
     "copy: a lane entry has none": 0.118,
     "copy: a lane entry has one": 0.439,
+    "copy: a lost reply behind the lane has one, its row stored": 0.063,
     "copy: a stored batch keeps its own behind the lane": 0.138,
     "desync: lane rejection": 0.031,
     "desync: local refusal": 0.345,
@@ -138,6 +140,7 @@ const REACH: Reach = {
     "startup released, others held": 0.032,
     "unload: a held batch leaves the gate": 0.136,
     "unload: an edit waits for the replica": 0.499,
+    "unload: a stored batch with no copy behind the lane": 0.032,
     "unload: an edit with no copy waits for the replica": 0.092,
     "unmatched round, no repair": 0.003,
     "worker dies under the drain's read, the lane waiting: an owner holds": 0.008,

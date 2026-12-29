@@ -195,6 +195,7 @@ export async function runQueueExample(
     ...memReplica(),
     enqueue: (ops, batchId) => {
       const info = model.batches.get(batchId)!;
+      if (model.inLane.size > 0) model.followed.add(info.idx);
       const lost = info.persist === "lostReply" && info.refusal === "none";
       if (lost && gateHeld()) count("lost reply: the row persists after the timeout");
       if (lost && [...laneWaiting].some((b) => model.batches.get(b)!.idx < info.idx)) {
@@ -367,19 +368,29 @@ export async function runQueueExample(
   let online = true;
   let edits = 0;
 
-  /** Stored batches seen to keep a copy behind the lane: reach only. */
-  const keptBehind = new Set<BatchId>();
+  /** Stored batches already counted beside the lane: reach only. */
+  const besideLane = new Set<BatchId>();
   /** What is wrong now of the batches that wait, and of their copies. */
   const waitProblems = (): string[] => {
     const now = copies();
     const stored = new Set(rows.map((r) => r.batch_id));
     for (const id of stored) {
-      if (!now.has(id) || keptBehind.has(id) ||
-          !followsLane(model, model.batches.get(id)!)) continue;
-      keptBehind.add(id);
-      count("copy: a stored batch keeps its own behind the lane");
+      const info = model.batches.get(id)!;
+      if (model.inLane.size === 0 || besideLane.has(id)) continue;
+      besideLane.add(id);
+      const has = now.has(id);
+      if (!followsLane(model, info)) {
+        if (!model.followed.has(info.idx) && !model.inLane.has(info.idx) && !has) {
+          count("copy: a batch stored before the lane filled has none");
+        }
+      } else if (model.inLane.has(info.idx)) {
+        if (has) count("copy: a lost reply behind the lane has one, its row stored");
+      } else {
+        count(has ? "copy: a stored batch keeps its own behind the lane"
+          : "unload: a stored batch with no copy behind the lane");
+      }
     }
-    return [...unloadProblems(model, asks), ...waitingProblems(model, queue.waiting()),
+    return [...unloadProblems(model, asks, stored), ...waitingProblems(model, queue.waiting()),
             ...copyProblems(model, now, stored), ...laneProblems(model, laneTold)];
   };
 

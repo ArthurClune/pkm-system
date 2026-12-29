@@ -9,8 +9,9 @@ import type { DraftEntry } from "./unstoredCore";
 import type { Claim, UnstoredStore } from "./unstoredStore";
 
 /** How long startup waits for the answers about dead page loads' locks. The
- * locks are asked for with `ifAvailable`, whose answer takes milliseconds, so
- * only a browser whose lock service has stopped reaches this. */
+ * locks are asked for with `ifAvailable`, whose answer takes milliseconds. This
+ * is reached when the browser's lock service has stopped, or when the page was
+ * frozen or its main thread blocked for as long. */
 export const CLAIM_LIMIT_MS = 2_000;
 
 export interface PutBackFlow {

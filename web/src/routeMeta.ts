@@ -49,6 +49,17 @@ export function routeMetaFor(pathname: string): StaticRoute | undefined {
   return STATIC_ROUTES.find((r) => r.path === canonical);
 }
 
+/** The routes a search for `query` finds: each of its words starts a word of
+ * the label, in any case, as a page title is matched. */
+export function routesMatching(query: string): StaticRoute[] {
+  const wanted = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (wanted.length === 0) return [];
+  return STATIC_ROUTES.filter((r) => {
+    const words = r.label.toLowerCase().split(" ");
+    return wanted.every((w) => words.some((word) => word.startsWith(w)));
+  });
+}
+
 /** null under PAGE_ROUTE_PREFIX: PageView sets its own title. */
 export function documentTitleFor(pathname: string): string | null {
   if (pathname.toLowerCase().startsWith(PAGE_ROUTE_PREFIX)) return null;

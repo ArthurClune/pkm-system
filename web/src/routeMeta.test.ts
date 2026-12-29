@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { documentTitleFor, NOT_FOUND_TITLE, ROUTES, routeMetaFor,
-         STATIC_ROUTES } from "./routeMeta";
+         routesMatching, STATIC_ROUTES } from "./routeMeta";
 
 describe("routeMetaFor", () => {
   it.each([
@@ -42,4 +42,16 @@ it("static routes have distinct ids and paths", () => {
 it("ROUTES maps each static route's id to its path", () => {
   for (const r of STATIC_ROUTES) expect(ROUTES[r.id]).toBe(r.path);
   expect(Object.keys(ROUTES)).toHaveLength(STATIC_ROUTES.length);
+});
+
+it.each([
+  ["Todos", ["todos"]],
+  ["  current   WORK ", ["currentWork"]],
+  ["work", ["currentWork"]],
+  ["da no", ["journal"]],
+  ["odos", []],
+  ["todos list", []],
+  ["", []],
+])("routesMatching(%j) goes by the start of each word", (query, ids) => {
+  expect(routesMatching(query).map((r) => r.id)).toEqual(ids);
 });

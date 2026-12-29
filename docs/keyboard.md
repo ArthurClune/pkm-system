@@ -37,6 +37,9 @@ bindings.
 | Shift+Enter | Open the highlighted result in the right sidebar |
 | Escape | Cancel and clear the search |
 
+The results include the app's own views, such as Todos, Files and Settings,
+marked "App view". They always open in the main pane.
+
 ## Editing a block
 
 ### Moving between blocks

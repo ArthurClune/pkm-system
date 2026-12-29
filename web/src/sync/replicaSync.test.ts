@@ -60,7 +60,7 @@ function fakeReplica(over: Partial<Replica> = {},
   };
   return {
     calls,
-    init: () => rec<ReplicaInit>("init", { empty: false, cursor: seqOf(5),
+    init: () => rec<ReplicaInit>("init", { empty: false, cursor: seqOf(5), generation: "gen-1",
                                         schemaMismatch: false,
                                         plainSpaceTitleCanonicalization: false,
                                         pendingBatches: [],
@@ -70,6 +70,7 @@ function fakeReplica(over: Partial<Replica> = {},
     applyChanges: (f: Changes) =>
       rec<ApplyResult>("applyChanges", { status: "applied", cursor: f.next_since }),
     enqueue: () => rec("enqueue", { pending: 0, batchId: bid("batch-1") }),
+    putBack: () => rec("putBack", { pending: 0 }),
     nextBatch: () => rec<PendingBatch | null>("nextBatch", null),
     deleteBatch: () => rec("deleteBatch", { pending: 0 }),
     markPoisoned: () => rec("markPoisoned", { pending: 0, matched: true }),
@@ -3180,7 +3181,7 @@ describe("replica mode exits", () => {
     const started = sync.start();
     sync.noteUnavailable(deadWorker());
     init.resolve({
-      empty: false, cursor: seqOf(5), schemaMismatch: false,
+      empty: false, cursor: seqOf(5), generation: "gen-1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     });
     await started;

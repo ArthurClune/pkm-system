@@ -22,6 +22,7 @@ import { isCorruptionMessage, isUnreadableFileMessage,
 import { getMeta, plainSpaceTitleCanonicalizationActive } from "./meta";
 import { handleLocalApi } from "./localApi/router";
 import { pendingSetStillCovered } from "./pendingGuard";
+import { putBackBatches } from "./putBack";
 import { allBatches, deleteBatch, type DurablePendingRow, enqueueBatch,
          importPendingRows, markPoisoned, nextBatch, pendingCount,
          poisonedBatches, readPendingRows } from "./queue";
@@ -511,6 +512,12 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
     async enqueue({ ops, batchId }) {
       return gate.run(() => withQueue((d) => enqueueBatch(d, ops, nowMs(), batchId)));
     },
+    async putBack({ batches }) {
+      return gate.run(() => withQueue((d) => {
+        putBackBatches(d, batches, nowMs());
+        return { pending: pendingCount(d) };
+      }));
+    },
     async nextBatch() {
       return gate.run(() => withQueue(nextBatch));
     },
@@ -550,6 +557,7 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
         return {
           empty: getMeta(d, "generation") === null,
           cursor: parseSyncSeq(Number(getMeta(d, "cursor") ?? 0)) ?? INITIAL_SEQ,
+          generation: getMeta(d, "generation"),
           schemaMismatch: getMeta(d, "schema_version") !== SCHEMA_VERSION,
           pendingBatches,
           plainSpaceTitleCanonicalization:

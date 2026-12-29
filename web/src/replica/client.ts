@@ -75,6 +75,8 @@ export interface ReplicaInit {
   /** true => never bootstrapped; fetch a snapshot before serving reads */
   empty: boolean;
   cursor: SyncSeq;
+  /** the journal `cursor` counts in; null when never bootstrapped */
+  generation: string | null;
   /** stored schema_version differs from this build's: recovery required
    * (flush pendingBatches first — docs/architecture/sync-recovery.md
    * § runRecovery) */
@@ -162,6 +164,12 @@ export interface Replica {
    * create-collision 400. */
   enqueue(ops: BlockOp[],
           batchId: BatchId): Promise<{ pending: number; batchId: BatchId }>;
+  /** Store the batches an earlier page load did not get stored, each where
+   * it belongs, exactly as given. `batches` is everything that page load
+   * kept, in the order it was made: one that has a row already is left as
+   * it is and places the others. Stored rows behind one of them get new
+   * ids, so an id read before this call may match nothing after it. */
+  putBack(batches: readonly PutBackBatch[]): Promise<{ pending: number }>;
   nextBatch(): Promise<PendingBatch | null>;
   /** All queued batches, oldest first (recovery flush reads). */
   pendingBatches(): Promise<PendingBatch[]>;
@@ -222,6 +230,10 @@ export type ReplicaRpc = {
     payload: { ops: BlockOp[]; batchId: BatchId };
     result: { pending: number; batchId: BatchId };
   };
+  putBack: {
+    payload: { batches: readonly PutBackBatch[] };
+    result: { pending: number };
+  };
   nextBatch: { payload: undefined; result: PendingBatch | null };
   pendingBatches: { payload: undefined; result: PendingBatch[] };
   poisonedBatches: { payload: undefined; result: PoisonedBatch[] };
@@ -278,6 +290,7 @@ export function createReplica(port: PortLike, terminate?: () => void,
       feed, expectedPendingIds,
     }),
     enqueue: (ops, batchId) => rpc.call("enqueue", { ops, batchId }),
+    putBack: (batches) => rpc.call("putBack", { batches }),
     nextBatch: () => rpc.call("nextBatch"),
     pendingBatches: () => rpc.call("pendingBatches"),
     poisonedBatches: () => rpc.call("poisonedBatches"),

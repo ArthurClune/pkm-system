@@ -16,7 +16,8 @@
 // so a batch keeps them past its ack until the server's rows replace them:
 //
 //   state     pending_ops row       replay_log records   moved there by
-//   pending   present, poisoned 0   present              enqueueBatch
+//   pending   present, poisoned 0   present              enqueueBatch,
+//                                                        putBackBatches
 //   poisoned  present, poisoned 1   present              markPoisoned
 //   frozen    gone                  present              an ack's deleteBatch,
 //                                                        a window's

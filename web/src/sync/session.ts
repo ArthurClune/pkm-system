@@ -96,7 +96,7 @@ export function absentReplica(): Replica {
   };
   return {
     init: absent, applySnapshot: absent, applyChanges: absent,
-    enqueue: absent, nextBatch: absent, pendingBatches: absent,
+    enqueue: absent, putBack: absent, nextBatch: absent, pendingBatches: absent,
     poisonedBatches: absent, deleteBatch: absent, markPoisoned: absent,
     pendingCount: absent, localApi: absent, prepareRecovery: absent,
     commitRecovery: absent, renewRecovery: absent, abortRecovery: absent,

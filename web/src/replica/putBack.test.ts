@@ -1,0 +1,283 @@
+// @vitest-environment node
+import * as fc from "fast-check";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { BlockUid } from "../api/brands";
+import type { BlockOp } from "../api/ops";
+import { applyChanges, applySnapshot, type Changes } from "./apply";
+import type { PutBackBatch, SeenAt } from "./client";
+import type { ReplicaDb } from "./db";
+import { putBackBatches } from "./putBack";
+import { allBatches, deleteBatch, enqueueBatch, markPoisoned, nextBatch,
+         poisonedBatches, readPendingRows } from "./queue";
+import { batchesArb, replicaStateArb, snapshotOf } from "./replayArbs";
+import { failingOnce, openTestDb, type TestDb } from "./testDb";
+import { batchIdOf, canonicalTitleOf, orderIdxOf, pageIdOf, rawTitleOf, seqOf,
+         uidOf } from "../test-helpers";
+
+const LINE = uidOf("tuid-line");
+const OTHER = uidOf("tuid-other");
+const CHILD = uidOf("tuid-child");
+const NEW = uidOf("tuid-new");
+const NOW = 5_000;
+
+const SNAP = snapshotOf({
+  pages: [{ id: pageIdOf(1), title: canonicalTitleOf("P"), created_at: 1, updated_at: 1 }],
+  blocks: [{ uid: LINE, at: 0 }, { uid: OTHER, at: 1 },
+           { uid: CHILD, at: 0, under: LINE }].map(({ uid, at, under }) => ({
+    uid, page_id: pageIdOf(1), parent_uid: under ?? null, order_idx: orderIdxOf(at),
+    text: `server ${at}`, heading: null, view_type: null, collapsed: 0,
+    created_at: 1, updated_at: 1, refs: [],
+  })),
+}, 5);
+
+let t: TestDb;
+beforeEach(async () => {
+  t = await openTestDb();
+  applySnapshot(t.db, SNAP, 1);
+});
+afterEach(() => { t.close(); vi.restoreAllMocks(); });
+
+const edit = (uid: BlockUid, text: string): BlockOp => ({ op: "update_text", uid, text });
+const create = (uid: BlockUid, text: string, at = 0): BlockOp => ({
+  op: "create", uid, parent_uid: null, order_idx: orderIdxOf(at), text,
+  page_title: rawTitleOf("P"),
+});
+const back = (id: string, ops: BlockOp[], seen: SeenAt | null = null): PutBackBatch =>
+  ({ batchId: batchIdOf(id), ops, seen });
+const store = (id: string, ops: BlockOp[], nowMs = 100, db: ReplicaDb = t.db) =>
+  enqueueBatch(db, ops, nowMs, batchIdOf(id));
+const rowOf = (id: string) =>
+  readPendingRows(t.db).find((r) => r.batch_id === batchIdOf(id))!;
+
+const queued = () => allBatches(t.db).map((b) => b.batch_id);
+const textOf = (uid: BlockUid) =>
+  t.db.select("SELECT text FROM blocks WHERE uid = ?", ["text"], [uid])[0]?.text;
+/** Every row a put-back can write, but for page ids, which a mint picks. */
+const graph = (db: ReplicaDb = t.db) => ({
+  blocks: db.select(
+    "SELECT b.uid, p.title, b.parent_uid, b.order_idx, b.text, b.heading," +
+    " b.collapsed, b.view_type, b.updated_at FROM blocks b" +
+    " JOIN pages p ON p.id = b.page_id ORDER BY b.uid",
+    ["uid", "title", "parent_uid", "order_idx", "text", "heading", "collapsed",
+     "view_type", "updated_at"]),
+  pages: db.select("SELECT title, updated_at FROM pages ORDER BY title",
+                   ["title", "updated_at"]),
+  refs: db.select(
+    "SELECT r.src_block_uid, p.title, r.kind AS ref_kind FROM refs r" +
+    " JOIN pages p ON p.id = r.target_page_id ORDER BY 1, 2, 3",
+    ["src_block_uid", "title", "ref_kind"]),
+});
+const everything = () => ({
+  graph: graph(), rows: readPendingRows(t.db),
+  seen: t.db.select("SELECT batch_id, seen_seq FROM pending_seen ORDER BY 1",
+                    ["batch_id", "seen_seq"]),
+  stamps: t.db.select("SELECT batch_id, enqueued_ms FROM replay_batches ORDER BY 1",
+                      ["batch_id", "enqueued_ms"]),
+  log: t.db.select("SELECT id AS replay_log_id, batch_id FROM replay_log" +
+                   " ORDER BY id", ["replay_log_id", "batch_id"]),
+});
+
+describe("putBackBatches", () => {
+  test("on an empty queue it stores the ops as given and shows their effect", () => {
+    const ops: BlockOp[] = [edit(LINE, "typed"), { op: "delete", uid: OTHER }];
+
+    putBackBatches(t.db, [back("a", ops)], NOW);
+
+    expect(rowOf("a")).toMatchObject({
+      ops_json: JSON.stringify(ops), poisoned: 0, error: null,
+    });
+    expect(textOf(LINE)).toBe("typed");
+    expect(textOf(OTHER)).toBeUndefined();
+  });
+
+  test("a batch with a row keeps that row and is not applied again", () => {
+    store("a", [create(NEW, "typed")]);
+    store("b", [edit(NEW, "typed on")]);
+    const before = everything();
+
+    putBackBatches(t.db, [back("a", [create(NEW, "typed")])], NOW);
+
+    expect(everything()).toEqual(before);
+  });
+
+  test("a create goes ahead of the stored edit of its block", () => {
+    store("edit", [edit(NEW, "typed on")]);
+    expect(textOf(NEW)).toBeUndefined();
+
+    putBackBatches(t.db, [back("create", [create(NEW, "typed")]),
+                          back("edit", [edit(NEW, "typed on")])], NOW);
+
+    expect(queued()).toEqual(["create", "edit"]);
+    expect(textOf(NEW)).toBe("typed on");
+  });
+
+  test("each missing batch goes before the stored row that follows it", () => {
+    store("earlier", [edit(OTHER, "0")]);
+    store("s1", [edit(LINE, "2")]);
+    store("s2", [edit(LINE, "5")]);
+    const earlier = rowOf("earlier");
+
+    putBackBatches(t.db, [
+      back("m1", [edit(LINE, "1")]), back("s1", []), back("m2", [edit(LINE, "3")]),
+      back("m3", [edit(LINE, "4")]), back("s2", []), back("m4", [edit(LINE, "6")]),
+    ], NOW);
+
+    expect(queued()).toEqual(["earlier", "m1", "s1", "m2", "m3", "s2", "m4"]);
+    expect(rowOf("earlier")).toEqual(earlier);
+    expect(textOf(LINE)).toBe("6");
+  });
+
+  test("a stored batch that moved a line out of a deleted one is replayed", () => {
+    store("s", [
+      { op: "move", uid: CHILD, parent_uid: null, order_idx: orderIdxOf(0) },
+      { op: "delete", uid: LINE },
+    ]);
+
+    putBackBatches(t.db, [back("m", [edit(CHILD, "typed")]), back("s", [])], NOW);
+
+    expect(textOf(LINE)).toBeUndefined();
+    expect(textOf(CHILD)).toBe("typed");
+  });
+
+  test("a moved row keeps its ops, cursor and stamp under a new id", () => {
+    store("s", [edit(LINE, "stored")], 100);
+    const { id: oldId, ...content } = rowOf("s");
+    const { seen, stamps } = everything();
+
+    putBackBatches(t.db, [back("m", [edit(OTHER, "typed")]), back("s", [])], NOW);
+
+    const { id, ...moved } = rowOf("s");
+    expect(moved).toEqual(content);
+    expect(id).toBeGreaterThan(oldId);
+    expect(id).toBeGreaterThan(rowOf("m").id);
+    expect(everything().seen).toEqual(seen);
+    expect(everything().stamps).toEqual([{ batch_id: "m", enqueued_ms: NOW }, ...stamps]);
+  });
+
+  test("a refused row keeps its error, and its text is not shown", () => {
+    store("bad", [edit(LINE, "refused")]);
+    store("good", [edit(OTHER, "kept")]);
+    markPoisoned(t.db, rowOf("bad").id,
+                 JSON.stringify({ status: 422, message: "no" }), batchIdOf("bad"));
+
+    putBackBatches(t.db, [back("m", [create(NEW, "typed")]), back("bad", [])], NOW);
+
+    expect(queued()).toEqual(["m", "bad", "good"]);
+    expect(poisonedBatches(t.db)).toMatchObject([
+      { batch_id: "bad", status: 422, message: "no" }]);
+    expect(textOf(LINE)).toBe("server 0");
+    expect(textOf(OTHER)).toBe("kept");
+    expect(textOf(NEW)).toBe("typed");
+  });
+
+  test.each<[string, SeenAt | null, number | undefined]>([
+    ["of this generation", { cursor: seqOf(3), generation: "gen-1" }, 3],
+    ["of another generation", { cursor: seqOf(3), generation: "gen-0" }, undefined],
+    ["not known", null, undefined],
+  ])("a position %s", (_, seen, expected) => {
+    putBackBatches(t.db, [back("a", [edit(LINE, "typed")], seen)], NOW);
+    expect(nextBatch(t.db)?.seen_seq).toBe(expected);
+  });
+
+  test("a replica never bootstrapped keeps the batch and no position", async () => {
+    t.close();
+    t = await openTestDb();
+    const ops = [edit(LINE, "typed")];
+
+    putBackBatches(t.db, [
+      back("a", ops, { cursor: seqOf(3), generation: "gen-1" })], NOW);
+
+    expect(nextBatch(t.db)).toEqual({
+      id: 1, batch_id: "a", ops, poisoned: false });
+    applySnapshot(t.db, SNAP, NOW);
+    expect(textOf(LINE)).toBe("typed");
+  });
+
+  test.each([
+    ["taking out a row", /^DELETE FROM pending_ops/],
+    ["storing a batch", /^INSERT INTO pending_ops/],
+    ["the rewind", /^DELETE FROM replay_log/],
+    ["the replay", /^SAVEPOINT replay_batch/],
+  ])("a failure in %s leaves the queue and the rows as they were", (_, statement) => {
+    store("s", [edit(LINE, "stored")]);
+    const before = everything();
+    const batches = [back("m", [edit(LINE, "typed")]), back("s", [])];
+
+    expect(() => putBackBatches(
+      failingOnce(t.db, statement, "disk I/O error"), batches, NOW)).toThrow("disk I/O error");
+
+    expect(everything()).toEqual(before);
+    putBackBatches(t.db, batches, NOW);
+    expect(queued()).toEqual(["m", "s"]);
+  });
+
+  test("a second call changes nothing", () => {
+    store("s", [edit(NEW, "typed on")]);
+    const batches = [back("m", [create(NEW, "typed")]), back("s", []),
+                     back("n", [edit(LINE, "last")])];
+    putBackBatches(t.db, batches, NOW);
+    const once = everything();
+
+    putBackBatches(t.db, batches, NOW + 1);
+
+    expect(everything()).toEqual(once);
+  });
+
+  // The reply to its enqueue was lost, so the page kept it in memory while
+  // its row was sent and acked.
+  test("a batch acked since the last window is not applied over itself", () => {
+    const ops: BlockOp[] = [{ op: "move", uid: OTHER, parent_uid: null,
+                              order_idx: orderIdxOf(0) }];
+    store("a", ops, NOW);
+    const before = graph();
+    deleteBatch(t.db, rowOf("a").id, batchIdOf("a"));
+
+    putBackBatches(t.db, [back("a", ops)], NOW);
+
+    expect(graph()).toEqual(before);
+  });
+
+  test("the server's newer text replaces that of a batch it already had", () => {
+    putBackBatches(t.db, [back("a", [edit(LINE, "typed")])], NOW);
+    const window: Changes = {
+      reset: false, generation: "gen-1", plain_space_title_canonicalization: false,
+      next_since: seqOf(9), latest_seq: seqOf(9), pages: [], sidebar: [], tombstones: [],
+      blocks: [{ ...SNAP.blocks[0], text: "newer" }],
+      applied_batches: [{ batch_id: batchIdOf("a"), seq: seqOf(7), skipped: [] }],
+    };
+
+    expect(applyChanges(t.db, window, NOW)).toMatchObject({ status: "applied" });
+
+    expect(queued()).toEqual([]);
+    expect(textOf(LINE)).toBe("newer");
+  });
+
+  test("the rows end as if every batch had been stored in order", async () => {
+    const drawn = replicaStateArb.filter((s) => s.blocks.length > 0)
+      .chain((state) => fc.record({
+        state: fc.constant(state), batches: batchesArb(state),
+        stored: fc.array(fc.boolean(), { minLength: 3, maxLength: 3 }),
+      }));
+    const whole = await openTestDb();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      await fc.assert(fc.property(drawn, ({ state, batches, stored }) => {
+        for (const db of [whole.db, t.db]) {
+          for (const row of readPendingRows(db)) deleteBatch(db, row.id, row.batch_id);
+          applySnapshot(db, snapshotOf(state, 5), 1);
+        }
+        for (const [i, { batchId, ops }] of batches.entries()) {
+          enqueueBatch(whole.db, ops, NOW, batchId);
+          if (stored[i]) enqueueBatch(t.db, ops, NOW, batchId);
+        }
+
+        putBackBatches(t.db, batches.map((b) => ({ ...b, seen: null })), NOW);
+
+        expect(queued()).toEqual(batches.map((b) => b.batchId));
+        expect(graph()).toEqual(graph(whole.db));
+      }), { numRuns: 300 });
+    } finally {
+      whole.close();
+    }
+  });
+});

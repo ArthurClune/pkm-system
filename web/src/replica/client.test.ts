@@ -3,6 +3,7 @@
 // buildHandlers over a real in-memory sqlite-wasm database on the other.
 import { expect, test, vi } from "vitest";
 import type { BatchId } from "../api/brands";
+import type { BlockOp } from "../api/ops";
 import type { components } from "../api/types";
 import type { Snapshot } from "./apply";
 import { createReplica, RECOVERY_LEASE_MS, type AckedBatch, type Replica,
@@ -49,7 +50,7 @@ async function setup(prep?: (t: TestDb) => void): Promise<{ replica: Replica; cu
 test("init on a fresh database installs the schema and reports empty", async () => {
   const { replica } = await setup();
   const init = await replica.init();
-  expect(init).toEqual({ empty: true, cursor: 0,
+  expect(init).toEqual({ empty: true, cursor: 0, generation: null,
                          schemaMismatch: false,
                          plainSpaceTitleCanonicalization: false,
                          pendingBatches: [] });
@@ -62,6 +63,20 @@ test("bootstrap then re-init reports cursor and not-empty", async () => {
   const again = await replica.init();
   expect(again.empty).toBe(false);
   expect(again.cursor).toBe(5);
+  expect(again.generation).toBe("gen-1");
+});
+
+test("putBack round-trips through the port", async () => {
+  const { replica } = await setup();
+  await replica.applySnapshot(SNAP);
+  const ops: BlockOp[] = [{ op: "update_text", uid: uidOf("uid_b1"), text: "typed" }];
+  const seen = { cursor: seqOf(4), generation: "gen-1" };
+
+  await expect(replica.putBack([{ batchId: bid("a"), ops, seen }]))
+    .resolves.toEqual({ pending: 1 });
+
+  expect(await replica.pendingBatches()).toEqual([
+    { id: 1, batch_id: "a", ops, poisoned: false, seen_seq: 4 }]);
 });
 
 test("applyChanges round-trips through the port", async () => {
@@ -507,7 +522,7 @@ typeProbe(() => {
   // ReplicaRpc is covered
   const incomplete: RpcHandlers<ReplicaRpc> = {
     init: async () => ({
-      empty: true, cursor: seqOf(0), schemaMismatch: false,
+      empty: true, cursor: seqOf(0), generation: null, schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     }),
   };

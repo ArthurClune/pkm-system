@@ -28,7 +28,7 @@ function rowReplica(): Replica {
   let nextId = 1;
   const pending = () => rows.filter((row) => !row.poisoned).length;
   return {
-    init: async () => ({ empty: false, cursor: seqOf(5), schemaMismatch: false,
+    init: async () => ({ empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
                          plainSpaceTitleCanonicalization: false, pendingBatches: [] }),
     applySnapshot: async () => ({ status: "applied" as const }),
     applyChanges: async (f) => ({ status: "applied", cursor: f.next_since }),
@@ -38,6 +38,7 @@ function rowReplica(): Replica {
       rows.push({ id, batch_id, ops, poisoned: false });
       return { pending: pending(), batchId: batch_id };
     },
+    putBack: () => Promise.reject(new Error("this test puts nothing back")),
     nextBatch: async () => rows.find((row) => !row.poisoned) ?? null,
     pendingBatches: async () => [...rows],
     poisonedBatches: async () => [],

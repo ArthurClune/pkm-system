@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { BatchId } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { memReplica } from "./memReplica";
-import { uidOf, batchIdOf, pendingRowIdOf } from "../test-helpers";
+import { uidOf, batchIdOf, pendingRowIdOf, seqOf } from "../test-helpers";
 
 const op = (tag: string): BlockOp =>
   ({ op: "delete", uid: uidOf(`tuid-${tag}`) });
@@ -43,5 +43,24 @@ test("enqueue ignores an empty ops array while returning its batch id", async ()
   expect(replica.enqueued).toEqual(["batch-1"]);
   expect(replica.rows).toEqual([
     { id: 1, batch_id: "batch-1", ops: [op("existing")], poisoned: false },
+  ]);
+});
+
+test("putBack puts a missing batch before the row that follows it, once", async () => {
+  const replica = memReplica();
+  await replica.enqueue([op("s0")], bid("s0"));
+  await replica.enqueue([op("s1")], bid("s1"));
+  const batches = [
+    { batchId: bid("m"), ops: [op("m")], seen: { cursor: seqOf(4), generation: "gen-1" } },
+    { batchId: bid("s1"), ops: [op("s1")], seen: null },
+  ];
+
+  await expect(replica.putBack(batches)).resolves.toEqual({ pending: 3 });
+  await replica.putBack(batches);
+
+  expect(replica.rows).toEqual([
+    { id: 1, batch_id: "s0", ops: [op("s0")], poisoned: false },
+    { id: 3, batch_id: "m", ops: [op("m")], poisoned: false, seen_seq: 4 },
+    { id: 4, batch_id: "s1", ops: [op("s1")], poisoned: false },
   ]);
 });

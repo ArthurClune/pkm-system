@@ -96,7 +96,7 @@ function loggingReplica(over: Partial<Replica> = {}) {
 /** A replica no previous session bootstrapped: start() needs the snapshot. */
 const emptyInit: Replica["init"] = async () => {
   trace.log.push("init");
-  return { empty: true, cursor: seqOf(0), schemaMismatch: false,
+  return { empty: true, cursor: seqOf(0), generation: null, schemaMismatch: false,
            pendingBatches: [], plainSpaceTitleCanonicalization: false };
 };
 

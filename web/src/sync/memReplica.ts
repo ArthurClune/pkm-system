@@ -3,6 +3,7 @@
 // is not about one. Not shipped — imported only by tests.
 import type { BatchId } from "../api/brands";
 import type { PendingBatch, Replica } from "../replica/client";
+import { queueFromFirstMissing } from "../replica/putBackOrder";
 import { seqOf, pendingRowIdOf } from "../test-helpers";
 import type { ReplicaSyncDeps } from "./replicaSync";
 
@@ -33,7 +34,7 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
   const replica: Replica & { rows: PendingBatch[]; enqueued: BatchId[] } = {
     rows,
     enqueued,
-    init: async () => ({ empty: false, cursor: seqOf(0),
+    init: async () => ({ empty: false, cursor: seqOf(0), generation: "gen-1",
                          schemaMismatch: false, pendingBatches: [],
                          plainSpaceTitleCanonicalization: false }),
     applySnapshot: async () => ({ status: "applied" }),
@@ -45,6 +46,19 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
         nextId += 1;
       }
       return { pending: pending(), batchId };
+    },
+    putBack: async (batches) => {
+      const tail = queueFromFirstMissing(rows, batches);
+      const moved = tail.filter((next) => "row" in next).length;
+      rows.splice(rows.length - moved, moved, ...tail.map((next) => {
+        const { batch_id, ops, poisoned, seen_seq } = "row" in next ? next.row : {
+          batch_id: next.batch.batchId, ops: next.batch.ops, poisoned: false,
+          seen_seq: next.batch.seen?.cursor,
+        };
+        return { id: pendingRowIdOf(nextId++), batch_id, ops, poisoned,
+                 ...(seen_seq !== undefined ? { seen_seq } : {}) };
+      }));
+      return { pending: pending() };
     },
     nextBatch: async () => rows.find((r) => !r.poisoned) ?? null,
     pendingBatches: async () => [...rows],

@@ -41,7 +41,7 @@ import type { PendingBatch, Replica } from "../../replica/client";
 import { ReplicaError, RpcLifecycleError } from "../../replica/errors";
 import { createClientRuntime } from "../../sync/clientRuntime";
 import { createOutlineRepair } from "../../sync/outlineRepair";
-import { memReplica } from "../../sync/memReplica";
+import { memReplica, putBackInto } from "../../sync/memReplica";
 import { createOpQueue, WriteDiscardedError, type DeliveryOutcome } from "../../sync/opQueue";
 import { entryKey } from "../../sync/unstoredCore";
 import { createUnstoredStore } from "../../sync/unstoredStore";
@@ -224,6 +224,14 @@ export async function runQueueExample(
       stored.catch(() => undefined);
       return Promise.reject(new RpcLifecycleError("timeout", "replica RPC enqueue timed out"));
     },
+    putBack: (batches) => work(() => {
+      putBackInto(rows, batches, () => {
+        const id = pendingRowIdOf(nextRow);
+        nextRow += 1;
+        return id;
+      });
+      return { pending: live() };
+    }),
     nextBatch: () => {
       reading += 1;
       return work(() => {

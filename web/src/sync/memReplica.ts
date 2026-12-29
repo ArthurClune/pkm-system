@@ -2,7 +2,7 @@
 // mirroring queue.ts semantics, and the queue replicaSync is given when a test
 // is not about one. Not shipped — imported only by tests.
 import type { BatchId } from "../api/brands";
-import type { PendingBatch, Replica } from "../replica/client";
+import type { PendingBatch, PutBackBatch, Replica } from "../replica/client";
 import { queueFromFirstMissing } from "../replica/putBackOrder";
 import { seqOf, pendingRowIdOf } from "../test-helpers";
 import type { ReplicaSyncDeps } from "./replicaSync";
@@ -22,6 +22,24 @@ export const idleQueue = (
 });
 
 const GENERATION = "gen-1";
+
+/** Puts `batches` where they belong among `rows`, in place. */
+export function putBackInto(
+  rows: PendingBatch[], batches: readonly PutBackBatch[],
+  nextId: () => PendingBatch["id"],
+): void {
+  const tail = queueFromFirstMissing(rows, batches);
+  const moved = tail.filter((next) => "row" in next).length;
+  rows.splice(rows.length - moved, moved, ...tail.map((next) => {
+    const { batch_id, ops, poisoned, seen_seq } = "row" in next ? next.row : {
+      batch_id: next.batch.batchId, ops: next.batch.ops, poisoned: false,
+      seen_seq: next.batch.seen?.generation === GENERATION
+        ? next.batch.seen.cursor : undefined,
+    };
+    return { id: nextId(), batch_id, ops, poisoned,
+             ...(seen_seq !== undefined ? { seen_seq } : {}) };
+  }));
+}
 
 /** In-memory replica queue mirroring queue.ts semantics. `enqueued` records
  * batch ids in enqueue order: the ids are caller-minted now, so assertions
@@ -50,17 +68,7 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
       return { pending: pending(), batchId };
     },
     putBack: async (batches) => {
-      const tail = queueFromFirstMissing(rows, batches);
-      const moved = tail.filter((next) => "row" in next).length;
-      rows.splice(rows.length - moved, moved, ...tail.map((next) => {
-        const { batch_id, ops, poisoned, seen_seq } = "row" in next ? next.row : {
-          batch_id: next.batch.batchId, ops: next.batch.ops, poisoned: false,
-          seen_seq: next.batch.seen?.generation === GENERATION
-            ? next.batch.seen.cursor : undefined,
-        };
-        return { id: pendingRowIdOf(nextId++), batch_id, ops, poisoned,
-                 ...(seen_seq !== undefined ? { seen_seq } : {}) };
-      }));
+      putBackInto(rows, batches, () => pendingRowIdOf(nextId++));
       return { pending: pending() };
     },
     nextBatch: async () => rows.find((r) => !r.poisoned) ?? null,

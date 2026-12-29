@@ -27,7 +27,7 @@ Option 2 is the one that keeps the text, and is what was built. The design is `d
 
 ## Checklist
 
-- Not done: losing text in the app itself on a device. The fix does not depend on it, because the copy is written as the text is typed, whatever the replica is doing. What a device had to show is that the write is kept, and it was (below).
+- Not done: losing text in the app itself on a device. The fix does not depend on it, because the copy is written as the text is typed, whatever the replica is doing. What a device had to show is that the write is kept. It was, for an app swiped away (below).
 - [x] Choose an option: 2
 
 ## One design for three beans
@@ -53,4 +53,4 @@ Whether a late localStorage write is kept was tried on 29 December, with a throw
 
 **Rule.** `docs/architecture/sync-recovery.md` § The copy on the device. The cases and the known limits are in the section of that name in `docs/architecture/contracts/sync-recovery.md`; a draft's are in `docs/architecture/contracts/frontend-editor.md` § Drafts and commit points.
 
-**Not tried.** The finished feature in the app on an iPhone or iPad. In headless WebKit on a Mac, a line typed before the replica opened arrived once after its tab was closed and after its process was killed, 11 of 11 each.
+**Not tried.** The finished feature in the app on an iPhone or iPad. An app that iOS froze and then killed by itself was not observed. The killed processes on the Mac, which ran no event, stand in for it. In headless WebKit on a Mac, a line typed before the replica opened arrived once after its tab was closed and after its process was killed, 11 of 11 each.

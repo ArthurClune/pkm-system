@@ -107,7 +107,7 @@ A page load's entries are claimed together, with its lock:
 | alive | untouched |
 | made any of them with a replica (`EntryBase.replica`), and this one's is `unusable` | all left |
 | made them all without one, and this one's is `unusable` | put in the lane |
-| any, and the replica's `putBack` fails otherwise or times out | all left. A later page load tries again, and the batch ids keep what was stored from being stored twice |
+| any, and the replica's `putBack` fails otherwise or times out | all left. A later page load tries again, behind the edits stored since, and the batch ids keep what was stored from being stored twice |
 | any, and the session ends first | all left |
 
 `EntryBase.replica` is true until the page's queue finds its replica `unusable`,
@@ -135,7 +135,7 @@ order they were made, then the drafts in theirs.
 |---|---|
 | has a row in `pending_ops` | keeps it, and marks the place of those before it |
 | has no row | goes before the first row known to come after it, else at the end. The rows behind it get new ids |
-| was acked since the last window (`ackedInLog`) | is not stored again |
+| was acked since the last window (`ackedInLog`) | is not stored again, though a row stored behind it still places those before it |
 | has an op with no base hash | keeps it so |
 | goes ahead of one the server turns out to have | is rewound together with that one, whose pre-images hold its effect (`rewind`, `replica/rewind.ts`) |
 | has a row that the drain had read before a late put-back | is posted first, and may be posted once more under its new row id |

@@ -17,11 +17,12 @@ export type Queued<Row> = { row: Row } | { batch: PutBackBatch };
  * first batch after it that has one, else at the end; and before that, ahead of
  * a row stored behind it, or behind a missing one on the way. The rows of the
  * batches further on say nothing: a draft is last in the list, and may have
- * been given its row long before. Of two batches with one id, the first
- * counts. */
+ * been given its row long before. One of `acked` is not stored again, though a
+ * row stored behind it still places those before it. Of two batches with one
+ * id, the first counts. */
 export function queueFromFirstMissing<Row extends { batch_id: BatchId }>(
   rows: readonly Row[], batches: readonly PutBackBatch[],
-  follows: ReadonlyMap<string, string>,
+  follows: ReadonlyMap<string, string>, acked: ReadonlySet<BatchId>,
 ): Queued<Row>[] {
   const placeOf = new Map<BatchId, number>();
   const firstBehind = new Map<string, number>();
@@ -41,6 +42,7 @@ export function queueFromFirstMissing<Row extends { batch_id: BatchId }>(
       continue;
     }
     next = Math.min(next, firstBehind.get(batch.batchId) ?? next);
+    if (acked.has(batch.batchId)) continue;
     missingBefore.set(next, [batch, ...missingBefore.get(next) ?? []]);
   }
   if (missingBefore.size === 0) return [];

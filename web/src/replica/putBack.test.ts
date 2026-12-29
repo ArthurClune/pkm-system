@@ -347,6 +347,16 @@ describe("a batch stored behind one that was not", () => {
     expect(textOf(LINE)).toBe("newer");
   });
 
+  test("goes out after an earlier one too, when the one it names is acked", () => {
+    store("acked", [edit(LINE, "acked")]);
+    behind("newer", "acked");
+    deleteBatch(t.db, rowOf("acked").id, batchIdOf("acked"));
+    putBackBatches(t.db, [back("older", [edit(LINE, "older")]),
+                          back("acked", [edit(LINE, "acked")])], NOW);
+    expect(queued()).toEqual(["older", "newer"]);
+    expect(textOf(LINE)).toBe("newer");
+  });
+
   test("still does after a rebase in the same file", () => {
     behind("newer", "older");
     applySnapshot(t.db, SNAP, 200);

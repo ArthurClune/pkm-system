@@ -6,11 +6,12 @@ const rowsOf = (ids: string[]) => ids.map((id) => ({ batch_id: batchIdOf(id) }))
 const kept = (ids: string[]) =>
   ids.map((id) => ({ batchId: batchIdOf(id), ops: [], seen: null }));
 /** The whole queue afterwards, put-back batches in capitals. `follows` names
- * for a row the kept batch it was stored behind. */
+ * for a row the kept batch it was stored behind, and the server has `acked`. */
 function queueAfter(rows: string[], batches: string[],
-                    follows: Record<string, string> = {}): string {
+                    follows: Record<string, string> = {}, acked: string[] = []): string {
   const tail = queueFromFirstMissing(rowsOf(rows), kept(batches), new Map(
-    Object.entries(follows).map(([row, after]) => [batchIdOf(row), batchIdOf(after)])));
+    Object.entries(follows).map(([row, after]) => [batchIdOf(row), batchIdOf(after)])),
+    new Set(acked.map((id) => batchIdOf(id))));
   const moved = tail.flatMap((q) => "row" in q ? [q.row.batch_id] : []);
   const stay = rows.slice(0, rows.length - moved.length);
   expect([...stay, ...moved]).toEqual(rows);
@@ -44,7 +45,18 @@ describe("a missing batch goes", () => {
   });
 });
 
+describe("a batch the server has acked", () => {
+  test("is not stored again, and a row behind it is still after those before it",
+  () => {
+    expect(queueAfter(["r"], ["m", "y"], { r: "y" }, ["y"])).toBe("M r");
+  });
+
+  test("says nothing by itself", () => {
+    expect(queueAfter(["r"], ["m", "y"], {}, ["y"])).toBe("r M");
+  });
+});
+
 test("nothing moves when every batch has a row", () => {
   expect(queueFromFirstMissing(rowsOf(["b", "a"]), kept(["a", "b"]),
-    new Map([[batchIdOf("a"), batchIdOf("b")]]))).toEqual([]);
+    new Map([[batchIdOf("a"), batchIdOf("b")]]), new Set())).toEqual([]);
 });

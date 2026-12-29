@@ -397,6 +397,31 @@ describe("a claim that comes later", () => {
     expect(await done.tickets[0].delivered).toMatchObject({ status: "failed" });
   });
 
+  test("its ticket says nothing of a refusal from before it was put back",
+  async () => {
+    const replica = memReplica();
+    replica.rows.push(row(1, "b1"));
+    let accept = false;
+    const { q, claims, posts } = await after([[keep("b1")]], replica, {
+      answer: () => {
+        if (!accept) throw new ApiError(400, "/api/ops", "bad batch");
+        return ACK;
+      } });
+    q.setOnline(true);
+    await turn();
+    expect(q.holds("poison")).toBe(true);
+    replica.rows.length = 0;
+    q.resume("poison");
+
+    accept = true;
+    const [claim] = await claims();
+    const done = await q.putBackLate(claim);
+    if (done.status === "left") throw new Error("not stored");
+
+    expect(await done.tickets[0].delivered).toEqual({ status: "delivered" });
+    expect(posts).toEqual(["b1", "b1"]);
+  });
+
   test("does not wait for an outline repair", async () => {
     const replica = memReplica();
     const { q, claims } = await after([[keep("b1")]], replica);
@@ -464,6 +489,13 @@ describe("what an earlier page load stored behind its lane", () => {
     const replica = memReplica();
     const env = await died(replica, [["older", "lane"], ["newer", "bare"]]);
     expect(await sent(replica, env)).toEqual(["older", "newer"]);
+  });
+
+  test("goes out behind each of two that were kept", async () => {
+    const replica = memReplica();
+    const env = await died(replica, [["oldest", "lane"], ["older", "lane"],
+                                     ["newer", "bare"]]);
+    expect(await sent(replica, env)).toEqual(["oldest", "older", "newer"]);
   });
 
   test("goes out behind it when a later one in the lane had no copy either",

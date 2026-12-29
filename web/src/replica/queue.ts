@@ -77,7 +77,8 @@ export function readFollows(db: ReplicaDb): Map<string, string> {
 
 /** Drops the pairs of rows that are gone, so that the record cannot grow. */
 function recordFollows(db: ReplicaDb, batchId: BatchId, ahead: BatchId): void {
-  const pending = new Set<string>(allBatches(db).map((b) => b.batch_id));
+  const pending = new Set<string>(db.select(
+    "SELECT batch_id FROM pending_ops", ["batch_id"]).map((r) => r.batch_id));
   const pairs = [...readFollows(db)].filter(([row]) => pending.has(row));
   setMeta(db, PENDING_FOLLOWS, JSON.stringify([...pairs, [batchId, ahead]]));
 }

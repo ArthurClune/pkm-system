@@ -977,8 +977,10 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     claims: readonly Claim[],
   ): Promise<PutBackOutcome> => {
     const { plan } = planPutBack(claims.map((c) => c.entries), true);
-    const { pending: stored } = await replica.putBack(plan.batches);
     const ids = plan.batches.map((b) => b.batchId);
+    // One refused and repaired before now is posted again, and answered anew.
+    for (const id of ids) refusals.delete(id);
+    const { pending: stored } = await replica.putBack(plan.batches);
     for (const id of [...ids, ...plan.drop]) dropCopy(id);
     if (qstate.disposed) return { status: "left" };
     const tickets = ids.map((id) => {

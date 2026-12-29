@@ -26,9 +26,10 @@ const GENERATION = "gen-1";
 /** Puts `batches` where they belong among `rows`, in place. */
 export function putBackInto(
   rows: PendingBatch[], batches: readonly PutBackBatch[],
-  follows: ReadonlyMap<BatchId, BatchId>, nextId: () => PendingBatch["id"],
+  follows: ReadonlyMap<BatchId, BatchId>, acked: ReadonlySet<BatchId>,
+  nextId: () => PendingBatch["id"],
 ): void {
-  const tail = queueFromFirstMissing(rows, batches, follows);
+  const tail = queueFromFirstMissing(rows, batches, follows, acked);
   const moved = tail.filter((next) => "row" in next).length;
   rows.splice(rows.length - moved, moved, ...tail.map((next) => {
     const { batch_id, ops, poisoned, seen_seq } = "row" in next ? next.row : {
@@ -79,8 +80,7 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
       return { pending: pending(), batchId };
     },
     putBack: async (batches) => {
-      putBackInto(rows, batches.filter((b) => !acked.has(b.batchId)),
-                  follows, () => pendingRowIdOf(nextId++));
+      putBackInto(rows, batches, follows, acked, () => pendingRowIdOf(nextId++));
       return { pending: pending() };
     },
     nextBatch: async () => rows.find((r) => !r.poisoned) ?? null,

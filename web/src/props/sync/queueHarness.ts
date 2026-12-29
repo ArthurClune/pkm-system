@@ -277,8 +277,7 @@ export async function runQueueExample(
         }
         call?.stored();
         const before = new Map(rows.map((r) => [r.batch_id, r.id]));
-        putBackInto(rows, batches.filter((b) => !ackedRows.has(b.batchId)), follows,
-                    nextRowId);
+        putBackInto(rows, batches, follows, ackedRows, nextRowId);
         if (inFlight.some((p) => rows.some((r) => r.batch_id === p.batchId &&
             before.get(r.batch_id) !== r.id))) {
           count("put back: the row being posted gets a new id");

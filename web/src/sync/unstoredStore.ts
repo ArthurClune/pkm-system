@@ -117,7 +117,8 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
   let lastOrder =
     readAll().reduce((most, { entry }) => Math.max(most, entry.order), 0);
   /** By the clock, which every open tab shares: a count of its own would put
-   * this tab's edit ahead of an earlier one in a tab that had made more. */
+   * this tab's edit ahead of an earlier one in a tab that had made more. A
+   * clock set back while two tabs are open can still swap their edits. */
   const nextOrder = (): number => {
     lastOrder = Math.max(lastOrder + 1, now());
     return lastOrder;

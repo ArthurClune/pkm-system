@@ -27,10 +27,8 @@ const append = (db: ReplicaDb, row: Omit<DurablePendingRow, "id">): void => {
  * id. */
 export function putBackBatches(db: ReplicaDb, batches: readonly PutBackBatch[],
                                nowMs: number): void {
-  const acked = ackedInLog(db);
   const tail = queueFromFirstMissing(
-    readPendingRows(db), batches.filter((b) => !acked.has(b.batchId)),
-    readFollows(db));
+    readPendingRows(db), batches, readFollows(db), ackedInLog(db));
   if (tail.length === 0) return;
   const generation = getMeta(db, "generation");
   db.transaction(() => {

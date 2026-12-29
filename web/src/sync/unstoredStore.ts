@@ -72,10 +72,12 @@ export interface UnstoredDeps {
   locks: EntryLocks | null;
   /** Calls `fn` with the key each time another tab changes the storage. */
   onStorage(fn: (key: string | null) => void): () => void;
+  /** The device's clock, in milliseconds. */
+  now?: () => number;
 }
 
 export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
-  const { owner, storage, locks, onStorage } = deps;
+  const { owner, storage, locks, onStorage, now = Date.now } = deps;
 
   // Any access can throw: storage switched off, or full.
   const read = (key: string): string | null => {
@@ -112,8 +114,14 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
 
   let granted = false;
   let replica = true;
-  let nextOrder =
-    readAll().reduce((most, { entry }) => Math.max(most, entry.order), 0) + 1;
+  let lastOrder =
+    readAll().reduce((most, { entry }) => Math.max(most, entry.order), 0);
+  /** By the clock, which every open tab shares: a count of its own would put
+   * this tab's edit ahead of an earlier one in a tab that had made more. */
+  const nextOrder = (): number => {
+    lastOrder = Math.max(lastOrder + 1, now());
+    return lastOrder;
+  };
   /** This page load's entries, with the place each keeps when rewritten. */
   const own = new Map<BatchId, number>();
   /** What removing each claimed entry does. The id alone is the key: an
@@ -142,7 +150,7 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
 
   const put = (id: BatchId, entryOf: (base: EntryBase) => Entry): boolean => {
     if (!granted) return false;
-    const order = own.get(id) ?? nextOrder++;
+    const order = own.get(id) ?? nextOrder();
     own.set(id, order);
     const seen = parsePosition(read(POSITION_KEY));
     return write(entryKey(owner, id),

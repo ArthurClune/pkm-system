@@ -24,8 +24,10 @@ const typed = (text: string) => ({
 });
 
 /** A page load whose own lock is granted. */
-async function open(env: FakeUnstoredEnv, owner = A): Promise<UnstoredStore> {
-  const store = createUnstoredStore(env.tab(owner));
+async function open(
+  env: FakeUnstoredEnv, owner = A, now = () => 0,
+): Promise<UnstoredStore> {
+  const store = createUnstoredStore({ ...env.tab(owner), now });
   await settle();
   return store;
 }
@@ -39,7 +41,7 @@ const idsOf = (claims: readonly Claim[]): string[][] =>
 describe("keeping an entry", () => {
   it("is refused until the page load's own lock is granted", async () => {
     const env = fakeUnstoredEnv();
-    const store = createUnstoredStore(env.tab(A));
+    const store = createUnstoredStore({ ...env.tab(A), now: () => 0 });
     expect(store.putBatch(B1, OPS, null)).toBe(false);
     expect(store.putDraft(D1, typed("x"))).toBe(false);
     expect(keys(env)).toEqual([]);
@@ -60,6 +62,20 @@ describe("keeping an entry", () => {
     expect(store.putDraft(D1, typed("xy"))).toBe(true);
     expect(entry(env, A, D1)).toMatchObject({ text: "xy", order: 1 });
     expect(entry(env, A, B1)).toMatchObject({ order: 2 });
+  });
+
+  it("orders an entry after what another open tab made before it, though that "
+     + "one has made more", async () => {
+    const env = fakeUnstoredEnv();
+    let time = 1_000;
+    const clock = () => time;
+    const [quiet, busy] = [await open(env, A, clock), await open(env, B, clock)];
+    busy.putDraft(D1, typed("x"));
+    busy.putBatch(B1, OPS, null);
+    time += 1_000;
+    quiet.putBatch(B2, OPS, null);
+    const [before, after] = [entry(env, B, B1), entry(env, A, B2)];
+    expect(after!.order).toBeGreaterThan(before!.order);
   });
 
   it("a keystroke writes once and scans nothing", async () => {

@@ -450,7 +450,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       // them forever would wedge recovery
       if (b.poisoned) continue;
       beforePost();
-      // beforePost runs again inside, after the lane ahead.
+      // beforePost runs again inside, before each POST.
       const reading = await queue.deliverLeased(b, beforePost);
       heldAcks.push({ id: b.id, batch_id: b.batch_id, seq: reading.seq ?? null });
       afterAck();

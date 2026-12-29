@@ -964,6 +964,29 @@ describe("a recovery flush through the real queue", () => {
     queue.dispose();
   });
 
+  test("a poison claim landing between two lane entries ahead of a batch " +
+       "posts no more of them, and the run aborts", async () => {
+    const { trace, held, queue, lease, fetchJson } =
+      await laneAndLease("q-1");
+    // Leased alone, q-4 follows both lane entries.
+    const replica = fakeReplica({}, {
+      schemaMismatch: true, pendingBatches: lease.slice(1),
+    });
+    const sync = createReplicaSync({
+      replica, fetchJson, onState: () => undefined, queue,
+    });
+    const started = sync.start().catch(() => undefined);
+    await vi.waitFor(() => expect(trace).toEqual(["post q-1"]));
+    queue.pause("poison");
+    held.resolve();
+    await started;
+    sync.stop();
+    expect(trace).toEqual(["post q-1"]);
+    expect(replica.calls).toContain("abortRecovery");
+    expect(replica.calls).not.toContain("commitRecovery");
+    queue.dispose();
+  });
+
   test("a poison claim landing during a leased POST posts nothing more, the " +
        "next batch's lane ahead included", async () => {
     const { trace, held, queue, lease, fetchJson } = await laneAndLease("q-2");

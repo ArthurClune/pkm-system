@@ -218,8 +218,10 @@ export interface OpQueue {
   /** POST one batch a recovery lease holds (replicaSync's flush), after the
    * lane entries it follows, as the drain orders its own. Runs under the
    * caller's "recovery" claim, so the barrier is not consulted; `beforePost`
-   * is, between the lane ahead and the POST, since a poison claim can land
-   * while the lane goes out. Returns the ack's reading. On success it settles
+   * is, before each POST, a lane entry's or the batch's own, since a poison
+   * claim can land while any of them is out. What it throws, this throws,
+   * with the entries not yet posted left as they were. Returns the ack's
+   * reading. On success it settles
    * no ticket and no lane mark: the recovery commit deletes the row, and the
    * drain or settleCommitted settles it as for any row deleted out of band. A
    * lane entry ahead that the server rejects outright is discarded, as the
@@ -623,9 +625,13 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
    * server rejects outright is discarded as the drain discards it, and
    * delivery goes on under the `lane` claim that discard takes (why that is
    * safe: docs/architecture/sync-recovery.md § The recovery barrier). Any
-   * other error leaves the entry retained and throws. */
-  const deliverLaneAhead = async (batchId: BatchId): Promise<void> => {
+   * other error leaves the entry retained and throws, and so does one from
+   * `beforePost`, asked before each POST. */
+  const deliverLaneAhead = async (
+    batchId: BatchId, beforePost: () => void,
+  ): Promise<void> => {
     while (headPrecedes(outbox, batchId)) {
+      beforePost();
       const head = laneHead(outbox)!;
       let ack: OpsAck;
       try {
@@ -1102,7 +1108,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     },
     async deliverLeased(batch, beforePost) {
       if (qstate.disposed) throw new QueueDisposedError();
-      await deliverLaneAhead(batch.batch_id);
+      await deliverLaneAhead(batch.batch_id, beforePost);
       beforePost();
       if (qstate.disposed) throw new QueueDisposedError();
       let ack: OpsAck;

@@ -535,16 +535,19 @@ export async function runQueueExample(
           return true;
         }
         const idx = model.batches.get(row.batch_id)!.idx;
-        if ([...laneWaiting].some((b) => model.batches.get(b)!.idx < idx)) {
-          count("leased flush with a lane entry ahead");
-        }
+        const laneAhead = (): boolean =>
+          [...laneWaiting].some((b) => model.batches.get(b)!.idx < idx);
+        if (laneAhead()) count("leased flush with a lane entry ahead");
         leasing = row.batch_id;
         laneAheadRejected = false;
         void queue.deliverLeased({ ...row }, beforePost).then(() => {
           leaseAcked.add(row.batch_id);
         }, (error: unknown) => {
-          count(error instanceof Error && error.message === "poison preempted the flush"
-            ? "leased flush preempted after its lane ahead" : "leased flush failed");
+          const preempted = error instanceof Error &&
+            error.message === "poison preempted the flush";
+          if (!preempted) count("leased flush failed");
+          else if (laneAhead()) count("leased flush preempted between lane entries");
+          else count("leased flush preempted after its lane ahead");
           flushFailed = true;
         }).finally(() => { leasing = null; });
         return true;

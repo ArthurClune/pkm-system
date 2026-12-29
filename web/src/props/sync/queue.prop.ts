@@ -44,10 +44,11 @@ const REACH: Reach = {
   // rejections too since 2026-11-12, a few per ten thousand.
   // The unload labels were measured over 30 runs on 2026-12-27, the dying
   // worker's over 65 on 2026-12-28, the reset's over 30 that day, and those
-  // of the copies on the device over 30 on 2026-12-29.
-  // No floor, under ten in some run of those 30: the leased lane copy's
-  // answers ("respond ... (leased lane)"), and a reset that drops a row the
-  // server acked or is still being sent.
+  // of the copies on the device over 30 on 2026-12-29. That day's mix of a
+  // refusal under a leased flush raised what such a flush and a reset
+  // reach, and 30 runs of it set their floors.
+  // No floor, under ten in some run of those 30: a reset that drops a row
+  // the server acked.
   // Never reached: a mark during a repair, so no unmatched round or failed
   // mark meets a running repair here; a repair holds poison, so no
   // rejection, and so no mark, comes while it runs.
@@ -65,7 +66,7 @@ const REACH: Reach = {
     "discard, during a repair": 0.01,
     "drain": 0.274,
     "durable batch rejected": 0.074,
-    "durable rejection while a leased flush runs": 0.0007,
+    "durable rejection while a leased flush runs": 0.014,
     "edit": 1.661,
     "holdGate": 0.222,
     "holdGate skipped": 0.049,
@@ -73,12 +74,13 @@ const REACH: Reach = {
     "lane rejected after an outline repair's onStable": 0.003,
     "lane released, others held": 0.003,
     "leased batch posted after a rejected lane entry": 0.0009,
-    "leased POST beside another": 0.003,
-    "leased durable batch rejected": 0.001,
-    "leased flush failed": 0.005,
+    "leased POST beside another": 0.019,
+    "leased durable batch rejected": 0.005,
+    "leased flush failed": 0.015,
     "leased flush preempted before its batch": 0.002,
-    "leased flush with a lane entry ahead": 0.001,
-    "leased lane batch rejected": 0.001,
+    "leased flush preempted between lane entries": 0.003,
+    "leased flush with a lane entry ahead": 0.01,
+    "leased lane batch rejected": 0.004,
     "mark fails, no repair running": 0.003,
     "mark finds no row, no repair running": 0.003,
     "outline repair fails": 0.044,
@@ -110,7 +112,7 @@ const REACH: Reach = {
     "recovery started over a lane POST": 0.014,
     "recoveryEnd": 0.104,
     "recoveryEnd skipped": 0.448,
-    "recoveryFlush": 0.017,
+    "recoveryFlush": 0.039,
     "recoveryFlush skipped": 0.476,
     "recoveryStart": 0.224,
     "recoveryStart skipped": 0.052,
@@ -119,18 +121,22 @@ const REACH: Reach = {
     "repair": 0.041,
     "repair skipped": 0.787,
     "reset discards a stored batch": 0.003,
-    "resetEnd": 0.008,
+    "reset drops a row still being sent": 0.015,
+    "resetEnd": 0.023,
     "resetEnd skipped": 0.017,
     "respond": 0.407,
     "respond ack (durable)": 0.091,
     "respond ack (lane)": 0.052,
-    "respond ack (leased durable)": 0.003,
+    "respond ack (leased durable)": 0.006,
+    "respond ack (leased lane)": 0.002,
     "respond lostAck (durable)": 0.045,
     "respond lostAck (lane)": 0.025,
-    "respond lostAck (leased durable)": 0.001,
+    "respond lostAck (leased durable)": 0.002,
+    "respond lostAck (leased lane)": 0.001,
     "respond netFail (durable)": 0.046,
     "respond netFail (lane)": 0.025,
-    "respond netFail (leased durable)": 0.001,
+    "respond netFail (leased durable)": 0.002,
+    "respond netFail (leased lane)": 0.0006,
     "respond skipped": 1.818,
     "resumeStartup": 0.105,
     "resumeStartup skipped": 0.449,

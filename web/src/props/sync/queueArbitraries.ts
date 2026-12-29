@@ -118,9 +118,29 @@ const deathCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
   { t: "holdGate" }, { t: "online" }, ...between, blocker, { t: "workerDies" }, ...after,
 ]);
 
+// A drain's POST refused while a leased flush has the first of two lane
+// entries out. The flush posts the oldest row first, so the refused one has
+// to be gone by then, dropped by a reset while its POST was out, and the
+// mixes above almost never draw that.
+const drawnEdit = (persist: Persist, bad: boolean): QueueCmd =>
+  ({ t: "edit", persist, refusal: "none", bad, mark: "ok", full: false });
+const refusedUnderFlushCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
+  fc.constantFrom<Persist>("writeFails", "lostReply"),
+  fc.boolean(),
+  fewCommands,
+  fc.constantFrom<Respond>("ack", "ack", "lostAck", "netFail"),
+  fc.array(queueCommand, { maxLength: 20 }),
+).map(([persist, bad, between, kind, after]): QueueCmd[] => [
+  drawnEdit("ok", true), { t: "recoveryStart" }, { t: "resetEnd" },
+  drawnEdit(persist, bad), drawnEdit("writeFails", false), drawnEdit("ok", false),
+  ...between, { t: "recoveryStart" }, { t: "recoveryFlush" },
+  { t: "respond", kind: "ack" }, { t: "respond", kind }, ...after,
+]);
+
 export const queueCommands: fc.Arbitrary<QueueCmd[]> = fc.oneof(
   { weight: 24, arbitrary: fc.array(queueCommand, { minLength: 1, maxLength: 40, size: "max" }) },
   { weight: 4, arbitrary: fc.array(recoveryCommand, { minLength: 1, maxLength: 40, size: "max" })
       .map((cmds): QueueCmd[] => [{ t: "offline" }, ...cmds]) },
   { weight: 1, arbitrary: deathCommands },
+  { weight: 1, arbitrary: refusedUnderFlushCommands },
 );

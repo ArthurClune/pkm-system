@@ -24,6 +24,8 @@
 //                        claim (release)
 //   lane ahead skipped   a leased flush posts its batch before the lane
 //                        entries it follows (order)
+//   lane ahead unasked   a leased flush asks about poison only once every
+//                        lane entry ahead of its batch is out (barrier)
 //   leased not terminal  a leased flush reads a rejection as a failure to
 //                        retry: its batch claims no poison and a lane entry
 //                        ahead stays (claim, or barrier when the rejection
@@ -78,6 +80,7 @@ const mutants = vi.hoisted(() => ({
   markFailureFrees: false,
   unmatchedKeeps: false,
   skipLaneAhead: false,
+  laneAheadUnasked: false,
   leasedNotTerminal: false,
   laneAheadNotTerminal: false,
   waitingNotCounted: false,
@@ -98,6 +101,8 @@ const mutants = vi.hoisted(() => ({
   /** The drain's read threw, and its next look at the barrier is due. */
   readThrew: false,
   inLeased: false,
+  /** The last answer to whether the lane's head goes before a batch. */
+  headDue: false,
   /** The batch the running leased flush delivers. */
   leasedBatch: null as string | null,
   /** Errors from the leased POSTs an armed mutant misjudges, so it spares a
@@ -131,8 +136,11 @@ vi.mock("../../sync/outbox", async (importOriginal) => {
     ...real,
     markFollows: (...[s, batchId]: Parameters<typeof real.markFollows>) =>
       mutants.markAfterRpc && mutants.isLost(batchId) ? s : real.markFollows(s, batchId),
-    headPrecedes: (...args: Parameters<typeof real.headPrecedes>) =>
-      !(mutants.skipLaneAhead && mutants.inLeased) && real.headPrecedes(...args),
+    headPrecedes: (...args: Parameters<typeof real.headPrecedes>) => {
+      mutants.headDue = !(mutants.skipLaneAhead && mutants.inLeased) &&
+        real.headPrecedes(...args);
+      return mutants.headDue;
+    },
   };
 });
 
@@ -277,7 +285,9 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
           mutants.inLeased = true;
           mutants.leasedBatch = batch.batch_id;
           try {
-            return await queue.deliverLeased(batch, beforePost);
+            return await queue.deliverLeased(batch, () => {
+              if (!(mutants.laneAheadUnasked && mutants.headDue)) beforePost();
+            });
           } finally {
             mutants.inLeased = false;
             mutants.leasedBatch = null;
@@ -340,6 +350,7 @@ const disarm = (): void => {
   mutants.markFailureFrees = false;
   mutants.unmatchedKeeps = false;
   mutants.skipLaneAhead = false;
+  mutants.laneAheadUnasked = false;
   mutants.leasedNotTerminal = false;
   mutants.laneAheadNotTerminal = false;
   mutants.waitingNotCounted = false;
@@ -410,6 +421,10 @@ expectMutantsCaught({
     "a leased flush that skips the lane ahead breaks the order": {
       catches: ["order"], disarm,
       arm: () => { mutants.skipLaneAhead = true; },
+    },
+    "a leased flush that asks only after the lane ahead breaks the barrier": {
+      catches: ["barrier"], disarm,
+      arm: () => { mutants.laneAheadUnasked = true; },
     },
     "a leased flush that ignores a rejection breaks the claim": {
       catches: ["claim", "barrier"], disarm,

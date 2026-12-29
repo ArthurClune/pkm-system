@@ -1730,20 +1730,6 @@ describe("deliverLeased", () => {
     await expect(lane.delivered).resolves.toEqual({ status: "delivered" });
   });
 
-  test("deliverLeased checks beforePost after the lane ahead and posts nothing " +
-       "when it throws", async () => {
-    const { q, bodies, leased } = await laneThenDurable();
-    const claimed = new Error("poison claimed recovery");
-    const checks: number[] = [];
-    await expect(q.deliverLeased(leased, () => {
-      checks.push(bodies.length);
-      throw claimed;
-    })).rejects.toBe(claimed);
-    // checked once, after the lane entry went out
-    expect(checks).toEqual([1]);
-    expect(bodies.map((b) => b.ops)).toEqual([[op("tuid-lane")]]);
-  });
-
   test("deliverLeased's ack naming a skipped op reaches onSkipped once", async () => {
     const { q, leased } = await laneThenDurable((body) => ({
       ok: true, ts: 1, applied: 1,
@@ -1833,7 +1819,113 @@ describe("deliverLeased", () => {
   });
 });
 
+/** An offline queue holding a durable row, two lane entries, and the durable
+ * row behind them that a recovery leases. The first row's POST waits for
+ * `refuseFirst`, the first lane entry's for `answerLane`; `posts` has each
+ * POST's batch as it goes out. */
+async function twoLanesAhead() {
+  const posts: string[] = [];
+  const refusal = deferred<void>();
+  const laneAnswer = deferred<void>();
+  let name = "";
+  const replica = memReplica();
+  const durableEnqueue = replica.enqueue.bind(replica);
+  const q = createOpQueue(replica, {
+    clientId: LEASED_CID,
+    newBatchId: () => bid(name),
+    poisonStore: { read: () => [], write: () => undefined },
+    post: async (body) => {
+      posts.push(body.batch_id);
+      if (body.batch_id === bid("first")) {
+        await refusal.promise;
+        throw new ApiError(400, "/api/ops", "bad op");
+      }
+      if (body.batch_id === bid("lane1")) await laneAnswer.promise;
+      return { ok: true, ts: 1, applied: 1, seq: seqOf(7) };
+    },
+  });
+  q.setOnline(false);
+  const send = async (batch: string, stores: boolean) => {
+    name = batch;
+    replica.enqueue = stores ? durableEnqueue
+      : async () => { throw new Error(CANTOPEN); };
+    const ticket = q.enqueue([op(`tuid-${batch}`)]);
+    await q.settled();
+    return ticket;
+  };
+  await send("first", true);
+  const lane1 = await send("lane1", false);
+  const lane2 = await send("lane2", false);
+  const batch = await send("leased", true);
+  return {
+    q, replica, posts, lane1, lane2, batch, leased: replica.rows[1],
+    refuseFirst: () => { refusal.resolve(); },
+    answerLane: () => { laneAnswer.resolve(); },
+  };
+}
+
 describe("deliverLeased's lane ahead", () => {
+  test("deliverLeased checks beforePost before each POST: every lane entry's, " +
+       "then the batch's own", async () => {
+    const { q, posts, leased, answerLane } = await twoLanesAhead();
+    answerLane();
+    const claimed = new Error("poison claimed recovery");
+    const checks: string[][] = [];
+    const beforePost = (): void => {
+      checks.push([...posts]);
+      if (posts.length === 2) throw claimed;
+    };
+
+    await expect(q.deliverLeased(leased, beforePost)).rejects.toBe(claimed);
+
+    expect(checks).toEqual([[], ["lane1"], ["lane1", "lane2"]]);
+    // the last check threw, so the batch itself is not posted
+    expect(posts).toEqual(["lane1", "lane2"]);
+  });
+
+  test("an earlier batch refused while the first lane entry is out holds back " +
+       "the second, which goes out later and before the batch", async () => {
+    const t = await twoLanesAhead();
+    const { q, posts } = t;
+    q.setOnline(true);
+    await vi.waitFor(() => expect(posts).toEqual(["first"]));
+    // A reset drops the row while its POST is out, so no lease holds it.
+    t.replica.rows.shift();
+    q.settleDiscarded([{ batch_id: bid("first") }]);
+    q.pause("recovery");
+    const preempted = new Error("poison preempted the flush");
+    const flushing = q.deliverLeased(t.leased, () => {
+      if (q.holds("poison")) throw preempted;
+    });
+    expect(posts).toEqual(["first", "lane1"]);
+
+    t.refuseFirst();
+    await vi.waitFor(() => expect(q.holds("poison")).toBe(true));
+    t.answerLane();
+
+    await expect(flushing).rejects.toBe(preempted);
+    expect(posts).toEqual(["first", "lane1"]);
+    await expect(t.lane1.delivered).resolves.toEqual({ status: "delivered" });
+
+    q.resume("recovery");
+    q.resume("poison");
+    await expect(t.batch.delivered).resolves.toEqual({ status: "delivered" });
+    await expect(t.lane2.delivered).resolves.toEqual({ status: "delivered" });
+    expect(posts).toEqual(["first", "lane1", "lane2", "leased"]);
+    q.dispose();
+  });
+
+  test("a flush whose beforePost does not ask goes on through a poison claim",
+  async () => {
+    const { q, posts, leased, answerLane } = await twoLanesAhead();
+    const flushing = q.deliverLeased(leased, () => undefined);
+    q.pause("poison");
+    answerLane();
+    await expect(flushing).resolves.toEqual({ seq: 7, skipped: [] });
+    expect(posts).toEqual(["lane1", "lane2", "leased"]);
+    q.dispose();
+  });
+
   test("deliverLeased posts exactly the lane entries a batch follows, in order, " +
        "then the batch", async () => {
     const { bodies } = fetchSeq([() => jsonResponse({ ok: true })]);

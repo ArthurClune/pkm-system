@@ -31,7 +31,7 @@ import { apiPost } from "../api/typedClient";
 import type { PendingBatch, Replica } from "../replica/client";
 import { wellFormedOps } from "../replica/wellFormed";
 import { asSessionFatal, availabilityOf, ReplicaError,
-         type ReplicaAvailability,
+         ReplicaUnusableError, type ReplicaAvailability,
          type SessionFatalError } from "../replica/errors";
 import { mintTicketId } from "../ids";
 import { newBatchId as freshBatchId, newClientId } from "../uid";
@@ -46,7 +46,8 @@ import { createQueueState, terminalReason, transitionQueue,
          type BarrierOwner, type QueueBlockReason, type QueueEffect,
          type QueueEvent } from "./queueState";
 import { isTerminalRejection } from "./rejection";
-import type { UnstoredStore } from "./unstoredStore";
+import { planPutBack, type DraftEntry } from "./unstoredCore";
+import type { Claim, UnstoredStore } from "./unstoredStore";
 
 export const clientId = newClientId();
 
@@ -119,6 +120,23 @@ export interface QueuedWrite {
   ops: readonly BlockOp[];
 }
 
+/** What became of the claims of a put-back. "left": all are the caller's to
+ * release, with every entry where it was. A replica that did not answer may
+ * have stored some; the ids tell a later page load. */
+export type PutBackOutcome =
+  | { status: "left" }
+  | {
+      /** "lane": there is no usable replica, so what may go without one waits
+       * in the in-memory lane, and keeps its entry until it is delivered. */
+      status: "stored" | "lane";
+      /** One for each batch put back. */
+      tickets: readonly WriteTicket[];
+      /** Drafts linking to a title the server refuses. Their entries stay. */
+      refused: readonly DraftEntry[];
+      /** The claims only a page load with a replica may take, untouched. */
+      left: readonly Claim[];
+    };
+
 export interface OpQueue {
   /** `takesIn`: the draft these ops were flushed from. The batch's entry in
    * `OpQueueDeps.unstored`, written before this returns, names it. */
@@ -129,6 +147,17 @@ export interface OpQueue {
    * session's startup, before anything can drain: a batch delivered before
    * this reads is not in it. Empty when the replica cannot answer. */
   adoptLeftovers(): Promise<readonly QueuedWrite[]>;
+  /** Put back what dead page loads kept, for the session's startup. It takes
+   * its place among this page load's writes now and waits there for `claims`,
+   * so an edit made meanwhile is stored behind it. Nothing `claims` waits for
+   * may wait for a write to be stored (`settled`, a drain). Each entry goes
+   * once its batch is stored, or for one in the lane once it is delivered or
+   * refused. The caller releases the claims that are left. */
+  putBack(claims: Promise<readonly Claim[]>): Promise<PutBackOutcome>;
+  /** The same for a claim granted in mid-session. A stored row behind one put
+   * back gets a new id, so it waits while "startup" or "poison" is held:
+   * discovery and a repair know rows by id. */
+  putBackLate(claim: Claim): Promise<PutBackOutcome>;
   settled(): Promise<void>;
   drain(): Promise<DrainOutcome>;
   setOnline(online: boolean): void;
@@ -321,11 +350,16 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   const released = listeners<BarrierOwner>();
   const barrier = listeners<void>();
   const unavailable = listeners<SessionFatalError>();
+  /** Told when no owner that knows rows by id holds the barrier any more, and
+   * at the queue's end. */
+  const rowsMayMove = listeners<void>();
   const deliveries = new Map<BatchId, (outcome: DeliveryOutcome) => void>();
   // What is known of a batch in `deliveries` whose row is or may be gone: the
   // server acked it, or a reset dropped it. An ack wins.
   const acked = new Set<BatchId>();
   const discarded = new Set<BatchId>();
+  // Those in `deliveries` that putBack added.
+  const broughtBack = new Set<BatchId>();
   // The durable batch the drain is posting.
   let posting: BatchId | null = null;
   // The in-memory lane: enqueues whose ops could not be persisted locally (a
@@ -475,11 +509,22 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   const finishDelivery = (batchId: BatchId, outcome: DeliveryOutcome): void => {
     acked.delete(batchId);
     discarded.delete(batchId);
+    broughtBack.delete(batchId);
     const resolve = deliveries.get(batchId);
     if (!resolve) return;
     deliveries.delete(batchId);
     resolve(outcome);
   };
+
+  /** Hear of the delivery of a stored batch, beside whoever does already. */
+  const awaitDelivery = (batchId: BatchId): Promise<DeliveryOutcome> =>
+    new Promise((resolve) => {
+      const other = deliveries.get(batchId);
+      deliveries.set(batchId, (outcome) => {
+        other?.(outcome);
+        resolve(outcome);
+      });
+    });
 
   /** The durable row of `batchId` is gone. Every way it can go but a
    * discard means that the server has the batch. */
@@ -514,6 +559,9 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     }
   };
 
+  const rowsKnownById = (): boolean =>
+    qstate.holders.has("startup") || qstate.holders.has("poison");
+
   const dispatch = (event: QueueEvent) => {
     const before = qstate.holders;
     const transition = transitionQueue(qstate, event);
@@ -523,6 +571,7 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       released.emit(event.owner);
     }
     if (transition.state.holders.size !== before.size) barrier.emit(undefined);
+    if (qstate.disposed || !rowsKnownById()) rowsMayMove.emit(undefined);
     return transition;
   };
 
@@ -869,6 +918,78 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     }
   };
 
+  /** Runs `work` once every earlier write has its answer. Later ones wait for
+   * it, and go on however it ends. */
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = persistChain.then(work, work);
+    persistChain = run.then(() => undefined, () => undefined);
+    return run;
+  };
+
+  const putBackStored = async (
+    claims: readonly Claim[],
+  ): Promise<PutBackOutcome> => {
+    const { plan } = planPutBack(claims.map((c) => c.entries), true);
+    const { pending: stored } = await replica.putBack(plan.batches);
+    const ids = plan.batches.map((b) => b.batchId);
+    for (const id of [...ids, ...plan.drop]) dropCopy(id);
+    if (qstate.disposed) return { status: "left" };
+    const tickets = ids.map((id) => {
+      broughtBack.add(id);
+      return ticket(undefined, Promise.resolve({
+        status: "persisted", pending: stored,
+      }), awaitDelivery(id));
+    });
+    setPendingCount(stored);
+    try {
+      // One that the server had already was left out, and no drain would
+      // meet it.
+      const rows = new Set(
+        (await replica.pendingBatches()).map((b) => b.batch_id));
+      for (const id of ids) if (!rows.has(id)) finishGone(id);
+    } catch (error: unknown) {
+      noteReplicaFailure(error);
+    }
+    if (!qstate.disposed) kick();
+    return { status: "stored", tickets, refused: plan.refused, left: [] };
+  };
+
+  /** Not proof that nothing was stored: the replica may have been lost after.
+   * The ids then keep either copy from landing twice. */
+  const putBackInLane = (
+    claims: readonly Claim[], error: ReplicaUnusableError,
+  ): PutBackOutcome => {
+    const { plan, left } = planPutBack(claims.map((c) => c.entries), false);
+    plan.drop.forEach(dropCopy);
+    const tickets = plan.batches
+      .filter(({ batchId }) => !laneResolvers.has(batchId))
+      .map(({ batchId, ops }) => {
+        setOutbox(append(outbox, batchId, ops));
+        return ticket(undefined, Promise.resolve({ status: "failed", error }),
+          new Promise((resolve) => { laneResolvers.set(batchId, resolve); }));
+      });
+    emitPending();
+    kick();
+    return { status: "lane", tickets, refused: plan.refused,
+             left: left.map((at) => claims[at]) };
+  };
+
+  const putBackNow = async (
+    claims: readonly Claim[],
+  ): Promise<PutBackOutcome> => {
+    if (qstate.disposed) return { status: "left" };
+    if (claims.length === 0) {
+      return { status: "stored", tickets: [], refused: [], left: [] };
+    }
+    try {
+      return await putBackStored(claims);
+    } catch (error: unknown) {
+      noteReplicaFailure(error);
+      return error instanceof ReplicaUnusableError && !qstate.disposed
+        ? putBackInLane(claims, error) : { status: "left" };
+    }
+  };
+
   return {
     enqueue(sent, scope, takesIn) {
       // The queue's append is where every write of this tab enters sync, so
@@ -1020,11 +1141,27 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       const rejected = new Set(poisonMarkIntents.map((e) => e.batch_id));
       return batches
         .filter(({ batch_id: id, poisoned }) => !poisoned && !rejected.has(id)
-          && !deliveries.has(id) && !laneResolvers.has(id))
+          && (!deliveries.has(id) || broughtBack.has(id))
+          && !laneResolvers.has(id))
         .map(({ batch_id: id, ops }) => ({ ops, ticket: ticket(
           undefined,
           Promise.resolve({ status: "persisted", pending: pendingCount }),
-          new Promise((resolve) => { deliveries.set(id, resolve); })) }));
+          awaitDelivery(id)) }));
+    },
+    putBack: (claims) => inTurn(async () => putBackNow(await claims)),
+    async putBackLate(claim) {
+      for (;;) {
+        if (rowsKnownById() && !qstate.disposed) {
+          await new Promise<void>((resolve) => {
+            const off = rowsMayMove.add(() => { off(); resolve(); });
+          });
+        }
+        // An owner may claim the barrier before this turn comes, and the
+        // edits behind must not wait for its release.
+        const outcome = await inTurn(async () =>
+          rowsKnownById() && !qstate.disposed ? null : putBackNow([claim]));
+        if (outcome !== null) return outcome;
+      }
     },
     settled: settleAll,
     drain,

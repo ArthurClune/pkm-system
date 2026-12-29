@@ -50,11 +50,13 @@ export interface SeenAt {
 
 /** A batch an earlier page load made and did not get stored, on its way back
  * into the queue. `seen` is where that page load's replica was, null when it
- * was not known. */
+ * was not known. `draft` marks one made of a draft, which is last in its list
+ * whenever it was typed. */
 export interface PutBackBatch {
   batchId: BatchId;
   ops: BlockOp[];
   seen: SeenAt | null;
+  draft?: true;
 }
 
 /** Durable rejected-row details used to resume authoritative repair after a

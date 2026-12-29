@@ -218,7 +218,7 @@ export function planPutBack(
       plan.refused.push(draft);
     } else {
       plan.batches.push({
-        batchId: draft.id, seen: draft.seen,
+        batchId: draft.id, seen: draft.seen, draft: true,
         ops: [wellFormedOp(draftOp(draft, draft.pageTitle))],
       });
     }

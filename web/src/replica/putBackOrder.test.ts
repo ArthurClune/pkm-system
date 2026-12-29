@@ -3,8 +3,10 @@ import { batchIdOf } from "../test-helpers";
 import { queueFromFirstMissing } from "./putBackOrder";
 
 const rowsOf = (ids: string[]) => ids.map((id) => ({ batch_id: batchIdOf(id) }));
-const kept = (ids: string[]) =>
-  ids.map((id) => ({ batchId: batchIdOf(id), ops: [], seen: null }));
+/** A name that starts with "draft" is a draft's. */
+const kept = (ids: string[]) => ids.map((id) => ({
+  batchId: batchIdOf(id), ops: [], seen: null,
+  ...(id.startsWith("draft") ? { draft: true as const } : {}) }));
 /** The whole queue afterwards, put-back batches in capitals. `follows` names
  * for a row the kept batch it was stored behind, and the server has `acked`. */
 function queueAfter(rows: string[], batches: string[],
@@ -38,6 +40,10 @@ describe("a missing batch goes", () => {
      ["draft", "x", "c"], ["b", "c", "draft"], {}, "draft x B c"],
     ["the same, with a row stored behind the draft",
      ["draft", "y", "x", "c"], ["b", "c", "draft"], { y: "draft" }, "draft y x B c"],
+    ["at the end, though a draft has a row", ["draft", "newer"], ["b", "draft"], {},
+     "draft newer B"],
+    ["in the order made, when the rows are not in theirs",
+     ["d", "y", "b"], ["a", "b", "c", "d"], {}, "A C d y b"],
     ["as if nothing were said, when the row names one that is gone",
      ["x", "c"], ["b"], { c: "gone" }, "x c B"],
   ])("%s", (_, rows, batches, follows, want) => {

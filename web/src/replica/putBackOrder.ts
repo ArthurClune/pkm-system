@@ -12,14 +12,14 @@ export type Queued<Row> = { row: Row } | { batch: PutBackBatch };
 /** The queue from the first batch that has no row onwards, in its new order;
  * empty when every batch has one. The rows ahead of it stay where they are.
  *
- * `batches` is in the order the edits were made, and `follows` names for a row
- * the batch it was stored behind. A missing one goes before the row of the
- * first batch after it that has one, else at the end; and before that, ahead of
- * a row stored behind it, or behind a missing one on the way. The rows of the
- * batches further on say nothing: a draft is last in the list, and may have
- * been given its row long before. One of `acked` is not stored again, though a
- * row stored behind it still places those before it. Of two batches with one
- * id, the first counts. */
+ * `batches` is in the order the edits were made, drafts last, and `follows`
+ * names for a row the batch it was stored behind. A missing one goes before the
+ * first row known to come after it: that of a later batch, or one stored behind
+ * it or behind a later batch. With none it goes at the end. A draft's row says
+ * nothing of the others: it came from another put-back, and nothing tells which
+ * was made first. One of `acked` is not stored again, though a row stored
+ * behind it still places those before it. Of two batches with one id, the first
+ * counts. */
 export function queueFromFirstMissing<Row extends { batch_id: BatchId }>(
   rows: readonly Row[], batches: readonly PutBackBatch[],
   follows: ReadonlyMap<string, string>, acked: ReadonlySet<BatchId>,
@@ -37,12 +37,9 @@ export function queueFromFirstMissing<Row extends { batch_id: BatchId }>(
     batches.findIndex((b) => b.batchId === batch.batchId) === at);
   for (const batch of firsts.reverse()) {
     const at = placeOf.get(batch.batchId);
-    if (at !== undefined) {
-      next = at;
-      continue;
-    }
-    next = Math.min(next, firstBehind.get(batch.batchId) ?? next);
-    if (acked.has(batch.batchId)) continue;
+    if (at !== undefined && batch.draft) continue;
+    next = Math.min(next, at ?? next, firstBehind.get(batch.batchId) ?? next);
+    if (at !== undefined || acked.has(batch.batchId)) continue;
     missingBefore.set(next, [batch, ...missingBefore.get(next) ?? []]);
   }
   if (missingBefore.size === 0) return [];

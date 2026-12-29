@@ -201,7 +201,7 @@ describe("planPutBack", () => {
     const { plan } = planPutBack(
       [[draft("d1", 1, { text: "see [[Half ti", seen: SEEN })]], true);
     expect(plan.batches).toEqual([{
-      batchId: "d1", seen: SEEN,
+      batchId: "d1", seen: SEEN, draft: true,
       ops: [{ op: "update_text", uid: U1, text: "see [[Half ti",
               base_text_hash: sha256Hex("old"), page_title: "Page" }],
     }]);

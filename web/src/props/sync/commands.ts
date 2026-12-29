@@ -10,8 +10,8 @@
 // know when a lane has drained.
 // Preconditions read the model only, and every rejection is counted (see
 // countSkipsWith). The model is never less cautious than the clients, so
-// Reload and BadBatch assert in run that the real client agrees with it: a
-// drift between the two fails the example instead of passing unnoticed.
+// BadBatch asserts in run that the real client agrees with it: a drift
+// between the two fails the example instead of passing unnoticed.
 //
 // fc.commands draws the commands before the run, so their arguments name
 // clients and op drafts; an Edit resolves its drafts against the model when
@@ -36,7 +36,7 @@ import { uidOf, orderIdxOf, seqOf } from "../../test-helpers";
  * test stub fills in the whole surface rather than asserting it. */
 export type ClientPort = Pick<HarnessClient,
   "name" | "writeFailArmed" | "unsentInMemory" | "online" | "offline" | "edit" | "pull"
-  | "nudge" | "failNextWrite" | "loseNextReply" | "lostReplyArmed" | "reload"
+  | "nudge" | "failNextWrite" | "leftOnDevice" | "loseNextReply" | "lostReplyArmed" | "reload"
   | "connectLanded" | "leftoversTold" | "cursor" | "killWorker" | "workerDead"
   | "canEdit" | "mode"
   | "appliedVersion" | "hasStarted" | "lastPullJoin" | "problem" | "lifeEvents"
@@ -368,10 +368,10 @@ export class Discard extends SyncCommand {
   toString(): string { return `Discard(${this.client})`; }
 }
 
-/** A page reload. Ops only in the in-memory lane die with the page by
- * design (the beforeunload guard's job), so it needs an empty lane and no
- * write failure armed to put anything there. An online client's new life
- * connects `connectAt` ticks into its startup, or once the startup has
+/** A page reload. The next life's startup puts back what was only in the
+ * in-memory lane, from its copy on the device; a write failure still armed
+ * can fail that, which leaves the copy for a later one. An online client's new
+ * life connects `connectAt` ticks into its startup, or once the startup has
  * finished when that is absent (HarnessClient.reload). With `dies`, the new
  * life's worker dies as its startup asks what is poisoned. */
 export class Reload extends SyncCommand {
@@ -380,16 +380,21 @@ export class Reload extends SyncCommand {
               readonly dies = false) { super(); }
 
   protected blocked(m: Readonly<SyncModel>): string | null {
-    return notStarted(m, this.client) ??
-      (m.armedWriteFails[this.client] ? LANE_BUSY : null);
+    return notStarted(m, this.client);
   }
 
   protected async act(m: SyncModel, w: World): Promise<string> {
     const c = clientOf(w, this.client);
-    assertNoLane(this, c);
     w.count(m.dead[this.client] ? "Reload of a dead worker" : "Reload");
+    const [lane, left] = [c.unsentInMemory(), c.leftOnDevice()];
+    if (lane > 0) w.count("Reload with a lane to put back");
+    if (left > 0) w.count("Reload after a put-back that left its text");
     if (this.dies) c.dieAtDiscovery(true);
     await c.reload(this.connectAt);
+    if (lane + left > 0) {
+      w.count(c.leftOnDevice() > 0 ? "Reload left text on the device"
+                                   : "Reload put back text from the device");
+    }
     if (c.leftoversTold() > 0) w.count("Reload with batches left undelivered");
     m.dead[this.client] = c.workerDead();
     if (this.dies) {

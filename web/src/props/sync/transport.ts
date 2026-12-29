@@ -134,6 +134,9 @@ export interface TransportOptions {
   signal?: AbortSignal;
   /** Needed only by the paced faults and starveProgress. */
   pacing?: Pacing;
+  /** `committed`, shared by the tabs of one device: two of them can post one
+   * batch, and the body that counts is the one the server took first. */
+  committed?: Map<BatchId, string>;
 }
 
 /** `path` with `limit=` appended when it is a changes-feed request. */
@@ -145,7 +148,8 @@ export function withWindowLimit(path: string, windowLimit?: number): string {
 }
 
 export function createTransport(server: ServerControl, broken?: Broken,
-                                { windowLimit, signal, pacing }: TransportOptions = {}): Transport {
+                                { windowLimit, signal, pacing, committed = new Map() }: TransportOptions = {},
+): Transport {
   let offline = false;
   let faults: Fault[] = [];
   const firedCounts: Record<Fault, number> = {
@@ -159,7 +163,6 @@ export function createTransport(server: ServerControl, broken?: Broken,
   let lastSeq = seqOf(0);
   let held: string | null = null;
   let stalls: { prefix: string; released: Promise<void> }[] = [];
-  const committed = new Map<BatchId, string>();
   const sent = new Map<BatchId, number>();
   const waitingOn = new Set<{ label: string }>();
 

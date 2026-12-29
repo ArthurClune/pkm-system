@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { BatchId } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import { FIXTURE_PAGE } from "./arbitraries";
-import { startClient, type HarnessClient,
+import { newDevice, startClient, type HarnessClient,
          type StartOptions } from "./harnessClient";
 import { checkQuiescent, CursorWatch, OracleError, type Expectation,
          type Invariant } from "./oracle";
@@ -15,9 +15,10 @@ import { quiesce, QuiesceError } from "./quiesce";
 import { START_MS } from "./model";
 import { connectServer, type ServerControl } from "./serverControl";
 import { suiteNow } from "./suiteClock";
+import { entryKey } from "../../sync/unstoredCore";
 import type { Broken } from "./transport";
 import { captureFaultWarnings } from "../warningsCapture";
-import { uidOf, orderIdxOf, rawTitleOf, seqOf } from "../../test-helpers";
+import { batchIdOf, clientIdOf, uidOf, orderIdxOf, rawTitleOf, seqOf } from "../../test-helpers";
 
 captureFaultWarnings("sync teeth");
 
@@ -596,6 +597,31 @@ test.each([
   const exp: Expectation = { good: new Map([["A", [left]]]), bad: new Set() };
   expect(await failures(label, checkQuiescent([a], server, exp)))
     .toEqual(caught);
+});
+
+test.each([
+  ["nothing", []],
+  ["an entry", ["device"]],
+  ["a lock", ["device"]],
+] as const)("a lane that a reload put back, with %s of a dead page left", async (left, caught) => {
+  const device = await newDevice();
+  const a = await start("A", undefined, { device });
+  a.offline();
+  a.failNextWrite();
+  const kept = await a.edit(setText("pt_seed_1", "only in the lane"));
+  expect(a.unsentInMemory()).toBe(1);
+  await a.reload();
+  await quiesce([a], server);
+  const gone = clientIdOf("gone");
+  if (left === "an entry") {
+    device.env.storage.setItem(entryKey(gone, batchIdOf("gone-1")), "{}");
+  } else if (left === "a lock") {
+    void device.env.tab(gone).locks.request(`pkm.unstored.${gone}`, {},
+                                            () => new Promise(() => undefined));
+  }
+  const exp: Expectation = { good: new Map([["A", [kept]]]), bad: new Set() };
+  expect(await failures(left, checkQuiescent([a], server, exp))).toEqual(caught);
+  device.raw.close();
 });
 
 test("CursorWatch throws on a cursor that goes back", async () => {

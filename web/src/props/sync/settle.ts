@@ -1,7 +1,7 @@
 // pattern: Imperative Shell
 // Between the commands and quiesce, settleReplicas checks what quiesce's own
-// reconnect would hide, then reloads each client whose worker died.
-import type { BatchId } from "../../api/brands";
+// reconnect would hide, then reloads each client whose worker died, or whose
+// device still holds text that an earlier page load left.
 import type { World } from "./commands";
 import type { HarnessClient } from "./harnessClient";
 import type { SyncModel } from "./model";
@@ -27,13 +27,12 @@ const MARK_REPORT_WAIT_MS = 20;
  * showing one gets the Retry here, a dead one the Discard before its
  * reload. A failed poison repair waits for its Retry or the next connect, so
  * a client whose first start waits behind one gets that Retry here, and owes
- * the start after it. Returns the lane batches a reload destroyed while they
- * were still unsent: they may never land. */
+ * the start after it. A put-back that failed waits for the next page load,
+ * which with the faults stopped owes it success. */
 export async function settleReplicas(
   world: World<HarnessClient>, model: SyncModel, banners: BannerWatch,
   count: (key: string) => void,
-): Promise<Set<BatchId>> {
-  const dropped = new Set<BatchId>();
+): Promise<void> {
   for (const c of world.clients.values()) {
     c.transport.clearFaults();
     c.clearMarkFaults();
@@ -101,18 +100,17 @@ export async function settleReplicas(
       count(`Problem at settle, worker dead, after a Discard: ${
         banners.check(c, "with its worker dead, after a Discard")}`);
     }
-    const durable = new Set(c.db.select(
-      "SELECT batch_id FROM pending_ops", ["batch_id"]).map((r) => r.batch_id));
-    // a lost reply's lane copy too: its durable row may never have been
-    // stored, when the worker's gate was held past the death
-    const unsent = [...c.laneBatches, ...c.lostReplyBatches].filter((id) =>
-      !c.transport.committed.has(id) && !durable.has(id));
-    if (unsent.length > 0) count("settle: dead worker's reload drops lane batches");
-    unsent.forEach((id) => dropped.add(id));
-    world.transcript.push(`settle: Reload(${name}) of a dead worker` +
-      (unsent.length > 0 ? `, lane unsent: ${unsent.join(", ")}` : ""));
+    if (c.unsentInMemory() > 0) count("settle: dead worker's reload puts back a lane");
+    c.clearWriteFail();
+    world.transcript.push(`settle: Reload(${name}) of a dead worker, lane ${c.unsentInMemory()}`);
     await c.reload();
     model.dead[name] = false;
   }
-  return dropped;
+  for (const [name, c] of world.clients) {
+    if (c.leftOnDevice() === 0) continue;
+    count("settle: Reload for text left on the device");
+    world.transcript.push(`settle: Reload(${name}) for text left on the device`);
+    c.clearWriteFail();
+    await c.reload();
+  }
 }

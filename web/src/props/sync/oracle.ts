@@ -27,6 +27,8 @@
 //                     which gives the gate back itself before the worker
 //                     would (contracts/sync-recovery.md § The recovery
 //                     lease)
+//   device            a client's device holds no text that an earlier page
+//                     load left there, and no lock but this page load's own
 //   serial replay     replaying the recorded bodies in commit order, each at
 //                     its applied_at, with every page rename and delete put
 //                     back after the batch it followed, at the clock it ran
@@ -55,7 +57,7 @@ import type { ConflictRecord, DeleteRecord, RenameRecord,
 export type Invariant =
   | "convergence" | "accounting" | "per-client order" | "desync/poison"
   | "delete wins" | "conflict noise" | "lease held"
-  | "leftovers told" | "serial replay";
+  | "leftovers told" | "device" | "serial replay";
 
 export class OracleError extends Error {
   override name = "OracleError";
@@ -85,6 +87,9 @@ export interface CheckOptions {
   applied?: Applied;
   /** The conflict headers the run wrote; by default read from the server. */
   conflicts?: readonly ConflictRecord[];
+  /** The invariants to judge; by default all. The unstored-text property has
+   * its own accounting and order (unstoredHarness.ts). */
+  only?: readonly Invariant[];
 }
 
 type Applied = { batch_id: BatchId; applied_at: number }[];
@@ -257,7 +262,7 @@ async function serialReplay(server: ServerControl, applied: Applied, faulted: Fa
 }
 
 /** Runs one invariant, turning a throw into a finding so the rest still run. */
-async function evaluate(run: () => Findings | Promise<Findings>): Promise<Findings> {
+async function guarded(run: () => Findings | Promise<Findings>): Promise<Findings> {
   try {
     return await run();
   } catch (error: unknown) {
@@ -274,23 +279,27 @@ export async function checkQuiescent(clients: HarnessClient[], server: ServerCon
   const conflicts = opts.conflicts ?? await server.conflicts();
   const committed = opts.committed ?? new Map(
     clients.flatMap((c) => [...c.transport.committed]));
+  const evaluate = async (name: Invariant,
+                          run: () => Findings | Promise<Findings>): Promise<[Invariant, Findings]> =>
+    [name, opts.only?.includes(name) === false ? [] : await guarded(run)];
   const results: [Invariant, Findings][] = [
-    ["convergence", await evaluate(() => convergence(clients, fromSnapshot(faulted)))],
-    ["accounting", await evaluate(() => accounting(clients, applied, exp))],
-    ["per-client order", await evaluate(() => perClientOrder(clients, applied, exp))],
-    ["desync/poison", await evaluate(() => desyncPoison(clients, exp))],
-    ["delete wins", await evaluate(() =>
-      deleteWins({ applied, committed, renames, deletes, snapshot: faulted }))],
-    ["conflict noise", await evaluate(() => conflictNoise({
+    await evaluate("convergence", () => convergence(clients, fromSnapshot(faulted))),
+    await evaluate("accounting", () => accounting(clients, applied, exp)),
+    await evaluate("per-client order", () => perClientOrder(clients, applied, exp)),
+    await evaluate("desync/poison", () => desyncPoison(clients, exp)),
+    await evaluate("delete wins", () =>
+      deleteWins({ applied, committed, renames, deletes, snapshot: faulted })),
+    await evaluate("conflict noise", () => conflictNoise({
       applied, conflicts, renames, deletes,
       committedBy: new Map(clients.map((c) => [c.name, c.transport.committed])),
       lane: conflictLane(clients, applied, exp.good),
-    }))],
-    ["lease held", await evaluate(() => leaseHeld(clients))],
-    ["leftovers told", await evaluate(async () =>
-      (await Promise.all(clients.map((c) => c.leftoverFindings()))).flat())],
-    ["serial replay", await evaluate(() =>
-      serialReplay(server, applied, faulted, committed, renames, deletes))],
+    })),
+    await evaluate("lease held", () => leaseHeld(clients)),
+    await evaluate("leftovers told", async () =>
+      (await Promise.all(clients.map((c) => c.leftoverFindings()))).flat()),
+    await evaluate("device", () => clients.flatMap((c) => c.deviceFindings())),
+    await evaluate("serial replay", () =>
+      serialReplay(server, applied, faulted, committed, renames, deletes)),
   ];
   const failed = results.filter(([, findings]) => findings.length > 0);
   if (failed.length === 0) return;

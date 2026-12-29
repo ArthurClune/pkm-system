@@ -16,7 +16,7 @@ const unstubbed = (what: string) => (): never => {
 /** A client whose every member throws unless `over` replaces it. */
 const stubClient = (over: Partial<ClientPort> = {}): ClientPort => ({
   name: "A",
-  writeFailArmed: () => false,
+  writeFailArmed: () => false, leftOnDevice: () => 0,
   unsentInMemory: () => 0,
   online: unstubbed("online"),
   offline: unstubbed("offline"),

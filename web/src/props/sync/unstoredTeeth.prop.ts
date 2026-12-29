@@ -1,0 +1,174 @@
+// pattern: Imperative Shell
+// The unstored-text property's teeth: each mutant puts one bug into how text
+// is kept or put back, and the property must fail on a rule that exists to
+// catch it (unstoredHarness.ts lists the rules).
+//   at the end always    a missing batch goes behind the stored row that
+//                        follows it (order)
+//   worker's position    a batch put back is stored as made at the replica's
+//                        own cursor (as kept)
+//   hashes filled        a missing base hash is taken from the replica's text
+//                        (as kept)
+//   live tab's taken     a lock is taken for granted whoever holds it (taken)
+//   replica's in lane    without a replica, the entries of a page load that
+//                        had one go to the lane (order, landed)
+//   draft sent twice     a draft goes back beside the batch that took it in
+//                        (once)
+//   refused unshown      a refused draft's copy goes with its claim (shown)
+//   kept nowhere         the store says it kept a batch it did not (copy)
+//   late unclaimed       nobody hears of a tab that closes (left)
+//   late unheeding       a late put-back asks nobody who holds the queue
+//                        (hold)
+//   outstays             a claimed entry is never removed (device)
+import { afterAll, beforeAll, vi } from "vitest";
+import type { ReplicaDb } from "../../replica/db";
+import type { PutBackBatch } from "../../replica/client";
+import { expectMutantsCaught } from "../gate";
+import { captureFaultWarnings } from "../warningsCapture";
+import { connectServer } from "./serverControl";
+import { unstoredCommands } from "./unstoredCommands";
+import { shortenClaimLimit, unstoredExamples, type UnstoredExamples } from "./unstoredHarness";
+
+captureFaultWarnings("unstored text teeth");
+
+const mutants = vi.hoisted(() => ({
+  armed: null as "atTheEnd" | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
+    | "draftTwice" | "refusedUnshown" | "keptNowhere" | "lateUnclaimed" | "lateUnheeding"
+    | "outstays" | null,
+}));
+
+vi.mock("../../replica/putBackOrder", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../replica/putBackOrder")>();
+  const atTheEnd: typeof real.queueFromFirstMissing = (rows, batches) => batches
+    .filter((b) => !rows.some((r) => r.batch_id === b.batchId)).map((batch) => ({ batch }));
+  return {
+    ...real,
+    queueFromFirstMissing: (...args: Parameters<typeof real.queueFromFirstMissing>) =>
+      mutants.armed === "atTheEnd" ? atTheEnd(...args) : real.queueFromFirstMissing(...args),
+  };
+});
+
+vi.mock("../../replica/putBack", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../replica/putBack")>();
+  const { getMeta } = await import("../../replica/meta");
+  const { sha256Hex } = await import("../../replica/sha256");
+  const { seqOf } = await import("../../test-helpers");
+  const changed = (db: ReplicaDb, batch: PutBackBatch): PutBackBatch => {
+    if (mutants.armed === "workersPosition") {
+      return { ...batch, seen: { cursor: seqOf(Number(getMeta(db, "cursor"))),
+                                 generation: getMeta(db, "generation") ?? "" } };
+    }
+    if (mutants.armed !== "hashesFilled") return batch;
+    return { ...batch, ops: batch.ops.map((op) => {
+      if (op.op !== "update_text" || op.base_text_hash) return op;
+      const text = db.select("SELECT text FROM blocks WHERE uid = ?", ["text"], [op.uid])
+        .at(0)?.text;
+      return text === undefined ? op : { ...op, base_text_hash: sha256Hex(text) };
+    }) };
+  };
+  return {
+    ...real,
+    putBackBatches: (...[db, batches, nowMs]: Parameters<typeof real.putBackBatches>) => {
+      real.putBackBatches(db, batches.map((b) => changed(db, b)), nowMs);
+    },
+  };
+});
+
+vi.mock("../../sync/unstoredCore", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../sync/unstoredCore")>();
+  return {
+    ...real,
+    planPutBack: (...[claims, hasReplica]: Parameters<typeof real.planPutBack>) => {
+      const held = mutants.armed !== "draftTwice" ? claims : claims.map((entries) =>
+        entries.map((e) => e.kind === "batch" ? { ...e, takesIn: null } : e));
+      const { plan, left } = real.planPutBack(
+        held, hasReplica || mutants.armed === "replicaInLane");
+      if (mutants.armed !== "refusedUnshown") return { plan, left };
+      return { left, plan: { ...plan, refused: [],
+                             drop: [...plan.drop, ...plan.refused.map((d) => d.id)] } };
+    },
+  };
+});
+
+vi.mock("../../sync/unstoredStore", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../sync/unstoredStore")>();
+  return {
+    ...real,
+    createUnstoredStore: (deps: Parameters<typeof real.createUnstoredStore>[0]) => {
+      const store = real.createUnstoredStore(mutants.armed !== "liveTaken" ? deps : {
+        ...deps,
+        locks: { request: (name, options, callback) =>
+          name.endsWith(deps.owner) ? deps.locks!.request(name, options, callback)
+            : Promise.resolve(callback({ name, mode: "exclusive" })) },
+      });
+      const own = new Set<string>();
+      return {
+        ...store,
+        putBatch: (id, ops, takesIn) => {
+          own.add(id);
+          return mutants.armed === "keptNowhere" || store.putBatch(id, ops, takesIn);
+        },
+        putDraft: (id, draft) => {
+          own.add(id);
+          return store.putDraft(id, draft);
+        },
+        remove: (id) => {
+          if (mutants.armed !== "outstays" || own.has(id)) store.remove(id);
+        },
+        onLaterClaim: (fn) =>
+          mutants.armed === "lateUnclaimed" ? () => undefined : store.onLaterClaim(fn),
+      } satisfies typeof store;
+    },
+  };
+});
+
+vi.mock("../../sync/opQueue", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../sync/opQueue")>();
+  return {
+    ...real,
+    createOpQueue: (...args: Parameters<typeof real.createOpQueue>) => {
+      const queue = real.createOpQueue(...args);
+      return {
+        ...queue,
+        putBackLate: (claim) => mutants.armed === "lateUnheeding"
+          ? queue.putBack(Promise.resolve([claim])) : queue.putBackLate(claim),
+      } satisfies typeof queue;
+    },
+  };
+});
+
+let examples: UnstoredExamples;
+let restoreTimers = (): void => undefined;
+beforeAll(async () => {
+  examples = unstoredExamples(await connectServer());
+  restoreTimers = shortenClaimLimit();
+});
+afterAll(() => { restoreTimers(); });
+
+const mutant = (name: typeof mutants.armed, ...catches: string[]) => ({
+  catches,
+  arm: () => { mutants.armed = name; },
+  disarm: async () => {
+    mutants.armed = null;
+    await examples.stop();
+  },
+});
+
+expectMutantsCaught({
+  suite: "unstored text property",
+  mutants: {
+    "a batch put back at the end always": mutant("atTheEnd", "order"),
+    "a batch put back at the worker's own position": mutant("workersPosition", "as kept"),
+    "a missing hash filled in": mutant("hashesFilled", "as kept"),
+    "a live tab's entries claimed": mutant("liveTaken", "taken"),
+    "a replica's entries put in a lane": mutant("replicaInLane", "order", "landed"),
+    "a draft put back beside the batch that names it": mutant("draftTwice", "once"),
+    "a refused draft dropped unshown": mutant("refusedUnshown", "shown"),
+    "a batch said to be kept that is not": mutant("keptNowhere", "copy"),
+    "a tab that closes and is not claimed": mutant("lateUnclaimed", "left"),
+    "a late put-back that asks nobody": mutant("lateUnheeding", "hold"),
+    "an entry put back and not removed": mutant("outstays", "device", "left"),
+  },
+  arbs: [unstoredCommands],
+  problems: async (_mutant, cmds) => (await examples.run(cmds)).findings,
+  numRuns: 1_500, limitMs: 150_000,
+});

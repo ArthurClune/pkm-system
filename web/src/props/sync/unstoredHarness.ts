@@ -1,0 +1,653 @@
+// pattern: Imperative Shell
+// The unstored-text property's runner: two tabs of one browser, one of which
+// has the replica, and a second device B, all on the real sync stack and the
+// real server (harnessClient.ts). It knows what each page load made and what
+// the device could keep of it, never how the put-back works, and at rest it
+// says what is wrong as lines of "<rule>: <what>":
+//   landed    each batch and draft that the device held a copy of, or the
+//             replica a row, is applied once, unless the server or the title
+//             rule refuses it. One with neither may be lost with its page
+//   once      nothing else is applied: no rejected batch, no draft whose
+//             batch had a copy, no batch nobody made
+//   copy      an edit has a copy from the call that makes it, unless the
+//             storage is full or the page's own lock is not granted yet
+//   as kept   a batch put back keeps its ops and its position
+//             (harnessClient.ts)
+//   order     the batches of one page load land in the order it made them. A
+//             claim that came late, or after a put-back that failed, may find
+//             a later one gone out before it is stored. So may one put back
+//             after a page load that started with the locks silent, and sent
+//             the later one, had no answer about it before it died. And
+//             nothing on the device says where one put back goes beside a
+//             later one that was stored with no copy
+//   hold      no late put-back goes while a recovery or a poison repair runs
+//   taken     no tab removes an entry of a page that is alive
+//             (harnessClient.ts)
+//   left      once the locks have answered, what a dead page load kept is put
+//             back by a live tab, unless none has the replica, a put-back of
+//             its page load failed, or the user must see to a refused draft
+//   shown     each refused draft is shown by the page load that claims it, and
+//             its entry goes when it is dismissed
+//   device    after one more page load the device holds no entry, and no lock
+//             of a dead page
+//   liveness  it all comes to rest
+// and the sync oracle's own: the replica equals the server, a deleted page
+// stays deleted, and the serial replay gives the same graph.
+import { ApiError } from "../../api/client";
+import type { BatchId, BlockUid, ClientId } from "../../api/brands";
+import type { BlockOp } from "../../api/ops";
+import { draftOp } from "../../outline/draft";
+import { sha256Hex } from "../../replica/sha256";
+import { linkedTitleRefusal } from "../../replica/titles";
+import { CLAIM_LIMIT_MS } from "../../sync/putBackFlow";
+import { batchIdOf, canonicalTitleOf, orderIdxOf, uidOf } from "../../test-helpers";
+import { cancellable } from "./cancel";
+import { BAD_UID, FIXTURE_PAGE, type OpDraft, pageTitle, resolveOps, showOp, targetPool }
+  from "./arbitraries";
+import { type HarnessClient, newDevice, startClient } from "./harnessClient";
+import { initialModel } from "./model";
+import { checkQuiescent, OracleError } from "./oracle";
+import { quiesce, QuiesceError, TIMED_OUT, within } from "./quiesce";
+import type { ServerControl } from "./serverControl";
+import { waitUntil } from "./steps";
+import { showUnstored, type Turns, type UnstoredCmd } from "./unstoredCommands";
+
+/** What stands in for CLAIM_LIMIT_MS, so that a silent lock service does not
+ * hold an example for the two seconds it holds a page load. */
+const CLAIM_LIMIT_HERE_MS = 40;
+const REST_WAIT_MS = 2_000;
+const QUIESCE_LIMIT_MS = 30_000;
+
+/** Shortens startup's limit on the lock service; the result undoes it. */
+export function shortenClaimLimit(): () => void {
+  const real = globalThis.setTimeout;
+  const short = (fn: (...args: unknown[]) => void, ms?: number,
+                 ...args: unknown[]): ReturnType<typeof setTimeout> =>
+    real(fn, ms === CLAIM_LIMIT_MS ? CLAIM_LIMIT_HERE_MS : ms, ...args);
+  globalThis.setTimeout = Object.assign(short, real);
+  return () => { globalThis.setTimeout = real; };
+}
+
+/** One batch or draft that a page load made. */
+interface Made {
+  id: BatchId;
+  load: ClientId;
+  what: "batch" | "bad" | "draft";
+  /** The device took a copy. */
+  kept: boolean;
+  /** It must land; else it may, unless `never`. */
+  must: boolean;
+  never: boolean;
+}
+
+interface OpenDraft {
+  id: BatchId;
+  uid: BlockUid;
+  base: string;
+  text: string;
+  /** What the device last took of it. */
+  keptText: string | null;
+}
+
+const spin = async ({ macro, micro }: Turns): Promise<void> => {
+  for (let i = 0; i < macro; i += 1) {
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+  }
+  for (let i = 0; i < micro; i += 1) await Promise.resolve();
+};
+
+interface UnstoredRun {
+  server: ServerControl;
+  signal?: AbortSignal;
+  count: (key: string) => void;
+  transcript: string[];
+  /** Each client, as it starts: the caller disposes them. */
+  started: (dispose: () => Promise<void>) => void;
+}
+
+async function runUnstored(
+  cmds: readonly UnstoredCmd[], { server, signal, count, transcript, started }: UnstoredRun,
+): Promise<string[]> {
+  await server.reset();
+  const device = await newDevice();
+  const { env } = device;
+  const start = async (name: string, own: boolean): Promise<HarnessClient> => {
+    const c = await startClient(name, server, undefined, { signal }, own ? { device } : {});
+    started(() => c.dispose());
+    return c;
+  };
+  const tabs = [await start("A", true), await start("N", true)];
+  const other = await start("B", false);
+  started(() => { device.raw.close(); return Promise.resolve(); });
+
+  const model = initialModel(["A", "N", "B"]);
+  const findings: string[] = [];
+  const made = new Map<BatchId, Made>();
+  /** Of these pairs at least one lands: a batch with no copy, and the draft
+   * whose copy stands in for it. */
+  const either: [BatchId, BatchId][] = [];
+  const drafts: (OpenDraft | null)[] = [null, null];
+  const online = [true, true];
+  /** The page loads that started while the locks did not answer. */
+  const unanswered = new Set<ClientId>();
+  let draftsMade = 0;
+
+  const committed = (id: BatchId): boolean =>
+    device.committed.has(id) || other.transport.committed.has(id);
+  const rows = (): Set<unknown> => new Set(device.raw.db.select(
+    "SELECT 1 AS n FROM sqlite_master WHERE type = 'table' AND name = 'pending_ops'", ["n"])
+    .length === 0 ? [] : device.raw.db.select("SELECT batch_id FROM pending_ops", ["batch_id"])
+    .map((r) => r.batch_id));
+  const granted = (c: HarnessClient): boolean =>
+    env.held()[`pkm.unstored.${c.loadId()}`] === c.loadId();
+  const textOf = async (uid: BlockUid): Promise<string | null> =>
+    (await server.snapshot()).blocks.find((b) => b.uid === uid)?.text ?? null;
+
+  const resolve = (name: string, drawn: readonly OpDraft[]): BlockOp[] => {
+    const { ops, used } = resolveOps(drawn, targetPool(model), model.freshUids[name] ?? []);
+    model.freshUids[name] = (model.freshUids[name] ?? []).slice(used.length);
+    model.createdUids.push(...used);
+    return ops;
+  };
+  /** As the outline stamps them, with the text the server has now for the one
+   * the tab shows: a tab with no replica has nobody else to do it. */
+  const stamped = async (ops: BlockOp[]): Promise<BlockOp[]> => {
+    const texts = new Map((await server.snapshot()).blocks.map((b) => [b.uid as string, b.text]));
+    return ops.map((op) => {
+      if (op.op === "create") texts.delete(op.uid);
+      if (op.op !== "update_text") return op;
+      const shown = texts.get(op.uid);
+      texts.set(op.uid, op.text);
+      return shown === undefined ? op : { ...op, base_text_hash: sha256Hex(shown) };
+    });
+  };
+
+  /** Enqueues `ops` and notes what the device could keep of them. */
+  const enqueue = (c: HarnessClient, ops: BlockOp[], full: boolean, what: "batch" | "bad" = "batch",
+                   takesIn?: BatchId): { id: BatchId; settled: Promise<unknown> } => {
+    const room = granted(c) && !full;
+    env.full = full;
+    const sent = c.startEdit(ops, takesIn);
+    env.full = false;
+    const kept = c.hasCopy(sent.id);
+    if (kept !== room) {
+      findings.push(`copy: ${sent.id} has ${kept ? "a" : "no"} copy, with ` +
+        `${room ? "" : "no "}room and lock for one`);
+    }
+    if (!room) count(full ? "edit with the storage full" : "edit before the page's own lock");
+    made.set(sent.id, { id: sent.id, load: c.loadId(), what, kept, must: what === "batch",
+                        never: what === "bad" });
+    return sent;
+  };
+
+  /** Sends the tab's draft, as the editor's flush does. */
+  const sendDraft = (tab: number, full: boolean): { settled: Promise<unknown> } | null => {
+    const draft = drafts[tab];
+    if (draft === null) return null;
+    drafts[tab] = null;
+    const c = tabs[tab];
+    const note = made.get(draft.id)!;
+    // The editor would show the refusal, and keep the draft open.
+    if (draft.text === draft.base || linkedTitleRefusal(draft.text) !== null) {
+      drafts[tab] = draft;
+      return null;
+    }
+    const op = draftOp(draft, canonicalTitleOf("Proptest"));
+    const sent = enqueue(c, [op], full, "batch", draft.id);
+    const standsIn = !made.get(sent.id)!.kept && draft.keptText === draft.text;
+    note.must = false;
+    note.never = !standsIn;
+    if (standsIn) {
+      either.push([sent.id, draft.id]);
+      count("a draft's copy stands in for its batch");
+    }
+    return sent;
+  };
+
+  /** What the tab's page load leaves, once it has gone. */
+  const bury = (tab: number, load: ClientId): void => {
+    const stored = rows();
+    for (const m of made.values()) {
+      if (m.load !== load || m.what !== "batch" || m.kept) continue;
+      if (stored.has(m.id) || committed(m.id)) continue;
+      m.must = false;
+      count("a batch with no copy dies with its page");
+    }
+    const draft = drafts[tab];
+    drafts[tab] = null;
+    if (draft === null) return;
+    const note = made.get(draft.id)!;
+    const text = draft.keptText;
+    note.must = text !== null && text !== draft.base && linkedTitleRefusal(text) === null;
+    note.never = !note.must;
+    if (text !== null && linkedTitleRefusal(text) !== null) refused.add(draft.id);
+  };
+  const refused = new Set<BatchId>();
+  const noticed = new Set<BatchId>();
+
+  const die = async (tab: number, hard: boolean): Promise<void> => {
+    const load = tabs[tab].loadId();
+    await tabs[tab].close(hard);
+    bury(tab, load);
+    count(hard ? "tab dies, its worker at once" : "tab dies");
+  };
+  const loaded = (c: HarnessClient): void => {
+    if (env.slow) unanswered.add(c.loadId());
+  };
+  const loading = (): void => {
+    if (tabs.some((c) => c.leftOnDevice() > 0)) count("page load with something to put back");
+  };
+  /** Dismisses what `c` shows of refused drafts. */
+  const dismiss = (c: HarnessClient): void => {
+    for (const { id, forget } of c.refusedShown().slice()) {
+      if (!refused.has(id)) findings.push(`shown: ${id} is shown as refused`);
+      if (!noticed.has(id)) count("a refused draft is shown");
+      noticed.add(id);
+      forget();
+    }
+  };
+
+  const lateClaim = async (c: Extract<UnstoredCmd, { t: "lateClaim" }>): Promise<string | null> => {
+    const at = tabs.findIndex((t) => t.hasReplica());
+    if (at === -1) return null;
+    const [holder, dying] = [tabs[at], tabs[1 - at]];
+    if (!online[0] || !online[1] || env.slow) return null;
+    if (dying.closed()) await dying.open();
+    if (!holder.canEdit() || !dying.canEdit() || holder.queue.holds("poison")) return null;
+    const releases = [dying.transport.stall("/api/ops")];
+    let pulling: Promise<void> | null = null;
+    let reached = true;
+    const calls = holder.putBacks.length;
+    try {
+      if (c.busy === "post") {
+        releases.push(holder.transport.stall("/api/ops"));
+        await enqueue(holder, resolve(holder.name, c.own), false).settled;
+        reached = await waitUntil(
+          () => holder.transport.waiting().some((w) => w.includes("/api/ops")), 200) !== TIMED_OUT;
+      } else if (c.busy === "recovery" || c.busy === "poison") {
+        releases.push(holder.transport.stall("/api/sync/snapshot"));
+        if (c.busy === "poison") await enqueue(holder, badBatch(), false, "bad").settled;
+        else {
+          await server.rotateGeneration();
+          holder.nudge(await server.latestSeq(), true);
+        }
+        const owner = c.busy;
+        reached = await waitUntil(() => holder.queue.holds(owner), 200) !== TIMED_OUT;
+      } else if (c.busy === "pull") {
+        // The dying tab's batch lands with its answer lost, so that the pull
+        // names a batch whose copy is being put back.
+        releases.splice(0).forEach((release) => { release(); });
+        dying.transport.arm("dropAck");
+        releases.push(holder.transport.stall("/api/sync/changes"));
+        pulling = holder.pull();
+      }
+      if (c.fault !== null && c.busy !== "post") armPutBack(holder, c.fault);
+      const sent = enqueue(dying, await stamped(resolve(dying.name, c.drafts)), false);
+      if (c.busy === "pull") {
+        reached = await waitUntil(() => dying.transport.committed.has(sent.id), 200) !== TIMED_OUT;
+      }
+      await die(1 - at, true);
+      await spin({ macro: 6, micro: 0 });
+      const waits = holder.putBacks.length === calls;
+      if (reached) count(`late claim during: ${c.busy}`);
+      if (reached && !waits && (c.busy === "recovery" || c.busy === "poison")) {
+        findings.push(`hold: a late put-back sent during a ${c.busy}`);
+      }
+    } finally {
+      releases.forEach((release) => { release(); });
+    }
+    await pulling;
+    await waitUntil(() => holder.putBacks.length > calls, 200);
+    return reached ? "reached" : "not reached";
+  };
+  const badBatch = (): BlockOp[] => [{
+    op: "create", uid: uidOf(BAD_UID), page_title: FIXTURE_PAGE, parent_uid: null,
+    order_idx: orderIdxOf(60), text: "a create of a live uid" }];
+
+  const armPutBack = (c: HarnessClient, fault: "losePutBack" | "writeFails"): void => {
+    if (fault === "losePutBack") c.loseNextPutBack();
+    else c.failNextWrite();
+  };
+
+  const storedBehind = async (
+    c: Extract<UnstoredCmd, { t: "storedBehind" }>,
+  ): Promise<string | null> => {
+    const at = tabs.findIndex((t) => t.hasReplica());
+    if (at === -1 || !tabs[at].canEdit() || tabs[at].writeFailArmed()) return null;
+    const release = tabs[at].transport.stall("/api/ops");
+    try {
+      tabs[at].failNextWrite();
+      const first = enqueue(tabs[at], resolve(tabs[at].name, c.first), false);
+      await first.settled;
+      const second = enqueue(tabs[at], resolve(tabs[at].name, c.second), false);
+      await second.settled;
+      await die(at, c.hard);
+      return `${first.id} not stored, then ${second.id}`;
+    } finally {
+      release();
+    }
+  };
+
+  /** Runs one command: what it did, or null when it could not run. */
+  const step = async (c: UnstoredCmd): Promise<string | null> => {
+    switch (c.t) {
+      case "slowLocks":
+        if (env.slow) return null;
+        env.slow = true;
+        return "";
+      case "answerLocks":
+        if (!env.slow) return null;
+        env.slow = false;
+        env.answer();
+        await spin({ macro: 1, micro: 0 });
+        return "";
+      case "lateClaim": return lateClaim(c);
+      case "storedBehind": return storedBehind(c);
+      case "otherEdit": {
+        const ops = resolve("B", c.drafts);
+        const id = await other.edit(ops);
+        made.set(id, { id, load: other.loadId(), what: "batch", kept: true, must: true,
+                       never: false });
+        return `${id}: ${ops.map(showOp).join("; ")}`;
+      }
+      case "otherRename": case "otherDelete": {
+        const at = c.t === "otherRename" ? c.from : c.at;
+        const path = `/api/page/${encodeURIComponent(pageTitle(at))}`;
+        try {
+          await (c.t === "otherDelete" ? other.transport.fetchJson(path, { method: "DELETE" })
+            : other.transport.fetchJson(`${path}/rename`, {
+              method: "POST", headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ new_title: pageTitle(c.to), allow_merge: false }) }));
+        } catch (error: unknown) {
+          if (!(error instanceof ApiError && [400, 404, 409].includes(error.status))) throw error;
+          return `refused ${error.status}`;
+        }
+        count(c.t);
+        return "done";
+      }
+      default:
+    }
+    // The draft open in either tab, for a flush.
+    const tab = c.t === "flush" && drafts[c.tab] === null ? 1 - c.tab : c.tab;
+    const it = tabs[tab];
+    if (c.t === "open") {
+      if (!it.closed()) return null;
+      loading();
+      if (c.fault !== null) armPutBack(it, c.fault);
+      if (c.slow) env.slow = true;
+      if (env.slow && it.leftOnDevice() > 0) count("startup stops waiting for the locks");
+      await it.open(c.connectAt);
+      loaded(it);
+      return it.hasReplica() ? "with the replica" : "without the replica";
+    }
+    if (c.t === "openThenDie") {
+      if (!it.closed()) return null;
+      loading();
+      await it.openThenDie(() => spin(c.turns), c.hard);
+      loaded(it);
+      return it.putBacks.at(-1)?.cutOff ? "cut a put-back off" : "";
+    }
+    if (it.closed()) return null;
+    switch (c.t) {
+      case "edit": case "editThenDie": {
+        if (!it.canEdit()) return null;
+        const drawn = resolve(it.name, c.drafts);
+        const ops = it.hasReplica() ? drawn : await stamped(drawn);
+        const { id, settled } = enqueue(it, ops, c.full);
+        const what = `${id}: ${ops.map(showOp).join("; ")}`;
+        if (c.t === "edit") {
+          await settled;
+          return what;
+        }
+        await spin(c.turns);
+        await die(tab, c.hard);
+        return what;
+      }
+      case "type": {
+        if (!it.canEdit()) return null;
+        let draft = drafts[tab];
+        if (draft === null) {
+          const pool = targetPool(model);
+          const uid = uidOf(pool[c.target % pool.length]);
+          const base = await textOf(uid);
+          if (base === null) return null;
+          draftsMade += 1;
+          const id = batchIdOf(`draft-${it.name}-${draftsMade}`);
+          draft = { id, uid, base, text: base, keptText: null };
+          drafts[tab] = draft;
+          made.set(id, { id, load: it.loadId(), what: "draft", kept: false, must: false,
+                         never: true });
+        }
+        draft.text = c.text;
+        env.full = c.full;
+        const kept = it.keepDraft(draft.id, { uid: draft.uid, text: c.text, base: draft.base,
+                                              pageTitle: canonicalTitleOf("Proptest") });
+        env.full = false;
+        if (kept) draft.keptText = c.text;
+        if (kept !== (granted(it) && !c.full)) findings.push(`copy: ${draft.id} kept: ${kept}`);
+        return `${draft.id} of ${draft.uid}`;
+      }
+      case "flush": {
+        if (!it.canEdit()) return null;
+        if (drafts[tab] === null) {
+          const wrote = await step({ t: "type", tab, target: c.target, text: c.text, full: false });
+          if (wrote === null) return null;
+        }
+        if (c.turns === "at once") {
+          it.dieAtNextRemoval();
+          const last = sendDraft(tab, c.full);
+          await die(tab, true);
+          if (last === null) return "nothing to send";
+          count("dies between a batch's copy and its draft's going");
+          return "";
+        }
+        const sent = sendDraft(tab, c.full);
+        if (sent === null) {
+          if (c.turns !== null) await die(tab, c.hard);
+          return "nothing to send";
+        }
+        if (c.turns === null) {
+          await sent.settled;
+          return "";
+        }
+        await spin(c.turns);
+        await die(tab, c.hard);
+        return "";
+      }
+      case "close":
+        await die(tab, c.hard);
+        return "";
+      case "fault":
+        if (c.kind === "writeFails") it.failNextWrite();
+        else if (c.kind === "lostReply") it.loseNextReply();
+        else if (c.kind === "losePutBack") it.loseNextPutBack();
+        else it.transport.arm(c.kind);
+        return "";
+      case "offline":
+        if (!online[tab]) return null;
+        it.offline();
+        online[tab] = false;
+        return "";
+      case "online":
+        if (online[tab]) return null;
+        await it.online();
+        online[tab] = true;
+        return "";
+      case "pull":
+        if (!online[tab] || !it.hasReplica()) return null;
+        await it.pull();
+        return "";
+      case "bad":
+        if (!it.hasReplica() || !it.canEdit() || it.writeFailArmed() || it.lostReplyArmed() ||
+            it.unsentInMemory() > 0) return null;
+        await enqueue(it, badBatch(), false, "bad").settled;
+        return "";
+    }
+  };
+
+  /** The dead page loads' entries that a live tab still owes a put-back. */
+  const owed = (): boolean => {
+    const holder = tabs.find((c) => c.hasReplica());
+    if (holder === undefined) return false;
+    const failed = holder.putBacks.some((call) => call.life === holder.loadId() &&
+      call.outcome !== "stored");
+    return !failed && holder.leftOnDevice() > 0;
+  };
+
+  const rest = async (): Promise<void> => {
+    for (const c of [...tabs, other]) {
+      c.transport.clearFaults();
+      c.clearWriteFail();
+      c.clearPutBackFault();
+    }
+    await step({ t: "answerLocks" });
+    for (const [tab, c] of tabs.entries()) {
+      if (c.closed()) continue;
+      // A reconnect even where it is online, as in quiesce.ts: a repair that
+      // failed waits for one, and a late claim waits for the repair.
+      await c.online();
+      online[tab] = true;
+      await c.queue.drain();
+      dismiss(c);
+    }
+    const settled = await waitUntil(() => {
+      tabs.forEach((c) => { if (!c.closed()) dismiss(c); });
+      return !owed();
+    }, REST_WAIT_MS);
+    if (settled === TIMED_OUT) {
+      findings.push(`left: ${tabs.find((c) => c.hasReplica())!.leftOnDevice()} entries of ` +
+        "dead page loads are not put back");
+    }
+    for (const tab of [0, 1]) if (!tabs[tab].closed()) await die(tab, false);
+    // As a user would: the page is opened once more.
+    loading();
+    await tabs[0].open();
+    if (!online[0]) await tabs[0].online();
+    dismiss(tabs[0]);
+    await quiesce([tabs[0], other], server, QUIESCE_LIMIT_MS);
+  };
+
+  for (const c of cmds) {
+    const did = await step(c);
+    count(did === null ? `${c.t} skipped` : c.t);
+    if (did !== null) transcript.push(`${showUnstored(c)}${did === "" ? "" : `: ${did}`}`);
+    tabs.forEach((t) => { if (!t.closed()) dismiss(t); });
+  }
+  transcript.push("rest");
+  await rest();
+
+  const calls = tabs.flatMap((c) => c.putBacks);
+  for (const call of calls) {
+    transcript.push(`put back by ${call.life}${call.late ? ", late" : ""}: ` +
+      `${call.ids.join(", ") || "nothing"}: ${call.outcome}${call.cutOff ? ", cut off" : ""}` +
+      (call.error === null ? "" : ` (${call.error})`));
+  }
+  const applied = await server.applied();
+  const order = applied.map((row) => row.batch_id);
+  const landed = new Set(order);
+  for (const m of made.values()) {
+    if (m.must && !landed.has(m.id) && !either.some(([id]) => id === m.id)) {
+      findings.push(`landed: ${m.id} (${m.what} of ${m.load}) never landed`);
+    }
+    if (m.never && landed.has(m.id)) findings.push(`once: ${m.id} (${m.what}) landed`);
+    if (m.what === "draft" && m.must && landed.has(m.id)) count("a draft is put back");
+  }
+  for (const [batch, draft] of either) {
+    if (!landed.has(batch) && !landed.has(draft)) {
+      findings.push(`landed: neither ${batch} nor the draft ${draft} landed`);
+    }
+  }
+  for (const id of order) if (!made.has(id)) findings.push(`once: ${id} landed, and nobody made it`);
+  for (const id of refused) {
+    if (!noticed.has(id)) findings.push(`shown: the refused draft ${id} was never shown`);
+  }
+
+  /** Whether `y` may have gone out before `x` was put back. */
+  const overtaken = (x: BatchId, y: BatchId): boolean => {
+    const at = calls.findIndex((call) => call.stored.includes(x));
+    if (at === -1) return false;
+    const { late, storedAt } = calls[at];
+    const failed = calls.some((call) => call.outcome === "failed" && call.ids.includes(x));
+    const sent = device.posted.get(y);
+    if (sent === undefined || sent.at > (storedAt ?? 0)) return false;
+    return late || failed || unanswered.has(sent.by);
+  };
+  const inOrder = [...made.values()].filter((m) => m.what === "batch" && landed.has(m.id));
+  inOrder.forEach((x, i) => inOrder.slice(i + 1).forEach((y) => {
+    if (x.load !== y.load || order.indexOf(x.id) < order.indexOf(y.id)) return;
+    if (overtaken(x.id, y.id)) count("a batch is overtaken by a later one");
+    else if (!y.kept && calls.some((call) => call.stored.includes(x.id))) {
+      count("a batch is put behind a later one that has no copy");
+    } else findings.push(`order: ${y.id} landed before ${x.id}`);
+  }));
+
+  for (const call of calls) {
+    if (call.late) count("put back: late");
+    if (call.aheadOfRow) count("put back: ahead of a stored row");
+    if (call.hadRow.length > 0) count("put back: its row is there");
+    if (call.onServer.length > 0) count("put back: the server has it, its row gone");
+    if (call.cutOff) {
+      count(`put back: its page load dies first, ${call.stored.length > 0 ? "" : "not "}stored`);
+    }
+    if (call.outcome === "lost" && call.stored.length > 0) count("put back: stored after a timeout");
+    if (call.outcome === "failed") count("put back: fails");
+    if (call.outcome === "unusable") count("put back: no replica");
+  }
+  for (const c of tabs) if (c.putBackNamed() > 0) count("put back: named by a sync payload");
+  findings.push(...device.findings, ...tabs[0].deviceFindings().map((f) => `device: ${f}`));
+  try {
+    await checkQuiescent([tabs[0], other], server, { good: new Map(), bad: new Set() }, {
+      applied, only: ["convergence", "delete wins", "lease held", "serial replay"],
+      committed: new Map([...device.committed, ...other.transport.committed]),
+    });
+  } catch (error: unknown) {
+    if (!(error instanceof OracleError)) throw error;
+    findings.push(...error.failed.map((name) => `${name}: ${error.message}`));
+  }
+  return findings;
+}
+
+const EXAMPLE_LIMIT_MS = 45_000;
+
+export interface UnstoredExamples {
+  /** What is wrong after `cmds`, and what each of them did. Throws only for a
+   * fault of the harness or the server. */
+  run(cmds: readonly UnstoredCmd[], count?: (key: string) => void):
+    Promise<{ findings: string[]; transcript: string[] }>;
+  /** Ends the example that a time limit cut into. */
+  stop(): Promise<void>;
+}
+
+export function unstoredExamples(server: ServerControl): UnstoredExamples {
+  let stop = (): Promise<void> => Promise.resolve();
+  return {
+    async run(cmds, count = () => undefined) {
+      const guard = cancellable(server);
+      const transcript: string[] = [];
+      const ends: (() => Promise<void>)[] = [];
+      stop = async () => {
+        guard.cancel();
+        for (const end of ends.splice(0)) await end().catch(() => undefined);
+      };
+      try {
+        const run = runUnstored(cmds, { server: guard.server, signal: guard.signal, count,
+                                        transcript, started: (end) => { ends.push(end); } });
+        run.catch(() => undefined);
+        const found = await within(run, EXAMPLE_LIMIT_MS);
+        return { transcript, findings: found !== TIMED_OUT ? found
+          : [`liveness: the example did not finish in ${EXAMPLE_LIMIT_MS}ms`] };
+      } catch (error: unknown) {
+        if (error instanceof QuiesceError) {
+          return { transcript, findings: [`liveness: ${error.message}`] };
+        }
+        throw new Error(`${String(error)}\n${shownTranscript(transcript)}`, { cause: error });
+      } finally {
+        await stop();
+      }
+    },
+    stop: () => stop(),
+  };
+}
+
+export const shownTranscript = (transcript: readonly string[]): string =>
+  `-- what each command did --\n${transcript.join("\n")}`;

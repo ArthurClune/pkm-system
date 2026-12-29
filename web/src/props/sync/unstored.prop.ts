@@ -1,0 +1,103 @@
+// pattern: Imperative Shell
+// The unstored-text property: text typed but not yet stored survives its page,
+// whichever page load puts it back, against the real server. Two tabs of one
+// browser and a second device take a random sequence of edits, deaths and
+// faults (unstoredCommands.ts), then one more page load brings everything to
+// rest and unstoredHarness.ts says what is wrong. The queue's own transitions
+// for a put-back are queue.prop.ts's; here the replica, the store, the locks
+// and the session are real.
+import { afterAll, beforeAll, test } from "vitest";
+import { checkGateProperty, EXAMPLES } from "../gate";
+import { bump, type Reach, type Tally } from "../reach";
+import { captureFaultWarnings } from "../warningsCapture";
+import { connectServer } from "./serverControl";
+import { showUnstored, unstoredCommands } from "./unstoredCommands";
+import { shortenClaimLimit, shownTranscript, unstoredExamples, type UnstoredExamples }
+  from "./unstoredHarness";
+
+captureFaultWarnings("unstored text");
+
+const NUM_RUNS = 700;
+const PROPERTY_LIMIT_MS = 240_000;
+
+const tally: Tally = new Map();
+// Each floor is half the lowest share over 32 unseeded runs of this generator
+// on 2026-12-29, rounded down to three decimals.
+// No floor, under ten in some run, so half of it is noise:
+//   "online"
+//   "put back: its page load dies first, stored"
+// No floor, seen only while shrinking: "a batch is put behind a later one that
+// has no copy". It is the one gap in the order rule (unstoredHarness.ts).
+// The "skipped" labels have none, since skipping less is no loss of reach.
+const REACH: Reach = {
+  per: EXAMPLES,
+  floors: {
+    "a batch is overtaken by a later one": 0.007,
+    "a batch with no copy dies with its page": 0.041,
+    "a draft is put back": 0.057,
+    "a draft's copy stands in for its batch": 0.037,
+    "a refused draft is shown": 0.025,
+    "answerLocks": 0.008,
+    "bad": 0.014,
+    "close": 0.08,
+    "dies between a batch's copy and its draft's going": 0.043,
+    "edit": 0.294,
+    "edit before the page's own lock": 0.012,
+    "edit with the storage full": 0.12,
+    "editThenDie": 0.189,
+    "fault": 0.16,
+    "flush": 0.172,
+    "late claim during: nothing": 0.012,
+    "late claim during: poison": 0.011,
+    "late claim during: post": 0.012,
+    "late claim during: pull": 0.012,
+    "late claim during: recovery": 0.027,
+    "lateClaim": 0.092,
+    "offline": 0.067,
+    "open": 0.139,
+    "openThenDie": 0.077,
+    "otherDelete": 0.07,
+    "otherEdit": 0.177,
+    "otherRename": 0.065,
+    "page load with something to put back": 0.342,
+    "pull": 0.032,
+    "put back: ahead of a stored row": 0.092,
+    "put back: fails": 0.015,
+    "put back: its page load dies first, not stored": 0.019,
+    "put back: its row is there": 0.226,
+    "put back: late": 0.369,
+    "put back: named by a sync payload": 0.067,
+    "put back: no replica": 0.168,
+    "put back: stored after a timeout": 0.031,
+    "put back: the server has it, its row gone": 0.063,
+    "slowLocks": 0.05,
+    "startup stops waiting for the locks": 0.017,
+    "storedBehind": 0.105,
+    "tab dies": 0.747,
+    "tab dies, its worker at once": 0.395,
+    "type": 0.139,
+  },
+};
+
+let examples: UnstoredExamples;
+let restoreTimers = (): void => undefined;
+beforeAll(async () => {
+  examples = unstoredExamples(await connectServer());
+  restoreTimers = shortenClaimLimit();
+});
+afterAll(() => { restoreTimers(); });
+
+test("what a page load kept lands once, whichever page load puts it back", async () => {
+  await checkGateProperty({
+    suite: "unstored text property", file: "sync/unstored.prop.ts", arbs: [unstoredCommands],
+    predicate: async (cmds) => {
+      const { findings, transcript } = await examples.run(cmds, (key) => bump(tally, key));
+      if (findings.length > 0) {
+        throw new Error(`${findings.join("\n")}\n${shownTranscript(transcript)}`);
+      }
+    },
+    numRuns: NUM_RUNS, limitMs: PROPERTY_LIMIT_MS, tally, reach: REACH,
+    show: ([cmds]) => `counterexample: ${cmds.map(showUnstored).join("; ")}`,
+    settle: () => examples.stop(),
+  });
+});

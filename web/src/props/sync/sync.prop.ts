@@ -13,7 +13,8 @@
 // reconnect would hide: a first bootstrap that failed with the socket up
 // must be retried without one, and a client whose worker died must be
 // online-only after one pull. It then reloads each such client, as its
-// banner asks; lane batches that reload destroys are expected lost.
+// banner asks, and each whose device still holds text from an earlier page
+// load. No batch is lost to a reload: the next life puts it back.
 //
 // A failure prints the seed, the path, the shrunk command list, what each
 // command did in the failing run, the oracle's findings and a replay line.
@@ -143,7 +144,6 @@ const REACH: Reach = {
   //   "examples with an overwritten conflict past the rewrite retention"
   // No floor, under ten in some run, so half of it is noise:
   //   "CrossMidnight fell back to model date"
-  //   "settle: dead worker's reload drops lane batches"
   //   "Edit while a snapshot is paced"
   // No floor, server timing, not a draw, decides when the connect lands:
   //   "Reload connect timed, landed after startup"
@@ -174,6 +174,8 @@ const REACH: Reach = {
   // some run, only at least one event per run.
   // "Reload with batches left undelivered" was floored from one run on
   // 2026-12-24, which reached it in 0.248 of the examples: a quarter of that.
+  // So were the three put-back labels, from one run on 2026-12-29: 0.064,
+  // 0.064 and 0.053 of the examples.
   floors: {
     "BadBatch": 0.187,
     "BadBatch skipped: worker dead": 0.012,
@@ -282,7 +284,8 @@ const REACH: Reach = {
     "Reload connect timed, offline": 0.028,
     "Reload connect untimed": 0.203,
     "Reload of a dead worker": 0.028,
-    "Reload skipped: write failure armed or lane unsent": 0.052,
+    "Reload put back text from the device": 0.015,
+    "Reload with a lane to put back": 0.016,
     "Reload, worker died at discovery": 0.024,
     "Rename failed offline": 0.033,
     "Rename refused 404": 0.09,
@@ -307,6 +310,7 @@ const REACH: Reach = {
     "examples with window limit 5": 0.024,
     "settle: Retry of a failed mark": 0.007,
     "settle: dead worker never started": 0.017,
+    "settle: dead worker's reload puts back a lane": 0.013,
     "settle: dead worker online-only after a pull": 0.156,
     "settle: first start owed a retry": 0.064,
     "start connect untimed": 0.608,
@@ -433,7 +437,7 @@ async function runExample(names: readonly string[], cmds: Commands,
                                            : "Online at quiesce, before its return");
     }
     await opts.beforeQuiesce?.(world);
-    const dropped = await settleReplicas(world, model, banners, count);
+    await settleReplicas(world, model, banners, count);
     const fired = Object.entries(firedFaults(all())).filter(([, n]) => n > 0);
     if (fired.length > 0) {
       transcript.push(`faults fired: ${fired.map(([k, n]) => `${k} ${n}`).join(", ")}`);
@@ -476,11 +480,7 @@ async function runExample(names: readonly string[], cmds: Commands,
       count("examples with a leading attribute");
     }
     transcript.push("check");
-    // A destroyed lane batch that never landed was lost by design.
-    const landed = new Set(applied.map((r) => r.batch_id));
-    const good = new Map([...model.good].map(([name, ids]) =>
-      [name, ids.filter((id) => !dropped.has(id) || landed.has(id))]));
-    await checkQuiescent(all(), guard.server, { good, bad: model.bad },
+    await checkQuiescent(all(), guard.server, { good: model.good, bad: model.bad },
                          { applied, conflicts });
   };
   let abandon = (): void => undefined;

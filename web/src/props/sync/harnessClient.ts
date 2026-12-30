@@ -70,7 +70,7 @@ import { serveRpc, toPortLike } from "../../replica/rpc";
 import { failingOnce, openRawTestDb, type TestDb } from "../../replica/testDb";
 import { LEASE_EXPIRED } from "../../replica/recoveryLease";
 import { buildHandlers } from "../../replica/workerHandlers";
-import type { OpQueue, PoisonEvent, WriteTicket } from "../../sync/opQueue";
+import type { BarrierOwner, OpQueue, PoisonEvent, WriteTicket } from "../../sync/opQueue";
 import { type DraftText, entryKey, ownerOf } from "../../sync/unstoredCore";
 import { type Claim, createUnstoredStore, type UnstoredStore } from "../../sync/unstoredStore";
 import type { ReplicaSync } from "../../sync/replicaSync";
@@ -170,6 +170,8 @@ export interface PutBackRecord {
   life: ClientId;
   /** It came after startup, from a tab that closed or a lock answered late. */
   late: boolean;
+  /** Which of the holds that a late one waits for were on as it was made. */
+  held: readonly BarrierOwner[];
   ids: BatchId[];
   /** What it was given. */
   batches: readonly PutBackBatch[];
@@ -748,13 +750,17 @@ export async function startClient(
       return [...new Set(entryOwners())].filter((o) => o !== clientId &&
         held.some(([lock]) => lock.endsWith(`.${o}`)));
     };
+    /** The entries whose claims the queue was given as late ones. */
+    const givenLate = new Set<BatchId>();
     /** The queue asks next which of what it put back has a row. */
     let readsPutBack = false;
     const sessionReplica: Replica = {
       ...replica,
       putBack: async (batches) => {
         const call: PutBackRecord = {
-          life: clientId, late: !session.queue.holds("startup"),
+          life: clientId,
+          late: !session.queue.holds("startup") || batches.some((b) => givenLate.has(b.batchId)),
+          held: (["startup", "poison", "recovery"] as const).filter((o) => session.queue.holds(o)),
           ids: batches.map((b) => b.batchId), batches: structuredClone(batches), claimed: claimed(),
           outcome: "waiting", storedAt: null,
           hadRow: [], stored: [], rows: [], acked: [], onServer: [], aheadOfRow: false,
@@ -1059,6 +1065,11 @@ export async function startClient(
         },
       },
     });
+    const { putBackLate } = session.queue;
+    session.queue.putBackLate = (claim) => {
+      for (const { id } of claim.entries) givenLate.add(id);
+      return putBackLate(claim);
+    };
     const offs = [
       session.actions.subscribeLocal(({ ticket, ops }) => {
         if (state.startupDone) return;

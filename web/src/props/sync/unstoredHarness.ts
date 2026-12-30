@@ -44,7 +44,8 @@
 //             answered. One or the other does land
 //   lane      what a page load made with its replica open is sent by none that
 //             has no replica
-//   hold      no late put-back goes while a recovery or a poison repair runs
+//   hold      no late put-back goes while startup, a recovery or a poison
+//             repair holds the queue, judged as each call is made
 //   hidden    a window that names a batch the server has takes no text off
 //             the replica that the server has. A block may go if the window
 //             moved it, or one that a pending move puts it under, below
@@ -405,11 +406,11 @@ async function runUnstored(
       }
       await die(1 - at, true);
       await spin({ macro: 6, micro: 0 });
+      // A repair can end while the other tab dies, and its put-back then goes.
       const waits = holder.putBacks.length === calls;
-      if (reached) count(`late claim during: ${c.busy}`);
-      if (reached && !waits && (c.busy === "recovery" || c.busy === "poison")) {
-        findings.push(`hold: a late put-back sent during a ${c.busy}`);
-      }
+      const during = c.busy === "recovery" || c.busy === "poison"
+        ? waits && holder.queue.holds(c.busy) : reached;
+      if (during) count(`late claim during: ${c.busy}`);
     } finally {
       releases.forEach((release) => { release(); });
     }
@@ -875,6 +876,9 @@ async function runUnstored(
 
   const calls = tabs.flatMap((c) => c.putBacks);
   for (const call of calls) {
+    if (call.late && call.held.length > 0) {
+      findings.push(`hold: a late put-back sent while ${call.held.join(", ")} held`);
+    }
     transcript.push(`put back by ${call.life}${call.late ? ", late" : ""}: ` +
       `${call.ids.join(", ") || "nothing"}: ${call.outcome}${call.cutOff ? ", cut off" : ""}` +
       (call.error === null ? "" : ` (${call.error})`));

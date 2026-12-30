@@ -11,18 +11,23 @@ from collections.abc import (Callable, Collection, Iterator, Mapping,
                              Sequence)
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Final, Literal, NamedTuple
 
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, BlockOp, BlockUid,
                                ClientId, CreateOp, RewriteKind, Sha256Hex,
                                SyncSeq, UpdateTextOp, text_hash)
 from pkm.contracts.titles import RawTitle, as_raw_title
-from pkm.refs import CanonicalTitle, normalize_title, parse_block_uid
+from pkm.refs import (CanonicalTitle, extract, normalize_title,
+                      parse_block_uid)
 from pkm.rename import (rewrite_title_refs_map, spelled_or_canonical,
                         title_ref_spans)
+from pkm.server.link_moves import Canonical, move_links, titles_linked
+from pkm.server.page_events import (END_OF_JOURNAL, Fate, PageEvents,
+                                    Window)
 from pkm.spans import splice, spliced_length
-from pkm.text_limits import (MAX_UNLINK_WORK, text_limit_violation,
-                             unlink_refused)
+from pkm.text_limits import (MAX_UNLINK_WORK, rewrite_nesting_violation,
+                             text_limit_violation, unlink_refused)
 from pkm.unlink import (PASSES_PAST_DEPTH, TitleMatch, block_ref_spans,
                         linked_titles, names_one_of, unlink_reads,
                         unlink_stale_refs)
@@ -1013,3 +1018,293 @@ def stale_titles_linked(
     # A set intersection walks the smaller set, here the text's titles:
     # walking `stale` would cost every deleted title per op.
     return tuple(sorted(stale & set(_links(text, canonical))))
+
+
+@dataclass(frozen=True)
+class StepCopy:
+    """What stands in for a `((ref))` to a deleted block, its links as they
+    were at the journal position `seq`."""
+    text: str
+    seq: SyncSeq
+
+
+@dataclass(frozen=True)
+class NotedStep:
+    """One time the server turned a text of a block into another. The titles
+    in the text before are as of `base_seq`, and those after as of
+    `after_seq`. `sent_by` is the client whose op did it, None for a route.
+    `copies` go in for the refs to the blocks deleted by then."""
+    base_hash: Sha256Hex
+    after_hash: Sha256Hex
+    base_seq: SyncSeq
+    after_seq: SyncSeq
+    sent_by: ClientId | None
+    copies: Mapping[BlockUid, StepCopy]
+
+
+@dataclass(frozen=True)
+class TextAge:
+    """How old a sent text is: its titles are as of `since`, its device last
+    synced at `seen`, and no event past `until` counts."""
+    since: SyncSeq
+    seen: SyncSeq | None
+    until: SyncSeq
+
+    def window(self, low: SyncSeq) -> Window:
+        """The events that count for a title as of `low`."""
+        return Window(((low, self.until),) if low < self.until else ())
+
+
+def text_age(seen: SyncSeq | None, steps: Sequence[NotedStep],
+             client_id: ClientId) -> TextAge | None:
+    """The age of a text `client_id` sent, whose walk takes `steps`; None
+    when nothing tells it. Another client's step does not make the text
+    older than `seen`: this device can have had the same text from the
+    block itself."""
+    if seen is None:
+        return TextAge(steps[0].base_seq, None, steps[-1].after_seq) \
+            if steps else None
+    since = seen
+    if steps and steps[0].sent_by in (None, client_id):
+        since = min(seen, steps[0].base_seq)
+    return TextAge(since, seen, END_OF_JOURNAL)
+
+
+def _fate_as_sent(title: CanonicalTitle, age: TextAge,
+                  events: PageEvents) -> Fate:
+    """What became of a title of the text as sent. One no page had at
+    `since` can have been added after the device saw a page take it."""
+    fate = events.follow(title, age.window(age.since))
+    if fate.kind == "unnamed" and age.seen is not None \
+            and age.since < age.seen:
+        return events.follow(title, age.window(age.seen))
+    return fate
+
+
+def _copy_of(uid: BlockUid, steps: Sequence[NotedStep]) -> StepCopy | None:
+    """The copy for a deleted block: the first the walk meets."""
+    return next((step.copies[uid] for step in steps if uid in step.copies),
+                None)
+
+
+class _Budget:
+    """What a landing has read of its `allowance`, None for no limit."""
+
+    def __init__(self, allowance: int | None) -> None:
+        self._allowance = allowance
+        self.spent = 0
+
+    def left(self) -> int | None:
+        return (None if self._allowance is None
+                else self._allowance - self.spent)
+
+    def pays(self, reads: int) -> bool:
+        """Charges `reads`. Past the allowance the answer is no, and all of
+        it is spent, so that a batch's later texts stop early too."""
+        self.spent += reads
+        if self._allowance is None or self.spent <= self._allowance:
+            return True
+        self.spent = self._allowance
+        return False
+
+
+# Goes before a copy while its links are looked up. A copy goes inside a
+# text, where its leading `Name::` is no attribute; at the start of one it
+# is, and counts as a link the splice formed. No attribute starts with a
+# colon, and the space lets a tag follow.
+_INSIDE: Final = ": "
+
+
+def _ticks_added(before: str, after: str) -> int:
+    """The backticks of the fences a move wrote. No page title holds one."""
+    return after.count("`") - before.count("`")
+
+
+def _fill_refs(
+    text: str, ticks: int, copies: Mapping[BlockUid, str],
+    follow: Callable[[CanonicalTitle], Fate], canonical: Canonical,
+    budget: _Budget,
+) -> str | None:
+    """`text` with `copies`, all as of one position, in place of its refs to
+    them; None past a limit or the budget. `follow` looks a title up from
+    that position. Each copy has its links moved before it goes in, and a
+    link that neither the text nor a copy had, which the splice formed, is
+    moved after. One formed round the last name of a page gone, which a move
+    wrote in a copy, is to that page, not to one of that name as of the
+    copy. The length cap leaves out the `ticks` that fences added to `text`.
+
+    Each text is judged and charged before it is built: `text` for three
+    passes (its refs twice, its links), a copy for its links before and
+    after the move, and what the splice makes for three (the splice, its
+    depth, its links)."""
+    inside = {uid: _INSIDE + copy for uid, copy in copies.items()}
+    if not budget.pays(3 * len(text) + 2 * sum(map(len, inside.values()))):
+        return None
+    linked = titles_linked(text, canonical)
+    gone: set[CanonicalTitle] = set()
+
+    def noting(title: CanonicalTitle) -> Fate:
+        fate = follow(title)
+        if fate.kind == "gone":
+            gone.add(fate.title)
+        return fate
+
+    ready: dict[BlockUid, str] = {}
+    for uid, copy in inside.items():
+        moved = move_links(copy, noting, canonical, budget.left())
+        budget.pays(moved.reads)
+        if moved.text is None:
+            return None
+        linked |= titles_linked(moved.text, canonical)
+        ready[uid] = moved.text[len(_INSIDE):]
+    spans = block_ref_spans(text, ready)
+    projected = spliced_length(text, spans)
+    if projected > max(MAX_BLOCK_TEXT_CHARS + ticks, len(text)) \
+            or not budget.pays(3 * projected):
+        return None
+    spliced = splice(text, spans)
+    if unlink_refused(text, spliced):
+        return None
+    formed = titles_linked(spliced, canonical) - linked
+    moved = move_links(
+        spliced, lambda title: (Fate("gone", title, (), ()) if title in gone
+                                else follow(title)),
+        canonical, budget.left(), formed)
+    budget.pays(moved.reads)
+    return moved.text
+
+
+class Landed(NamedTuple):
+    """How a text lands. `text` is None past a limit or the allowance.
+    `lost` are the titles of the text as sent whose links went elsewhere or
+    plain, whether or not there is a text. `reads` is what it is charged."""
+    text: str | None
+    lost: frozenset[CanonicalTitle]
+    reads: int
+
+
+def land_text(text: str, steps: Sequence[NotedStep], age: TextAge | None,
+              events: PageEvents, canonical: Canonical,
+              allowance: int | None) -> Landed:
+    """`text` as it would read had it arrived when it was as old as `age`
+    says: its links follow the `events` since, and then the copies `steps`
+    hold go in for its refs to deleted blocks.
+
+    Copies go in by position, oldest first, since a copy can hold a ref to
+    a block deleted after it. An older copy never fills a ref that came in
+    with a newer one: that block was gone when the newer was made.
+
+    A text that changes is charged the rows an op records for it
+    (`op_step`) as well. The nesting is judged against the text sent, and
+    only when a title or a copy went in; the length, before each splice."""
+    if age is None:
+        return Landed(text, frozenset(), 0)
+    budget = _Budget(allowance)
+    moved = move_links(text, partial(_fate_as_sent, age=age, events=events),
+                       canonical, allowance)
+    budget.pays(moved.reads)
+    if moved.text is None:
+        return Landed(None, moved.lost, budget.spent)
+    landed = moved.text
+    ticks = _ticks_added(text, landed)
+    last: SyncSeq | None = None
+    while "((" in landed and any(step.copies for step in steps):
+        due = {uid: copy for uid in extract(landed).block_refs
+               if (copy := _copy_of(uid, steps)) is not None
+               and (last is None or copy.seq > last)}
+        if not due:
+            break
+        last = min(copy.seq for copy in due.values())
+        filled = _fill_refs(
+            landed, ticks,
+            {uid: copy.text for uid, copy in due.items() if copy.seq == last},
+            partial(events.follow, window=age.window(last)), canonical,
+            budget)
+        if filled is None:
+            return Landed(None, moved.lost, budget.spent)
+        landed = filled
+    if (moved.grew or last is not None) \
+            and rewrite_nesting_violation(text, landed) is not None:
+        return Landed(None, moved.lost, budget.spent)
+    if landed != text and not budget.pays(_op_step_chars(steps)):
+        return Landed(None, moved.lost, budget.spent)
+    return Landed(landed, moved.lost, budget.spent)
+
+
+def _walked(steps: Sequence[NotedStep]) -> Window:
+    """The positions any of `steps` covers. They come in order from a walk,
+    but one that did not must not refuse a push (`Window`), so the spans
+    are put in order and joined here."""
+    spans: list[tuple[SyncSeq, SyncSeq]] = []
+    for low, high in sorted((step.base_seq, step.after_seq)
+                            for step in steps):
+        if spans and low <= spans[-1][1]:
+            low, before = spans.pop()
+            high = max(before, high)
+        if low < high:
+            spans.append((low, high))
+    return Window(tuple(spans))
+
+
+def drops_typed_link(
+    sent: str, current_text: str, steps: Sequence[NotedStep],
+    age: TextAge | None, events: PageEvents, canonical: Canonical,
+) -> bool:
+    """Whether a clean apply would take out a link someone typed into the
+    block after the event that moves it in `sent`. Whoever sent that did
+    not take the link out, so the overwritten text must be kept.
+
+    The sign is an event outside every step of the walk: it would have
+    rewritten the block, had the block linked the title then. The walk's
+    own events say which title the block was left with. One that named no
+    page then was not in the block at all."""
+    if age is None:
+        return False
+    walked = _walked(steps)
+    in_walk = age.window(age.since).meet(walked)
+    typed: set[CanonicalTitle] = set()
+    for title in titles_linked(sent, canonical):
+        fate = _fate_as_sent(title, age, events)
+        if all(walked.holds(seq) for seq in fate.seqs):
+            continue
+        left = events.follow(title, in_walk)
+        if left.kind in ("same", "moved") and (
+                fate.kind == "gone" or fate.title != left.title):
+            typed.add(left.title)
+    return bool(typed) and not typed.isdisjoint(
+        titles_linked(current_text, canonical))
+
+
+def _op_step_chars(steps: Sequence[NotedStep]) -> int:
+    """What writing the rows of `op_step` is charged."""
+    return ROW_CHARS + sum(ROW_CHARS + len(uid) + len(copy.text)
+                           for uid, copy in _all_copies(steps).items())
+
+
+def _all_copies(steps: Sequence[NotedStep]) -> dict[BlockUid, StepCopy]:
+    """Each copy `_copy_of` can find."""
+    return {uid: copy for step in reversed(steps)
+            for uid, copy in step.copies.items()}
+
+
+def op_step(sent: str, stored: str, base_seq: SyncSeq, after_seq: SyncSeq,
+            steps: Sequence[NotedStep], client_id: ClientId
+            ) -> tuple[BlockRewrite, ...]:
+    """The rows that say an op's text `sent` was stored as `stored`; none
+    when that is the same. They name no title, since the events say where
+    each went, and an older server reads the empty ones as no change. They
+    hold every copy of `steps`, each with its own position, though `sent`
+    has no ref to it: the client's next edit is hashed on `sent`, and can
+    bring one back."""
+    if sent == stored:
+        return ()
+    base, after = text_hash(sent), text_hash(stored)
+
+    def row(kind: RewriteKind, old: str, new: str,
+            copy_seq: SyncSeq | None) -> BlockRewrite:
+        return BlockRewrite(base, after, old, new, kind, base_seq, after_seq,
+                            copy_seq, client_id)
+
+    return (row("retitle", "", "", None),
+            *(row("inline", uid, copy.text, copy.seq)
+              for uid, copy in _all_copies(steps).items()))

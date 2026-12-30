@@ -18,8 +18,9 @@ afterEach(() => {
 });
 
 /** The flow beside a tab that keeps one batch, over a queue that answers as
- * `status` says, with one ticket. */
-async function flow(status: "stored" | "lane", { dead }: { dead: boolean }) {
+ * `status` says, with one ticket unless it had `nothing` to send. */
+async function flow(status: "stored" | "lane", { dead, nothing = false }:
+                    { dead: boolean; nothing?: boolean }) {
   const env = fakeUnstoredEnv();
   const tab = createUnstoredStore(env.tab(clientIdOf("tab")));
   const unstored = createUnstoredStore(env.tab(clientIdOf("next")));
@@ -27,27 +28,32 @@ async function flow(status: "stored" | "lane", { dead }: { dead: boolean }) {
   tab.putBatch(batchIdOf("b1"), [{ op: "delete", uid: uidOf("tuid-a") }], null);
   if (dead) env.kill(clientIdOf("tab"));
   const delivered = defer<DeliveryOutcome>();
-  const outcome: PutBackOutcome = { status, refused: [], left: [], tickets: [{
+  const outcome: PutBackOutcome = { status, refused: [], left: [], tickets: nothing ? [] : [{
     id: ticketIdOf("t1"), scope: [], delivered: delivered.promise,
     settled: Promise.resolve({ status: "persisted", pending: 1 }) }] };
   const refresh = vi.fn(async () => undefined);
+  const reread = vi.fn();
   const putBackLate = vi.fn(async () => outcome);
+  let live = true;
   const made = createPutBackFlow({
-    unstored, live: () => true, showRefused: () => undefined, refresh,
+    unstored, live: () => live, showRefused: () => undefined, refresh, reread,
     queue: { putBackLate,
              putBack: async (claims) => { await claims; return outcome; } },
   });
-  return { made, refresh, putBackLate, delivered,
+  return { made, refresh, reread, putBackLate, delivered,
+           unmount: () => { live = false; },
            endTab: () => env.kill(clientIdOf("tab")) };
 }
 
 test("what startup stores needs no refresh: it is told as a leftover",
 async () => {
-  const { made, refresh, delivered } = await flow("stored", { dead: true });
+  const { made, refresh, reread, delivered } =
+    await flow("stored", { dead: true });
   await made.begin()?.();
   delivered.resolve({ status: "delivered" });
   await turn();
   expect(refresh).not.toHaveBeenCalled();
+  expect(reread).not.toHaveBeenCalled();
 });
 
 test.each([
@@ -74,6 +80,42 @@ test("so is a claim that comes later", async () => {
   delivered.resolve({ status: "delivered" });
   await turn();
   expect(refresh).toHaveBeenCalledTimes(1);
+});
+
+describe("once a later claim is put back, the views read again", () => {
+  /** How often, before the server has any of it. */
+  async function reads(status: "stored" | "lane", nothing = false) {
+    const { made, reread, refresh, endTab } =
+      await flow(status, { dead: false, nothing });
+    await made.begin()?.();
+    expect(reread).not.toHaveBeenCalled();
+    endTab();
+    await turn();
+    if (!nothing) expect(refresh).not.toHaveBeenCalled();
+    return reread.mock.calls.length;
+  }
+
+  test("once, for what the replica now holds", async () => {
+    expect(await reads("stored")).toBe(1);
+  });
+  test("not when nothing was stored", async () => {
+    expect(await reads("stored", true)).toBe(0);
+  });
+  test("not for the lane, which no view reads", async () => {
+    expect(await reads("lane")).toBe(0);
+  });
+
+  test("not once the owner has unmounted", async () => {
+    const { made, reread, putBackLate, unmount, endTab } =
+      await flow("stored", { dead: false });
+    await made.begin()?.();
+    const store = putBackLate.getMockImplementation()!;
+    putBackLate.mockImplementation(() => { unmount(); return store(); });
+    endTab();
+    await turn();
+    expect(putBackLate).toHaveBeenCalledTimes(1);
+    expect(reread).not.toHaveBeenCalled();
+  });
 });
 
 test("a flow that has ended takes no later claim", async () => {
@@ -116,7 +158,7 @@ describe("the wait for the locks at startup", () => {
       { status: "stored", tickets: [], refused: [], left: [] };
     const made = createPutBackFlow({
       unstored, live: () => live, showRefused: () => undefined,
-      refresh: async () => undefined,
+      refresh: async () => undefined, reread: () => undefined,
       queue: {
         putBack: async (claims) => { atStartup.push(idsOf(await claims)); return none; },
         putBackLate: async (claim) => { late.push(idsOf([claim])); return none; },

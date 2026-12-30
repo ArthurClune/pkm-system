@@ -49,7 +49,7 @@ Whether a late localStorage write is kept was tried on 29 December, with a throw
 
 **Cause.** An edit was only in the page's memory until the replica's worker had stored it. A page that went took it along.
 
-**Fix.** The page writes each batch and each draft to localStorage as it is made, and removes the entry once the replica or the server has it. A Web Lock held by each page load tells a dead page's entries from a live tab's. The next page load puts a dead one's entries back in the queue, in the order the edits were made. The browser now asks before a reload only about text that could not be copied, and the banners say which unsent changes are kept on the device.
+**Fix.** The page writes each batch and each draft to localStorage as it is made, and removes the entry once the replica or the server has it. A Web Lock held by each page load tells a dead page's entries from a live tab's. The next page load puts a dead one's entries back in the queue, in the order the edits were made. The browser now asks before a reload only about text that could not be copied and a draft the server would refuse, and the banners say which unsent changes are kept on the device.
 
 **Rule.** `docs/architecture/sync-recovery.md` § The copy on the device. The cases and the known limits are in the section of that name in `docs/architecture/contracts/sync-recovery.md`; a draft's are in `docs/architecture/contracts/frontend-editor.md` § Drafts and commit points.
 

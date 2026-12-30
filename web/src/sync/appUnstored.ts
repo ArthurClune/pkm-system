@@ -2,6 +2,11 @@
 // This page load's one store of text not yet stored (unstoredStore.ts), over
 // the browser's localStorage and Web Locks. Importing it asks for the page
 // load's lock, since nothing is kept until that is granted.
+//
+// The store outlives a sync session, and the app starts one session for each
+// page load. A second would not be offered what the first released, nor take
+// what the first had not stored: the next page load does. It would also go on
+// as a page load with no replica if the first had found none.
 import { clientId } from "./opQueue";
 import { createUnstoredStore, type UnstoredStore } from "./unstoredStore";
 
@@ -20,5 +25,11 @@ export const appUnstored: UnstoredStore = createUnstoredStore({
     const hear = (event: StorageEvent): void => fn(event.key);
     window.addEventListener("storage", hear);
     return () => window.removeEventListener("storage", hear);
+  },
+  onShown: (fn) => {
+    window.addEventListener("pageshow", fn);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") fn();
+    });
   },
 });

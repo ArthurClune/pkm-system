@@ -172,8 +172,9 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
  * deletes the batches its flush got acks for before the snapshot applies,
  * since what the server saved for them can differ from their wire text, and
  * a payload's applied_batches deletes the batches it already holds
- * (dropAppliedPending). The batches replayed here still flush to the server
- * unchanged.
+ * (dropAppliedPending). The exception is one that dropAppliedPending keeps,
+ * behind a batch still pending, until its rows come. The batches replayed
+ * here still flush to the server unchanged.
  * An op whose block or parent the feed removed is skipped, as the server
  * skips it, and an op that still throws is rolled back alone (tryLocalOp).
  * An op whose rows dangle counts as no-longer-applicable too: deferred FKs
@@ -531,7 +532,8 @@ function owedBlockTombstones(earlier: readonly BlockUid[],
  * override logic; the replay then builds each batch on them exactly as its
  * enqueue built it on the rows it saw. dropAppliedPending precedes it, so a
  * batch this window names is rewound as acked and not replayed over its own
- * echo.
+ * echo. One it keeps, since its rows are still to come, is rewound and
+ * replayed as pending.
  *
  * An acked batch's records are frozen: its pending row is gone, but the
  * window holding its commit's journal rows may not have arrived. Each

@@ -190,6 +190,132 @@ describe("keeping an entry", () => {
   });
 });
 
+describe("a page load that loses its own lock", () => {
+  /** Tab A, how often it has asked for its own lock, and what makes its next
+   * request fail. */
+  async function losing() {
+    const env = fakeUnstoredEnv();
+    const tab = env.tab(A);
+    const { request } = tab.locks;
+    let refusals = 0;
+    const asked = vi.spyOn(tab.locks, "request")
+      .mockImplementation((name, options, callback) => {
+        if (refusals === 0) return request(name, options, callback);
+        refusals -= 1;
+        return Promise.reject(new DOMException("no", "InvalidStateError"));
+      });
+    const make = async () => {
+      const store = createUnstoredStore({ ...tab, now: () => 0 });
+      await settle();
+      return store;
+    };
+    return { env, make, asks: () => asked.mock.calls.length,
+             refuse: (times: number) => { refusals = times; } };
+  }
+  const show = async (env: FakeUnstoredEnv) => { env.show(A); await settle(); };
+
+  it("asks again when shown, once each time, after a request that failed",
+     async () => {
+    const { env, make, asks, refuse } = await losing();
+    refuse(2);
+    const store = await make();
+    await settle();
+    expect(asks()).toBe(1);
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+    await show(env);
+    expect(asks()).toBe(2);
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+    await show(env);
+    expect(asks()).toBe(3);
+    expect(store.putBatch(B2, OPS, null)).toBe(true);
+    expect(keys(env)).toEqual([entryKey(A, B2)]);
+  });
+
+  it("asks again when shown, after the browser has taken the lock back",
+     async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    env.takeBack(lockOf(A));
+    await settle();
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+    await show(env);
+    expect(env.held()).toEqual({ [lockOf(A)]: A });
+    expect(store.putBatch(B1, OPS, null)).toBe(true);
+  });
+
+  it("asks for nothing when shown with its lock", async () => {
+    const { env, make, asks } = await losing();
+    await make();
+    await show(env);
+    expect(asks()).toBe(1);
+  });
+
+  it("asks once though shown again before the answer", async () => {
+    const { env, make, asks } = await losing();
+    env.slow = true;
+    const store = await make();
+    await show(env);
+    expect(asks()).toBe(1);
+    env.answer();
+    await settle();
+    env.takeBack(lockOf(A));
+    await settle();
+    env.show(A);
+    env.show(A);
+    await settle();
+    expect(asks()).toBe(2);
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+    env.answer();
+    await settle();
+    expect(store.putBatch(B1, OPS, null)).toBe(true);
+  });
+
+  it("waits behind the page load that has claimed its entries, and keeps "
+     + "nothing until then", async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    store.putBatch(B1, OPS, null);
+    const other = await open(env, B);
+    other.onLaterClaim(() => undefined);
+    await settle();
+    env.takeBack(lockOf(A));
+    await settle();
+    expect(env.held()).toHaveProperty([lockOf(A)], B);
+    await show(env);
+    expect(store.putBatch(B2, OPS, null)).toBe(false);
+    other.remove(B1);
+    await settle();
+    expect(env.held()).toHaveProperty([lockOf(A)], A);
+    expect(store.putBatch(B2, OPS, null)).toBe(true);
+  });
+
+  // Another page load may have sent the draft under this id, and the server
+  // answers an id once: a longer text under it would be dropped.
+  it("never keeps more of a draft that it had an entry for before",
+     async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    store.putDraft(D1, typed("x"));
+    env.takeBack(lockOf(A));
+    await settle();
+    await show(env);
+    expect(store.putDraft(D1, typed("xy"))).toBe(false);
+    expect(entry(env, A, D1)).toMatchObject({ text: "x" });
+    const D2 = batchIdOf("d2");
+    expect(store.putDraft(D2, typed("xyz"))).toBe(true);
+    store.remove(D1);
+    expect(store.putDraft(D1, typed("xy"))).toBe(false);
+    expect(keys(env)).toEqual([entryKey(A, D2)]);
+  });
+
+  it("with no Web Locks asks for nothing when shown", async () => {
+    const env = fakeUnstoredEnv();
+    const store = createUnstoredStore({ ...env.tab(A), locks: null });
+    await show(env);
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+  });
+});
+
 describe("claiming a dead page load's entries", () => {
   /** An env in which tab A wrote B1 and D1 and died. */
   async function leftBehind(): Promise<FakeUnstoredEnv> {
@@ -433,6 +559,160 @@ describe("claiming a dead page load's entries", () => {
                         env.storage.getItem(entryKey(A, B1)) ?? "");
     const store = await open(env, B);
     expect(idsOf(await store.claimEarlier())).toEqual([[B1, D1]]);
+  });
+});
+
+describe("a page load without a replica, of what one with a replica made", () => {
+  /** B, which has no replica, listening beside tab A, which has one. */
+  async function beside() {
+    const env = fakeUnstoredEnv();
+    const maker = await open(env);
+    const next = await open(env, C);
+    const tab = env.tab(B);
+    const request = vi.spyOn(tab.locks, "request");
+    const store = createUnstoredStore({ ...tab, now: () => 0 });
+    await settle();
+    const later: Claim[] = [];
+    const listen = () => store.onLaterClaim((claim) => { later.push(claim); });
+    /** How often B has asked for A's lock. */
+    const asks = () =>
+      request.mock.calls.filter(([name]) => name === lockOf(A)).length;
+    /** What another page load gets by asking now, if the lock is free. */
+    const claimedNext = async () => idsOf(await next.claimEarlier());
+    return { env, maker, store, later, listen, asks, claimedNext };
+  }
+
+  it("asks for no lock, so the next page load has it at once", async () => {
+    const { env, maker, store, later, listen, asks, claimedNext } =
+      await beside();
+    store.noReplica();
+    maker.putBatch(B1, OPS, null);
+    listen();
+    maker.putBatch(B2, OPS, null);
+    await settle();
+    expect(asks()).toBe(0);
+    env.kill(A);
+    expect(store.hasEarlier()).toBe(false);
+    expect(await store.claimEarlier()).toEqual([]);
+    expect(asks()).toBe(0);
+    expect(await claimedNext()).toEqual([[B1, B2]]);
+    expect(later).toEqual([]);
+  });
+
+  it("leaves the line when it learns that it has none", async () => {
+    const { env, maker, store, later, listen, asks, claimedNext } =
+      await beside();
+    maker.putBatch(B1, OPS, null);
+    listen();
+    await settle();
+    expect(asks()).toBe(1);
+    store.noReplica();
+    env.kill(A);
+    expect(await claimedNext()).toEqual([[B1]]);
+    expect(later).toEqual([]);
+  });
+
+  it("leaves it too when the other has nothing there just then", async () => {
+    const { env, maker, store, later, listen, claimedNext } =
+      await beside();
+    listen();
+    maker.putBatch(B1, OPS, null);
+    await settle();
+    maker.remove(B1);
+    store.noReplica();
+    maker.putBatch(B2, OPS, null);
+    env.kill(A);
+    expect(await claimedNext()).toEqual([[B2]]);
+    expect(later).toEqual([]);
+  });
+
+  it("gives back a lock that is granted as it learns", async () => {
+    const { env, maker, store, later, listen, claimedNext } =
+      await beside();
+    maker.putBatch(B1, OPS, null);
+    listen();
+    await settle();
+    env.kill(A);
+    expect(env.held()).toHaveProperty([lockOf(A)], B);
+    store.noReplica();
+    await settle();
+    expect(later).toEqual([]);
+    expect(await claimedNext()).toEqual([[B1]]);
+  });
+
+  it("gives back one that it asked for at startup, and learns meanwhile",
+     async () => {
+    const { env, maker, store, claimedNext } =
+      await beside();
+    maker.putBatch(B1, OPS, null);
+    env.kill(A);
+    const claims = store.claimEarlier();
+    store.noReplica();
+    expect(await claims).toEqual([]);
+    await settle();
+    expect(await claimedNext()).toEqual([[B1]]);
+  });
+
+  it("takes the entries once the other turns out to have none either",
+     async () => {
+    const { env, maker, store, later, listen, asks } = await beside();
+    store.noReplica();
+    listen();
+    maker.putBatch(B1, OPS, null);
+    maker.putBatch(B2, OPS, null);
+    await settle();
+    expect(asks()).toBe(0);
+    maker.noReplica();
+    await settle();
+    expect(asks()).toBe(1);
+    maker.putDraft(D1, typed("x"));
+    env.kill(A);
+    await settle();
+    expect(idsOf(later)).toEqual([[B1, B2, D1]]);
+  });
+
+  it("the same when it had left the line before", async () => {
+    const { env, maker, store, later, listen, asks } = await beside();
+    listen();
+    maker.putBatch(B1, OPS, null);
+    await settle();
+    store.noReplica();
+    maker.noReplica();
+    await settle();
+    expect(asks()).toBe(2);
+    env.kill(A);
+    await settle();
+    expect(idsOf(later)).toEqual([[B1]]);
+  });
+
+  it("stays in line for one that has none, though its entries come and go",
+     async () => {
+    const { env, maker, store, later, listen, asks } = await beside();
+    maker.noReplica();
+    store.noReplica();
+    listen();
+    maker.putBatch(B1, OPS, null);
+    await settle();
+    maker.remove(B1);
+    await settle();
+    maker.putBatch(B2, OPS, null);
+    await settle();
+    expect(asks()).toBe(1);
+    env.kill(A);
+    await settle();
+    expect(idsOf(later)).toEqual([[B2]]);
+  });
+
+  it("keeps a claim it has: whoever puts it back gives it up", async () => {
+    const { env, maker, store } = await beside();
+    maker.putDraft(D1, typed("[[a#b]]"));
+    env.kill(A);
+    const [claim] = await store.claimEarlier();
+    store.noReplica();
+    await settle();
+    expect(env.held()).toHaveProperty([lockOf(A)], B);
+    store.remove(claim.entries[0].id);
+    expect(keys(env)).toEqual([]);
   });
 });
 

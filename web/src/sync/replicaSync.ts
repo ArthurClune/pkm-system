@@ -556,19 +556,21 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       // A wait at the gate spent part of the lease: renew now if it was long.
       keeper.renewIfDue();
       await flushLease(lease, options.flush, keeper);
-      // Names no pending batch, unlike a pull or a bootstrap: no leased row
-      // can be committed without an ack held in heldAcks, which the commit
-      // deletes before its replay. A flushing rebase holds an ack for every
-      // row it posted. A poison rebase posts nothing; a row behind the
-      // rejected one went out only if a normal flush posted it, and two
-      // guards stop that. rejectDurableBatch claims "poison" synchronously,
-      // before the durable poison mark, so a lease that could see the mark
-      // fails assertNormalRecoveryStillOwnsFlush before its first post, and a
-      // flush already under way stops at its next one, its acks held. A
-      // poisoned row left by an earlier page load is repaired before start()
-      // (clientRuntime's startup), before any normal recovery can lease it.
-      // Weakening either guard would let a flush post past a poisoned row
-      // and this snapshot replay it twice.
+      // Names no pending batch, unlike a pull or a bootstrap: no leased row can
+      // be committed without an ack held in heldAcks, which the commit deletes
+      // before its replay. A flushing rebase holds an ack for every row it
+      // posted. A poison rebase posts nothing. A row behind the rejected one
+      // can be on the server already after a put-back placed the rejected one
+      // ahead of it: this snapshot then replays it over its own echo, until its
+      // ack and a window at the head put that right. Else only a normal flush
+      // could have posted it, and two guards stop that. rejectDurableBatch
+      // claims "poison" synchronously, before the durable poison mark, so a
+      // lease that could see the mark fails assertNormalRecoveryStillOwnsFlush
+      // before its first post, and a flush already under way stops at its next
+      // one, its acks held. A poisoned row left by an earlier page load is
+      // repaired before start() (clientRuntime's startup), before any normal
+      // recovery can lease it. Weakening either guard would let a flush post
+      // past a poisoned row and this snapshot replay it twice.
       // A reset drops the queue and replays nothing.
       let snapshot: Snapshot;
       try {

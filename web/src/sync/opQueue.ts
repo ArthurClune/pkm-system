@@ -47,7 +47,7 @@ import { createQueueState, terminalReason, transitionQueue,
          type BarrierOwner, type QueueBlockReason, type QueueEffect,
          type QueueEvent } from "./queueState";
 import { isTerminalRejection } from "./rejection";
-import { planPutBack, type DraftEntry } from "./unstoredCore";
+import { needsReplica, planPutBack, type DraftEntry } from "./unstoredCore";
 import type { Claim, UnstoredStore } from "./unstoredStore";
 
 export const clientId = newClientId();
@@ -161,7 +161,9 @@ export interface OpQueue {
   /** The same for a claim granted in mid-session. A stored row behind one put
    * back gets a new id, so it waits while "startup" or "poison" is held:
    * discovery and a repair know rows by id. It waits for "recovery" too, whose
-   * lease shuts the replica to it. */
+   * lease shuts the replica to it. A claim that only a page load with a
+   * replica may take is left as soon as this one is found to have none,
+   * whatever is held. */
   putBackLate(claim: Claim): Promise<PutBackOutcome>;
   settled(): Promise<void>;
   drain(): Promise<DrainOutcome>;
@@ -355,7 +357,8 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
   const released = listeners<BarrierOwner>();
   const barrier = listeners<void>();
   const unavailable = listeners<SessionFatalError>();
-  /** Told when a late put-back need not wait, and at the queue's end. */
+  /** Told when a late put-back may need to wait no longer, and at the
+   * queue's end. */
   const lateMayGo = listeners<void>();
   const deliveries = new Map<BatchId, (outcome: DeliveryOutcome) => void>();
   // What is known of a batch in `deliveries` whose row is or may be gone: the
@@ -390,7 +393,10 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     if (availability === null && fatal !== null) {
       availability = availabilityOf(fatal);
       // An unreachable replica may have stored rows these batches build on.
-      if (availability === "unusable") unstored?.noReplica();
+      if (availability === "unusable") {
+        unstored?.noReplica();
+        lateMayGo.emit(undefined);
+      }
       unavailable.emit(fatal);
     }
   };
@@ -1211,6 +1217,9 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
     putBack: (claims) => inTurn(async () => putBackNow(await claims)),
     async putBackLate(claim) {
       for (;;) {
+        if (availability === "unusable" && needsReplica(claim.entries)) {
+          return { status: "lane", tickets: [], refused: [], left: [claim] };
+        }
         if (lateMustWait() && !qstate.disposed) {
           await new Promise<void>((resolve) => {
             const off = lateMayGo.add(() => { off(); resolve(); });

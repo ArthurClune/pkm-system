@@ -9,7 +9,7 @@ import type { BlockOp } from "../api/ops";
 import type { SeenAt } from "../replica/client";
 import { listeners } from "./listeners";
 import {
-  entryKey, ownerOf, parseEntry, parsePosition, serialiseEntry,
+  entryKey, needsReplica, ownerOf, parseEntry, parsePosition, serialiseEntry,
   serialisePosition, type DraftText, type Entry, type EntryBase,
 } from "./unstoredCore";
 
@@ -49,7 +49,10 @@ export interface UnstoredStore {
   draft(id: BatchId): DraftText | null;
   /** Forget an entry this page load wrote or has claimed. */
   remove(id: BatchId): void;
-  /** This page load has no usable replica, and had none for what it kept. */
+  /** This page load has no usable replica, and had none for what it kept.
+   * From now it asks for no lock whose entries it could only leave
+   * (`needsReplica`), since a page load that can take them may be waiting. A
+   * claim it has given out stays with whoever has it. */
   noReplica(): void;
   /** The replica's position, for every tab's entries to name. */
   notePosition(seen: SeenAt): void;
@@ -72,12 +75,14 @@ export interface UnstoredDeps {
   locks: EntryLocks | null;
   /** Calls `fn` with the key each time another tab changes the storage. */
   onStorage(fn: (key: string | null) => void): () => void;
+  /** Calls `fn` each time the page is shown again, for as long as it lives. */
+  onShown(fn: () => void): void;
   /** The device's clock, in milliseconds. */
   now?: () => number;
 }
 
 export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
-  const { owner, storage, locks, onStorage, now = Date.now } = deps;
+  const { owner, storage, locks, onStorage, onShown, now = Date.now } = deps;
 
   // Any access can throw: storage switched off, or full.
   const read = (key: string): string | null => {
@@ -95,13 +100,15 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
       return false;
     }
   };
-  /** Every readable entry with its page load. The rest stay as they are. */
-  const readAll = (): { from: ClientId; entry: Entry }[] => {
+  /** Every readable entry with its page load, or those of `only`. The rest
+   * stay as they are. */
+  const readAll = (only?: ClientId): { from: ClientId; entry: Entry }[] => {
     const found: { from: ClientId; entry: Entry }[] = [];
     try {
       for (let i = 0; i < (storage?.length ?? 0); i++) {
         const key = storage?.key(i) ?? "";
         const from = ownerOf(key);
+        if (only !== undefined && from !== only) continue;
         const entry = from === null ? null : parseEntry(read(key));
         // An entry under another's key could never be removed by its id.
         if (from !== null && entry !== null && entryKey(from, entry.id) === key) {
@@ -112,7 +119,9 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     return found;
   };
 
-  let granted = false;
+  /** This page load's own lock. "none": it asked, and has it no longer or
+   * never got it. */
+  let ownLock: "none" | "asked" | "held" = "none";
   let replica = true;
   let lastOrder =
     readAll().reduce((most, { entry }) => Math.max(most, entry.order), 0);
@@ -125,11 +134,17 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
   };
   /** This page load's entries, with the place each keeps when rewritten. */
   const own = new Map<BatchId, number>();
+  /** Those of `own` from before the lock was last lost. Another page load may
+   * have sent one since, and the server answers an id once: a draft's later
+   * text, kept under the same id, would be dropped. */
+  const closed = new Set<BatchId>();
   /** What removing each claimed entry does. The id alone is the key: an
    * entry is never copied to a new owner, so no two owners hold one id. */
   const claimed = new Map<BatchId, () => void>();
   /** Page loads not to ask for: asked already, claimed, or done with. */
   const asked = new Set<ClientId>([owner]);
+  /** By page load, what takes this one out of the line for its lock. */
+  const inLine = new Map<ClientId, AbortController>();
   const later = listeners<Claim>();
   let listening = 0;
   let stopHearing = (): void => undefined;
@@ -139,18 +154,31 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
   const withLock = async (
     from: ClientId, ifAvailable: boolean,
     use: (held: boolean) => Promise<void> | undefined,
+    signal?: AbortSignal,
   ): Promise<void> => {
-    await locks?.request(lockName(from), { ifAvailable },
+    await locks?.request(lockName(from), { ifAvailable, signal },
                          (lock) => use(lock !== null));
   };
 
-  withLock(owner, false, () => {
-    granted = true;
-    return new Promise<void>(() => undefined);
-  }).catch(() => { granted = false; });
+  /** Ask for this page load's own lock, unless it has it or has asked. The
+   * browser can refuse it, or take it back. */
+  const askForOwn = (): void => {
+    if (ownLock !== "none") return;
+    ownLock = "asked";
+    withLock(owner, false, () => {
+      ownLock = "held";
+      return new Promise<void>(() => undefined);
+    }).catch(() => {
+      ownLock = "none";
+      for (const id of own.keys()) closed.add(id);
+    });
+  };
+  askForOwn();
+  // Not as it is lost: a browser that goes on refusing would be asked for ever.
+  onShown(askForOwn);
 
   const put = (id: BatchId, entryOf: (base: EntryBase) => Entry): boolean => {
-    if (!granted) return false;
+    if (ownLock !== "held" || closed.has(id)) return false;
     const order = own.get(id) ?? nextOrder();
     own.set(id, order);
     const seen = parsePosition(read(POSITION_KEY));
@@ -158,12 +186,25 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
                  serialiseEntry(entryOf({ id, order, replica, seen })));
   };
 
+  const entriesOf = (from: ClientId): Entry[] =>
+    readAll(from).map((e) => e.entry);
+
+  /** Whether to ask for the lock of `from` now. Without a replica, only for
+   * entries that this page load may take: any made later, or marked anew, is
+   * heard of as it is written. */
+  const worthAsking = (from: ClientId): boolean => {
+    if (replica) return true;
+    const entries = entriesOf(from);
+    return entries.length > 0 && !needsReplica(entries);
+  };
+
   /** The claim on a page load whose lock this one now holds, and when to give
-   * the lock back; undefined when nothing readable is left there. */
+   * the lock back; undefined when there is nothing it may take. */
   const claimOf = (
     from: ClientId,
   ): { claim: Claim; done: Promise<void> } | undefined => {
-    const entries = readAll().filter((e) => e.from === from).map((e) => e.entry);
+    if (!worthAsking(from)) return undefined;
+    const entries = entriesOf(from);
     if (entries.length === 0) return undefined;
     let giveBack!: () => void;
     const done = new Promise<void>((resolve) => { giveBack = resolve; });
@@ -185,9 +226,12 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
 
   /** Claim `from` once its page is gone. */
   const waitFor = (from: ClientId): void => {
-    if (locks === null || asked.has(from)) return;
+    if (locks === null || asked.has(from) || !worthAsking(from)) return;
     asked.add(from);
+    const leaving = new AbortController();
+    inLine.set(from, leaving);
     withLock(from, false, () => {
+      inLine.delete(from);
       if (listening === 0) {
         asked.delete(from);
         return undefined;
@@ -195,7 +239,7 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
       const taken = claimOf(from);
       if (taken !== undefined) later.emit(taken.claim);
       return taken?.done;
-    }).catch(() => undefined);
+    }, leaving.signal).catch(() => undefined);
   };
 
   const claimNow = (from: ClientId): Promise<Claim | null> =>
@@ -215,7 +259,8 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     });
 
   const earlierOwners = (): ClientId[] => locks === null ? []
-    : [...new Set(readAll().map((e) => e.from))].filter((o) => !asked.has(o));
+    : [...new Set(readAll().map((e) => e.from))]
+      .filter((from) => !asked.has(from) && worthAsking(from));
 
   return {
     putBatch: (id, ops, takesIn) =>
@@ -239,6 +284,12 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
         // Unmarked after a failed write, it waits for a page load that has
         // a replica.
         if (entry !== null) write(key, serialiseEntry({ ...entry, replica }));
+      }
+      for (const [from, leaving] of inLine) {
+        if (worthAsking(from)) continue;
+        inLine.delete(from);
+        asked.delete(from);
+        leaving.abort();
       }
     },
     notePosition(seen) {

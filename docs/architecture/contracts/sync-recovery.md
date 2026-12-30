@@ -59,6 +59,7 @@ rows for a draft's entry while its page lives are in
 | enqueued | written before `enqueue` returns |
 | over a text limit | none is written |
 | enqueued before the page's own lock is granted, or when the write fails | none, and it is not tried again |
+| enqueued after the browser refused the page its lock or took it back | the same. The page asks for the lock again each time it is shown (`onShown`), unless it is still waiting for an answer, and what is enqueued once it has the lock gets an entry |
 | stored, with no mark in `follows` | removed |
 | stored behind a lane entry (a mark in `follows`) | stays until the mark goes: the lane is empty, or the batch itself is delivered, refused or gone from the replica |
 | in the lane | stays until the server acks or refuses it |
@@ -79,8 +80,8 @@ draft's entry stands in for it:
 | stored otherwise, delivered or not | no |
 | refused by the replica or over a text limit | no |
 
-A batch waits (`OpQueue.waiting`) while the replica has not stored it, and while
-it is in the lane, with an entry or without.
+A batch waits (`OpQueue.waiting`) until the replica has stored or refused it, and
+while it is in the lane, with an entry or without.
 
 `useUnloadGuard` (`sync/unloadGuard.ts`) is attached exactly while a batch is
 at risk. Attached, it asks unless the session keeps up
@@ -102,10 +103,11 @@ A page load's entries are claimed together, with its lock:
 
 | The page load that made them | Its entries |
 |---|---|
-| gone, its lock granted within `CLAIM_LIMIT_MS` of this one's startup | put back at startup: once the retained poison marks have succeeded or failed, before poison discovery and the first drain, and ahead of every edit of this page load |
+| gone, its lock granted within `CLAIM_LIMIT_MS` of this one's startup | put back at startup: once the retained poison marks have succeeded or failed, before poison discovery and the first drain, and ahead of every edit made once `SyncSession.startup` has begun |
 | gone, its lock granted later | put back then, behind the edits already made here, and not while `startup`, `poison` or `recovery` is held |
 | alive | untouched |
 | made any of them with a replica (`EntryBase.replica`), and this one's is `unusable` | all left |
+| the same, and this page load knows that already (`noReplica`) | it neither asks for the lock nor stays in line for it. It asks once none of the entries there is marked as made with a replica |
 | made them all without one, and this one's is `unusable` | put in the lane |
 | any, and the replica's `putBack` fails otherwise or times out | all left, for a later page load to try again. Its batches then land behind the rows stored behind them, if those were sent meanwhile, as well as behind the edits made since. Neither text is lost, and the batch ids keep what was stored from being stored twice |
 | any, and the session ends first | all left |
@@ -115,7 +117,10 @@ which re-marks the entries it has. So a page killed while its replica was still
 opening, or one whose replica was only `unreachable`, counts as made with one.
 
 The lock goes back once the last of the entries is removed or left. One in the
-lane, or a refused draft whose notice is up, holds it until then.
+lane, or a refused draft whose notice is up, holds it until then. So does a late
+claim that waits for `startup`, `poison` or `recovery` to be released, and no
+other page load can take that text meanwhile. A claim that is all left gives the
+lock back at once, whatever holds the queue.
 
 `planPutBack` puts all the claims of one call in one list: the batches in the
 order they were made, then the drafts in theirs.
@@ -154,14 +159,14 @@ order they were made, then the drafts in theirs.
 | A batch put back | Its entry goes | It shows |
 |---|---|---|
 | into the replica at startup | once stored | as a leftover of an earlier page load (`adoptLeftovers`) |
-| into the replica later | once stored | once delivered, by a pull and a refetch |
-| into the lane | once acked or refused | the same |
+| into the replica later | once stored | at once where the views read the replica, as they do offline: they refetch once it is stored. Else once delivered, by a pull and a refetch |
+| into the lane | once acked or refused | once delivered, by a pull and a refetch |
 
 ### What the copy does not cover
 
 | Case | Outcome |
 |---|---|
-| The page is killed with text that has no entry: the storage was full, the browser has no Web Locks, or the page's own lock was not granted yet | A batch the replica had not stored is lost, unless its draft's entry stands in for it. A draft comes back as its entry last held it, if it had one |
+| The page is killed with text that has no entry: the storage was full, the browser has no Web Locks, or the page did not have its own lock | A batch the replica had not stored is lost, unless its draft's entry stands in for it. A draft comes back as its entry last held it, if it had one |
 | This page load gets no usable replica | It leaves the entries of one that had a replica, so their text does not show until a page load that has one |
 | The replica's file is damaged and replaced between a batch with no entry being stored behind the lane and the put-back | The rows move to the new file, the `pending_follows` pairs do not. The lane's batches go behind that row, and an older text can win the line |
 | The device or the browser's storage process dies just after a write | The browser may not have put that write on disk |
@@ -229,6 +234,7 @@ The `replica-unusable` banner's wording (`OfflineIndicator.tsx`):
 | State | The banner says |
 |---|---|
 | `paused`: `heldForPoison` holds, a `poison` or `startup` claim only a reload releases once the replica is gone | changes are paused until a reload, and names the lane's changes whether connected or not |
+| `paused` and offline | the same. `ConnectivityBanner` shows too, and leaves out those with a copy on the device, which go out after a reload and not when the server can be reached |
 | connected | changes are still being saved |
 | offline, the lane holding entries | names them (`unsentSentences`): first those with no copy on the device, which a reload loses, then those with one |
 | `unsentInMemory > 0`, in any state | Reload asks to confirm |

@@ -152,6 +152,7 @@ interface PageOptions {
   /** What the answers about other page loads' locks wait for. */
   lockAnswer?: Promise<void>;
   showRefused?: OutlineHooks["showRefused"];
+  onResync?: () => void;
 }
 
 /** A page load of the app, not started. */
@@ -203,7 +204,11 @@ async function page(name: string, options: PageOptions = {}) {
     report: {
       status: () => undefined, replicaState: () => undefined,
       problem: () => undefined,
-      resync: () => { server.log.push("resync"); reported.resyncs += 1; },
+      resync: () => {
+        server.log.push("resync");
+        reported.resyncs += 1;
+        options.onResync?.();
+      },
       pending: (n) => { reported.pending.push(n); },
       unsentInMemory: (lost, kept) => { reported.unsent.push([lost, kept]); },
     },
@@ -469,6 +474,21 @@ describe.each([
     expect(locksBut("next")).toEqual([]);
   });
 
+  test("what one with a replica leaves goes to its next page load at once, "
+    + "though this one has heard of it and its changes are held", async () => {
+    const tab = await otherPage("tab", keep("b1", typed(LINE, "one more", "one")));
+    const next = await page("next", options);
+    await next.session.startup();
+    await next.session.onSocketStatus(true);
+    next.session.queue.pause("poison");
+    tab.die();
+    const reloaded = await page("reloaded");
+    await reloaded.session.startup();
+    expect(kept()).toEqual([]);
+    await reloaded.session.onSocketStatus(true);
+    expect(posted()).toEqual(["b1"]);
+  });
+
   test("what one without left is posted from the lane, then the views refetch",
   async () => {
     await deadPage("dead", (store) => {
@@ -505,18 +525,32 @@ describe("from a page load that ends later", () => {
     return { tab, next };
   }
 
-  test("its text is posted, pulled and then shown by one refetch", async () => {
+  test("its text is stored, posted, pulled and then shown by a last refetch",
+  async () => {
     const { tab, next } = await beside();
     tab.die();
-    await vi.waitFor(() => { expect(next.reported.resyncs).toBe(1); });
+    await vi.waitFor(() => { expect(next.reported.resyncs).toBe(2); });
     await turn();
-    expect(server.log)
-      .toEqual(["post b1", "/api/sync/changes", "resync"]);
+    expect(server.log.filter((e) => e !== "resync"))
+      .toEqual(["post b1", "/api/sync/changes"]);
+    expect(server.log.at(-1)).toBe("resync");
     expect(next.told).toEqual([]);
     expect(next.outlines.trackLeftover).not.toHaveBeenCalled();
     expect(kept()).toEqual([]);
     expect(locksBut("next")).toEqual([]);
     expect(textHere(LINE)).toBe("one more");
+  });
+
+  test("offline, the views read it from the replica at once", async () => {
+    const read: unknown[] = [];
+    const { tab, next } = await beside({
+      onResync: () => { read.push(textHere(LINE)); } });
+    await next.session.onSocketStatus(false);
+    read.length = 0;
+    tab.die();
+    await vi.waitFor(() => { expect(read).toEqual(["one more"]); });
+    await turn();
+    expect(server.log).toEqual(["resync"]);
   });
 
   test("one the server had already ends as the server's text, though no "
@@ -529,7 +563,7 @@ describe("from a page load that ends later", () => {
     next.session.onSeq({ type: "seq", seq: seqOf(server.head) });
     await vi.waitFor(() => { expect(textHere(LINE)).toBe("newer"); });
     tab.die();
-    await vi.waitFor(() => { expect(next.reported.resyncs).toBe(1); });
+    await vi.waitFor(() => { expect(next.reported.resyncs).toBe(2); });
     expect(posted()).toEqual(["b1", "b1"]);
     expect(textHere(LINE)).toBe("newer");
   });
@@ -655,9 +689,11 @@ describe("when the locks do not answer at startup", () => {
     server.log.length = 0;
     next.reported.resyncs = 0;
     answer.resolve();
-    await until(() => next.reported.resyncs > 0);
+    await until(() => next.reported.resyncs > 1);
     expect(next.calls).toEqual(["putBack"]);
-    expect(server.log).toEqual(["post b1", "/api/sync/changes", "resync"]);
+    expect(server.log.filter((e) => e !== "resync"))
+      .toEqual(["post b1", "/api/sync/changes"]);
+    expect(server.log.at(-1)).toBe("resync");
     expect(textHere(LINE)).toBe("one more");
     expect(kept()).toEqual([]);
     await turn();

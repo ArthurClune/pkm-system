@@ -1,5 +1,5 @@
 // The page's own store, built over whatever storage and locks the browser has.
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BlockOp } from "../api/ops";
 import { batchIdOf, clientIdOf, fakeUnstoredEnv, uidOf } from "../test-helpers";
 
@@ -49,6 +49,29 @@ test("hears another tab's writes", async () => {
   window.dispatchEvent(new StorageEvent("storage", { key }));
   await vi.waitFor(() => { expect(heard).toHaveBeenCalledWith([B1]); });
   stop();
+});
+
+describe("a page load whose request for its lock failed", () => {
+  const visibility = (state: DocumentVisibilityState) => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  test.each([
+    ["the page is shown again", () =>
+      window.dispatchEvent(new Event("pageshow")), true],
+    ["the tab is", () => visibility("visible"), true],
+    ["it is hidden", () => visibility("hidden"), false],
+  ])("when %s", async (_when, happen, kept) => {
+    const { locks } = fakeUnstoredEnv().tab(clientIdOf("any"));
+    const request = vi.fn(locks.request).mockRejectedValueOnce(
+      new DOMException("no", "InvalidStateError"));
+    stubLocks({ request });
+    await expect(keeps()).resolves.toBe(false);
+    happen();
+    await expect(keeps()).resolves.toBe(kept);
+    expect(request).toHaveBeenCalledTimes(kept ? 2 : 1);
+  });
 });
 
 test("keeps nothing in a browser with no Web Locks", async () => {

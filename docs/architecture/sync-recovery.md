@@ -69,7 +69,12 @@ without running any event, and a write to `localStorage` needs no worker.
 Each page load holds a lock named after its `clientId` for its whole life, and
 the browser frees it however the page goes. That is how a dead page's text is
 told from a live tab's. An entry is therefore never written before the
-writer's own lock is granted.
+writer's own lock is granted. The browser can refuse the lock, or take it back,
+and a page without it keeps nothing. It asks again when it is next shown and
+not at once, since a browser that goes on refusing would be asked for ever.
+
+Chromium restored a bare page that held a lock from its back/forward cache, and
+loaded it afresh when another page had asked for the lock meanwhile.
 
 | Rule | Why |
 |---|---|
@@ -83,14 +88,16 @@ writer's own lock is granted.
 
 `createPutBackFlow` (`sync/putBackFlow.ts`) must give back each claim it does
 not finish. A claim it forgot would keep that text from every other page load
-for as long as this page lives.
+for as long as this page lives. For the same reason a page load with no replica
+does not ask for a lock whose entries it could only leave. The tab that was
+reloaded would be refused it, and start without its own text.
 
 A reload asks about a batch only when it has no entry: the storage was full or
-refused, the browser has no Web Locks, or the page's lock was not granted yet.
+refused, the browser has no Web Locks, or the page did not have its lock.
 When it asks about a draft, a refused one included, is in
 [contracts/frontend-editor.md § Drafts and commit points](contracts/frontend-editor.md#drafts-and-commit-points).
-For a batch, `useUnloadGuard` asks unless `SyncSession.keepsUp`, which is true for the moment
-every ordinary edit takes to be stored. That silence is a judgement, not a
+For a batch, `useUnloadGuard` asks unless `SyncSession.keepsUp`, which is true
+for the moment every ordinary edit takes to be stored. That silence is a judgement, not a
 promise. Chromium's worker stores a batch it has been sent even as the page
 goes. WebKit can end the worker first, and a worker blocked for seconds can lose
 a draft in any browser. The header of `sync/unloadGuard.ts` gives the guard's

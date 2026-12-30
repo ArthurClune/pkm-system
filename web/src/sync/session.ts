@@ -316,6 +316,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     live,
     showRefused: (draft, forget) => outlines.showRefused(draft, forget),
     refresh: () => reconnect.refresh(),
+    reread: () => report.resync(),
   });
 
   const offs = [

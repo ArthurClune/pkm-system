@@ -289,7 +289,7 @@ export class FakeLocalStorage {
   get length(): number { return this.store.size; }
 }
 
-interface LockAsk { owner: ClientId; grant(): void }
+interface LockAsk { owner: ClientId; grant(): void; reject(error: unknown): void }
 
 /** The localStorage and Web Locks that several page loads share, for
  * createUnstoredStore. */
@@ -312,12 +312,18 @@ export interface FakeUnstoredEnv {
   answer(): void;
   /** Who holds each lock, by the lock's name. */
   held(): Record<string, ClientId>;
+  /** Tells the page load `owner` that its page is shown again. */
+  show(owner: ClientId): void;
+  /** The browser takes the lock `name` back: its holder's request rejects,
+   * and the next in line has it. */
+  takeBack(name: string): void;
 }
 
 export function fakeUnstoredEnv(): FakeUnstoredEnv {
   const storage = new FakeLocalStorage();
   const dead = new Set<ClientId>();
   const hearing = new Map<(key: string | null) => void, ClientId>();
+  const shown = new Map<() => void, ClientId>();
   // Each lock's holder, then those in line for it.
   const lines = new Map<string, LockAsk[]>();
   const unanswered: (() => void)[] = [];
@@ -346,6 +352,15 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
     answer() { unanswered.splice(0).forEach((meet) => { meet(); }); },
     held: () => Object.fromEntries(
       [...lines].map(([name, line]) => [name, line[0].owner])),
+    show(owner) {
+      for (const [fn, by] of shown) if (by === owner && !dead.has(by)) fn();
+    },
+    takeBack(name) {
+      const holder = lines.get(name)?.[0];
+      if (holder === undefined) return;
+      leave(name, holder);
+      holder.reject(new DOMException("taken back", "AbortError"));
+    },
     kill(owner) {
       dead.add(owner);
       for (const [name, line] of [...lines]) {
@@ -387,8 +402,13 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
                 void run(null);
                 return;
               }
+              const { signal } = options;
+              if (signal?.aborted === true) {
+                reject(signal.reason);
+                return;
+              }
               const ask: LockAsk = {
-                owner,
+                owner, reject,
                 grant: () => queueMicrotask(() => {
                   if (dead.has(owner)) return;
                   void run({ name, mode: "exclusive" })
@@ -398,6 +418,12 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
               lines.set(name, line);
               line.push(ask);
               if (line.length === 1) ask.grant();
+              // As in the browser, one that has the lock already keeps it.
+              signal?.addEventListener("abort", () => {
+                if (line.indexOf(ask) < 1) return;
+                leave(name, ask);
+                reject(signal.reason);
+              });
             };
             if (env.slow) unanswered.push(meet);
             else meet();
@@ -407,6 +433,7 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
         hearing.set(fn, owner);
         return () => { hearing.delete(fn); };
       },
+      onShown: (fn) => { shown.set(fn, owner); },
     }),
   };
   return env;

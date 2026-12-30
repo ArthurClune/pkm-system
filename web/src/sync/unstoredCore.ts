@@ -181,13 +181,20 @@ export function parsePosition(raw: string | null): SeenAt | null {
   return readSeen(parseObject(raw)) ?? null;
 }
 
+/** Whether only a page load with a replica may put these back, `entries`
+ * being one page load's: one made with a replica can edit a block whose
+ * creation waits in that replica's queue, which a page load without can
+ * neither see nor send. */
+export function needsReplica(entries: readonly Entry[]): boolean {
+  return entries.some((entry) => entry.replica);
+}
+
 /** What to do with the entries of dead page loads, `claims` holding each
  * one's. They are planned as one list, so the order the edits were made in
  * holds across page loads: batches first, then drafts, each by `order`.
  *
- * Without a replica, a claim with any entry made with one is left whole and
- * its index is in `left`: such an entry can edit a block whose creation waits
- * in that replica's queue, which this page load can neither see nor send. */
+ * Without a replica, a claim that `needsReplica` is left whole and its index
+ * is in `left`. */
 export function planPutBack(
   claims: readonly (readonly Entry[])[], hasReplica: boolean,
 ): { plan: PutBackPlan; left: number[] } {
@@ -195,7 +202,7 @@ export function planPutBack(
   const drafts: DraftEntry[] = [];
   const left: number[] = [];
   for (const [index, entries] of claims.entries()) {
-    if (!hasReplica && entries.some((e) => e.replica)) {
+    if (!hasReplica && needsReplica(entries)) {
       left.push(index);
       continue;
     }

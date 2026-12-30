@@ -383,6 +383,7 @@ edits elsewhere on a page survive a bump.
 |---|---|---|
 | A reconnect completes | its catch-up moved data (`replicaSync.appliedVersion()`), no pass served its last pull (`start()` resolved false), or there is no usable replica | `reconnectFlow.ts` |
 | A first connect | `begin({ viewsAreStale: true })`: the queue holds an earlier page load's rows, or `replicaSync.hasStarted()` is false | `session.ts` |
+| Text put back late is in the replica | something was stored, so that it shows offline | `putBackFlow.ts` (`reread`) |
 | Text put back late, or into the lane, is delivered ([sync-recovery.md](sync-recovery.md#the-copy-on-the-device)) | always | `putBackFlow.ts`, through `reconnectFlow.refresh()` |
 | An ack lists skipped ops | always, whatever the replica state | `opQueue.ts` alone, through `readOpsAck` (`onSkipped`, folded as `ops-skipped` by `session.ts`) |
 | A repair or reset succeeds | always | `syncState.ts` |

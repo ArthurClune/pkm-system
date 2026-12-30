@@ -358,6 +358,34 @@ describe("an online-only session whose delivery is paused", () => {
   });
 });
 
+it.each([true, false])("paused and offline, only the paused banner says when "
+  + "kept changes go out (canEdit %s)", (canEdit) => {
+  renderWith({
+    status: "reconnecting", canEdit,
+    readOnlyReason: canEdit ? undefined : "offline — not yet available locally",
+    problem: { kind: "replica-unusable", error: "worker died", paused: true },
+    pending: 3, unsentInMemory: 2, keptOnDevice: 1,
+  });
+  const [paused, connectivity] = screen.getAllByRole("status");
+  expect(paused).toHaveTextContent("Changes are paused until you reload.");
+  expect(paused).toHaveTextContent(
+    "1 unsent change is kept on this device, and is sent after you reload.");
+  expect(connectivity).toHaveTextContent("Offline — ");
+  expect(connectivity).not.toHaveTextContent("kept on this device");
+  expect(connectivity).toHaveTextContent(
+    "2 unsent changes exist only in memory here.");
+});
+
+it("offline and not paused, the connectivity banner says it too", () => {
+  renderWith({
+    status: "reconnecting", pending: 1, keptOnDevice: 1,
+    problem: { kind: "replica-unusable", error: "worker died" },
+  });
+  expect(screen.getAllByRole("status")[1]).toHaveTextContent(
+    "1 unsent change is kept on this device, and is sent when the server can "
+    + "be reached.");
+});
+
 it("an online-only session that is delivering keeps its reassurance", () => {
   renderWith({
     problem: { kind: "replica-unusable", error: "worker died" },

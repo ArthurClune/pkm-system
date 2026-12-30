@@ -1,6 +1,6 @@
 # A record of page renames
 
-Status: draft, not yet approved. Fixes pkm-tjfz, pkm-7h9s and pkm-qyw6, and one
+Approved by Arthur on 2026-12-30. Fixes pkm-tjfz, pkm-7h9s and pkm-qyw6, and one
 fault found on the way, pkm-0zh1: a line added offline to a page renamed
 meanwhile.
 

@@ -775,7 +775,8 @@ class OpsMachine(RuleBasedStateMachine):
 # Floors: half the lowest share over 36 unseeded merge runs, 2026-12-30.
 # From 36 later runs, for the labels that the last op `_submit` adds moves:
 # "skip: block_not_found", "skip: cycle", "skip: parent_not_found",
-# "status: 400" and "text: past a limit". The "seed" ones are from 60 runs,
+# "status: 400" and "text: past a limit". From both sets of 36:
+# "create: on a page renamed since". The "seed" ones are from 60 runs,
 # 2026-12-26 and 2026-12-28: a seed is drawn before any rule.
 # No floor, under twelve events in some run:
 #   "delete page blocker: limit"
@@ -802,7 +803,7 @@ class OpsMachine(RuleBasedStateMachine):
 @merge_floors({
     "batch: records a rewrite": 0.16,
     "batch: stale": 0.387,
-    "create: on a page renamed since": 0.073,
+    "create: on a page renamed since": 0.036,
     "delete hash: absent": 0.541,
     "delete hash: block gone": 0.804,
     "delete hash: match": 0.149,

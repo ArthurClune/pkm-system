@@ -87,9 +87,15 @@ class PageEvents:
         return PageEvents((*events, *self._events))
 
     def follow(self, title: CanonicalTitle, window: Window) -> Fate:
-        """Where `title` went by the events `window` holds. Costs the events
-        that name it, and those away from each name it takes, however many
-        others there are; asked again with an equal window, one lookup."""
+        """Where `title` went by the events `window` holds. The window must
+        not start below the position these events were loaded from: one that
+        was never loaded is missed, and the answer is wrong with no sign of
+        it. A caller that looks further back adds the older ones first
+        (`with_older`).
+
+        Costs the events that name it, and those away from each name it
+        takes, however many others there are; asked again with an equal
+        window, one lookup."""
         key = (title, window)
         fate = self._fates.get(key)
         if fate is None:

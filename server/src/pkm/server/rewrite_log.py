@@ -162,7 +162,7 @@ class SeenEvents(NamedTuple):
 
 # The head comes first, on a row of its own with a NULL `event_seq`, so it is
 # read when no event is newer. `since` is a scalar the seek on each `seq`
-# index can use; an OR on the head there would scan both tables.
+# index can use.
 _EVENTS_AFTER = """
     WITH journal AS MATERIALIZED (
       SELECT head, CASE WHEN :seen_seq > head THEN 0

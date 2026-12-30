@@ -104,13 +104,13 @@ A page load's entries are claimed together, with its lock:
 | The page load that made them | Its entries |
 |---|---|
 | gone, its lock granted within `CLAIM_LIMIT_MS` of this one's startup | put back at startup: once the retained poison marks have succeeded or failed, before poison discovery and the first drain, and ahead of every edit made once `SyncSession.startup` has begun |
-| gone, its lock granted later | put back then, behind the edits already made here, and not while `startup`, `poison` or `recovery` is held |
+| gone, its lock granted later | put back then, behind the edits already made here ([an older text that lands last](#an-older-text-that-lands-last)), and not while `startup`, `poison` or `recovery` is held |
 | alive, with its lock | untouched |
 | alive, the browser having taken its lock back | claimed as if it were gone. What it keeps once it has the lock again is claimed in its turn when that is free, unless this page load left one of its entries |
 | made any of them with a replica (`EntryBase.replica`), and this one's is `unusable` | all left |
 | the same, and this page load knows that already (`noReplica`) | it neither asks for the lock nor stays in line for it. It asks once none of the entries there is marked as made with a replica |
 | made them all without one, and this one's is `unusable` | put in the lane |
-| any, and the replica's `putBack` fails otherwise or times out | all left, for a later page load to try again. Its batches then land behind the rows stored behind them, if those were sent meanwhile, as well as behind the edits made since. Neither text is lost, and the batch ids keep what was stored from being stored twice |
+| any, and the replica's `putBack` fails otherwise or times out | all left, for a later page load to try again. Its batches then land behind the edits made since, and behind the rows stored behind them if those were sent meanwhile ([the same](#an-older-text-that-lands-last)). The batch ids keep what was stored from being stored twice |
 | any, and the session ends first | all left |
 
 `EntryBase.replica` is true until the page's queue finds its replica `unusable`,
@@ -163,12 +163,22 @@ order they were made, then the drafts in theirs.
 | into the replica later | once stored | at once where the views read the replica, as they do offline: they refetch once it is stored. Else once delivered, by a pull and a refetch |
 | into the lane | once acked or refused | once delivered, by a pull and a refetch |
 
+#### An older text that lands last
+
+Both texts reach the server, and the older one takes the line:
+
+| The newer edit had left the line with | The newer text |
+|---|---|
+| any other text than the older one started from | is in a conflict copy ([write-path](write-path.md#conflicts)) |
+| the text that the older one started from | has no conflict copy, since the older finds the base it expects |
+
 ### What the copy does not cover
 
 | Case | Outcome |
 |---|---|
 | The page is killed with text that has no entry: the storage was full, the browser has no Web Locks, or the page did not have its own lock | A batch the replica had not stored is lost, unless its draft's entry stands in for it. A draft comes back as its entry last held it, if it had one |
-| A page has an unsent batch with no entry, then one with an entry, and lives on without its lock. Another tab takes the second and sends it before the first goes | The first lands after it. On one line the older text wins, and the newer is in the conflict entry ([write-path](write-path.md#conflicts)) |
+| A page has an unsent batch with no entry, whether for want of room or of its lock, then one with an entry. It loses its lock and lives on. Another tab takes the second and sends it before the first goes | [An older text that lands last](#an-older-text-that-lands-last) |
+| A page loses its lock with a draft open and lives on. Another tab puts the draft back, and the page sends the same line itself | Both land, under two ids. If the page's batch is first, [the older text lands last](#an-older-text-that-lands-last) |
 | This page load gets no usable replica | It leaves the entries of one that had a replica, so their text does not show until a page load that has one |
 | The replica's file is damaged and replaced between a batch with no entry being stored behind the lane and the put-back | The rows move to the new file, the `pending_follows` pairs do not. The lane's batches go behind that row, and an older text can win the line |
 | The device or the browser's storage process dies just after a write | The browser may not have put that write on disk |

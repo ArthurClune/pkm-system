@@ -560,32 +560,35 @@ export async function startClient(
     : db.select("SELECT batch_id FROM pending_ops ORDER BY id", ["batch_id"])
       .map((row) => batchIdOf(String(row.batch_id)));
 
-  /** The replica now holds the server's state at `at`, and the session has
-   * been told so. */
-  const nowAt = (at: { cursor: SyncSeq; generation: string | null }): void => {
-    if (at.generation !== null) {
+  /** The replica now holds the server's state at `at`, and the session of
+   * `load` has been told so. A dead one writes no position to the device. */
+  const nowAt = (load: LifeState, at: { cursor: SyncSeq; generation: string | null }): void => {
+    if (!load.ended && at.generation !== null) {
       device.position = { cursor: at.cursor, generation: at.generation };
     }
   };
 
+  type Queue = readonly Pick<PendingBatch, "batch_id" | "ops" | "poisoned">[];
   type Shown = ReadonlyMap<BlockUid, { text: string; parent: string | null }>;
   const shownBlocks = (): Shown => new Map(
     db.select("SELECT uid, text, parent_uid FROM blocks", ["uid", "text", "parent_uid"])
       .map((r) => [r.uid, { text: r.text, parent: r.parent_uid }]));
-  /** Whether a batch still queued types `text` on `uid`, or, where that is
-   * null, deletes it or one of `above`. */
-  const queuedOnTop = async (uid: BlockUid, text: string | null,
-                             above: ReadonlySet<string>): Promise<boolean> =>
-    (await current().replica.pendingBatches()).flatMap((b) => b.ops)
-      .some((op) => text === null ? op.op === "delete" && above.has(op.uid)
-        : op.op === "update_text" && op.uid === uid && op.text === text);
+  /** Whether the last op in `queue` on the line `uid` leaves it as shown: with
+   * `text`, or, where that is null, deleted, by itself or with one of `above`.
+   * A poisoned batch is not replayed. */
+  const queuedOnTop = (queue: Queue, uid: BlockUid, text: string | null,
+                       above: ReadonlySet<string>): boolean => {
+    const last = queue.filter((b) => !b.poisoned).flatMap((b) => b.ops).filter((op) =>
+      op.op === "delete" ? above.has(op.uid) : op.op === "update_text" && op.uid === uid).at(-1);
+    return last?.op === "update_text" ? last.text === text : last !== undefined && text === null;
+  };
   /** Texts the server has that a window took off the replica. Two ways are
    * right, and counted: the window gave the block, or one above it, a new
    * parent, and a delete still pending takes that parent; or the replica has
    * the row that the text came with, by this window or one before it, and an
    * edit still pending goes on top of that. */
   const noteHidden = async (
-    feed: Changes, before: { shown: Shown; queue: readonly PendingBatch[] }, now: Shown,
+    feed: Changes, before: { shown: Shown; queue: Queue }, after: { shown: Shown; queue: Queue },
   ): Promise<void> => {
     const { blocks } = await server.snapshot();
     const above = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
@@ -598,11 +601,11 @@ export async function startClient(
     const moved = new Set(feed.blocks
       .filter((b) => before.shown.get(b.uid)?.parent !== b.parent_uid).map((b) => b.uid));
     for (const { uid, text } of blocks) {
-      if (before.shown.get(uid)?.text !== text || now.get(uid)?.text === text) continue;
+      if (before.shown.get(uid)?.text !== text || after.shown.get(uid)?.text === text) continue;
       const line = new Set<BlockUid>();
       for (let at: BlockUid | null = uid; at !== null; at = above.get(at) ?? null) line.add(at);
       if ([...line].some((at) => moved.has(at))) device.movedAway = true;
-      else if (come(uid, text) && await queuedOnTop(uid, now.get(uid)?.text ?? null, line)) {
+      else if (come(uid, text) && queuedOnTop(after.queue, uid, after.shown.get(uid)?.text ?? null, line)) {
         device.editedAway = true;
       } else {
         device.findings.push(`hidden: a window took ${JSON.stringify(text)} off ${uid}, ` +
@@ -814,7 +817,7 @@ export async function startClient(
       init: async () => {
         state.startAttempted = true;
         const res = await replica.init();
-        nowAt(res);
+        nowAt(state, res);
         return res;
       },
       applyChanges: async (feed, expectedPendingIds) => {
@@ -825,14 +828,14 @@ export async function startClient(
         // short of the head may not have.
         const before = feed.next_since < feed.latest_seq && first !== -1 &&
           queued.slice(first).some((id) => named.has(id))
-          ? { shown: shownBlocks(), queue: await replica.pendingBatches() } : null;
+          ? { shown: shownBlocks(), queue: allBatches(db) } : null;
         const res = await replica.applyChanges(feed, expectedPendingIds);
         if (res.status === "applied") {
-          nowAt({ cursor: feed.next_since, generation: feed.generation });
+          nowAt(state, { cursor: feed.next_since, generation: feed.generation });
         }
         if (before !== null && res.status === "applied") {
           if (storedIds().some((id) => named.has(id))) device.keptForRows = true;
-          await noteHidden(feed, before, shownBlocks());
+          await noteHidden(feed, before, { shown: shownBlocks(), queue: allBatches(db) });
         }
         if (killOnNeedsBootstrap && res.status === "needs-bootstrap") {
           killOnNeedsBootstrap = false;
@@ -846,7 +849,7 @@ export async function startClient(
         if (!snapshotTimeoutArmed) {
           const res = await replica.applySnapshot(snapshot, expectedPendingIds);
           if (res.status === "applied") {
-            nowAt({ cursor: snapshot.seq, generation: snapshot.generation });
+            nowAt(state, { cursor: snapshot.seq, generation: snapshot.generation });
           }
           return res;
         }
@@ -873,7 +876,7 @@ export async function startClient(
       },
       commitRecovery: async (token, input) => {
         await leaseCall("commit", replica.commitRecovery(token, input));
-        nowAt({ cursor: input.snapshot.seq, generation: input.snapshot.generation });
+        nowAt(state, { cursor: input.snapshot.seq, generation: input.snapshot.generation });
         const run = recoveryOf.get(token);
         if (run) run.record.committedAt = suiteNow();
       },
@@ -1165,7 +1168,6 @@ export async function startClient(
     closed = false;
   };
 
-  /** The page load of each entry on the device. */
   const openThenDie = async (wait: () => Promise<void>, hard: boolean): Promise<void> => {
     if (!closed) throw new Error(`${name} is open`);
     openLife();
@@ -1177,6 +1179,7 @@ export async function startClient(
     await Promise.race([begun, ticks(20)]);
   };
 
+  /** The page load of each entry on the device. */
   const entryOwners = (): ClientId[] =>
     Array.from({ length: env.storage.length }, (_, i) =>
       ownerOf(env.storage.key(i) ?? "")).filter((o) => o !== null);

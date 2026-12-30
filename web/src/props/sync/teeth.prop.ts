@@ -687,14 +687,15 @@ test("two that one put-back failed to store trip it out of their own order", asy
 /** A's first edit is stored with its reply lost, and its second goes to the
  * lane of a page load whose worker is dead: the next one, or the same. */
 async function lostThenDeadScenario(
-  dies: "in the next page load" | "in the same page load" | "never",
+  dies: "in the next page load" | "in the same page load" | "never" | "before the reload",
 ): Promise<{ a: HarnessClient; exp: Expectation; ids: BatchId[] }> {
   const a = await start("A");
   a.offline();
   a.loseNextReply();
   const a1 = await a.edit(setText("pt_seed_1", "first"));
+  if (dies === "before the reload") a.killWorker();
   if (dies !== "in the same page load") await a.reload();
-  if (dies !== "never") a.killWorker();
+  if (dies === "in the next page load" || dies === "in the same page load") a.killWorker();
   const a2 = await a.edit(setText("pt_seed_2", "second"));
   await a.online();
   await a.queue.drain();
@@ -711,7 +712,7 @@ test("a row whose reply was lost in an earlier page load may land after the lane
   expect(await failures("lost, then dead", checkQuiescent([a], server, exp))).toEqual([]);
 });
 
-test.each(["never", "in the same page load"] as const)(
+test.each(["never", "in the same page load", "before the reload"] as const)(
   "the same order trips per-client order where the worker dies %s", async (dies) => {
     const { a, ids: [a1, a2], exp } = await lostThenDeadScenario(dies);
     const applied = await server.applied();

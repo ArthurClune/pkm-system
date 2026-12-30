@@ -133,10 +133,11 @@ export async function createPast(
     return load;
   };
 
+  /** `ops` as they were made, which the store has not been given. */
   const note = (load: Load, id: BatchId, kind: PastKind, ops: readonly BlockOp[],
                 bad = false, over: Partial<PastInfo> = {}): void => {
     made += 1;
-    madeAs.set(id, { ops: structuredClone(ops), seen: position });
+    madeAs.set(id, { ops, seen: position });
     model.batches.set(id, {
       idx: PAST_BASE + made, persist: "ok", refusal: "none", bad, mark: "ok", full: false,
       past: { load, kind, copied: true, row: false, applied: false, queuedAt: null,
@@ -163,7 +164,7 @@ export async function createPast(
       if (over.copied !== false) {
         const takesIn = kind === "flushed" ? draft : null;
         if (takesIn !== null) load.store.putDraft(draft, { ...line, text: "typed" });
-        if (!load.store.putBatch(id, ops, takesIn)) return null;
+        if (!load.store.putBatch(id, structuredClone(ops), takesIn)) return null;
         if (takesIn !== null) note(load, draft, "taken", []);
       }
       note(load, id, "batch", ops, bad, over);

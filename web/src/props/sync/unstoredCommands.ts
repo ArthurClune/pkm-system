@@ -50,9 +50,10 @@ export type UnstoredCmd =
   | { t: "show"; tab: number }
   /** The tab with no replica, opened if need be, types into a line and makes an
    * edit, neither sent. It loses its lock, and the other tab takes both. Its
-   * page is shown again and types on. Then as `end` says. */
+   * page is shown again and types on. Then as `end` says. `full`: the line has
+   * no copy as the lock goes. */
   | { t: "lockLost"; target: number; text: string; later: string; drafts: OpDraft[];
-      end: LockLostEnd }
+      full: boolean; end: LockLostEnd }
   /** The tab with no replica, opened if need be, edits and dies while the
    * other is busy. */
   | { t: "lateClaim"; busy: Busy; own: OpDraft[]; drafts: OpDraft[]; fault: PutBackFault }
@@ -106,7 +107,7 @@ export function showUnstored(c: UnstoredCmd): string {
         `${c.fault === null ? "" : `, ${c.fault}`})`;
     case "lockLost":
       return `lockLost(#${c.target} ${JSON.stringify(c.text)}, ${ops(c.drafts)}, ` +
-        `then ${JSON.stringify(c.later)}, ${c.end})`;
+        `then ${JSON.stringify(c.later)}, ${c.end}${flag(c.full, "storage full at first")})`;
     case "storedBehind":
       return `storedBehind(${ops(c.first)}, ${ops(c.second)}` +
         `${flag(c.full, "storage full")}${flag(c.hard, "hard")})`;
@@ -176,7 +177,8 @@ const command: fc.Arbitrary<UnstoredCmd> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ t: fc.constant("show" as const), tab }) },
   { weight: 3, arbitrary: fc.record({
       t: fc.constant("lockLost" as const), target: fc.nat({ max: 63 }), text: typed,
-      later: typed, drafts: editDrafts, end: fc.constantFrom<LockLostEnd>(
+      later: typed, drafts: editDrafts, full: fc.nat({ max: 3 }).map((n) => n === 3),
+      end: fc.constantFrom<LockLostEnd>(
         "goes on", "flushes", "dies", "edits and dies") }) },
   { weight: 3, arbitrary: fc.record({
       t: fc.constant("lateClaim" as const),

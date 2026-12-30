@@ -237,7 +237,8 @@ const takenFromAPage = async (
   try {
     const { findings } = await examples.run([
       { t: "edit", tab: 1, full: how.full, drafts: [typing(0)] },
-      { t: "lockLost", target: 2, text: "", later: "", drafts: [typing(1)], end: "goes on" },
+      { t: "lockLost", target: 2, text: "", later: "", drafts: [typing(1)],
+        full: false, end: "goes on" },
     ], (key) => { if (key.startsWith("left out of the order rule: a batch")) leftOut += 1; });
     return { findings, leftOut };
   } finally {

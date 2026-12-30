@@ -44,6 +44,7 @@ const REACH: Reach = {
     "a batch with no copy dies with its page": 0.041,
     "a draft from before the lock was lost, typed into": 0.07,
     "a draft is put back": 0.057,
+    "a draft with no copy as the lock was lost, kept later": 0.01,
     "a draft's copy stands in for its batch": 0.037,
     "a live page's draft and the batch that sent it land": 0.01,
     "a live page's draft is put back": 0.06,

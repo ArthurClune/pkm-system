@@ -19,8 +19,10 @@
 //   copy      an edit has a copy from the call that makes it, unless the
 //             storage is full or the page has not its own lock. A draft that
 //             had a copy when the page lost its lock gets no other
-//   asked     an edit with no copy is lost with its page only if the queue had
-//             it at risk, so that a reload would have asked
+//   asked     the queue has something at risk from the call that makes an edit
+//             with no copy until that edit is stored or answered, or its page
+//             goes. It says so for all edits together, so another one at risk
+//             hides a fault for as long
 //   as kept   a batch put back keeps its ops and its position
 //             (harnessClient.ts)
 //   order     the batches of one page load land in the order it made them. An
@@ -33,10 +35,9 @@
 //             put back lands after them all. The rule leaves out one thing,
 //             and counts it: a draft standing in for its batch is judged by
 //             the table in § What the copy does not cover, not by this. So
-//             does a draft taken from a page that lives on: what the page
-//             typed later may be there before it. So does a batch with no
-//             copy, unsent in a page that then lost its lock: a later one,
-//             taken by the other tab, may land first
+//             do two orders of a page that lost its lock and lives on: a
+//             draft that the other tab took, after the page's own batch of
+//             that line, and a batch with no copy, after a later one taken
 //   stands in a draft whose copy stood in for its batch lands beside it, or
 //             for it, only if the page died before it had heard that the
 //             batch was safe: stored with nothing waiting in the lane, or
@@ -126,8 +127,9 @@ interface OpenDraft {
   text: string;
   /** What the device last took of it. */
   keptText: string | null;
-  /** It had a copy when the page lost its lock. */
+  /** It had a copy when the page lost its lock, or it was open and had none. */
   closed: boolean;
+  bareAtLoss: boolean;
 }
 
 /** The edit a flush of the draft makes, with `text` in it
@@ -216,6 +218,26 @@ async function runUnstored(
     });
   };
 
+  /** The page loads whose queue is listened to for `asked`. */
+  const watched = new Set<ClientId>();
+  /** Batch `id` has no copy: the queue must have it at risk from now. */
+  const watchRisk = (c: HarnessClient, id: BatchId): void => {
+    const load = c.loadId();
+    const { queue } = c;
+    if (!queue.atRisk()) findings.push(`asked: ${id} has no copy, and nothing is at risk`);
+    if (watched.has(load)) return;
+    watched.add(load);
+    queue.onAtRisk(() => {
+      if (queue.atRisk() || !device.alive.has(load)) return;
+      const stored = rows();
+      for (const m of made.values()) {
+        if (m.load !== load || m.what !== "batch" || m.kept) continue;
+        if (stored.has(m.id) || committed(m.id)) continue;
+        findings.push(`asked: ${m.id} has no copy or row, and nothing is at risk any more`);
+      }
+    });
+  };
+
   /** Enqueues `ops` and notes what the device could keep of them. */
   const enqueue = (c: HarnessClient, ops: BlockOp[], full: boolean, what: "batch" | "bad" = "batch",
                    takesIn?: BatchId): { id: BatchId; settled: Promise<unknown> } => {
@@ -236,6 +258,7 @@ async function runUnstored(
                          never: what === "bad", ops: asDrawn,
                          seen: device.position, heard: "nothing", laneEmpty: false };
     made.set(sent.id, note);
+    if (!kept && what === "batch") watchRisk(c, sent.id);
     void sent.settled.then(async ({ status }) => {
       note.laneEmpty = c.unsentInMemory() === 0;
       await spin({ macro: 1, micro: 0 });
@@ -545,7 +568,7 @@ async function runUnstored(
     const claimed = (id: BatchId): Promise<unknown> => waitUntil(() =>
       device.takenAlive.has(id) && !losing.hasCopy(id), 200);
     try {
-      const wrote = await step({ t: "type", tab, target: c.target, text: c.text, full: false });
+      const wrote = await step({ t: "type", tab, target: c.target, text: c.text, full: c.full });
       const edit = enqueue(losing, await stamped(resolve(losing.name, c.drafts)), false);
       await edit.settled;
       await step({ t: "loseLock", tab });
@@ -664,7 +687,7 @@ async function runUnstored(
           if (base === null) return null;
           draftsMade += 1;
           const id = batchIdOf(`draft-${it.name}-${draftsMade}`);
-          draft = { id, uid, base, text: base, keptText: null, closed: false };
+          draft = { id, uid, base, text: base, keptText: null, closed: false, bareAtLoss: false };
           drafts[tab] = draft;
           made.set(id, { id, load: it.loadId(), what: "draft", kept: false, must: false,
                          withReplica: it.hasReplica(),
@@ -691,6 +714,7 @@ async function runUnstored(
                                                seen: device.position });
         }
         const { closed } = draft;
+        if (kept && draft.bareAtLoss) count("a draft with no copy as the lock was lost, kept later");
         if (closed && granted(it)) count("a draft from before the lock was lost, typed into");
         if (kept !== (granted(it) && !c.full && !closed)) {
           findings.push(`copy: ${draft.id}${closed ? ", closed," : ""} kept: ${kept}`);
@@ -734,7 +758,10 @@ async function runUnstored(
       case "loseLock": {
         if (!granted(it)) return null;
         const draft = drafts[tab];
-        if (draft !== null && it.hasCopy(draft.id)) draft.closed = true;
+        if (draft !== null) {
+          if (it.hasCopy(draft.id)) draft.closed = true;
+          else draft.bareAtLoss = !draft.closed;
+        }
         env.takeBack(lockOf(it.loadId()));
         await spin({ macro: 1, micro: 0 });
         return it.loadId();
@@ -789,10 +816,12 @@ async function runUnstored(
       .filter((m) => m.load === load && holder.hasCopy(m.id, load))
       .every((m) => m.what === "draft" && m.never));
     const atStartup = new Set(given.flatMap((call) => call.late ? [] : call.claimed));
-    const lateOnes = given.filter((call) => call.late && call.ids.length === 0).length;
+    const lateOnes = given.filter((call) => call.late && call.ids.length === 0);
     for (const load of unnamed.filter((l) => atStartup.has(l))) spared.add(load);
-    for (const load of unnamed.filter((l) => !atStartup.has(l)).slice(0, lateOnes)) {
-      spared.add(load);
+    for (const load of unnamed.filter((l) => !atStartup.has(l))) {
+      const its = lateOnes.findIndex((call) => call.claimed.includes(load));
+      if (its !== -1) spared.add(load);
+      if (its !== -1) lateOnes.splice(its, 1);
     }
     const owing = left.filter((load) => !spared.has(load));
     if (owing.length < left.length) leftUnjudged = true;
@@ -849,6 +878,7 @@ async function runUnstored(
       `${call.ids.join(", ") || "nothing"}: ${call.outcome}${call.cutOff ? ", cut off" : ""}` +
       (call.error === null ? "" : ` (${call.error})`));
   }
+  const fromLive = (m: Made): boolean => m.what === "draft" && device.takenAlive.has(m.id);
   const applied = await server.applied();
   const order = applied.map((row) => row.batch_id);
   const landed = new Set(order);
@@ -856,7 +886,7 @@ async function runUnstored(
     if (m.must && !landed.has(m.id)) {
       findings.push(`landed: ${m.id} (${m.what} of ${m.load}) never landed`);
     }
-    if (m.never && landed.has(m.id) && !device.takenAlive.has(m.id)) {
+    if (m.never && landed.has(m.id) && !fromLive(m)) {
       findings.push(`once: ${m.id} (${m.what}) landed`);
     }
     if (m.what === "draft" && m.must && landed.has(m.id)) count("a draft is put back");
@@ -913,10 +943,10 @@ async function runUnstored(
     return late || failed || unanswered.has(sent.by);
   };
   /** `x` had no copy to take when the other tab took the later `y` from their
-   * page, which had lost its lock (§ What the copy does not cover). */
+   * page, which had lost its lock (§ What the copy does not cover). `y` had a
+   * copy, so the page had its lock then, and `x` is from before that loss. */
   const leftWithItsPage = (x: Made, y: Made): boolean =>
     !x.kept && device.takenAlive.has(y.id);
-  const fromLive = (m: Made): boolean => m.what === "draft" && device.takenAlive.has(m.id);
   const landing = [...made.values()].filter((m) =>
     landed.has(m.id) && !standIns.has(m.id) && !fromLive(m));
   const inOrder = [...landing.filter((m) => m.what === "batch"),

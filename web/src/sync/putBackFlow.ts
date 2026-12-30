@@ -31,8 +31,12 @@ export function createPutBackFlow(deps: {
   /** False once the session ends or its owner has unmounted. */
   live: () => boolean;
   showRefused: (draft: DraftEntry, forget: () => void) => void;
-  /** Have the views show what startup's own reads do not cover. */
+  /** Have the views show what startup's own reads do not cover, once the
+   * server has it. */
   refresh: () => Promise<void>;
+  /** Have the views read again as things stand. Left out only where there
+   * are no views. */
+  reread?: () => void;
 }): PutBackFlow {
   const { unstored, queue, live } = deps;
   const held = new Set<Claim>();
@@ -85,6 +89,10 @@ export function createPutBackFlow(deps: {
         refreshOnceDelivered(outcome.tickets).catch((error: unknown) => {
           console.error("refresh after a put-back failed", error);
         });
+      }
+      // Offline a read is answered by the replica, which has the text now.
+      if (late && outcome.status === "stored" && outcome.tickets.length > 0) {
+        deps.reread?.();
       }
     } catch (error: unknown) {
       console.error("putting back unstored text failed", error);

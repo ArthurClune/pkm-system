@@ -156,8 +156,8 @@ order they were made, then the drafts in theirs.
 | A batch put back | Its entry goes | It shows |
 |---|---|---|
 | into the replica at startup | once stored | as a leftover of an earlier page load (`adoptLeftovers`) |
-| into the replica later | once stored | once delivered, by a pull and a refetch |
-| into the lane | once acked or refused | the same |
+| into the replica later | once stored | at once where the views read the replica, as they do offline: they refetch once it is stored. Else once delivered, by a pull and a refetch |
+| into the lane | once acked or refused | once delivered, by a pull and a refetch |
 
 ### What the copy does not cover
 

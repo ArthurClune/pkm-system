@@ -1,5 +1,6 @@
 import fcntl
 import os
+import sys
 import time
 
 import pytest
@@ -177,6 +178,51 @@ def test_build_passes_the_batch_through_on_a_base_without_the_judge(
     monkeypatch.delattr(b.ops_core, "judge_batch")
     batch = _batch()
     assert b._judged(batch) is batch
+
+
+def _rename_args(db_path):
+    from pkm.refs import normalize_title
+    from pkm.test_data.ids import canonical_title_of, page_id_of
+    old = canonical_title_of(normalize_title("Old"))
+    new = canonical_title_of(normalize_title("New"))
+    return (connect(db_path), page_id_of(1), old, new, 2, str)
+
+
+def _record_renames(monkeypatch, module) -> list[tuple]:
+    calls: list[tuple] = []
+    monkeypatch.setattr(module, "rename_page_rows",
+                        lambda *args: calls.append(args), raising=False)
+    return calls
+
+
+def test_build_renames_through_page_changes(tmp_path, monkeypatch):
+    from pkm.server import page_changes
+    calls = _record_renames(monkeypatch, page_changes)
+    args = _rename_args(tmp_path / "x.sqlite3")
+    b._rename_page(*args)
+    assert calls == [args]
+
+
+def test_build_renames_through_store_on_a_base_without_page_changes(
+        tmp_path, monkeypatch):
+    # The merge-base run imports this harness with an older `pkm`, which
+    # keeps rename_page_rows in store.
+    from pkm.server import store
+    calls = _record_renames(monkeypatch, store)
+    monkeypatch.setitem(sys.modules, "pkm.server.page_changes", None)
+    args = _rename_args(tmp_path / "x.sqlite3")
+    b._rename_page(*args)
+    assert calls == [args]
+
+
+def test_build_does_not_hide_another_missing_module(tmp_path, monkeypatch):
+    from pkm.server import store
+    _record_renames(monkeypatch, store)
+    monkeypatch.delitem(sys.modules, "pkm.server.page_changes",
+                        raising=False)
+    monkeypatch.setitem(sys.modules, "pkm.server.rewrite_log", None)
+    with pytest.raises(ModuleNotFoundError, match="rewrite_log"):
+        b._rename_page(*_rename_args(tmp_path / "x.sqlite3"))
 
 
 def test_build_pins_db_generation(tmp_path):

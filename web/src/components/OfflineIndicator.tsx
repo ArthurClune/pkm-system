@@ -310,6 +310,9 @@ function ConnectivityBanner({ status, canEdit, pending, unsent,
 export function OfflineIndicator() {
   const { status, pending, unsentInMemory, keptOnDevice, problem } = useSyncHealth();
   const unsent = { unsentInMemory, keptOnDevice };
+  // The paused banner says when the kept ones go out, and it is not when the
+  // server can be reached.
+  const paused = problem?.kind === "replica-unusable" && problem.paused === true;
   const { canEdit, readOnlyReason } = useSyncEditability();
   const { retryProblem, dismissProblem, discardProblem,
           resetReplica } = useSyncActions();
@@ -352,7 +355,7 @@ export function OfflineIndicator() {
                                unsent={unsent} actions={actions} />
       )}
       <ConnectivityBanner status={status} canEdit={canEdit} pending={pending}
-                          unsent={unsent}
+                          unsent={paused ? { ...unsent, keptOnDevice: 0 } : unsent}
                           readOnlyReason={readOnlyReason}
                           syncingAfterReconnect={syncingAfterReconnect} />
       {dialog}

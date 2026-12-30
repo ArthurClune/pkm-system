@@ -232,6 +232,7 @@ The `replica-unusable` banner's wording (`OfflineIndicator.tsx`):
 | State | The banner says |
 |---|---|
 | `paused`: `heldForPoison` holds, a `poison` or `startup` claim only a reload releases once the replica is gone | changes are paused until a reload, and names the lane's changes whether connected or not |
+| `paused` and offline | the same. `ConnectivityBanner` shows too, and leaves out those with a copy on the device, which go out after a reload and not when the server can be reached |
 | connected | changes are still being saved |
 | offline, the lane holding entries | names them (`unsentSentences`): first those with no copy on the device, which a reload loses, then those with one |
 | `unsentInMemory > 0`, in any state | Reload asks to confirm |

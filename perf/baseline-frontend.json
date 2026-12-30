@@ -1,5 +1,5 @@
 {
-  "commit": "60542f7b",
+  "commit": "fb7cd41e",
   "env": {
     "chromium": "161.0.8219.4"
   },
@@ -157,7 +157,7 @@
     "R/rebase-edit": {
       "full_scans": {
         "class": "exact",
-        "value": 8
+        "value": 5
       },
       "statements": {
         "class": "exact",
@@ -175,7 +175,7 @@
     "R/rebase-overlap": {
       "full_scans": {
         "class": "exact",
-        "value": 8
+        "value": 5
       },
       "statements": {
         "class": "exact",
@@ -193,7 +193,7 @@
     "R/rebase-paste": {
       "full_scans": {
         "class": "exact",
-        "value": 8
+        "value": 5
       },
       "statements": {
         "class": "exact",

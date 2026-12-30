@@ -302,6 +302,19 @@ def test_stale_teeth_make_every_batch_fresh_until_reset(client: TestClient) -> N
     assert "Second" not in _titles(client)
 
 
+def test_stale_teeth_hide_a_rename_until_reset(client: TestClient) -> None:
+    try:
+        assert client.post("/__proptest/stale/teeth", json={"empty": True}).status_code == 200
+        assert _rename(client, "Second", "Third") == 200
+        assert client.post("/api/ops", json=_stale_create(batch_id_of("batch_stale_01"))).status_code == 200
+        assert {"Second", "Third"} <= _titles(client)
+    finally:
+        client.post("/__proptest/reset")
+    assert _rename(client, "Second", "Third") == 200
+    assert client.post("/api/ops", json=_stale_create(batch_id_of("batch_stale_02"))).status_code == 200
+    assert "Second" not in _titles(client)
+
+
 def test_stale_teeth_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
     with TestClient(build_app(tmp_path, clock)) as anon:
         assert anon.post("/__proptest/stale/teeth", json={"empty": True}).status_code == 401

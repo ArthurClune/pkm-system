@@ -247,24 +247,41 @@ def test_a_line_under_a_gone_parent_names_the_renamed_page(
     assert _outline(client, A) is None
 
 
+def _reshipped(config: Config, before: SyncSeq, page: str) -> bool:
+    """Whether the journal has a row past `before` for every top-level line
+    of `page`, which must have some."""
+    con = connect(config.db_path)
+    try:
+        lines = {r["uid"] for r in con.select(
+            "SELECT b.uid FROM blocks b JOIN pages p ON p.id = b.page_id"
+            " WHERE p.title = ? AND b.parent_uid IS NULL", (page,))}
+        journalled = {r["entity_id"] for r in con.select(
+            "SELECT entity_id FROM changes WHERE seq > ?"
+            " AND kind = 'block' AND deleted = 0", (before,))}
+    finally:
+        con.close()
+    assert lines
+    return lines <= journalled
+
+
 def test_the_move_of_a_gone_block_journals_the_new_pages_lines(
         client, post, seen, seeded_config):
     _rename(client, A, B)
     before = _head(seeded_config)
     [skip] = post(_move(GONE, A), seen_seq=seen)
     assert skip["reason"] == "block_not_found"
-    con = connect(seeded_config.db_path)
-    try:
-        lines = {r["uid"] for r in con.select(
-            "SELECT b.uid FROM blocks b JOIN pages p ON p.id = b.page_id"
-            " WHERE p.title = ? AND b.parent_uid IS NULL", (B,))}
-        journalled = {r["entity_id"] for r in con.select(
-            "SELECT entity_id FROM changes WHERE seq > ?"
-            " AND kind = 'block' AND deleted = 0", (before,))}
-    finally:
-        con.close()
-    assert lines and lines <= journalled
+    assert _reshipped(seeded_config, before, B)
     assert _outline(client, A) is None
+
+
+def test_the_move_of_a_gone_block_to_a_gone_page_journals_its_successors_lines(
+        client, post, seen, seeded_config):
+    _delete(client, A)
+    post(_create(LINE, "a new page's line", A), seen_seq=None)
+    before = _head(seeded_config)
+    [skip] = post(_move(GONE, A), seen_seq=seen)
+    assert skip["reason"] == "block_not_found"
+    assert _reshipped(seeded_config, before, A)
 
 
 def test_a_child_goes_on_its_parents_page_though_its_title_was_deleted(

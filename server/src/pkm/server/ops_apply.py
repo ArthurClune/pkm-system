@@ -861,11 +861,10 @@ def apply_batch(db: Db, judged: JudgedBatch,
         if page_stale and isinstance(original, CreatePageOp):
             # the replica's local page goes through dropStrandedLocalPages
             continue
-        if fate is not None and fate.kind == "moved":
-            original = placed_on(original, fate.title)
-        op = (original if is_stale is None
-              else unlink_stale_text(original, is_stale))
-        sent = sent_text(original, op, stale, canonical)
+        placed = (placed_on(original, fate.title)
+                  if fate is not None and fate.kind == "moved" else original)
+        op = placed if is_stale is None else unlink_stale_text(placed, is_stale)
+        sent = sent_text(placed, op, stale, canonical)
         ctx = _context_for(db, op, now_ms, page_stale,
                            client_id=batch.client_id, replay=replay,
                            canonical=canonical, sent=sent)

@@ -230,6 +230,11 @@ day deleted since makes that day again.
 | top-level `move`, block gone: `moved` | the destination siblings journalled are the new title's page's |
 | the same: `same`, `unnamed` or `gone` | they are those of the page with the title as sent |
 
+A create under a gone parent names the page the user meant, so never another
+that has a `gone` title now. The move's journal rows re-ship the lines the
+device shifted, and a device that has pulled that other page [replays its
+pending move onto it](../sync-and-offline.md#applying-a-window-over-pending-edits).
+
 ### Links in a stale batch
 
 A stale title is one that an event that counts deleted

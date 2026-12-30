@@ -732,18 +732,19 @@ class SentText:
     linked: frozenset[CanonicalTitle] = frozenset()
 
 
-def sent_text(original: BlockOp, unlinked: BlockOp,
+def sent_text(placed: BlockOp, unlinked: BlockOp,
               deleted: AbstractSet[CanonicalTitle],
               canonical: Callable[[str], str]) -> SentText | None:
-    """`SentText` for an op as sent and as `unlink_stale_text` left it; None
-    for one with no text."""
-    if not (isinstance(original, (CreateOp, UpdateTextOp))
+    """`SentText` for an op whose text is as sent (`placed`, its page_title
+    perhaps not), and as `unlink_stale_text` left it; None for one with no
+    text."""
+    if not (isinstance(placed, (CreateOp, UpdateTextOp))
             and isinstance(unlinked, (CreateOp, UpdateTextOp))):
         return None
     return SentText(
-        original.text, unlinked.text,
-        frozenset() if unlinked is original else frozenset(
-            stale_titles_linked(original.text, deleted, canonical)))
+        placed.text, unlinked.text,
+        frozenset() if unlinked is placed else frozenset(
+            stale_titles_linked(placed.text, deleted, canonical)))
 
 
 @dataclass(frozen=True)

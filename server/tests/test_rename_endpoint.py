@@ -11,7 +11,8 @@ from pkm.server.page_changes import (
     rewrite_snapshotted_blocks,
 )
 from pkm.server.sync_meta import title_reader
-from pkm.test_data.ids import canonical_title_of, page_id_of, raw_title_of, uid_of
+from pkm.test_data.ids import (canonical_title_of, page_id_of, raw_title_of,
+                               seq_of, uid_of)
 from pkm.contracts.ops import PageId
 from pkm.database import connect
 
@@ -485,6 +486,8 @@ def test_rewrite_snapshots_updates_and_reindexes_each_block_once(seeded_config):
          "Paper": raw_title_of("Machine Learning")},
         9_003,
         title_reader(db),
+        base_seq=seq_of(0),
+        after_seq=None,
     )
 
     assert rewritten == 1

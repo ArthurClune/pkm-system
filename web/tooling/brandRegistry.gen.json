@@ -107,10 +107,34 @@
     "seenSeq": [
       "SyncSeq"
     ],
+    "base_seq": [
+      "SyncSeq"
+    ],
+    "baseSeq": [
+      "SyncSeq"
+    ],
+    "after_seq": [
+      "SyncSeq"
+    ],
+    "afterSeq": [
+      "SyncSeq"
+    ],
+    "copy_seq": [
+      "SyncSeq"
+    ],
+    "copySeq": [
+      "SyncSeq"
+    ],
     "client_id": [
       "ClientId"
     ],
     "clientId": [
+      "ClientId"
+    ],
+    "sent_by": [
+      "ClientId"
+    ],
+    "sentBy": [
       "ClientId"
     ],
     "made_by": [

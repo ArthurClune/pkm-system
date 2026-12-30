@@ -24,7 +24,8 @@ from pkm.server.ops_core import judge_batch
 from pkm.server.page_changes import rewrite_snapshotted_blocks
 from pkm.server.store import reindex_refs_for_text
 from pkm.server.sync_meta import title_reader
-from pkm.test_data.ids import batch_id_of, client_id_of, raw_title_of, uid_of
+from pkm.test_data.ids import (batch_id_of, client_id_of, raw_title_of,
+                               seq_of, uid_of)
 
 # Texts exercising every branch the composition owns: no refs, all three ref
 # kinds, duplicates, a blank-normalizing ref (skipped, never indexed onto a
@@ -105,7 +106,8 @@ def test_snapshot_rewriting_reindexes_through_the_shared_composition(
 
     rewritten = rewrite_snapshotted_blocks(
         con, [(uid_of("uid_b3"), "[[Paper]] and ((uid_b1))")],
-        {"Paper": raw_title_of("Papers")}, 5150, title_reader(con))
+        {"Paper": raw_title_of("Papers")}, 5150, title_reader(con),
+        base_seq=seq_of(0), after_seq=None)
 
     assert rewritten == 1
     # the rewritten text is what gets indexed, never the original snapshot
@@ -124,7 +126,8 @@ def test_both_call_sites_index_the_same_text_identically(con, text):
     # an empty replacement map leaves the snapshot text alone, so this
     # reindexes uid_b6 from exactly `text`
     rewrite_snapshotted_blocks(con, [(uid_of("uid_b6"), text)], {}, 7000,
-                               title_reader(con))
+                               title_reader(con), base_seq=seq_of(0),
+                               after_seq=None)
     reindex_refs_for_text(con, uid_of("uid_b1"), text, 7000)
 
     assert _ref_titles(con, uid_of("uid_b6")) == _ref_titles(con, uid_of("uid_b4"))

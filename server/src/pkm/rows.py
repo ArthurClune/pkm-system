@@ -81,12 +81,21 @@ class Row(TypedDict, total=False):
     rewrite_old_text: str
     rewrite_new_text: str
     rewrite_created_at: int
+    base_seq: SyncSeq | None
+    after_seq: SyncSeq | None
+    copy_seq: SyncSeq | None
+    sent_by: ClientId | None
     # conflict_headers
     target_uid: BlockUid
     day: str
     header_uid: BlockUid
     # page_deletions
     deleted_at: int
+    # page_renames
+    old_title: CanonicalTitle
+    new_title: CanonicalTitle
+    merged: int
+    renamed_at: int
     # block_authors
     made_by: ClientId | None
     placed_by: ClientId | None

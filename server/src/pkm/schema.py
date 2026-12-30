@@ -228,6 +228,12 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 -- pruned to the last 30 days on every rewrite. No FK on uid -- a row
 -- outliving its block is inert, and the block may be deleted and its edit
 -- still arrive.
+-- base_seq and after_seq are the journal positions the titles in the text
+-- before and after are as of: for a route's rows, the journal head before
+-- its first write, and its event's seq (page_renames, page_deletions).
+-- copy_seq is what an inline row's copied text is as of, and sent_by the
+-- client whose op wrote the row. All four are NULL on a row from before
+-- they existed, and on an op's rows.
 CREATE TABLE IF NOT EXISTS block_rewrites(
   uid        TEXT NOT NULL,
   base_hash  TEXT NOT NULL,
@@ -236,7 +242,11 @@ CREATE TABLE IF NOT EXISTS block_rewrites(
   new_title  TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   kind       TEXT NOT NULL DEFAULT 'retitle'
-             CHECK(kind IN ('retitle','unlink','inline'))
+             CHECK(kind IN ('retitle','unlink','inline')),
+  base_seq   INTEGER,
+  after_seq  INTEGER,
+  copy_seq   INTEGER,
+  sent_by    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_block_rewrites_uid
   ON block_rewrites(uid, base_hash);
@@ -259,8 +269,9 @@ CREATE TABLE IF NOT EXISTS conflict_headers(
 -- The title of each page a user deleted and the journal seq the delete left
 -- behind. A stale device's batch (seen_seq below that seq) must not
 -- re-create the page from edits made before it saw the delete, so the push
--- consults this table (rewrite_log.stale_titles). Daily-note titles, the journal
--- cleanup and rename merges record nothing. Push-time resolution only,
+-- consults this table (rewrite_log.stale_titles). Daily-note titles and the
+-- journal cleanup record nothing, and a merge is in page_renames.
+-- Push-time resolution only,
 -- like block_rewrites: no journal trigger, never replicated, and pruned to
 -- the last 30 days on every recorded delete. No uniqueness: a page deleted,
 -- re-created and deleted again leaves two rows, and the larger seq wins.
@@ -271,6 +282,25 @@ CREATE TABLE IF NOT EXISTS page_deletions(
 );
 CREATE INDEX IF NOT EXISTS idx_page_deletions_seq
   ON page_deletions(seq);
+
+-- Each rename and merge: the page's stored titles, and the journal head once
+-- its row was retitled or, for a merge, removed. merged is 1 when a page had
+-- new_title already and its row was kept. With page_deletions these are the
+-- events a stale edit is read against; no two share a seq, since each writes
+-- to the journal. The title migration records nothing. Push-time resolution
+-- only, like block_rewrites: no journal trigger, never replicated, and pruned
+-- to the last 30 days on every recorded rename.
+CREATE TABLE IF NOT EXISTS page_renames(
+  old_title  TEXT NOT NULL,
+  new_title  TEXT NOT NULL,
+  merged     INTEGER NOT NULL CHECK(merged IN (0,1)),
+  seq        INTEGER NOT NULL,
+  renamed_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_page_renames_seq
+  ON page_renames(seq);
+CREATE INDEX IF NOT EXISTS idx_page_renames_renamed_at
+  ON page_renames(renamed_at);
 
 -- Whose words each block holds: the client that made it, and the one that
 -- last put it back, each NULL once another has written in it. An undo's or

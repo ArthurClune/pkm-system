@@ -29,3 +29,26 @@ before and after the rewrite: one pair for all the rows one rewrite writes.
 | 200, a page that is no daily note | one row: the page's stored title, and `seq` the journal head after the delete's own journal rows | a batch whose `seen_seq` is below it was made before the delete ([Stale batches](write-path.md#stale-batches)) |
 | 200, a daily note | no row | a daily note is re-made on demand, so "stays deleted" cannot hold for it |
 | 404 or 409 | no row | nothing was deleted |
+
+| `POST /api/page/{title}/rename` | `page_renames` | Reason |
+|---|---|---|
+| 200, `renamed`, whether or not a block's text changed | one row: `old_title` and `new_title` the page's stored titles before and after, `merged` 0, and `seq` the journal head once the page's row was retitled, before any block is rewritten | |
+| 200, `merged` | one row: `old_title` the source's title, `new_title` the target's, `merged` 1, and `seq` the journal head once the source's row was removed | `merged` says a page had `new_title` already |
+| any other status | no row | nothing was renamed |
+
+The title migration leaves no `page_renames` row: it rotates the database
+generation.
+
+Each `block_rewrites` row also carries journal positions. `base_seq` is what
+the titles in the text before the rewrite are as of, `after_seq` those in the
+text after it, and `copy_seq` those in an `inline` row's copied text.
+
+| Rows left by | `base_seq` | `after_seq` | `copy_seq` |
+|---|---|---|---|
+| a rename or merge | the journal head before the route's first write: for a merge, before the source's blocks move | its `page_renames` row's `seq`, though the block writes are journalled after it | NULL |
+| a page delete | the journal head before its first write | its `page_deletions` row's `seq` | `after_seq` on an `inline` row, else NULL |
+| a daily note's delete | the same | the journal head after the delete's own journal rows | the same |
+| the title migration | the journal head before its first write | the journal head after its last | NULL |
+| an ops batch, or a server from before the columns | NULL | NULL | NULL |
+
+`sent_by` is NULL on every row.

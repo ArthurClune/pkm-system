@@ -45,10 +45,18 @@ export interface Columns {
   rewrite_old_text: string;
   rewrite_new_text: string;
   rewrite_created_at: number;
+  base_seq: SyncSeq | null;
+  after_seq: SyncSeq | null;
+  copy_seq: SyncSeq | null;
+  sent_by: ClientId | null;
   target_uid: BlockUid;
   day: string;
   header_uid: BlockUid;
   deleted_at: number;
+  old_title: CanonicalTitle;
+  new_title: CanonicalTitle;
+  merged: number;
+  renamed_at: number;
   made_by: ClientId | null;
   placed_by: ClientId | null;
   sync_meta_key: string;
@@ -140,10 +148,18 @@ export const COLUMN_META: { readonly [K in keyof Columns]: ColumnMeta } = {
   rewrite_old_text: { brand: null, base: "text", nullable: false, literals: null },
   rewrite_new_text: { brand: null, base: "text", nullable: false, literals: null },
   rewrite_created_at: { brand: null, base: "int", nullable: false, literals: null },
+  base_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
+  after_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
+  copy_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
+  sent_by: { brand: "ClientId", base: "text", nullable: true, literals: null },
   target_uid: { brand: "BlockUid", base: "text", nullable: false, literals: null },
   day: { brand: null, base: "text", nullable: false, literals: null },
   header_uid: { brand: "BlockUid", base: "text", nullable: false, literals: null },
   deleted_at: { brand: null, base: "int", nullable: false, literals: null },
+  old_title: { brand: "CanonicalTitle", base: "text", nullable: false, literals: null },
+  new_title: { brand: "CanonicalTitle", base: "text", nullable: false, literals: null },
+  merged: { brand: null, base: "int", nullable: false, literals: null },
+  renamed_at: { brand: null, base: "int", nullable: false, literals: null },
   made_by: { brand: "ClientId", base: "text", nullable: true, literals: null },
   placed_by: { brand: "ClientId", base: "text", nullable: true, literals: null },
   sync_meta_key: { brand: null, base: "text", nullable: false, literals: null },

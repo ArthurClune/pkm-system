@@ -289,8 +289,9 @@ A refusal changes nothing:
 `unlink_title_refs` repeats until the text is stable, at most the text's
 `[[` depth plus `PASSES_PAST_DEPTH` passes. A link the passes leave makes the
 source `residual` (`unlink.unlink_settled`). Rewritten blocks get a reindex.
-[contracts/backend.md § Database](backend.md#database) has the `block_rewrites`
-and `page_deletions` rows a rename or delete leaves.
+[contracts/backend.md § Database](backend.md#database) has the
+`block_rewrites`, `page_renames` and `page_deletions` rows a rename or delete
+leaves.
 
 ## Work bounds under the write lock
 

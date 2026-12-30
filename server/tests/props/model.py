@@ -38,7 +38,7 @@ from pkm.contracts.titles import RawTitle
 from pkm.refs import (attribute_title_span, extract, is_blank_title,
                       strip_code, title_syntax_reason)
 from pkm.test_data.ids import (client_id_of, order_idx_of, raw_title_of,
-                               uid_of)
+                               seq_of, uid_of)
 from props.limit_texts import (LIMIT_TEXTS, NESTING_CAP, PAST_LIMIT_TEXTS,
                                TEXT_CAP)
 
@@ -424,6 +424,7 @@ class Model:
     strategies draw "deleted" targets from it. `pages` is every page that
     exists, `rewrites` each uid's recorded rewrites, newest first, and
     `deletions` each page delete as `(title, journal head after it)`.
+    `renames` is each rename and merge as `(old, new, merged, seq)`.
     `made` is the turn each page was made at, which a rename keeps, and
     `died` the turn a title's page was last deleted at. `authors` has whose
     words each uid's block holds, and outlives the block."""
@@ -434,6 +435,7 @@ class Model:
         self.deleted: set[BlockUid] = set()
         self.rewrites: dict[BlockUid, list[Rewrite]] = {}
         self.deletions: list[tuple[str, int]] = []
+        self.renames: list[tuple[str, str, bool, SyncSeq]] = []
         self.turn = 0
         self.made: dict[str, int] = {}
         self.died: dict[str, int] = {}
@@ -546,12 +548,14 @@ class Model:
         return plan
 
     def rename_page(self, old: RawTitle, new: RawTitle,
-                    merge: bool = False) -> int:
+                    merge: bool = False, seq: SyncSeq = seq_of(0)) -> int:
         """`POST /api/page/{old}/rename`, with `allow_merge` for `merge`
         (contracts/write-path.md § Page mutations and the sidebar, the
         rename table), as its status. A rename or merge that applies
-        rewrites every pool block that names the page and records it; a
-        merge puts the page's top blocks after the target's."""
+        rewrites every pool block that names the page and records it, and
+        records itself at `seq`, the journal head once the page's row was
+        retitled or removed (contracts/backend.md § Database); a merge puts
+        the page's top blocks after the target's."""
         if old not in self.pages:
             return 404
         merging = new in self.pages
@@ -576,6 +580,7 @@ class Model:
                 self._record(uid, Rewrite(
                     text_hash(block.text), text_hash(text),
                     before=block.text, retitled=((old, new), *own)))
+        self.renames.append((old, new, merging, seq))
         self.pages.remove(old)
         self.pages.add(new)
         if not merging:

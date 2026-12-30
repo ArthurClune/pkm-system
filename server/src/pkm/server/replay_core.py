@@ -14,8 +14,8 @@ from dataclasses import dataclass, field
 from typing import Final, Literal, NamedTuple
 
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, BlockOp, BlockUid,
-                               CreateOp, RewriteKind, Sha256Hex,
-                               UpdateTextOp, text_hash)
+                               ClientId, CreateOp, RewriteKind, Sha256Hex,
+                               SyncSeq, UpdateTextOp, text_hash)
 from pkm.contracts.titles import RawTitle, as_raw_title
 from pkm.refs import CanonicalTitle, normalize_title, parse_block_uid
 from pkm.rename import (rewrite_title_refs_map, spelled_or_canonical,
@@ -68,12 +68,19 @@ class BlockRewrite:
     whole rewrite. Rows of the server-only `block_rewrites` table, handed to
     the planner as data. `kind` says what the titles mean: `retitle` is
     old_text -> new_text; `unlink` is a deleted page's title (new_text
-    empty); `inline` is a target block uid and the text copied in its place."""
+    empty); `inline` is a target block uid and the text copied in its place.
+    `base_seq` and `after_seq` are the journal positions the titles in the
+    text before and after are as of, and `copy_seq` an `inline` row's copied
+    text. `sent_by` is the client whose op wrote the row."""
     base_hash: Sha256Hex
     after_hash: Sha256Hex
     old_text: str
     new_text: str
     kind: RewriteKind = "retitle"
+    base_seq: SyncSeq | None = None
+    after_seq: SyncSeq | None = None
+    copy_seq: SyncSeq | None = None
+    sent_by: ClientId | None = None
 
 
 def rename_rows(
@@ -81,6 +88,8 @@ def rename_rows(
     new: str,
     replacements: Mapping[str, RawTitle],
     canonical: Callable[[str], str],
+    base_seq: SyncSeq,
+    after_seq: SyncSeq,
 ) -> tuple[BlockRewrite, ...]:
     """What this rewrite did to one block, as rows for push-time replay.
 
@@ -110,22 +119,26 @@ def rename_rows(
               if normalize(raw) not in moved}
     kept = {title: title for title in moved.values() if title in linked}
     return tuple(
-        BlockRewrite(before, after, old_title, new_title, "retitle")
+        BlockRewrite(before, after, old_title, new_title, "retitle",
+                     base_seq, after_seq)
         for old_title, new_title in (*moved.items(), *kept.items()))
 
 
 def delete_rows(
     original: str, new: str, title: CanonicalTitle, unlinked: bool,
-    copies: Mapping[BlockUid, str],
+    copies: Mapping[BlockUid, str], base_seq: SyncSeq, after_seq: SyncSeq,
 ) -> tuple[BlockRewrite, ...]:
     """Replay rows for one delete rewrite: an `unlink` row naming the deleted
     title, and one `inline` row per block ref copied in. Every row carries
-    the before/after hashes of the whole rewrite."""
+    the before/after hashes of the whole rewrite. A copy is stored with its
+    links to the page already plain, so it is as of the delete."""
     base, after = text_hash(original), text_hash(new)
     rows: list[BlockRewrite] = []
     if unlinked:
-        rows.append(BlockRewrite(base, after, title, "", "unlink"))
-    rows.extend(BlockRewrite(base, after, target, copy, "inline")
+        rows.append(BlockRewrite(base, after, title, "", "unlink",
+                                 base_seq, after_seq))
+    rows.extend(BlockRewrite(base, after, target, copy, "inline",
+                             base_seq, after_seq, copy_seq=after_seq)
                 for target, copy in copies.items())
     return tuple(rows)
 

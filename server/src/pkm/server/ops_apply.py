@@ -51,9 +51,9 @@ from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK,
                                     classify_text_edit, followed_titles,
                                     ownership, sent_text, titles_to_look_up,
                                     unlink_stale_text)
-from pkm.server.rewrite_log import (insert_block_rewrites, live_titles,
-                                    older_pages, rewrites_within,
-                                    stale_titles)
+from pkm.server.rewrite_log import (live_titles, older_pages,
+                                    rewrites_within, stale_titles,
+                                    write_steps)
 from pkm.server.store import (BlankTitleError, fetch_page,
                               get_or_create_page, reindex_refs_for_text,
                               set_block_authors)
@@ -717,7 +717,7 @@ def _execute(db: Db, eff: Effect, now_ms: int, *,
             " header_uid) VALUES (?,?,?)",
             (eff.target_uid, eff.day, eff.header_uid))
     elif isinstance(eff, RecordRewrite):
-        insert_block_rewrites(db, eff.uid, eff.rewrites, now_ms)
+        write_steps(db, [(eff.uid, eff.rewrites)], now_ms)
     elif isinstance(eff, SetAuthors):
         set_block_authors(db, eff.uid, eff.authors)
     elif isinstance(eff, JournalBlock):

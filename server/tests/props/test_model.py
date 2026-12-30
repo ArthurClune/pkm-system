@@ -654,6 +654,16 @@ def test_rename_page_refuses_a_missing_page_and_a_taken_title():
     m = model(blk(A), blk(B, page="Beta"))
     assert m.rename_page(raw_title_of("Delta"), raw_title_of("Echo")) == 404
     assert m.rename_page(raw_title_of("Alpha"), raw_title_of("Beta")) == 409
+    assert m.renames == []
+
+
+def test_rename_page_records_a_rename_and_a_merge():
+    m = model(blk(A), blk(B, page="Beta"))
+    alpha, delta, beta = map(raw_title_of, ("Alpha", "Delta", "Beta"))
+    assert m.rename_page(alpha, delta, seq=seq_of(3)) == 200
+    assert m.rename_page(delta, beta, merge=True, seq=seq_of(7)) == 200
+    assert m.renames == [("Alpha", "Delta", False, 3),
+                         ("Delta", "Beta", True, 7)]
 
 
 def test_a_replay_ends_part_way_at_the_current_text():

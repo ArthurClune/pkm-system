@@ -85,3 +85,4 @@ def test_base_ddl_contains_no_server_tables():
     assert "changes" not in BASE_DDL
     assert "applied_batches" not in BASE_DDL
     assert "block_rewrites" not in BASE_DDL
+    assert "page_renames" not in BASE_DDL

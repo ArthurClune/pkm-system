@@ -29,6 +29,7 @@ from pkm.server.page_changes import (
     retitle_sidebar_entry,
     rewrite_snapshotted_blocks,
 )
+from pkm.server.rewrite_log import journal_head
 from pkm.server.sync_meta import (
     plain_space_title_canonicalization_active,
     rotate_database_generation,
@@ -213,6 +214,7 @@ def apply_title_migration(
             old: new for old, new in plan.replacements.items()
         }
 
+        base_seq = journal_head(db)
         pages_retitled = 0
         for group in plan.groups:
             if not group.has_clean_twin:
@@ -248,7 +250,8 @@ def apply_title_migration(
             retitle_sidebar_entry(db, retitle.title, retitle.canonical_title)
 
         blocks_rewritten = rewrite_snapshotted_blocks(
-            db, snapshots, replacements, now_ms, title_reader(db)
+            db, snapshots, replacements, now_ms, title_reader(db),
+            base_seq=base_seq, after_seq=None
         )
         set_plain_space_title_canonicalization(db, active=True)
         generation = rotate_database_generation(db)

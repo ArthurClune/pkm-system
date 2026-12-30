@@ -19,11 +19,11 @@ from hostile import count, event
 from replay_cases import replay_rows
 from pkm.contracts.ops import BlockUid, text_hash
 from pkm.refs import extract, normalize_title, strip_code
-from pkm.server.replay_core import BlockRewrite
+from pkm.server.replay_core import BlockRewrite, delete_rows
 from pkm.unlink import (DeletePlan, SourceBlock, plan_page_delete,
                         unlink_stale_refs, unlink_title_refs)
 from props.harness import examples, merge_floors
-from pkm.test_data.ids import canonical_title_of, uid_of
+from pkm.test_data.ids import canonical_title_of, seq_of, uid_of
 
 pytestmark = pytest.mark.proptest
 
@@ -110,15 +110,11 @@ def _titles(text: str, *, skip_attribute: bool) -> set[tuple[str, str]]:
 
 
 def _rows(original: str, new: str, uid: BlockUid, plan: DeletePlan
-          ) -> list[BlockRewrite]:
-    """The rows `replay_core.delete_rows` writes for one rewrite."""
-    base, after = text_hash(original), text_hash(new)
-    rows: list[BlockRewrite] = []
-    if uid in plan.unlinked:
-        rows.append(BlockRewrite(base, after, TARGET, "", "unlink"))
-    rows.extend(BlockRewrite(base, after, target, copy, "inline")
-                for target, copy in plan.inlined.get(uid, {}).items())
-    return rows
+          ) -> tuple[BlockRewrite, ...]:
+    """The rows the delete leaves for one rewrite."""
+    return delete_rows(original, new, canonical_title_of(TARGET),
+                       uid in plan.unlinked, plan.inlined.get(uid, {}),
+                       seq_of(1), seq_of(2))
 
 
 _ALIAS_TO_TARGET = re.compile(r"\]\(\[\[AI\]\]\)")

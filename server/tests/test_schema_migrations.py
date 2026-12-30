@@ -8,7 +8,7 @@ from rawread import query_plan, read
 from pkm.server.db import init_db, open_db
 from pkm.server.routes_search import TODO_ROWS
 from pkm.server.sync_meta import plain_space_title_canonicalization_active
-from pkm.contracts.ops import BlockUid, PageId
+from pkm.contracts.ops import BlockUid, PageId, text_hash
 from pkm.database import connect
 from pkm.test_data.ids import page_id_of, uid_of
 
@@ -217,8 +217,46 @@ def test_block_rewrites_gains_kind_on_an_old_database(tmp_path):
     assert con.select(
         "SELECT kind AS rewrite_kind FROM block_rewrites")[0]["rewrite_kind"] == "retitle"
     with pytest.raises(sqlite3.IntegrityError):
-        con.execute("INSERT INTO block_rewrites VALUES"
+        con.execute("INSERT INTO block_rewrites(uid, base_hash, after_hash,"
+                    " old_title, new_title, created_at, kind) VALUES"
                     " ('u2', 'a', 'b', 'x', 'y', 1, 'bogus')")
+    con.close()
+
+
+def test_an_old_database_gains_page_renames_and_the_journal_positions(
+        tmp_path):
+    db_path = tmp_path / "pkm.sqlite3"
+    before, after = text_hash("[[Old]]"), text_hash("[[New]]")
+    con = connect(db_path)
+    con.executescript(f"""
+        CREATE TABLE block_rewrites(
+          uid        TEXT NOT NULL,
+          base_hash  TEXT NOT NULL,
+          after_hash TEXT NOT NULL,
+          old_title  TEXT NOT NULL,
+          new_title  TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          kind       TEXT NOT NULL DEFAULT 'retitle'
+        );
+        INSERT INTO block_rewrites VALUES
+          ('uid_old1', '{before}', '{after}', 'Old', 'New', 1, 'retitle');
+    """)
+    con.commit()
+    con.close()
+
+    init_db(db_path)
+    init_db(db_path)  # a second start finds nothing left to add
+
+    con = open_db(db_path)
+    assert con.select(
+        "SELECT uid, base_hash, after_hash, old_title AS rewrite_old_text,"
+        " new_title AS rewrite_new_text, base_seq, after_seq, copy_seq,"
+        " sent_by FROM block_rewrites") == [{
+            "uid": "uid_old1", "base_hash": before, "after_hash": after,
+            "rewrite_old_text": "Old", "rewrite_new_text": "New",
+            "base_seq": None, "after_seq": None, "copy_seq": None,
+            "sent_by": None}]
+    assert con.select("SELECT * FROM page_renames") == []
     con.close()
 
 

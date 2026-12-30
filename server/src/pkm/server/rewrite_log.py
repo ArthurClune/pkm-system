@@ -1,11 +1,11 @@
 # pattern: Imperative Shell
-"""The push-time records a stale edit is read against, `block_rewrites` and
-`page_deletions`: their writer, their charged read, their prunes and their
-loads. Never commits: the caller owns the transaction."""
+"""The push-time records a stale edit is read against, `block_rewrites`,
+`page_renames` and `page_deletions`: their writers, their charged read, their
+prunes and their loads. Never commits: the caller owns the transaction."""
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 
 from pkm.contracts.ops import BlockUid, Sha256Hex, SyncSeq
@@ -13,23 +13,56 @@ from pkm.database import Db
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
 from pkm.server.replay_core import ROW_CHARS, BlockRewrite
+from pkm.server.sync_meta import latest_seq
 
-# How long a rename/merge rewrite record and a page-deletion record stay
-# replayable (see prune_block_rewrites, prune_page_deletions).
+# How long a rewrite, a rename and a page deletion stay on record (see
+# prune_block_rewrites, prune_page_renames, prune_page_deletions).
 BLOCK_REWRITE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
 
-def insert_block_rewrites(
-    db: Db, uid: BlockUid, rows: Iterable[BlockRewrite], now_ms: int,
+def journal_head(db: Db) -> SyncSeq:
+    """The position a record written now is as of."""
+    return latest_seq(db)
+
+
+def write_steps(
+    db: Db, steps: Sequence[tuple[BlockUid, Sequence[BlockRewrite]]],
+    now_ms: int,
 ) -> None:
-    """The one writer of `block_rewrites`. Rows land in the order given:
-    replay reads a hash's rows newest first by rowid, and an older row's
-    copy of a key wins."""
+    """The one writer of `block_rewrites`: each block's rows. They land in
+    the order given: replay reads a hash's rows newest first by rowid, and an
+    older row's copy of a key wins."""
     db.executemany(
         "INSERT INTO block_rewrites(uid, base_hash, after_hash, old_title,"
-        " new_title, created_at, kind) VALUES (?,?,?,?,?,?,?)",
-        [(uid, r.base_hash, r.after_hash, r.old_text, r.new_text,
-          now_ms, r.kind) for r in rows])
+        " new_title, created_at, kind, base_seq, after_seq, copy_seq,"
+        " sent_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        [(uid, r.base_hash, r.after_hash, r.old_text, r.new_text, now_ms,
+          r.kind, r.base_seq, r.after_seq, r.copy_seq, r.sent_by)
+         for uid, rows in steps for r in rows])
+
+
+def record_rename(db: Db, old: CanonicalTitle, new: CanonicalTitle,
+                  merged: bool, now_ms: int) -> SyncSeq:
+    """Records a rename or merge at the journal head, and returns that head.
+    Call it once the page row is retitled or removed, so that the head
+    covers the change, and before the blocks are rewritten."""
+    seq = journal_head(db)
+    db.execute(
+        "INSERT INTO page_renames(old_title, new_title, merged, seq,"
+        " renamed_at) VALUES (?,?,?,?,?)",
+        (old, new, int(merged), seq, now_ms))
+    prune_page_renames(db, now_ms)
+    return seq
+
+
+def record_deletion(db: Db, title: CanonicalTitle, now_ms: int) -> SyncSeq:
+    """Records a page delete at the journal head, and returns that head.
+    Call it after the delete, so that the head covers its journal rows."""
+    seq = journal_head(db)
+    db.execute(
+        "INSERT INTO page_deletions(title, seq, deleted_at) VALUES (?,?,?)",
+        (title, seq, now_ms))
+    return seq
 
 
 def _rewrites_of(rows: Sequence[Row]) -> tuple[BlockRewrite, ...]:
@@ -105,6 +138,12 @@ def prune_block_rewrites(db: Db, now_ms: int) -> None:
     bounded without a scheduled job."""
     cutoff = now_ms - BLOCK_REWRITE_RETENTION_MS
     db.execute("DELETE FROM block_rewrites WHERE created_at < ?", (cutoff,))
+
+
+def prune_page_renames(db: Db, now_ms: int) -> None:
+    """Same retention as the rewrite records."""
+    db.execute("DELETE FROM page_renames WHERE renamed_at < ?",
+               (now_ms - BLOCK_REWRITE_RETENTION_MS,))
 
 
 def prune_page_deletions(db: Db, now_ms: int) -> None:

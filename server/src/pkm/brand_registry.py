@@ -40,7 +40,11 @@ NAMES: dict[str, tuple[str, ...]] = {
     # Sync
     "seq": ("SyncSeq",),
     "seen_seq": ("SyncSeq",),
+    "base_seq": ("SyncSeq",),
+    "after_seq": ("SyncSeq",),
+    "copy_seq": ("SyncSeq",),
     "client_id": ("ClientId",),
+    "sent_by": ("ClientId",),
     "made_by": ("ClientId",),
     "placed_by": ("ClientId",),
     "batch_id": ("BatchId",),
@@ -372,7 +376,8 @@ COLUMN_KEYS: dict[str, dict[str, str]] = {
                         "order_idx": "sidebar_order_idx"},
     # Nullable here, NOT NULL in blocks.
     "changes": {"page_id": "change_page_id", "kind": "change_kind"},
-    # NOT NULL here, nullable in pages, blocks and assets.
+    # created_at is NOT NULL here, nullable in pages, blocks and assets. The
+    # titles can hold a uid or a text, where page_renames' are page titles.
     "block_rewrites": {"created_at": "rewrite_created_at",
                        "kind": "rewrite_kind",
                        "old_title": "rewrite_old_text",

@@ -30,8 +30,8 @@ from hypothesis.vendor.pretty import RepresentationPrinter
 
 from conftest import SEED_BLOCKS
 from hostile import count, event
-from pkm.contracts.ops import (BlockUid, ClientId, SyncSeq, subtree_hash,
-                               text_hash)
+from pkm.contracts.ops import (BlockUid, ClientId, PageId, SyncSeq,
+                               subtree_hash, text_hash)
 from pkm.contracts.titles import RawTitle
 from pkm.refs import canonicalize_title, extract, is_blank_title
 from pkm.server.sync_meta import plain_space_title_canonicalization_active
@@ -159,9 +159,11 @@ def _snapshot(app: FreshApp) -> tuple[Any, ...]:
                 "SELECT * FROM block_refs ORDER BY 1, 2",
                 "SELECT uid, base_hash, after_hash, old_title AS rewrite_old_text,"
                 " new_title AS rewrite_new_text,"
-                " created_at AS rewrite_created_at, kind AS rewrite_kind"
+                " created_at AS rewrite_created_at, kind AS rewrite_kind,"
+                " base_seq, after_seq, copy_seq, sent_by"
                 " FROM block_rewrites ORDER BY rowid",
                 "SELECT * FROM page_deletions ORDER BY rowid",
+                "SELECT * FROM page_renames ORDER BY rowid",
                 "SELECT * FROM block_authors ORDER BY uid",
                 "SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM changes"))
 
@@ -171,6 +173,21 @@ def _head(app: FreshApp) -> SyncSeq:
         return con.select(
             "SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM changes"
         )[0]["latest_seq"]
+
+
+def _page_id(app: FreshApp, title: RawTitle) -> PageId | None:
+    with read_db(app.config.db_path) as con:
+        row = con.select_one(
+            "SELECT id AS page_id FROM pages WHERE title = ?", (title,))
+        return None if row is None else row["page_id"]
+
+
+def _page_changed_at(app: FreshApp, page_id: PageId) -> SyncSeq:
+    """Where the journal last has the page's own row changed or removed."""
+    with read_db(app.config.db_path) as con:
+        return con.select(
+            "SELECT seq FROM changes WHERE kind = 'page' AND entity_id = ?"
+            " ORDER BY seq DESC LIMIT 1", (str(page_id),))[0]["seq"]
 
 
 def _untracked_texts(app: FreshApp, page: str) -> dict[BlockUid, str]:
@@ -505,11 +522,14 @@ class OpsMachine(RuleBasedStateMachine):
         draws a rename or a merge."""
         assert self.app is not None
         others = _untracked_texts(self.app, "")
+        page_id = _page_id(self.app, old)
         self.clock.shift(timedelta(seconds=1))
         r = self.app.client.post(f"/api/page/{old}/rename",
                                  json={"new_title": new,
                                        "allow_merge": merge})
-        status = self.model.rename_page(old, new, merge)
+        seq = (seq_of(0) if page_id is None
+               else _page_changed_at(self.app, page_id))
+        status = self.model.rename_page(old, new, merge, seq)
         assert r.status_code == status, r.text
         event(f"{'merge' if merge else 'rename'} page: {r.status_code}")
         if r.status_code == 200:
@@ -573,8 +593,8 @@ class OpsMachine(RuleBasedStateMachine):
         removes one and only a batch that saw the delete (or a later write
         naming the title) brings it back; `block_rewrites` holds exactly
         the rewrites the model recorded for pool blocks, and
-        `page_deletions` exactly its deletes. One invariant, so one
-        connection per step."""
+        `page_deletions` and `page_renames` exactly its deletes and renames.
+        One invariant, so one connection per step."""
         assert self.app is not None
         with read_db(self.app.config.db_path) as con:
             pages = {r["title"] for r in con.select(
@@ -590,9 +610,14 @@ class OpsMachine(RuleBasedStateMachine):
                 f" WHERE uid IN ({','.join('?' * len(UIDS))})", UIDS)}
             deletions = [(r["title"], r["seq"]) for r in con.select(
                 "SELECT title, seq FROM page_deletions ORDER BY rowid")]
+            renames = [(r["old_title"], r["new_title"], bool(r["merged"]),
+                        r["seq"]) for r in con.select(
+                "SELECT old_title, new_title, merged, seq FROM page_renames"
+                " ORDER BY rowid")]
         assert pages == self.model.pages & set(TITLES)
         assert rows == self.model.rewrite_rows()
         assert deletions == self.model.deletions
+        assert renames == self.model.renames
 
     @invariant()
     def authors_agree(self) -> None:

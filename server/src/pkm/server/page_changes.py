@@ -7,16 +7,16 @@ from collections.abc import Callable, Mapping, Sequence
 
 from pkm.contracts.daily import date_for_title
 from pkm.contracts.ops import (BlockUid, PageId, SidebarEntryId,
-                               SidebarOrderIdx)
+                               SidebarOrderIdx, SyncSeq)
 from pkm.contracts.titles import RawTitle
 from pkm.database import Db
 from pkm.refs import CanonicalTitle, normalize_title
 from pkm.rename import rewrite_title_refs_map, spelled_or_canonical
 from pkm.server.block_authors import NOBODY
 from pkm.server.replay_core import delete_rows, rename_rows
-from pkm.server.rewrite_log import (insert_block_rewrites,
-                                    prune_block_rewrites,
-                                    prune_page_deletions)
+from pkm.server.rewrite_log import (journal_head, prune_block_rewrites,
+                                    prune_page_deletions, record_deletion,
+                                    record_rename, write_steps)
 from pkm.server.store import reindex_refs_for_text, set_block_authors
 from pkm.server.sync_meta import title_reader
 from pkm.text_limits import (TextLimitViolation, describe_text_limit,
@@ -78,6 +78,9 @@ def rewrite_snapshotted_blocks(
     replacements: Mapping[str, RawTitle],
     now_ms: int,
     canonical: Callable[[str], str],
+    *,
+    base_seq: SyncSeq,
+    after_seq: SyncSeq | None,
 ) -> int:
     """Rewrite each original block snapshot once, then replace its ref index.
 
@@ -86,12 +89,15 @@ def rewrite_snapshotted_blocks(
     source reference. Every changed block also leaves a `block_rewrites`
     record so the ops path can replay this rewrite over a stale device's
     edit to the same block. `canonical` is the caller's `title_reader`,
-    passed in so a rename reads the title flag once. Every changed text is
-    judged before this writes any block: one over a limit raises
+    passed in so a rename reads the title flag once. The records carry
+    `base_seq`, the journal head before the caller's first write, and
+    `after_seq`, its event's position. None is a caller with no event, the
+    title migration: the head once every block is written. Every changed text
+    is judged before this writes any block: one over a limit raises
     RewriteTextLimitError, and the caller rolls back the page moves it has
     already made. Never commits.
     """
-    rewritten = 0
+    changed: list[tuple[BlockUid, str, str]] = []
     normalize = spelled_or_canonical(canonical, replacements)
     planned: dict[BlockUid, tuple[str, str]] = {}
     for uid, original_text in snapshots:
@@ -111,15 +117,15 @@ def rewrite_snapshotted_blocks(
                 "UPDATE blocks SET text = ?, updated_at = ? WHERE uid = ?",
                 (new_text, now_ms, uid),
             )
-            insert_block_rewrites(
-                db, uid,
-                rename_rows(original_text, new_text, replacements, canonical),
-                now_ms,
-            )
-            rewritten += 1
+            changed.append((uid, original_text, new_text))
         reindex_refs_for_text(db, uid, new_text, now_ms)
+    after = journal_head(db) if after_seq is None else after_seq
+    write_steps(db, [
+        (uid, rename_rows(original_text, new_text, replacements, canonical,
+                          base_seq, after))
+        for uid, original_text, new_text in changed], now_ms)
     prune_block_rewrites(db, now_ms)
-    return rewritten
+    return len(changed)
 
 
 def insert_sidebar_entry(db: Db, title: CanonicalTitle,
@@ -211,9 +217,11 @@ def rename_page_rows(db: Db, page_id: PageId,
                      now_ms: int, canonical: Callable[[str], str]) -> None:
     """Rename in place while preserving the public composed behavior."""
     snapshots = _snapshot_referencing_blocks(db, page_id)
+    base_seq = journal_head(db)
     retitle_page_without_rewrite(db, page_id, old_title, new_title, now_ms)
+    seq = record_rename(db, old_title, new_title, False, now_ms)
     rewrite_snapshotted_blocks(db, snapshots, {old_title: new_title}, now_ms,
-                               canonical)
+                               canonical, base_seq=base_seq, after_seq=seq)
 
 
 def merge_page_rows(db: Db, source_id: PageId,
@@ -223,11 +231,13 @@ def merge_page_rows(db: Db, source_id: PageId,
     """Merge a page while preserving stable blocks, subtrees, refs and
     sidebar."""
     snapshots = _snapshot_referencing_blocks(db, source_id)
+    base_seq = journal_head(db)
     append_page_without_rewrite(
         db, source_id, target_id, old_title, new_title, now_ms
     )
+    seq = record_rename(db, old_title, new_title, True, now_ms)
     rewrite_snapshotted_blocks(db, snapshots, {old_title: new_title}, now_ms,
-                               canonical)
+                               canonical, base_seq=base_seq, after_seq=seq)
 
 
 class DeleteBlockedError(Exception):
@@ -273,30 +283,28 @@ def delete_page_unlinking(db: Db, page_id: PageId,
     plan = plan_delete(db, page_id, title)
     if plan.blockers:
         raise DeleteBlockedError(plan.blockers)
+    base_seq = journal_head(db)
+    originals: dict[BlockUid, str] = {}
     for uid, new_text in plan.rewrites.items():
         current = db.select_one(
             "SELECT text FROM blocks WHERE uid = ?", (uid,))
         assert current is not None  # plan_delete read it in this transaction
-        original = current["text"]
+        originals[uid] = current["text"]
         db.execute(
             "UPDATE blocks SET text = ?, updated_at = ? WHERE uid = ?",
             (new_text, now_ms, uid))
-        insert_block_rewrites(
-            db, uid,
-            delete_rows(original, new_text, title, uid in plan.unlinked,
-                        plan.inlined.get(uid, {})),
-            now_ms)
         if plan.inlined.get(uid):
             # the text copied in can be anyone's, and its own block goes
             set_block_authors(db, uid, NOBODY)
         reindex_refs_for_text(db, uid, new_text, now_ms)
     delete_page_rows(db, page_id, title)
-    if date_for_title(title) is None:
-        # After the delete, so the seq covers the journal rows it wrote.
-        db.execute(
-            "INSERT INTO page_deletions(title, seq, deleted_at)"
-            " SELECT ?, COALESCE(MAX(seq), 0), ? FROM changes",
-            (title, now_ms))
+    after_seq = (record_deletion(db, title, now_ms)
+                 if date_for_title(title) is None else journal_head(db))
+    write_steps(db, [
+        (uid, delete_rows(originals[uid], new_text, title,
+                          uid in plan.unlinked, plan.inlined.get(uid, {}),
+                          base_seq, after_seq))
+        for uid, new_text in plan.rewrites.items()], now_ms)
     prune_block_rewrites(db, now_ms)
     prune_page_deletions(db, now_ms)
     return plan

@@ -44,6 +44,8 @@ const stubClient = (over: Partial<ClientPort> = {}): ClientPort => ({
   unmatchNextMark: unstubbed("unmatchNextMark"),
   discard: unstubbed("discard"),
   dieAtDiscovery: unstubbed("dieAtDiscovery"),
+  putBackFailures: () => 0,
+  clearWriteFail: unstubbed("clearWriteFail"),
   transport: { arm: unstubbed("arm"), fetchJson: unstubbed("fetchJson"), pacing: () => false },
   ...over,
 });

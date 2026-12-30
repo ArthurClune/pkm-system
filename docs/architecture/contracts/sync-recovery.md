@@ -107,7 +107,7 @@ A page load's entries are claimed together, with its lock:
 | alive | untouched |
 | made any of them with a replica (`EntryBase.replica`), and this one's is `unusable` | all left |
 | made them all without one, and this one's is `unusable` | put in the lane |
-| any, and the replica's `putBack` fails otherwise or times out | all left. A later page load tries again, behind the edits stored since, and the batch ids keep what was stored from being stored twice |
+| any, and the replica's `putBack` fails otherwise or times out | all left, for a later page load to try again. Its batches then land behind the rows stored behind them, if those were sent meanwhile, as well as behind the edits made since. Neither text is lost, and the batch ids keep what was stored from being stored twice |
 | any, and the session ends first | all left |
 
 `EntryBase.replica` is true until the page's queue finds its replica `unusable`,

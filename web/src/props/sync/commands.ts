@@ -41,7 +41,7 @@ export type ClientPort = Pick<HarnessClient,
   | "canEdit" | "mode"
   | "appliedVersion" | "hasStarted" | "lastPullJoin" | "problem" | "lifeEvents"
   | "heldForPoison" | "failNextMark" | "unmatchNextMark" | "discard"
-  | "dieAtDiscovery">
+  | "dieAtDiscovery" | "putBackFailures" | "clearWriteFail">
   & { readonly transport: Pick<Transport, "arm" | "fetchJson" | "pacing"> };
 
 export interface World<C extends ClientPort = ClientPort> {
@@ -373,11 +373,12 @@ export class Discard extends SyncCommand {
  * can fail that, which leaves the copy for a later one. An online client's new
  * life connects `connectAt` ticks into its startup, or once the startup has
  * finished when that is absent (HarnessClient.reload). With `dies`, the new
- * life's worker dies as its startup asks what is poisoned. */
+ * life's worker dies as its startup asks what is poisoned. With
+ * `putBackFails`, the first INSERT of what the new life puts back throws. */
 export class Reload extends SyncCommand {
   protected readonly kindName = "Reload";
   constructor(readonly client: string, readonly connectAt?: number,
-              readonly dies = false) { super(); }
+              readonly dies = false, readonly putBackFails = false) { super(); }
 
   protected blocked(m: Readonly<SyncModel>): string | null {
     return notStarted(m, this.client);
@@ -390,7 +391,12 @@ export class Reload extends SyncCommand {
     if (lane > 0) w.count("Reload with a lane to put back");
     if (left > 0) w.count("Reload after a put-back that left its text");
     if (this.dies) c.dieAtDiscovery(true);
+    const fails = this.putBackFails && lane + left > 0 && !c.writeFailArmed();
+    const failures = c.putBackFailures();
+    if (fails) c.failNextWrite();
     await c.reload(this.connectAt);
+    if (fails) c.clearWriteFail();
+    if (c.putBackFailures() > failures) w.count("Reload, its put-back fails");
     if (lane + left > 0) {
       w.count(c.leftOnDevice() > 0 ? "Reload left text on the device"
                                    : "Reload put back text from the device");
@@ -412,7 +418,8 @@ export class Reload extends SyncCommand {
   }
 
   toString(): string {
-    const dies = this.dies ? ", worker dies at discovery" : "";
+    const dies = (this.dies ? ", worker dies at discovery" : "") +
+      (this.putBackFails ? ", put-back fails" : "");
     return this.connectAt === undefined ? `Reload(${this.client}${dies})`
       : `Reload(${this.client}, connect at tick ${this.connectAt}${dies})`;
   }
@@ -631,6 +638,10 @@ const reloadDies: fc.Arbitrary<boolean> = fc.oneof(
   { weight: 1, arbitrary: fc.constant(true) },
 );
 
+/** Whether what a Reload puts back meets a failed write. Few Reloads have any
+ * text to put back, so half of them are drawn to. */
+const putBackFails: fc.Arbitrary<boolean> = fc.boolean();
+
 /** Every command, naming only `names` (the clients the example starts), so no
  * draw is spent on a client the example lacks. Weighted as calibrated: Edit
  * 10, Pull 3, Nudge 3, Offline 3, Fault 3, Reload 2, BadBatch 1,
@@ -648,8 +659,9 @@ export function commandsFor(names: readonly string[]): fc.Arbitrary<SyncCommand>
         .map(([c, back]) => new Offline(c, back)) },
     { weight: 3, arbitrary: fc.tuple(client, faultKind)
         .map(([c, k]) => new Fault(c, k)) },
-    { weight: 2, arbitrary: fc.tuple(client, connectTiming, reloadDies)
-        .map(([c, at, dies]) => new Reload(c, at, dies)) },
+    { weight: 2, arbitrary: fc.tuple(client, connectTiming, reloadDies,
+                                      putBackFails)
+        .map(([c, at, dies, fails]) => new Reload(c, at, dies, fails)) },
     { weight: 1, arbitrary: fc.tuple(client, markOutcome)
         .map(([c, mark]) => new BadBatch(c, mark)) },
     { weight: 1, arbitrary: fc.constant(null).map(() => new RotateGeneration()) },

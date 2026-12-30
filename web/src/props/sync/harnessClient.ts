@@ -132,6 +132,10 @@ export interface Device {
   clock: number;
   /** Each batch's first POST, and the page load that made it. */
   posted: Map<BatchId, { at: number; by: ClientId }>;
+  /** The batches whose last put-back failed, with no row to go by. */
+  leftOut: Set<BatchId>;
+  /** What `leftOut` held at each batch's first POST. */
+  leftOutWhenSent: Map<BatchId, ReadonlySet<BatchId>>;
   /** Every tab's batches the server took, by the body it took first. */
   committed: Map<BatchId, string>;
   /** A window short of the head left queued a batch it named. */
@@ -141,7 +145,7 @@ export interface Device {
 export async function newDevice(): Promise<Device> {
   return { raw: await openRawTestDb(), env: fakeUnstoredEnv(), holder: null, alive: new Set(),
            poisonIntents: [], findings: [], clock: 0, posted: new Map(), committed: new Map(),
-           keptForRows: false };
+           leftOut: new Set(), leftOutWhenSent: new Map(), keptForRows: false };
 }
 
 /** One call that puts batches back, as the page load that made it saw it. */
@@ -279,6 +283,11 @@ export interface HarnessClient {
   loseNextPutBack(): void;
   clearPutBackFault(): void;
   readonly putBacks: readonly PutBackRecord[];
+  /** The earlier batches that `id` may land before, since a put-back of them
+   * had failed: of `id`'s own page load, those left out when `id` was first
+   * sent; of one before it, those that `id`'s page load had failed to put
+   * back when `id` was made. */
+  mayLandBefore(id: BatchId): ReadonlySet<BatchId>;
   /** The drafts this page load has shown as refused, each with its Dismiss. */
   refusedShown(): readonly { id: BatchId; forget: () => void }[];
   /** Batches a sync payload named while a put-back had given them a row. */
@@ -477,6 +486,8 @@ export async function startClient(
   let writeArmed = false;
   let lanePushes = 0;
   let putBackFailures = 0;
+  /** Each batch's page load, and what that had failed to put back by then. */
+  const madeAt = new Map<BatchId, { load: ClientId; failed: ReadonlySet<BatchId> }>();
   let losePutBack = false;
   let putBackNamed = 0;
   const putBacks: PutBackRecord[] = [];
@@ -656,9 +667,16 @@ export async function startClient(
         call.acked = call.ids.filter((id) => ackedIds().has(id));
         call.onServer = call.ids.filter((id) => !before.includes(id) &&
           device.committed.has(id));
+        const refusedBy = (error: unknown): void => {
+          call.outcome = error instanceof ReplicaUnusableError ? "unusable" : "failed";
+          call.error = String(error);
+          if (call.outcome === "unusable") return;
+          for (const id of call.ids) if (!call.hadRow.includes(id)) device.leftOut.add(id);
+        };
         const sent = replica.putBack(batches).then((result) => {
           device.clock += 1;
           call.storedAt = device.clock;
+          for (const id of call.ids) device.leftOut.delete(id);
           const now = storedIds();
           call.stored = call.ids.filter((id) => !before.includes(id) && now.includes(id));
           call.aheadOfRow = call.stored.some((id) =>
@@ -672,10 +690,7 @@ export async function startClient(
           call.outcome = "lost";
           // A write failure armed as well: nothing was stored, so no reply of
           // a stored one was lost.
-          sent.catch((error: unknown) => {
-            call.outcome = error instanceof ReplicaUnusableError ? "unusable" : "failed";
-            call.error = String(error);
-          });
+          sent.catch(refusedBy);
           throw new RpcLifecycleError("timeout", "proptest: replica RPC putBack timed out");
         }
         try {
@@ -684,8 +699,7 @@ export async function startClient(
           readsPutBack = true;
           return result;
         } catch (error: unknown) {
-          call.outcome = error instanceof ReplicaUnusableError ? "unusable" : "failed";
-          call.error = String(error);
+          refusedBy(error);
           throw error;
         }
       },
@@ -821,6 +835,7 @@ export async function startClient(
           device.clock += 1;
           if (!device.posted.has(body.batch_id)) {
             device.posted.set(body.batch_id, { at: device.clock, by: clientId });
+            device.leftOutWhenSent.set(body.batch_id, new Set(device.leftOut));
           }
           const sent = doors.post(body);
           if (!offlineAfterPost) return sent;
@@ -855,6 +870,9 @@ export async function startClient(
           minted += 1;
           const id = batchIdOf(`batch-${name}-${minted}`);
           enqueued.push(id);
+          madeAt.set(id, { load: clientId, failed: new Set(putBacks
+            .filter((call) => call.life === clientId && call.outcome === "failed")
+            .flatMap((call) => call.ids.filter((left) => !call.hadRow.includes(left)))) });
           const slot = idSlots.find((s) => s.id === undefined);
           if (slot) slot.id = id;
           return id;
@@ -1118,6 +1136,12 @@ export async function startClient(
       writeDb = db;
     },
     putBackFailures: () => putBackFailures,
+    mayLandBefore: (id) => {
+      const made = madeAt.get(id);
+      const sent = [...device.leftOutWhenSent.get(id) ?? []];
+      return new Set([...made?.failed ?? [],
+                      ...sent.filter((left) => madeAt.get(left)?.load === made?.load)]);
+    },
     leftOnDevice: () => entryOwners().filter((o) => !device.alive.has(o)).length,
     deviceFindings: () => [
       ...entryOwners().map((o) => `${name}: an entry of ${o} is still on the device`),

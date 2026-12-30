@@ -16,9 +16,11 @@
 //             storage is full or the page's own lock is not granted yet
 //   as kept   a batch put back keeps its ops and its position
 //             (harnessClient.ts)
-//   order     the batches of one page load land in the order it made them. A
-//             claim that came late, or after a put-back that failed, may find
-//             a later one gone out before it is stored. So may one put back
+//   order     the batches of one page load land in the order it made them. An
+//             earlier one may land after a later one if a put-back of the
+//             earlier had failed before the later was first sent. A claim
+//             that came late may find a later one gone out before it is
+//             stored. So may one put back
 //             after a page load that started with the locks silent, and sent
 //             the later one, had no answer about it before it died. A draft
 //             put back lands after them all. The rule leaves out one thing,
@@ -680,7 +682,7 @@ async function runUnstored(
     const at = calls.findIndex((call) => call.stored.includes(x));
     if (at === -1) return false;
     const { late, storedAt } = calls[at];
-    const failed = calls.some((call) => call.outcome === "failed" && call.ids.includes(x));
+    const failed = device.leftOutWhenSent.get(y)?.has(x) ?? false;
     const sent = device.posted.get(y);
     if (sent === undefined || sent.at > (storedAt ?? 0)) return false;
     return late || failed || unanswered.has(sent.by);

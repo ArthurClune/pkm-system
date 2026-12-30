@@ -142,12 +142,27 @@ async function accounting(clients: HarnessClient[], applied: Applied,
 }
 
 type OrderClient = Pick<HarnessClient,
-  "name" | "laneBatches" | "lostReplyBatches" | "undeliveredAtDeath">;
+  "name" | "laneBatches" | "lostReplyBatches" | "undeliveredAtDeath" | "mayLandBefore">;
+
+/** Each pair that landed out of its enqueue order because a put-back of the
+ * earlier one had failed (docs/architecture/contracts/sync-recovery.md
+ * § Putting it back): before the later one was first sent, when one page load
+ * made both, else before the later one was made. */
+export function landedBehindAPutBack(
+  client: Pick<OrderClient, "mayLandBefore">, landed: readonly BatchId[],
+): { earlier: BatchId; later: BatchId }[] {
+  return landed.flatMap((later, i) => {
+    const left = client.mayLandBefore(later);
+    return landed.slice(i + 1).filter((id) => left.has(id))
+      .map((earlier) => ({ earlier, later }));
+  });
+}
 
 /** Only the relative order of the batches that did land: a missing batch is
  * accounting's finding. Once a worker dies the drain delivers only the lane,
  * and the durable rows it left wait for the next life, so a durable batch
- * undelivered at a death may land after a later lane batch. */
+ * undelivered at a death may land after a later lane batch. So may a batch
+ * whose put-back failed, after one in landedBehindAPutBack. */
 function perClientOrder(clients: readonly OrderClient[], applied: Applied,
                         exp: Expectation): Findings {
   const landed = applied.map((r) => r.batch_id);
@@ -161,9 +176,11 @@ function perClientOrder(clients: readonly OrderClient[], applied: Applied,
     const actual = landed.filter((id) => mine.has(id));
     const wanted = ids.filter((id) => landedSet.has(id));
     const rank = new Map(wanted.map((id, i) => [id, i]));
+    const leftOut = c === undefined ? [] : landedBehindAPutBack(c, actual);
     const inverted = actual.some((later, j) => actual.slice(j + 1).some((earlier) =>
       (rank.get(earlier) ?? 0) < (rank.get(later) ?? 0) &&
-      !(deferred(earlier) && lane.has(later))));
+      !(deferred(earlier) && lane.has(later)) &&
+      !leftOut.some((p) => p.earlier === earlier && p.later === later)));
     return inverted
       ? [`client ${name} enqueued ${list(wanted)} but they landed as ${list(actual)}`]
       : [];

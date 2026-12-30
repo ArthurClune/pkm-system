@@ -405,6 +405,31 @@ describe("at startup", () => {
     expect(server.log).not.toContain("/api/sync/snapshot");
   });
 
+  test("one the replica fails to store goes out at a later page load, behind "
+    + "the edit made since, and neither text is lost", async () => {
+    await deadPage("dead", keep("b1", typed(LINE, "old edit", "one")));
+    const next = await page("next", { over: { putBack: async () => {
+      throw new Error("disk full");
+    } } });
+    vi.spyOn(console, "error").mockReturnValue();
+    await next.session.startup();
+    const edit = next.session.actions.enqueue([typed(OTHER, "new edit", "two")]);
+    await edit.settled;
+    await next.session.onSocketStatus(true);
+    await edit.delivered;
+    expect(posted()).toEqual(["next-1"]);
+    expect(kept()).toEqual(["b1"]);
+    next.die();
+
+    const last = await page("last");
+    await last.session.startup();
+    await last.session.onSocketStatus(true);
+    expect(posted()).toEqual(["next-1", "b1"]);
+    expect([server.textOf(LINE), server.textOf(OTHER)]).toEqual(["old edit", "new edit"]);
+    expect(server.conflicts).toEqual([]);
+    expect(kept()).toEqual([]);
+  });
+
   test("a second startup puts nothing back again", async () => {
     await deadPage("dead", keep("b1", typed(LINE, "one more", "one")));
     const next = await page("next");

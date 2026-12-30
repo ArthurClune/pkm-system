@@ -34,7 +34,8 @@ import { REPLAY_PATH } from "./env";
 import { type FirstStart, HARNESS_LEASE_MS, startClient,
          type HarnessClient } from "./harnessClient";
 import { initialModel, type SyncModel } from "./model";
-import { BannerWatch, checkQuiescent, CursorWatch, ModeWatch } from "./oracle";
+import { BannerWatch, checkQuiescent, CursorWatch, landedBehindAPutBack, ModeWatch }
+  from "./oracle";
 import { quiesce, TIMED_OUT, within } from "./quiesce";
 import { connectServer, type ServerControl } from "./serverControl";
 import { settleReplicas } from "./settle";
@@ -176,6 +177,10 @@ const REACH: Reach = {
   // 2026-12-24, which reached it in 0.248 of the examples: a quarter of that.
   // So were the three put-back labels, from one run on 2026-12-29: 0.064,
   // 0.064 and 0.053 of the examples.
+  // "Reload, its put-back fails" was floored from four runs on 2026-12-30: a
+  // quarter of the lowest share. "examples with a batch behind a later one,
+  // its put-back failed" came 9 to 17 times a run, so its floor is only at
+  // least one event per run.
   floors: {
     "BadBatch": 0.187,
     "BadBatch skipped: worker dead": 0.012,
@@ -286,6 +291,7 @@ const REACH: Reach = {
     "Reload of a dead worker": 0.028,
     "Reload put back text from the device": 0.015,
     "Reload with a lane to put back": 0.016,
+    "Reload, its put-back fails": 0.005,
     "Reload, worker died at discovery": 0.024,
     "Rename failed offline": 0.033,
     "Rename refused 404": 0.09,
@@ -297,6 +303,7 @@ const REACH: Reach = {
     "WorkerDies skipped: already dead": 0.019,
     "examples with 2 clients": 0.237,
     "examples with 3 clients": 0.237,
+    "examples with a batch behind a later one, its put-back failed": 0.0004,
     "examples with a conflict": 0.31,
     "examples with a leading attribute": 0.191,
     "examples with a rejected batch": 0.15,
@@ -452,6 +459,9 @@ async function runExample(names: readonly string[], cmds: Commands,
     if (model.bad.size > 0) count("examples with a rejected batch");
     const applied = await guard.server.applied();
     const committed = new Map(all().flatMap((c) => [...c.transport.committed]));
+    if (all().some((c) => landedBehindAPutBack(c, applied.map((r) => r.batch_id)).length > 0)) {
+      count("examples with a batch behind a later one, its put-back failed");
+    }
     const deletes = await guard.server.deletes();
     if (deletes.length > 0 && staleNamers({ applied, deletes, committed }).length > 0) {
       count("examples with a stale batch naming a deleted page");

@@ -522,14 +522,19 @@ async function runUnstored(
       const before = await step({ t: "otherEdit", drafts: c.other });
       await waitUntil(() => [...made.values()].every((m) =>
         m.load !== other.loadId() || committed(m.id)), 200);
-      dying.transport.arm("dropAck");
-      const second = enqueue(dying, await stamped(resolve(dying.name, c.second)), false);
-      await waitUntil(() => dying.transport.committed.has(second.id), 200);
-      await die(1 - at, true);
-      await putBack(second.id);
-      holder.transport.limitWindows(1);
+      const sent: BatchId[] = [];
+      for (const drafts of c.then ? [c.second, c.then.third] : [c.second]) {
+        if (dying.closed()) await dying.open();
+        dying.transport.arm("dropAck");
+        const { id } = enqueue(dying, await stamped(resolve(dying.name, drafts)), false);
+        await waitUntil(() => dying.transport.committed.has(id), 200);
+        await die(1 - at, true);
+        await putBack(id);
+        sent.push(id);
+      }
+      holder.transport.limitWindows(c.then?.changes ?? 1);
       await holder.pull();
-      return `${before}; ${first.id} not stored, ${second.id} sent`;
+      return `${before}; ${first.id} not stored, ${sent.join(", ")} sent`;
     } finally {
       holder.transport.limitWindows(undefined);
       releases.forEach((release) => { release(); });

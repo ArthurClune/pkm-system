@@ -607,14 +607,15 @@ export async function startClient(
       .flatMap((b) => before.queue.find((q) => q.batch_id === b.batch_id)?.ops ?? []);
     const come = (uid: BlockUid, text: string): boolean => brought.has(uid) ||
       landed.some((op) => op.op === "update_text" && op.uid === uid && op.text === text);
+    const rows = new Map(feed.blocks.map((b) => [b.uid, b.parent_uid]));
     /** The blocks given a new parent, each with it: by the window's rows, or
-     * by a batch it names. */
+     * by a batch it names, which a row wins over. */
     const moved = [
       ...feed.blocks.filter((b) => before.shown.get(b.uid)?.parent !== b.parent_uid)
         .map((b) => ({ uid: b.uid, to: b.parent_uid })),
-      ...landed.flatMap((op) => op.op === "move" || op.op === "create"
-        ? [{ uid: op.uid, to: op.parent_uid ?? null }] : [])];
-    const rows = new Map(feed.blocks.map((b) => [b.uid, b.parent_uid]));
+      ...landed.flatMap((op) =>
+        (op.op === "move" || op.op === "create") && !rows.has(op.uid)
+          ? [{ uid: op.uid, to: op.parent_uid ?? null }] : [])];
     const pending = after.queue.filter((b) => !b.poisoned).flatMap((b) => b.ops);
     /** `uid` and all that may be above it as the queue is replayed: by the
      * window, the replica before it, the server, or a move still pending. */

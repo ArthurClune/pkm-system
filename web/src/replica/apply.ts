@@ -2,15 +2,17 @@
 // Feed application: snapshot bootstrap and windowed changes upserts
 // (docs/architecture/sync-and-offline.md § Applying a window over pending
 // edits). Each window applies in ONE transaction: it
-// rewinds the pending batches' effects (rewind.ts), applies page and sidebar
-// tombstones -> pages -> blocks -> block tombstones -> sidebar, then replays
-// the pending batches as a first apply, under transaction-scoped deferred FKs
-// so intra-window row order never matters for FKs; it matters for the UNIQUE
-// titles, which is why page and sidebar tombstones lead and colliding titles
-// are parked, and for the block cascade, which is why block tombstones follow
-// the upserts and wait for the window that reaches the journal head
-// (applyWindow). Upserts are idempotent -- re-pulling any window is safe. The
-// base schema's FTS triggers maintain the local search index on every upsert.
+// rewinds the pending batches' effects (rewind.ts), puts back those of the
+// batches it names that this took off (freezeApplied), applies page and
+// sidebar tombstones -> pages -> blocks -> block tombstones -> sidebar, then
+// replays the pending batches as a first apply, under transaction-scoped
+// deferred FKs so intra-window row order never matters for FKs; it matters for
+// the UNIQUE titles, which is why page and sidebar tombstones lead and
+// colliding titles are parked, and for the block cascade, which is why block
+// tombstones follow the upserts and wait for the window that reaches the
+// journal head (applyWindow). Upserts are idempotent -- re-pulling any window
+// is safe. The base schema's FTS triggers maintain the local search index on
+// every upsert.
 //
 // Deferred FKs move every violation to the outer COMMIT, so neither the
 // savepoints replayPending rolls back to nor a try/catch around a single op
@@ -219,8 +221,8 @@ export function replayPending(db: ReplicaDb, nowMs: number, freed: FreedPages,
   }
 }
 
-/** Makes acked batches of `toReplay`, those a window names whose rows are to
- * come and that lay behind a pending one (appliedPendingRows). Call once the
+/** Makes acked batches of `toReplay`, those that a window short of the head
+ * names and that lay behind a pending one (appliedPendingRows). Call once the
  * pending effects are off. The server has these and none of the batches still
  * pending, so they go on first, whatever their place in the queue. Their
  * records then lie under those of every pending batch, and no later rewind of

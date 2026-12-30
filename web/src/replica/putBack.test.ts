@@ -39,8 +39,8 @@ beforeEach(async () => {
 afterEach(() => { t.close(); vi.restoreAllMocks(); });
 
 const edit = (uid: BlockUid, text: string): BlockOp => ({ op: "update_text", uid, text });
-const create = (uid: BlockUid, text: string, at = 0): BlockOp => ({
-  op: "create", uid, parent_uid: null, order_idx: orderIdxOf(at), text,
+const create = (uid: BlockUid, text: string, at = 0, under?: BlockUid): BlockOp => ({
+  op: "create", uid, parent_uid: under ?? null, order_idx: orderIdxOf(at), text,
   page_title: rawTitleOf("P"),
 });
 const back = (id: string, ops: BlockOp[], seen: SeenAt | null = null): PutBackBatch =>
@@ -482,6 +482,42 @@ describe("a window short of the head that names a batch put back behind one "
     expect(t.db.select("SELECT order_idx FROM blocks WHERE uid = ?", ["order_idx"],
                        [LINE])).toEqual([{ order_idx: 1 }]);
   });
+});
+
+test("a window that names two batches behind one still waiting, with the rows of "
+  + "the first only, keeps the line the second made under the first's", () => {
+  const under = uidOf("tuid-under");
+  store("n1", [create(NEW, "parent")]);
+  store("n2", [create(under, "typed", 0, NEW)]);
+  putBackBatches(t.db, [back("p", [edit(OTHER, "older")]), back("n1", []),
+                        back("n2", [])], NOW);
+  expect(queued()).toEqual(["p", "n1", "n2"]);
+
+  applyChanges(t.db, headWindow({
+    next_since: seqOf(1000), latest_seq: seqOf(1500),
+    blocks: [{ ...SNAP.blocks[0], uid: NEW, order_idx: orderIdxOf(0), text: "parent" }],
+    applied_batches: [
+      { batch_id: batchIdOf("n1"), seq: seqOf(900), skipped: [] },
+      { batch_id: batchIdOf("n2"), seq: seqOf(1400), skipped: [] }] }), 200);
+
+  expect([NEW, under, OTHER].map(textOf)).toEqual(["parent", "typed", "older"]);
+  expect(queued()).toEqual(["p"]);
+});
+
+test("a line that a named batch moved under a block, and the window's row has since "
+  + "taken out, outlives the delete of that block put back ahead", () => {
+  store("in", [{ op: "move", uid: CHILD, parent_uid: OTHER, order_idx: orderIdxOf(0) }]);
+  putBackBatches(t.db, [back("gone", [{ op: "delete", uid: OTHER }]), back("in", [])], NOW);
+  expect(queued()).toEqual(["gone", "in"]);
+
+  applyChanges(t.db, headWindow({
+    next_since: seqOf(1000), latest_seq: seqOf(1500),
+    blocks: [{ ...SNAP.blocks[2], parent_uid: null }],
+    applied_batches: [{ batch_id: batchIdOf("in"), seq: seqOf(1400), skipped: [] }],
+  }), 200);
+
+  expect(textOf(CHILD)).toBe("server 0");
+  expect(textOf(OTHER)).toBeUndefined();
 });
 
 describe("a line that a batch the server has moved out of a block, which one put "

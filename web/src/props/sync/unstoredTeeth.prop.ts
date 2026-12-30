@@ -39,6 +39,10 @@
 // Fixed examples show how far the order rule lets a batch with no copy land
 // after one taken from its page, with one more mutant:
 //   first one left       a late claim leaves the page load's first entry
+// One more shows a window that has the rows of one batch it names, and not
+// those of a later one built on it, with its own mutant:
+//   come not replayed    a window puts back only the batches it names whose
+//                        rows are to come (hidden)
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import type { ReplicaDb } from "../../replica/db";
 import type { BatchId } from "../../api/brands";
@@ -47,7 +51,7 @@ import { type DraftText, entryKey, parseEntry, serialiseEntry } from "../../sync
 import { batchIdOf } from "../../test-helpers";
 import { expectMutantsCaught } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
-import type { OpDraft } from "./arbitraries";
+import { EDIT_TARGETS, type OpDraft } from "./arbitraries";
 import { connectServer } from "./serverControl";
 import { unstoredCommands } from "./unstoredCommands";
 import { shortenClaimLimit, unstoredExamples, type UnstoredExamples } from "./unstoredHarness";
@@ -59,7 +63,7 @@ const mutants = vi.hoisted(() => ({
     | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
     | "draftTwice" | "refusedUnshown" | "keptNowhere" | "lateUnclaimed" | "lateUnheeding"
     | "outstays" | "closedReopened" | "riskUntold" | "firstOneLeft"
-    | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
+    | "comeNotReplayed" | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
 }));
 
 vi.mock("../../replica/putBackOrder", async (importOriginal) => {
@@ -88,8 +92,13 @@ vi.mock("../../replica/ackedRows", async (importOriginal) => {
     ...real,
     appliedPendingRows: (
       ...[rows, applied, droppable, shipsTo]: Parameters<typeof real.appliedPendingRows>
-    ) => real.appliedPendingRows(
-      rows, applied, droppable, mutants.armed === "rowsNotWaitedFor" ? undefined : shipsTo),
+    ) => {
+      const { dropped, toReplay } = real.appliedPendingRows(
+        rows, applied, droppable, mutants.armed === "rowsNotWaitedFor" ? undefined : shipsTo);
+      if (mutants.armed !== "comeNotReplayed" || shipsTo === undefined) return { dropped, toReplay };
+      const toCome = dropped.filter((b) => b.seq === null || b.seq > shipsTo).map((b) => b.id);
+      return { dropped, toReplay: new Set(toCome.filter((id) => toReplay.has(id))) };
+    },
   };
 });
 
@@ -225,13 +234,14 @@ beforeAll(async () => {
 });
 afterAll(() => { restoreTimers(); });
 
+const typing = (target: number): OpDraft => ({
+  kind: "update_text", target, parent: null, page: null, order: 0, text: "typed",
+  collapsed: false });
+
 /** N makes two edits that do not reach the server, and A takes the later. */
 const takenFromAPage = async (
   how: { full: boolean; armed: typeof mutants.armed },
 ): Promise<{ findings: string[]; leftOut: number }> => {
-  const typing = (target: number): OpDraft => ({
-    kind: "update_text", target, parent: null, page: null, order: 0, text: "typed",
-    collapsed: false });
   let leftOut = 0;
   mutants.armed = how.armed;
   try {
@@ -258,6 +268,29 @@ test.each([
   const { findings, leftOut } = await takenFromAPage(how);
   expect(findings).toContain("order: batch-N-2 landed before batch-N-1");
   expect(leftOut).toBe(0);
+});
+
+/** N makes a line and dies, then one under it and dies. The server has both.
+ * A has them behind an edit of its own, and its window ends at the first. */
+const lineUnderALine = async (armed: typeof mutants.armed): Promise<string[]> => {
+  const making = (parent: number | null): OpDraft => ({
+    ...typing(0), kind: "create", parent, order: 60 });
+  mutants.armed = armed;
+  try {
+    return (await examples.run([{
+      t: "shortWindows", other: [typing(1)], first: [typing(0)], second: [making(null)],
+      then: { third: [making(EDIT_TARGETS.length)], changes: 4 },
+    }])).findings;
+  } finally {
+    mutants.armed = null;
+  }
+};
+
+test("a window with the rows of one batch it names keeps what a later one built on it",
+     async () => {
+  expect(await lineUnderALine(null)).toEqual([]);
+  expect(await lineUnderALine("comeNotReplayed")).toEqual([
+    'hidden: a window took "typed" off pt_N_2, which the server has']);
 });
 
 const mutant = (name: typeof mutants.armed, ...catches: string[]) => ({

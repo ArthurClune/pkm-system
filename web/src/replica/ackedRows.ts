@@ -35,11 +35,11 @@ export function splitAckedRows(
  * never go, whatever the payload says.
  *
  * `shipsTo` is where a window short of the journal's head ends; a payload
- * that holds everything has none. The rows of a batch with a later seq, or
- * with none known, may come in a later window. Where a put-back has left a
- * pending batch ahead of such a one, the rewind takes off what the replica
- * shows of both, so it is among `toReplay`: the caller puts it back on. Any
- * other row would end the same if it were, for the cost of a replay. */
+ * that holds everything has none. The rewind of a pending batch takes off
+ * every batch behind it. Such a window may lack the rows of one it names, so
+ * every named batch behind a pending one is among `toReplay`: the caller puts
+ * them back on. One whose rows have come is too, since the next may build on
+ * it. */
 export function appliedPendingRows(
   rows: readonly PendingBatch[], applied: readonly AppliedBatch[],
   droppable?: ReadonlySet<PendingRowId>, shipsTo?: SyncSeq,
@@ -56,8 +56,7 @@ export function appliedPendingRows(
       behindPending = true;
       continue;
     }
-    const toCome = shipsTo !== undefined && (named.seq === null || named.seq > shipsTo);
-    if (behindPending && toCome) toReplay.add(row.id);
+    if (behindPending && shipsTo !== undefined) toReplay.add(row.id);
     dropped.push({ id: row.id, batch_id: row.batch_id, seq: named.seq,
                    skipped: named.skipped });
   }

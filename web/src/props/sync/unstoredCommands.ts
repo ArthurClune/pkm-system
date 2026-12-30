@@ -68,8 +68,10 @@ export type UnstoredCmd =
   /** The tab with the replica dies with an edit that was not stored, and its
    * next page load puts it back but can send nothing. The other tab dies with
    * a later edit that the server took, which goes back behind it. The first
-   * then catches up by windows of one change. */
-  | { t: "shortWindows"; other: OpDraft[]; first: OpDraft[]; second: OpDraft[] }
+   * then catches up by windows of one change. `then`, for scripted runs alone:
+   * the other tab does so once more, and the windows have that many changes. */
+  | { t: "shortWindows"; other: OpDraft[]; first: OpDraft[]; second: OpDraft[];
+      then?: { third: OpDraft[]; changes: number } }
   /** The tab with the replica dies with an edit that was not stored, and its
    * next page load fails to put it back. The other tab starts anew, claims
    * what was left, and has no replica for it. */

@@ -776,18 +776,79 @@ def test_a_copy_from_another_devices_step_is_as_old_as_it_was(
     assert _copies(client) == [] and _outline(client, A) is None
 
 
+@pytest.mark.parametrize("undone", [(), (SEE_A + " t", SEE_A)],
+                         ids=["once", "typed and undone"])
 def test_another_devices_step_does_not_age_a_text(
-        client, post, typed, seeded_config):
+        client, post, typed, seeded_config, undone):
     """Both send the same text, one before it saw the rename. The other had
     seen it, so its link is to a new page."""
     seen = typed("plain")
     _rename(client, A, B)
-    assert post(_edit("plain", SEE_A), seen_seq=seen, device="third") == []
+    for op in _queue("plain", SEE_A, *undone):
+        assert post(op, seen_seq=seen, device="third") == []
     assert _note_text(client) == f"see [[{B}]]"
     assert post(_edit(SEE_A, SEE_A + " x"),
                 seen_seq=_head(seeded_config)) == []
     assert _note_text(client) == SEE_A + " x"
     assert _outline(client, A) == []
+
+
+@pytest.mark.parametrize("texts", [
+    (SEE_A,), (SEE_A + " t", SEE_A)], ids=["sent again", "typed and undone"])
+@pytest.mark.parametrize("gone", [False, True], ids=["renamed", "deleted"])
+def test_a_text_sent_again_keeps_its_age_for_another_device(
+        client, post, typed, seeded_config, texts, gone):
+    """One device's op leaves a step between the same two texts as the
+    rename's or delete's own. Another device still has a draft on the first
+    text, though it has synced since."""
+    seen = typed(SEE_A)
+    if gone:
+        _delete(client, A)
+    else:
+        _rename(client, A, B)
+    now = f"see {A}" if gone else f"see [[{B}]]"
+    _send(post, _queue(SEE_A, *texts), False, seen)
+    assert _note_text(client) == now
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=_head(seeded_config),
+                device="second") == []
+    assert _note_text(client) == now + " x"
+    assert _copies(client) == [] and _outline(client, A) is None
+
+
+@pytest.mark.parametrize("sees_the_rename", [False, True])
+def test_a_text_sent_again_keeps_its_copys_age_for_another_device(
+        client, post, typed, seeded_config, sees_the_rename):
+    """The link of the text and that of the copy are as old as each was."""
+    post(_create(COPIED, f"on [[{A}]]", "Source"), seen_seq=None)
+    text = f"(({COPIED})) {SEE_A}"
+    seen = typed(text)
+    _delete(client, "Source")
+    assert post(_edit(text, text), seen_seq=seen) == []
+    assert _note_text(client) == f"on [[{A}]] {SEE_A}"
+    synced = _head(seeded_config)
+    _rename(client, A, B)
+    if sees_the_rename:
+        synced = _head(seeded_config)
+    assert post(_edit(text, text + " x"), seen_seq=synced,
+                device="second") == []
+    assert _note_text(client) == f"on [[{B}]] see [[{B}]] x"
+    assert _copies(client) == [] and _outline(client, A) is None
+
+
+def test_a_text_typed_after_a_page_took_the_name_is_no_older(
+        client, post, typed):
+    """The new page went the way the first did, so the device's op leaves a
+    step between the same two texts as the first rename's. Its next edit
+    still means the new page, not the first, which has moved on."""
+    typed(SEE_A)
+    _rename(client, A, B)
+    _rename(client, B, C)
+    typed(SEE_A)
+    seen = typed("typed over")
+    _rename(client, A, B)
+    _send(post, _queue("typed over", SEE_A, SEE_A + " x"), False, seen)
+    assert _note_text(client) == f"see [[{B}]] x"
+    assert _copies(client) == []
 
 
 def test_a_link_typed_back_is_kept_after_an_edit_with_no_seen_seq(

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
 from typing import Final, Literal, NamedTuple
 
@@ -312,6 +312,13 @@ class RewriteHistory:
                 return step
         return None
 
+    def step_to(self, base_hash: Sha256Hex,
+                after_hash: Sha256Hex) -> RewriteStep | None:
+        """The step held from one text to the other; None from a hash not
+        read, or too costly to read."""
+        steps = self._from.get(base_hash)
+        return steps.get(after_hash) if isinstance(steps, dict) else None
+
     def record(self, rows: Sequence[BlockRewrite]) -> None:
         """Keep rows just written, as a read of every row would find them:
         newer than every row read, and read back in reverse of the order
@@ -607,7 +614,8 @@ def op_step(sent: str, stored: str, base_seq: SyncSeq, after_seq: SyncSeq,
     each went, and an older server reads the empty ones as no change. They
     hold every copy of `steps`, each with its own position, though `sent`
     has no ref to it: the client's next edit is hashed on `sent`, and can
-    bring one back.
+    bring one back. With no step there are none to carry on: a ref taken out
+    by an edit stored as sent, and put back by the next, stays a dead one.
 
     `after_seq` is how far `sent` was brought: the journal head for an edit
     with a `seen_seq`, and its age's `until` for one without. The head there
@@ -626,6 +634,23 @@ def op_step(sent: str, stored: str, base_seq: SyncSeq, after_seq: SyncSeq,
     return (row("retitle", "", "", None),
             *(row("inline", uid, copy.text, copy.seq)
               for uid, copy in _all_copies(steps).items()))
+
+
+def in_place_of(older: RewriteStep, rows: Sequence[BlockRewrite]
+                ) -> tuple[BlockRewrite, ...]:
+    """An op's step `rows` (`op_step`), as they replace `older`, the step
+    between the same two texts. Where a route made that one they keep its age
+    and are nobody's: the block itself held the text at `older.base_seq`, so
+    a draft on it can be that old on any device. Not where the op's text is
+    from after that step: its titles can then mean later pages, and the
+    client's next edit would follow the wrong ones."""
+    [(base_seq, after_seq)] = {(row.base_seq, row.after_seq) for row in rows}
+    assert base_seq is not None and after_seq is not None  # op_step sets both
+    if older.sent_by is not None or base_seq >= older.after_seq:
+        return tuple(rows)
+    return tuple(replace(row, base_seq=older.base_seq, sent_by=None,
+                         after_seq=max(after_seq, older.after_seq))
+                 for row in rows)
 
 
 TextEditKind = Literal["identical", "clean", "conflict", "over_limit"]

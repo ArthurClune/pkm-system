@@ -51,8 +51,8 @@ from pkm.server.page_events import (END_OF_JOURNAL, Fate, PageEvents,
                                     Window)
 from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK,
                                     BlockRewrite, RewriteHistory, RewriteStep,
-                                    Walk, classify_text_edit, land_text,
-                                    text_age)
+                                    Walk, classify_text_edit, in_place_of,
+                                    land_text, text_age)
 from pkm.server.rewrite_log import (load_events, load_older_events,
                                     rewrites_within, write_steps)
 from pkm.server.store import (BlankTitleError, fetch_page,
@@ -541,17 +541,20 @@ class BatchReplay:
 
     def record(self, db: Db, uid: BlockUid, rows: Sequence[BlockRewrite],
                now_ms: int) -> None:
-        """Write an op's step, `rows`, all from one text, and keep it in the
-        block's history as written. It replaces the block's older step
-        between the same texts, whose rows are read, and so charged, first.
-        Rows too costly to read stay in the table beside it: the new ones
-        are written all the same, since the client's next edit needs them."""
+        """Write an op's step, `rows`, all between the same two texts, and
+        keep it in the block's history as written. It replaces the block's
+        older step between them (`in_place_of`), whose rows are read, and so
+        charged, first. Rows too costly to read stay in the table beside it:
+        the new ones are written all the same, since the client's next edit
+        needs them."""
         history = self.history(uid)
-        [base_hash] = {row.base_hash for row in rows}
+        [(base_hash, after_hash)] = {(r.base_hash, r.after_hash) for r in rows}
         if history.needs_read(base_hash):
             self._read(db, uid, history, base_hash)
-        write_steps(db, [(uid, rows)], now_ms,
-                    replace=not history.too_costly(base_hash))
+        older = history.step_to(base_hash, after_hash)
+        if older is not None:
+            rows = in_place_of(older, rows)
+        write_steps(db, [(uid, rows)], now_ms, replace=older is not None)
         history.record(rows)
 
 

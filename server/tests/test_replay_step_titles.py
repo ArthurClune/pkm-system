@@ -683,6 +683,29 @@ def test_a_step_is_its_pairs_newest_rows():
     assert set(step.copies) == {_CITED}
 
 
+@pytest.mark.parametrize("sender,low,high,want", [
+    (None, 5, 9, (4, 9, None)),    # a route's: its age, for everyone
+    (None, 5, 7, (4, 8, None)),    # and as far as either was brought
+    (None, 8, 9, (8, 9, "me")),    # the op's text is from after it
+    ("other", 5, 9, (5, 9, "me")),
+])
+def test_an_ops_step_takes_the_age_of_the_route_step_it_replaces(
+        sender, low, high, want):
+    h0, h1 = text_hash("w0"), text_hash("w1")
+    me = client_id_of("me_client")
+    older = _hop(h0, h1, 4, 8, sender and client_id_of("other_client"))
+    history = replay_core.RewriteHistory([older])
+    held = history.step_to(h0, h1)
+    assert held is not None and history.step_to(h1, h0) is None
+    copy = replace(step_row(h0, h1, low, high, GONE, "copy", "inline"),
+                   copy_seq=seq_of(2), sent_by=me)
+    rows = replay_core.in_place_of(held, [_hop(h0, h1, low, high, me), copy])
+    sent_by = me if want[2] else None
+    assert [(r.base_seq, r.after_seq, r.sent_by) for r in rows] == [
+        (*want[:2], sent_by)] * 2
+    assert [r.copy_seq for r in rows] == [None, 2]
+
+
 def test_walk_yields_steps_newest_first_until_an_unread_hash():
     # Two steps start from h0. The walk takes the newer that is not before
     # the step it came by, and stops at h2, unread.
@@ -788,6 +811,67 @@ def test_replacing_a_step_costs_one_statement_and_the_pairs_own_rows(
                    for step in plan), plan
     finally:
         con.close()
+
+
+def test_an_op_deletes_rows_only_where_it_replaces_a_step(
+        client, seeded_config, monkeypatch):
+    ran: list[str] = []
+    real = ops_apply.write_steps
+
+    def traced(db, *args, **kwargs):
+        trace(db, ran.append)
+        try:
+            real(db, *args, **kwargs)
+        finally:
+            trace(db, None)
+
+    monkeypatch.setattr(ops_apply, "write_steps", traced)
+    store_rewrites(seeded_config, [], [deleted(1, "t")])
+    uid, sent = _fresh_uid(), "[[t]] x"
+    edit: dict[str, object] = {"op": "update_text", "uid": uid, "text": sent}
+
+    def deletes(op: dict[str, object]) -> int:
+        ran.clear()
+        _post(client, [op], seen_seq=seq_of(0))
+        assert _text(seeded_config, uid) == "t x"
+        assert _rows_of(seeded_config, uid) == 1
+        assert any("INSERT" in sql for sql in ran)
+        return sum("DELETE" in sql for sql in ran)
+
+    assert deletes({"op": "create", "uid": uid, "page_title": "Src",
+                    "parent_uid": None, "order_idx": 0, "text": sent}) == 0
+    assert deletes(edit) == 1
+
+
+def test_a_page_deleted_again_leaves_one_step_for_a_text(
+        client, seeded_config):
+    uid = _fresh_uid()
+    _seed(seeded_config, [(uid, "Src", "[[Twice]] x")])
+    for n in range(3):
+        _post(client, [{"op": "create_page", "page_title": "Twice"},
+                       {"op": "update_text", "uid": uid,
+                        "text": "[[Twice]] x"}])
+        assert client.delete("/api/page/Twice").status_code == 200
+        assert _text(seeded_config, uid) == "Twice x"
+        assert _rows_of(seeded_config, uid) == 1, n
+
+
+def test_a_copy_late_in_a_walk_brings_the_older_events_in(
+        client, seeded_config):
+    # The walk's first step is newer than the device's sync and holds no
+    # copy. The second holds one from before a rename the device has seen.
+    uid = _fresh_uid()
+    base, ref = f"[[Src]] (({GONE}))", f"[[Now]] (({GONE}))"
+    _seed(seeded_config, [(uid, "Src", "[[Now]] [[Old]]")])
+    first = step_row(text_hash(base), text_hash(ref), 5, 6)
+    second = step_row(text_hash(ref), text_hash("[[Now]] [[Old]]"), 7, 8,
+                      GONE, "[[Old]]", "inline")
+    store_rewrites(seeded_config, [
+        (uid, first), (uid, replace(second, copy_seq=seq_of(1)))],
+        [renamed(2, "Old", "New"), renamed(6, "Src", "Now")])
+    _post(client, [{"op": "update_text", "uid": uid, "text": base + " y",
+                    "base_text_hash": text_hash(base)}], seen_seq=seq_of(4))
+    assert _text(seeded_config, uid) == "[[Now]] [[New]] y"
 
 
 def test_a_step_from_a_hash_too_costly_to_read_is_written_beside_its_rows(

@@ -57,7 +57,7 @@
 // mount begins instead, whether or not the startup has finished.
 import type { BatchId, BlockUid, ClientId, SyncSeq } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
-import type { Changes } from "../../replica/apply";
+import type { Changes, Snapshot } from "../../replica/apply";
 import { createReplica, type PendingBatch, type PutBackBatch, type Replica, type SeenAt } from "../../replica/client";
 import { ReplicaUnusableError, RpcLifecycleError } from "../../replica/errors";
 import { computeEditability, heldForPoison, type ReplicaMode, type SyncEvent,
@@ -77,6 +77,7 @@ import type { ReplicaSync } from "../../sync/replicaSync";
 import { createSyncSession, type SyncSession } from "../../sync/session";
 import { BAD_UID } from "./arbitraries";
 import { repairRunning } from "./bannerModel";
+import { mayBeMissing, type Parents } from "./namedDelete";
 import type { ServerControl } from "./serverControl";
 import { after, suiteClock, suiteNow } from "./suiteClock";
 import { createTransport, type Broken, type Pacing, type Transport, type TransportOptions,
@@ -146,12 +147,17 @@ export interface Device {
   position: SeenAt | null;
   /** Every tab's batches the server took, by the body it took first. */
   committed: Map<BatchId, string>;
+  /** Each block the server's rows have given the replica, by snapshot and
+   * window, with its parent there. */
+  given: Map<BlockUid, BlockUid | null>;
   /** A window named a batch behind a pending one, and lacked its rows. */
   namedBeforeRows: boolean;
   /** A window took a text off the replica by moving its block (noteHidden). */
   movedAway: boolean;
   /** One did so with a pending edit on top of a row that had come. */
   editedAway: boolean;
+  /** One did so by the delete of a batch it named. */
+  deletedAway: boolean;
 }
 
 export async function newDevice(): Promise<Device> {
@@ -159,8 +165,8 @@ export async function newDevice(): Promise<Device> {
            alive: new Set(),
            poisonIntents: [], findings: [], clock: 0, went: new Map(), committed: new Map(),
            leftOut: new Map(), asMade: new Set(), takenAlive: new Set(), position: null,
-           namedBeforeRows: false,
-           movedAway: false, editedAway: false };
+           given: new Map(), namedBeforeRows: false,
+           movedAway: false, editedAway: false, deletedAway: false };
 }
 
 /** The lock a page load holds while it lives (unstoredStore.ts). */
@@ -587,24 +593,26 @@ export async function startClient(
       op.op === "delete" ? above.has(op.uid) : op.op === "update_text" && op.uid === uid).at(-1);
     return last?.op === "update_text" ? last.text === text : last !== undefined && text === null;
   };
-  /** Texts the server has that a window took off the replica. Two ways are
+  /** Texts the server has that a window took off the replica. Three ways are
    * right, and counted, since the batches a window names are on the server
    * and those still pending go on top (contracts/sync-recovery.md § Putting it
    * back). The window, or a batch it names, gave the block, or one above it, a
    * new parent, and a delete still pending takes that parent, where a move
    * still pending may be what put the block under the one moved. Or the
    * replica has what the text came with, by a row or by a batch that the
-   * window names, and an edit still pending goes on top of that. */
+   * window names, and an edit still pending goes on top of that. Or a batch it
+   * names deletes the text with a block that another device had moved it out
+   * of, and its row is to come (mayBeMissing). */
   const noteHidden = async (
-    feed: Changes, before: { shown: Shown; queue: Queue }, after: { shown: Shown; queue: Queue },
+    feed: Changes, before: { shown: Shown; queue: Queue; given: Parents }, after: { shown: Shown; queue: Queue },
   ): Promise<void> => {
     const { blocks } = await server.snapshot();
     const above = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
     const brought = new Set(feed.blocks.map((b) => b.uid));
-    /** The ops of the batches this window names. The server has them and none
-     * of those still queued, which go on top. */
-    const landed = (feed.applied_batches ?? [])
-      .flatMap((b) => before.queue.find((q) => q.batch_id === b.batch_id)?.ops ?? []);
+    const names = new Set((feed.applied_batches ?? []).map((b) => b.batch_id));
+    /** The ops of the batches this window names, in queue order. The server
+     * has them and none of those still queued, which go on top. */
+    const landed = before.queue.filter((b) => names.has(b.batch_id)).flatMap((b) => b.ops);
     const come = (uid: BlockUid, text: string): boolean => brought.has(uid) ||
       landed.some((op) => op.op === "update_text" && op.uid === uid && op.text === text);
     const rows = new Map(feed.blocks.map((b) => [b.uid, b.parent_uid]));
@@ -642,6 +650,9 @@ export async function startClient(
       if (!after.shown.has(uid) && wentUnder(uid)) device.movedAway = true;
       else if (come(uid, text) && queuedOnTop(after.queue, uid, after.shown.get(uid)?.text ?? null, line)) {
         device.editedAway = true;
+      } else if (!after.shown.has(uid) &&
+                 mayBeMissing(uid, { given: before.given, named: landed, rows })) {
+        device.deletedAway = true;
       } else {
         device.findings.push(`hidden: a window took ${JSON.stringify(text)} off ${uid}, ` +
           "which the server has");
@@ -709,7 +720,7 @@ export async function startClient(
     device.alive.add(clientId);
     const handle = lifeDb(() => writeDb);
     const channel = new MessageChannel();
-    serveRpc(toPortLike(channel.port2), buildHandlers({
+    const handlers = buildHandlers({
       openDb: async () => {
         if (handle.ended()) throw new Error("replica worker ended with its page load");
         if (device.holder !== null && device.holder !== clientId) {
@@ -725,7 +736,32 @@ export async function startClient(
       closeDb: () => handle.end(),
       clockMs: suiteNow,
       after,
-    }));
+    });
+    const nowGiven = ({ blocks }: Snapshot): void => {
+      device.given = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
+    };
+    // Noted by the worker: the page may have died, or not hear of it.
+    const noting: typeof handlers = {
+      ...handlers,
+      applySnapshot: async (call) => {
+        const res = await handlers.applySnapshot(call);
+        if (res.status === "applied") nowGiven(call.snapshot);
+        return res;
+      },
+      applyChanges: async (call) => {
+        const res = await handlers.applyChanges(call);
+        if (res.status === "applied") {
+          for (const b of call.feed.blocks) device.given.set(b.uid, b.parent_uid);
+        }
+        return res;
+      },
+      commitRecovery: async (call) => {
+        const res = await handlers.commitRecovery(call);
+        nowGiven(call.input.snapshot);
+        return res;
+      },
+    };
+    serveRpc(toPortLike(channel.port2), noting);
     const replica = createReplica(toPortLike(channel.port1), () => {
       channel.port1.close();
       channel.port2.close();
@@ -867,7 +903,7 @@ export async function startClient(
         // short of the head may not have.
         const before = feed.next_since < feed.latest_seq && first !== -1 &&
           queued.slice(first).some((id) => named.has(id))
-          ? { shown: shownBlocks(), queue: allBatches(db) } : null;
+          ? { shown: shownBlocks(), queue: allBatches(db), given: new Map(device.given) } : null;
         const res = await replica.applyChanges(feed, expectedPendingIds);
         if (res.status === "applied") {
           nowAt(state, { cursor: feed.next_since, generation: feed.generation });

@@ -51,7 +51,9 @@
 //             or a batch it names, moved it, or one that a pending move puts
 //             it under, below one that a pending edit deletes. A text that a
 //             row or a batch it names brought may be under a pending edit.
-//             Both are counted (harnessClient.ts)
+//             And a line whose row is to come may go with a block that a
+//             batch it names deletes, where the server's rows so far have it.
+//             All three are counted (harnessClient.ts)
 //   taken     no tab removes an entry of a page that is alive, unless that
 //             page has lost its lock and this tab has it (harnessClient.ts)
 //   left      once the locks have answered, what a dead page load kept is put
@@ -1027,6 +1029,7 @@ async function runUnstored(
   for (const c of tabs) if (c.putBackNamed() > 0) count("put back: named by a sync payload");
   if (device.movedAway) count("hidden, passed over: moved under a pending delete");
   if (device.editedAway) count("hidden, passed over: a pending edit goes on top");
+  if (device.deletedAway) count(DELETED_BY_NAMED);
   if (leftUnjudged) count("left, passed over: a put-back failed");
   if (device.namedBeforeRows) count("a window names a batch behind a pending one, its rows to come");
   findings.push(...device.findings, ...tabs[0].deviceFindings().map((f) => `device: ${f}`));
@@ -1043,6 +1046,8 @@ async function runUnstored(
 }
 
 const EXAMPLE_LIMIT_MS = 45_000;
+/** The label of the third way that noteHidden passes over. */
+export const DELETED_BY_NAMED = "hidden, passed over: deleted by a batch the window names";
 
 export interface UnstoredExamples {
   /** What is wrong after `cmds`, and what each of them did. Throws only for a

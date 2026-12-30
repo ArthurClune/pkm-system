@@ -25,9 +25,12 @@ const tally: Tally = new Map();
 // on 2026-12-30, rounded down to three decimals. A late claim during a recovery
 // or a poison repair was counted more loosely in the first 23, so those two
 // floors are from the other 29.
+// That of "a window names a batch behind a pending one, its rows to come" is
+// from 29 later runs, since the label is newer.
 // No floor, under ten in some run, so half of it is noise:
 //   "a draft and the batch it stood in for land"
 //   "hidden, passed over: a pending edit goes on top"
+//   "hidden, passed over: deleted by a batch the window names"
 //   "hidden, passed over: moved under a pending delete"
 //   "left out of the order rule: a batch with no copy after one taken from
 //     its page"
@@ -36,8 +39,6 @@ const tally: Tally = new Map();
 //   "online"
 //   "put back: its page load dies first, not stored"
 //   "put back: its page load dies first, stored"
-// Nor yet has "a window names a batch behind a pending one, its rows to come",
-// for want of runs.
 // "left, passed over: a put-back failed" has none either: fewer is better.
 // The "skipped" labels have none, since skipping less is no loss of reach.
 const REACH: Reach = {
@@ -53,6 +54,7 @@ const REACH: Reach = {
     "a live page's draft is put back": 0.04,
     "a live page's text is put back by the other tab": 0.072,
     "a refused draft is shown": 0.028,
+    "a window names a batch behind a pending one, its rows to come": 0.041,
     "ackedAhead": 0.048,
     "answerLocks": 0.009,
     "as typed: but for what the replica filled in": 0.27,

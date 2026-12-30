@@ -96,23 +96,24 @@ export interface LaneClient {
   name: string;
   /** Sent from memory after a failed local write or a dead worker's. */
   laneBatches: readonly BatchId[];
-  /** A lane copy and a durable row each, under one batch id, by the page load
-   * that made it. */
-  lostReplyIn: ReadonlyMap<BatchId, ClientId>;
+  /** A lane copy and a durable row each, under one batch id. */
+  lostReplyBatches: readonly BatchId[];
+  /** The page load that made a batch. */
+  madeIn(id: BatchId): ClientId | undefined;
   /** The page loads whose worker died, with what was not yet committed. */
   workerDeaths: readonly { load: ClientId; undelivered: ReadonlySet<BatchId> }[];
 }
 
 /** Whether a worker death put lane batch `later` ahead of the row of `earlier`
  * (contracts/sync-recovery.md § A local write fails). The lane goes with its
- * page, so a lost reply has a copy there only in the page load that made it.
- * After a reload it is a row like any other. */
+ * page, so a batch is in it only in the page load that made it. After a reload
+ * it is a row like any other: stored though its reply was lost, or put back. */
 export const overtookAtDeath = (
-  c: Pick<LaneClient, "laneBatches" | "lostReplyIn" | "workerDeaths">,
+  c: Pick<LaneClient, "laneBatches" | "lostReplyBatches" | "madeIn" | "workerDeaths">,
   earlier: BatchId, later: BatchId,
 ): boolean => c.workerDeaths.some(({ load, undelivered }) => {
   const inLane = (id: BatchId): boolean =>
-    c.laneBatches.includes(id) || c.lostReplyIn.get(id) === load;
+    c.madeIn(id) === load && (c.laneBatches.includes(id) || c.lostReplyBatches.includes(id));
   return undelivered.has(earlier) && !inLane(earlier) && inLane(later);
 });
 
@@ -136,7 +137,7 @@ export function conflictLane(clients: readonly LaneClient[],
       return landedAt !== undefined && rank >= 0 && ids.slice(0, rank).some((id) =>
         overtookAtDeath(c, id, lost) && (at.get(id) ?? -1) > landedAt);
     };
-    return [...c.laneBatches, ...[...c.lostReplyIn.keys()].filter(overtook)];
+    return [...c.laneBatches, ...c.lostReplyBatches.filter(overtook)];
   }));
 }
 

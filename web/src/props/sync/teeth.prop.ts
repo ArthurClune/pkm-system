@@ -684,14 +684,18 @@ test("two that one put-back failed to store trip it out of their own order", asy
     .toEqual(["per-client order"]);
 });
 
-/** A's first edit is stored with its reply lost, and its second goes to the
- * lane of a page load whose worker is dead: the next one, or the same. */
-async function lostThenDeadScenario(
+/** A's first edit has a copy in the lane of its page load, and a row by the
+ * next one: stored with its reply lost, or put back since its worker was dead.
+ * Its second goes to the lane of a page load whose worker is dead: the next
+ * one, or the same. */
+async function laneThenDeadScenario(
+  first: "its reply lost" | "its worker dead",
   dies: "in the next page load" | "in the same page load" | "never" | "before the reload",
 ): Promise<{ a: HarnessClient; exp: Expectation; ids: BatchId[] }> {
   const a = await start("A");
   a.offline();
-  a.loseNextReply();
+  if (first === "its reply lost") a.loseNextReply();
+  else a.killWorker();
   const a1 = await a.edit(setText("pt_seed_1", "first"));
   if (dies === "before the reload") a.killWorker();
   if (dies !== "in the same page load") await a.reload();
@@ -705,16 +709,21 @@ async function lostThenDeadScenario(
   return { a, ids, exp: { good: new Map([["A", ids]]), bad: new Set() } };
 }
 
-test("a row whose reply was lost in an earlier page load may land after the lane "
-  + "of a dead worker", async () => {
-  const { a, ids: [a1, a2], exp } = await lostThenDeadScenario("in the next page load");
+const FIRSTS = ["its reply lost", "its worker dead"] as const;
+
+test.each(FIRSTS)("a lane batch of an earlier page load, %s, may land after the lane "
+  + "of a dead worker", async (first) => {
+  const { a, ids: [a1, a2], exp } = await laneThenDeadScenario(first, "in the next page load");
   expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
   expect(await failures("lost, then dead", checkQuiescent([a], server, exp))).toEqual([]);
 });
 
-test.each(["never", "in the same page load", "before the reload"] as const)(
-  "the same order trips per-client order where the worker dies %s", async (dies) => {
-    const { a, ids: [a1, a2], exp } = await lostThenDeadScenario(dies);
+test.each(FIRSTS.flatMap((first) =>
+  (["never", "in the same page load", "before the reload"] as const)
+    .map((dies) => [first, dies] as const)))(
+  "the same order trips per-client order, %s, where the worker then dies %s",
+  async (first, dies) => {
+    const { a, ids: [a1, a2], exp } = await laneThenDeadScenario(first, dies);
     const applied = await server.applied();
     expect(applied.map((r) => r.batch_id)).toEqual([a1, a2]);
     expect(await failures("swapped", checkQuiescent([a], server, exp, {

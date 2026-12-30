@@ -75,7 +75,7 @@ describe("conflictLane", () => {
   // A enqueued a1, a2, a3; a2's enqueue reply was lost.
   const enqueued = new Map([["A", [id("a1"), id("a2"), id("a3")]]]);
   const client = (over: Partial<LaneClient> = {}): LaneClient => ({
-    name: "A", laneBatches: [], lostReplyIn: new Map([[id("a2"), FIRST]]),
+    name: "A", laneBatches: [], lostReplyBatches: [id("a2")], madeIn: () => FIRST,
     workerDeaths: [], ...over,
   });
   const died = (load: ClientId, ...ids: string[]): Partial<LaneClient> => ({
@@ -91,6 +91,13 @@ describe("conflictLane", () => {
   test("not one whose lane copy went with an earlier page load", () => {
     const c = client(died(SECOND, "a1", "a2"));
     expect([...conflictLane([c], landed("a2", "a1", "a3"), enqueued)]).toEqual([]);
+  });
+
+  test("holds one that overtook an earlier page load's lane batch, a row since", () => {
+    const c = client({ laneBatches: [id("a1")], ...died(SECOND, "a1", "a2"),
+                       madeIn: (made) => made === id("a1") ? FIRST : SECOND });
+    expect([...conflictLane([c], landed("a2", "a1", "a3"), enqueued)])
+      .toEqual([id("a1"), id("a2")]);
   });
 
   test("not a lost reply that landed in order", () => {
@@ -113,7 +120,7 @@ describe("conflictLane", () => {
   });
 
   test("holds every lane batch, landed or not", () => {
-    const c = client({ laneBatches: [id("a3")], lostReplyIn: new Map() });
+    const c = client({ laneBatches: [id("a3")], lostReplyBatches: [] });
     expect([...conflictLane([c], landed("a1"), enqueued)]).toEqual([id("a3")]);
   });
 });

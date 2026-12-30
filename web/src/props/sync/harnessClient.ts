@@ -353,9 +353,11 @@ export interface HarnessClient {
   readonly workerDeaths: readonly { load: ClientId; undelivered: ReadonlySet<BatchId> }[];
   /** Batches a dead worker's life pushed into the lane, across lives. */
   deathLanePushes(): number;
-  /** Batches whose enqueue reply loseNextReply lost, by the life that made
-   * each: a durable row, and a lane copy for as long as that life. */
-  readonly lostReplyIn: ReadonlyMap<BatchId, ClientId>;
+  /** Batches whose enqueue reply loseNextReply lost: a durable row, and a lane
+   * copy for as long as the life that made it. */
+  readonly lostReplyBatches: readonly BatchId[];
+  /** The life that made a batch, by the client id it minted. */
+  madeIn(id: BatchId): ClientId | undefined;
   /** How many batches an earlier life left undelivered the current one's
    * session told subscribeLocal of. */
   leftoversTold(): number;
@@ -534,7 +536,7 @@ export async function startClient(
   const laneBatches: BatchId[] = [];
   const leftoverFindings: string[] = [];
   const workerDeaths: { load: ClientId; undelivered: Set<BatchId> }[] = [];
-  const lostReplyIn = new Map<BatchId, ClientId>();
+  const lostReplyBatches: BatchId[] = [];
   let deathLanePushes = 0;
   let snapshotTimeoutArmed = firstStart === "timesOut";
   let markFault: "fails" | "unmatched" | null = null;
@@ -809,7 +811,7 @@ export async function startClient(
         }
         loseArmed = false;
         lostReplies += 1;
-        lostReplyIn.set(batchId, clientId);
+        lostReplyBatches.push(batchId);
         replica.enqueue(ops, batchId, ahead).catch(() => undefined);
         return Promise.reject(new RpcLifecycleError(
           "timeout", "proptest: replica RPC enqueue timed out"));
@@ -1345,7 +1347,8 @@ export async function startClient(
     workerDead: () => life.state.workerDead,
     workerDeaths,
     deathLanePushes: () => deathLanePushes,
-    lostReplyIn,
+    lostReplyBatches,
+    madeIn: (id) => madeAt.get(id)?.load,
     leftoversTold: () => life.state.leftovers.length,
     async leftoverFindings() {
       const found = [...leftoverFindings];

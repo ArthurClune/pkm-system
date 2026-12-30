@@ -161,7 +161,7 @@ async function accounting(clients: HarnessClient[], applied: Applied, exp: Expec
 }
 
 type OrderClient = Pick<HarnessClient,
-  "name" | "laneBatches" | "lostReplyIn" | "workerDeaths" | "mayLandBefore">;
+  "name" | "laneBatches" | "lostReplyBatches" | "madeIn" | "workerDeaths" | "mayLandBefore">;
 
 /** Each pair that landed out of its enqueue order because a put-back of the
  * earlier one had failed (docs/architecture/contracts/sync-recovery.md

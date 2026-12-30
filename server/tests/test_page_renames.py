@@ -86,6 +86,20 @@ def test_a_merge_leaves_one_row_marked_merged(client, db):
     assert _event_seqs(db) == [_page_row_seq(db, AI_ID, deleted=1)]
 
 
+@pytest.mark.parametrize("merge", [False, True])
+def test_a_pinned_pages_sidebar_row_comes_after_the_event(client, db, merge):
+    assert client.post("/api/sidebar", json={"title": ML}).status_code == 200
+    _rename(client, ML, "AI" if merge else "ML", merge=merge)
+    [seq] = _event_seqs(db)
+    assert seq == _page_row_seq(db, ML_ID, deleted=int(merge))
+    follows = db.select_one(
+        "SELECT kind AS change_kind FROM changes WHERE seq > ? ORDER BY seq",
+        (seq,))
+    assert follows == {"change_kind": "sidebar"}
+    [entry] = db.select("SELECT title FROM sidebar_entries")
+    assert entry["title"] == ("AI" if merge else "ML")
+
+
 def test_a_merge_allowed_onto_a_free_title_is_a_rename(client, db):
     r = client.post(f"/api/page/{ML}/rename",
                     json={"new_title": "ML", "allow_merge": True})

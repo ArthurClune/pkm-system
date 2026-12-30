@@ -157,6 +157,14 @@ def retitle_sidebar_entry(db: Db, old_title: CanonicalTitle,
                    (new_title, old_title))
 
 
+def _retitle_page_row(db: Db, page_id: PageId, new_title: CanonicalTitle,
+                      now_ms: int) -> None:
+    db.execute(
+        "UPDATE pages SET title = ?, updated_at = ? WHERE id = ?",
+        (new_title, now_ms, page_id),
+    )
+
+
 def retitle_page_without_rewrite(
     db: Db,
     page_id: PageId,
@@ -165,23 +173,14 @@ def retitle_page_without_rewrite(
     now_ms: int,
 ) -> None:
     """Retitle a page and reconcile its sidebar entry without touching refs."""
-    db.execute(
-        "UPDATE pages SET title = ?, updated_at = ? WHERE id = ?",
-        (new_title, now_ms, page_id),
-    )
+    _retitle_page_row(db, page_id, new_title, now_ms)
     retitle_sidebar_entry(db, old_title, new_title)
 
 
-def append_page_without_rewrite(
-    db: Db,
-    source_id: PageId,
-    target_id: PageId,
-    old_title: CanonicalTitle,
-    new_title: CanonicalTitle,
-    now_ms: int,
-) -> int:
-    """Append a source page's stable top-level order and preserve its
-    subtrees."""
+def _append_page_rows(db: Db, source_id: PageId, target_id: PageId,
+                      now_ms: int) -> int:
+    """Move a page's blocks after the target's and remove its row, last.
+    Returns how many blocks moved."""
     counted = db.select_one(
         "SELECT count(*) AS n FROM blocks WHERE page_id = ?", (source_id,))
     next_top = db.select_one(
@@ -208,6 +207,20 @@ def append_page_without_rewrite(
     )
     db.execute("UPDATE pages SET updated_at = ? WHERE id = ?", (now_ms, target_id))
     db.execute("DELETE FROM pages WHERE id = ?", (source_id,))
+    return moved
+
+
+def append_page_without_rewrite(
+    db: Db,
+    source_id: PageId,
+    target_id: PageId,
+    old_title: CanonicalTitle,
+    new_title: CanonicalTitle,
+    now_ms: int,
+) -> int:
+    """Append a source page's stable top-level order, preserve its subtrees
+    and reconcile its sidebar entry."""
+    moved = _append_page_rows(db, source_id, target_id, now_ms)
     retitle_sidebar_entry(db, old_title, new_title)
     return moved
 
@@ -218,8 +231,9 @@ def rename_page_rows(db: Db, page_id: PageId,
     """Rename in place while preserving the public composed behavior."""
     snapshots = _snapshot_referencing_blocks(db, page_id)
     base_seq = journal_head(db)
-    retitle_page_without_rewrite(db, page_id, old_title, new_title, now_ms)
+    _retitle_page_row(db, page_id, new_title, now_ms)
     seq = record_rename(db, old_title, new_title, False, now_ms)
+    retitle_sidebar_entry(db, old_title, new_title)
     rewrite_snapshotted_blocks(db, snapshots, {old_title: new_title}, now_ms,
                                canonical, base_seq=base_seq, after_seq=seq)
 
@@ -232,10 +246,9 @@ def merge_page_rows(db: Db, source_id: PageId,
     sidebar."""
     snapshots = _snapshot_referencing_blocks(db, source_id)
     base_seq = journal_head(db)
-    append_page_without_rewrite(
-        db, source_id, target_id, old_title, new_title, now_ms
-    )
+    _append_page_rows(db, source_id, target_id, now_ms)
     seq = record_rename(db, old_title, new_title, True, now_ms)
+    retitle_sidebar_entry(db, old_title, new_title)
     rewrite_snapshotted_blocks(db, snapshots, {old_title: new_title}, now_ms,
                                canonical, base_seq=base_seq, after_seq=seq)
 

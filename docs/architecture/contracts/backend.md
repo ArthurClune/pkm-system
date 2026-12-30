@@ -32,8 +32,8 @@ before and after the rewrite: one pair for all the rows one rewrite writes.
 
 | `POST /api/page/{title}/rename` | `page_renames` | Reason |
 |---|---|---|
-| 200, `renamed`, whether or not a block's text changed | one row: `old_title` and `new_title` the page's stored titles before and after, `merged` 0, and `seq` the journal head once the page's row was retitled, before any block is rewritten | |
-| 200, `merged` | one row: `old_title` the source's title, `new_title` the target's, `merged` 1, and `seq` the journal head once the source's row was removed | `merged` says a page had `new_title` already |
+| 200, `renamed`, whether or not a block's text changed | one row: `old_title` and `new_title` the page's stored titles before and after, `merged` 0, and `seq` the journal head once the page's row was retitled: that row's own `seq`, before the sidebar entry follows or any block is rewritten | |
+| 200, `merged` | one row: `old_title` the source's title, `new_title` the target's, `merged` 1, and `seq` the journal head once the source's row was removed: its tombstone's own `seq`, before the sidebar entry follows | `merged` says a page had `new_title` already |
 | any other status | no row | nothing was renamed |
 
 The title migration leaves no `page_renames` row: it rotates the database

@@ -44,8 +44,9 @@ def write_steps(
 def record_rename(db: Db, old: CanonicalTitle, new: CanonicalTitle,
                   merged: bool, now_ms: int) -> SyncSeq:
     """Records a rename or merge at the journal head, and returns that head.
-    Call it once the page row is retitled or removed, so that the head
-    covers the change, and before the blocks are rewritten."""
+    Call it straight after the page row is retitled or removed. A device's
+    cursor can stop at any journal row, so a later write under `seq` would
+    count the rename as unseen by a device that has it."""
     seq = journal_head(db)
     db.execute(
         "INSERT INTO page_renames(old_title, new_title, merged, seq,"

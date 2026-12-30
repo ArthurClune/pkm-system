@@ -6,7 +6,8 @@ import type { BlockOp } from "../../api/ops";
 import type { SeenAt } from "../../replica/client";
 
 /** What the replica fills in as it stores an edit that lacks it
- * (contracts/sync-recovery.md § Putting it back): never as it puts one back. */
+ * (contracts/sync-recovery.md § Putting it back): never as it puts one back.
+ * The value it fills in is not judged here: replica/queue.test.ts covers it. */
 const FILLED: Readonly<Record<string, readonly string[]>> = {
   update_text: ["base_text_hash", "page_title"],
   delete: ["base_subtree_hash"],

@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from pkm.contracts.daily import title_for_date
 from pkm.database import connect
 from pkm.schema import DDL
-from pkm.server.store import stale_titles
+from pkm.server.rewrite_log import stale_titles
 from pkm.test_data.ids import seq_of
 
 

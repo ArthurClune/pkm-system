@@ -5,7 +5,7 @@ import pytest
 
 from rawread import read
 from pkm.server.db import open_db
-from pkm.server.store import (
+from pkm.server.page_changes import (
     append_page_without_rewrite,
     retitle_page_without_rewrite,
     rewrite_snapshotted_blocks,
@@ -350,9 +350,9 @@ def test_rename_holds_the_write_lock_from_its_snapshot_on(
     blocks and its UPDATE would be ordered before the rename yet never have
     its [[link]] rewritten. The route must hold the write lock across the
     snapshot, so that second writer is refused until the rename commits."""
-    from pkm.server import store
+    from pkm.server import page_changes
 
-    real_snapshot = store._snapshot_referencing_blocks
+    real_snapshot = page_changes._snapshot_referencing_blocks
     outcome = {}
 
     def racing(db, page_id: PageId):
@@ -370,7 +370,7 @@ def test_rename_holds_the_write_lock_from_its_snapshot_on(
             con2.close()
         return snapshots
 
-    monkeypatch.setattr(store, "_snapshot_referencing_blocks", racing)
+    monkeypatch.setattr(page_changes, "_snapshot_referencing_blocks", racing)
     r = _rename(client, "Machine Learning", "ML Stuff")
     assert r.status_code == 200
     assert outcome == {"locked": True}

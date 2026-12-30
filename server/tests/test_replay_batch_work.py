@@ -30,7 +30,7 @@ from pkm import refs, spans, text_limits, unlink
 from pkm.contracts.ops import BlockUid, UpdateTextOp, text_hash
 from pkm.contracts.titles import as_raw_title
 from pkm.refs import CanonicalTitle, normalize_title
-from pkm.server import ops_apply, ops_core, replay_core
+from pkm.server import ops_apply, ops_core, replay_core, rewrite_log
 from pkm.server.replay_core import MAX_REPLAYED_REWRITES
 from pkm.server.db import open_db
 from pkm.test_data.ids import (batch_id_of, canonical_title_of, client_id_of,
@@ -92,7 +92,7 @@ def test_an_edit_pays_for_its_replay_once(client, seeded_config):
     original = _history(seeded_config, "[[a]] " * 30_000, 1)
     con = open_db(seeded_config.db_path)
     try:
-        rows = ops_apply._rewrites_of(con.select(
+        rows = rewrite_log._rewrites_of(con.select(
             "SELECT base_hash, after_hash, old_title AS rewrite_old_text,"
             " new_title AS rewrite_new_text, kind AS rewrite_kind"
             " FROM block_rewrites WHERE uid = ? ORDER BY rowid DESC",

@@ -45,8 +45,9 @@ only touches *control* whitespace, so a spaces-only bracket ref like
 `[[   ]]` is NOT dropped: extract() yields `Ref(title="   ")`, "non-empty"
 by that check even though it is nothing but padding. That ref.title then
 reaches get_or_create_page unguarded at the two ref-indexing call sites
-(ops_apply.py's ReindexRefs handling, store.py's rewrite_snapshotted_blocks
-used by rename/merge) and raises BlankTitleError -- which neither
+(ops_apply.py's ReindexRefs handling, page_changes.py's
+rewrite_snapshotted_blocks used by rename/merge) and raises BlankTitleError
+-- which neither
 routes_ops.py (catches only OpError) nor the rename route (catches only
 sqlite3.IntegrityError) handles, so it surfaces as an uncaught HTTP 500.
 For the ops path that is strictly worse than either the prior behavior

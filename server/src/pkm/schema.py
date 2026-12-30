@@ -219,7 +219,7 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 --   unlink   old_title = the deleted page's title, new_title = ''
 --   inline   old_title = the target block uid, new_title = the copied text
 -- The allowed values are enforced by SQLite's CHECK and the RewriteKind type.
--- store.rewrite_snapshotted_blocks writes a row per changed block per title
+-- page_changes.rewrite_snapshotted_blocks writes a row per changed block per title
 -- it rewrote there, and replay_core.replay
 -- replays them over a stale device's update_text so an unsynced edit cannot
 -- carry the old title (or ref) back and re-create the page it was renamed
@@ -259,7 +259,7 @@ CREATE TABLE IF NOT EXISTS conflict_headers(
 -- The title of each page a user deleted and the journal seq the delete left
 -- behind. A stale device's batch (seen_seq below that seq) must not
 -- re-create the page from edits made before it saw the delete, so the push
--- consults this table (store.stale_titles). Daily-note titles, the journal
+-- consults this table (rewrite_log.stale_titles). Daily-note titles, the journal
 -- cleanup and rename merges record nothing. Push-time resolution only,
 -- like block_rewrites: no journal trigger, never replicated, and pruned to
 -- the last 30 days on every recorded delete. No uniqueness: a page deleted,

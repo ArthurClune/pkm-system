@@ -111,7 +111,7 @@ def _titles(text: str, *, skip_attribute: bool) -> set[tuple[str, str]]:
 
 def _rows(original: str, new: str, uid: BlockUid, plan: DeletePlan
           ) -> list[BlockRewrite]:
-    """The rows `Store._record_delete_rewrite` writes for one rewrite."""
+    """The rows `replay_core.delete_rows` writes for one rewrite."""
     base, after = text_hash(original), text_hash(new)
     rows: list[BlockRewrite] = []
     if uid in plan.unlinked:

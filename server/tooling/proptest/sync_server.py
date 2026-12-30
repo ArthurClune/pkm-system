@@ -59,7 +59,7 @@ from pkm.server.ops_core import (Effect, OpTextLimitViolation,
                                  rewrite_effects)
 from pkm.server.replay_core import RewriteStep, StepKey
 from pkm.server.run import serve as serve_as_production
-from pkm.server.store import stale_titles
+from pkm.server.rewrite_log import stale_titles
 from pkm.text_limits import TextLimitViolation
 
 PORT = int(os.environ.get("PROPTEST_PORT", "8978"))

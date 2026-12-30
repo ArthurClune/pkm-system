@@ -92,8 +92,8 @@ The first row that fits says who owns the edit's links to the title:
 | ends at a title deleted since `seen_seq`, itself or another, and the steps stop short of the block's current text | the stale unlink | |
 | ends at another title, which the block does not link now, and the steps stop short of its current text | the stale unlink | the page was renamed again, or the user took the link out |
 | ends at another title, which a page holds | the replay: they follow it | the page was renamed, and another deleted under its old name; or the link was typed back and that page renamed |
-| ends at another title, which no page holds (`store.live_titles`) | the stale unlink | the page went after a user typed over the block, so no row says so, and the links would re-create it |
-| ends at the title, the block links it now, and its page is older than the title's last delete (`store.older_pages`) | the replay, which leaves them | the page was renamed away and back, and another had the title when it was deleted |
+| ends at another title, which no page holds (`rewrite_log.live_titles`) | the stale unlink | the page went after a user typed over the block, so no row says so, and the links would re-create it |
+| ends at the title, the block links it now, and its page is older than the title's last delete (`rewrite_log.older_pages`) | the replay, which leaves them | the page was renamed away and back, and another had the title when it was deleted |
 | ends at the title, otherwise | the stale unlink | the title has no page, or one a user made by typing the link back |
 
 `replay_core.RewriteHistory.walk` picks the steps a replay takes:
@@ -106,7 +106,7 @@ The first row that fits says who owns the edit's links to the title:
 | a step already taken | never taken again | a row is never replayed twice, however the hashes cycle |
 | `MAX_REPLAYED_REWRITES` steps taken | the walk stops, and the replayed edit meets `classify_text_edit`'s checks above as based on the hash it reached | past the bound the edit falls back to the ordinary conflict path |
 | a hash with no step left | the walk ends there | |
-| a hash whose rows were over `BLOCK_REWRITE_RETENTION_MS` old when a later rename, merge, title migration or page delete ran (`store._prune_block_rewrites`) | no step is left; the edit meets the ordinary conflict path | no offline queue is expected to outlive the retention, and pruning bounds the table |
+| a hash whose rows were over `BLOCK_REWRITE_RETENTION_MS` old when a later rename, merge, title migration or page delete ran (`rewrite_log.prune_block_rewrites`) | no step is left; the edit meets the ordinary conflict path | no offline queue is expected to outlive the retention, and pruning bounds the table |
 | a hash whose rows were too costly to read (`ops_apply.BatchReplay._read`) | the walk stops blind; the edit lands `over_limit` | |
 
 | Edit | Outcome |
@@ -194,7 +194,7 @@ text under:
 ## Stale batches
 
 A deletion is stale for a batch when its `page_deletions` row has a `seq`
-above the batch's `seen_seq` (`store.stale_titles`). A batch without
+above the batch's `seen_seq` (`rewrite_log.stale_titles`). A batch without
 `seen_seq` has none; one beyond the journal head treats every deletion as
 stale. A page re-created after its delete still matches until its row is
 pruned.
@@ -235,7 +235,7 @@ is nobody's.
 | `update_text` that changes the stored text, clean or in conflict | kept if it is the client, else null | the same |
 | the same, and a replayed step holds a copy of a deleted block's text (an `inline` row), whether or not the edit has the `((ref))` | null | null |
 | `update_text` that leaves the stored text as it is | kept | kept |
-| a page delete that copies the text of a `((ref))` into the block (`store.delete_page_unlinking`) | null | null |
+| a page delete that copies the text of a `((ref))` into the block (`page_changes.delete_page_unlinking`) | null | null |
 | any other rewrite by the server: a rename, a merge, a page or asset delete that takes a link out | kept | kept |
 | `move`, `set_heading`, `set_view_type`, `set_collapsed` | kept | kept |
 | the block is deleted by any route, row there | kept | kept |
@@ -265,7 +265,7 @@ to these.
 | unlinking would change the leading attribute name (`[[Title]]:: v`) | refused, `attribute` |
 | rewritten text still references the page | refused, `residual` |
 
-A rename (`store.rename_page_rows`) does this to a block that references the
+A rename (`page_changes.rename_page_rows`) does this to a block that references the
 page, whichever page it is on:
 
 | Reference, new title one word | Becomes |
@@ -305,7 +305,7 @@ and `page_deletions` rows a rename or delete leaves.
 | a conflict header or skip note naming a page | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `conflict_notes._fitted` | the name becomes `LONG_TITLE_LABEL` |
 | one replay step | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK` (`text_limits.py`) | `replay_core._replay_step`, before it splices (`spans.spliced_length`, `text_limits.unlink_refused`); then `classify_text_edit` judges the result | the edit lands `over_limit` |
 | a batch's replays | `MAX_BATCH_REPLAY_WORK`, `ROW_CHARS` (`replay_core.py`) | `ops_apply.BatchReplay._spend`, from `BatchReplay._read` and `BatchReplay.charge` | the edit lands `over_limit`; its step spends what is left, so every later step stops before splicing |
-| a route's rewrite of stored text: rename, merge, title migration, asset strip | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `text_limits.rewrite_text_limit_violation`, from `store.rewrite_snapshotted_blocks` (`RewriteTextLimitError`) and `routes_assets._strip_references` | refused before any block is written: a rename or merge 422, the migration 409, the strip 409 with `blockers` ([files-and-assets.md](../files-and-assets.md#assets-and-the-file-browser)) |
+| a route's rewrite of stored text: rename, merge, title migration, asset strip | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `text_limits.rewrite_text_limit_violation`, from `page_changes.rewrite_snapshotted_blocks` (`RewriteTextLimitError`) and `routes_assets._strip_references` | refused before any block is written: a rename or merge 422, the migration 409, the strip 409 with `blockers` ([files-and-assets.md](../files-and-assets.md#assets-and-the-file-browser)) |
 | a page delete's copies: per page block, per source, and in total | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK`; the total, `MAX_DELETE_COPY_CHARS` (`unlink.py`) | `unlink._copy_length`, then `text_limits.unlink_refused` on each copy and each source, from `unlink.plan_page_delete` in source order | the source is refused, blocker `limit`, on the delete and its preview alike |
 
 `replay_core._replay_step` stops a replay step, and the edit lands

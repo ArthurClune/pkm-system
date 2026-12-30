@@ -23,7 +23,7 @@ from pkm.title_migration_core import (
     noncanonical_titles,
 )
 from pkm.server.db import open_db, read_txn, write_txn
-from pkm.server.store import (
+from pkm.server.page_changes import (
     append_page_without_rewrite,
     retitle_page_without_rewrite,
     retitle_sidebar_entry,
@@ -172,7 +172,7 @@ def apply_title_migration(
 ) -> TitleMigrationApplyResponse:
     """Re-audit, migrate, activate, and rotate generation in one write
     transaction. A rewritten block over a text limit raises
-    store.RewriteTextLimitError and rolls the whole transaction back."""
+    page_changes.RewriteTextLimitError and rolls the whole transaction back."""
     if db.in_transaction:
         raise RuntimeError("title migration apply cannot run inside a caller transaction")
 

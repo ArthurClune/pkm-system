@@ -1148,7 +1148,7 @@ def test_block_rewrites_has_one_writer():
     writers = sorted(
         str(p.relative_to(src)) for p in src.rglob("*.py")
         for _ in range(p.read_text().count("INTO block_rewrites")))
-    assert writers == ["pkm/server/store.py"]
+    assert writers == ["pkm/server/rewrite_log.py"]
 
 
 def test_the_visited_path_guard_is_written_once() -> None:

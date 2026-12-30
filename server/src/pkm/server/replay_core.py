@@ -18,7 +18,8 @@ from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, BlockOp, BlockUid,
                                UpdateTextOp, text_hash)
 from pkm.contracts.titles import RawTitle, as_raw_title
 from pkm.refs import CanonicalTitle, normalize_title, parse_block_uid
-from pkm.rename import spelled_or_canonical, title_ref_spans
+from pkm.rename import (rewrite_title_refs_map, spelled_or_canonical,
+                        title_ref_spans)
 from pkm.spans import splice, spliced_length
 from pkm.text_limits import (MAX_UNLINK_WORK, text_limit_violation,
                              unlink_refused)
@@ -73,6 +74,60 @@ class BlockRewrite:
     old_text: str
     new_text: str
     kind: RewriteKind = "retitle"
+
+
+def rename_rows(
+    original: str,
+    new: str,
+    replacements: Mapping[str, RawTitle],
+    canonical: Callable[[str], str],
+) -> tuple[BlockRewrite, ...]:
+    """What this rewrite did to one block, as rows for push-time replay.
+
+    One row per title that actually moved in *this* block's text -- a pair
+    whose key it never mentioned is not a rewrite of it -- and every row
+    carries the before/after hashes of the whole rewrite. That is what lets
+    `replay` reassemble the map this rewrite applied
+    (the title migration rewrites several titles in one pass, and applying
+    them one at a time would not reproduce it) without a second table.
+
+    A title a link moved to that the text linked already, as a merge can
+    find, gets a row to itself. The two links read the same from then on,
+    and a stale edit needs to know the block had its own
+    (`ownership`).
+    """
+    before, after = text_hash(original), text_hash(new)
+    moved = {old_title: new_title
+             for old_title, new_title in replacements.items()
+             if rewrite_title_refs_map(
+                 original, {old_title: new_title},
+                 normalize=spelled_or_canonical(
+                     canonical, {old_title: new_title}),
+             ) != original}
+    normalize = spelled_or_canonical(canonical, moved)
+    linked = {canonical(normalize_title(raw))
+              for raw in linked_titles(original)
+              if normalize(raw) not in moved}
+    kept = {title: title for title in moved.values() if title in linked}
+    return tuple(
+        BlockRewrite(before, after, old_title, new_title, "retitle")
+        for old_title, new_title in (*moved.items(), *kept.items()))
+
+
+def delete_rows(
+    original: str, new: str, title: CanonicalTitle, unlinked: bool,
+    copies: Mapping[BlockUid, str],
+) -> tuple[BlockRewrite, ...]:
+    """Replay rows for one delete rewrite: an `unlink` row naming the deleted
+    title, and one `inline` row per block ref copied in. Every row carries
+    the before/after hashes of the whole rewrite."""
+    base, after = text_hash(original), text_hash(new)
+    rows: list[BlockRewrite] = []
+    if unlinked:
+        rows.append(BlockRewrite(base, after, title, "", "unlink"))
+    rows.extend(BlockRewrite(base, after, target, copy, "inline")
+                for target, copy in copies.items())
+    return tuple(rows)
 
 
 @dataclass

@@ -30,7 +30,7 @@ from pkm import refs, spans, text_limits, unlink
 from pkm.database import connect
 from pkm.contracts.ops import BlockUid, Sha256Hex, SyncSeq, text_hash
 from pkm.refs import normalize_title
-from pkm.server import ops_apply, ops_core, replay_core
+from pkm.server import ops_apply, ops_core, replay_core, rewrite_log
 from pkm.server.config import Config
 from pkm.server.db import open_db
 from pkm.test_data.ids import batch_id_of, client_id_of, seq_of, uid_of
@@ -168,14 +168,14 @@ def test_a_batch_reads_a_hashs_rows_once_however_many_ops_record(
     # cache, so the next op read every row again.
     uid = _titled_step(seeded_config, 50)
     read = [0]
-    real = ops_apply._rewrites_within
+    real = ops_apply.rewrites_within
 
     def counted(db, block: BlockUid, base: Sha256Hex, allowance: int):
         got = real(db, block, base, allowance)
         read[0] += 0 if got is None else len(got[0])
         return got
 
-    monkeypatch.setattr(ops_apply, "_rewrites_within", counted)
+    monkeypatch.setattr(ops_apply, "rewrites_within", counted)
     _post(client, _edits(uid, [f"[[t0]] y{i}" for i in range(10)]))
     assert read[0] == 50
     assert _rows_of(seeded_config, uid) == 50 + 10 * 50
@@ -266,11 +266,11 @@ def test_one_statement_charges_a_hashs_rows_and_reads_only_what_fits(
     con = open_db(seeded_config.db_path)
     try:
         def read(allowance: int):
-            return ops_apply._rewrites_within(con, uid, base, allowance)
+            return rewrite_log.rewrites_within(con, uid, base, allowance)
 
         def raw(allowance: int):
-            return con.select(ops_apply._CHARGED_REWRITES,
-                              ops_apply._charge_params(uid, base, allowance))
+            return con.select(rewrite_log._CHARGED_REWRITES,
+                              rewrite_log._charge_params(uid, base, allowance))
 
         got = read(replay_core.MAX_BATCH_REPLAY_WORK)
         assert got is not None
@@ -285,9 +285,9 @@ def test_one_statement_charges_a_hashs_rows_and_reads_only_what_fits(
         # past the rows the allowance could pay for, none are measured
         assert [r["n"] for r in raw(2 * each)] == [3 * each]
         assert read(0) is None
-        assert ops_apply._rewrites_within(
+        assert rewrite_log.rewrites_within(
             con, uid, text_hash("nothing"), 0) == ((), 0)
-        other = ops_apply._rewrites_within(con, uid, text_hash("other"), each)
+        other = rewrite_log.rewrites_within(con, uid, text_hash("other"), each)
         assert other is not None
         assert other[0] == (replay_core.BlockRewrite(
             text_hash("other"), text_hash("after"), "o", "", "unlink"),)
@@ -333,7 +333,7 @@ def test_the_charge_sizes_rows_without_reading_their_text(seeded_config):
         (base, text_hash("after"), "inline", long, long) for _ in range(3)])
     con = open_db(seeded_config.db_path)
     try:
-        got = ops_apply._rewrites_within(con, uid, base,
+        got = rewrite_log.rewrites_within(con, uid, base,
                                          replay_core.MAX_BATCH_REPLAY_WORK)
     finally:
         con.close()
@@ -343,10 +343,10 @@ def test_the_charge_sizes_rows_without_reading_their_text(seeded_config):
     assert _break_overflow_chains(seeded_config.db_path, "block_rewrites")
     con = open_db(seeded_config.db_path)
     try:
-        assert ops_apply._rewrites_within(con, uid, base, cost - 1) is None
+        assert rewrite_log.rewrites_within(con, uid, base, cost - 1) is None
         # the broken chains do fail a read of the text
         with pytest.raises(sqlite3.DatabaseError, match="malformed"):
-            ops_apply._rewrites_within(con, uid, base, cost)
+            rewrite_log.rewrites_within(con, uid, base, cost)
     finally:
         con.close()
 
@@ -360,15 +360,15 @@ def test_a_negative_allowance_still_measures_at_most_one_row(seeded_config):
         (base, text_hash("after"), "unlink", "t", "") for _ in range(20)])
     con = open_db(seeded_config.db_path)
     try:
-        got = ops_apply._rewrites_within(con, uid, base,
+        got = rewrite_log.rewrites_within(con, uid, base,
                                          replay_core.MAX_BATCH_REPLAY_WORK)
         assert got is not None and got[1] % 20 == 0
         each = got[1] // 20
         for allowance in (-each - 1, -100 * each, -1):
             assert [r["n"] for r in con.select(
-                ops_apply._CHARGED_REWRITES,
-                ops_apply._charge_params(uid, base, allowance))] == [each]
-            assert ops_apply._rewrites_within(con, uid, base, allowance) \
+                rewrite_log._CHARGED_REWRITES,
+                rewrite_log._charge_params(uid, base, allowance))] == [each]
+            assert rewrite_log.rewrites_within(con, uid, base, allowance) \
                 is None
     finally:
         con.close()

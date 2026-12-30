@@ -2,8 +2,9 @@
 composition, `store.reindex_refs_for_text`.
 
 Two call sites own that ritual -- op application (`ops_apply._execute`'s
-ReindexRefs effect) and snapshot rewriting (`store.rewrite_snapshotted_blocks`,
-used by rename/merge and the title migration). The delegation tests below fail
+ReindexRefs effect) and snapshot rewriting
+(`page_changes.rewrite_snapshotted_blocks`, used by rename/merge and the title
+migration). The delegation tests below fail
 if either site re-inlines delete -> extract -> insert; the equivalence test
 fails if the two sites ever index the same text differently, whatever code
 they run.
@@ -16,11 +17,12 @@ import pytest
 from rawread import read
 from pkm.contracts.ops import BlockUid, OpBatch, UpdateTextOp
 from pkm.database import Db
-from pkm.server import ops_apply, store
+from pkm.server import ops_apply, page_changes
 from pkm.server.db import open_db
 from pkm.server.ops_apply import apply_batch
 from pkm.server.ops_core import judge_batch
-from pkm.server.store import reindex_refs_for_text, rewrite_snapshotted_blocks
+from pkm.server.page_changes import rewrite_snapshotted_blocks
+from pkm.server.store import reindex_refs_for_text
 from pkm.server.sync_meta import title_reader
 from pkm.test_data.ids import batch_id_of, client_id_of, raw_title_of, uid_of
 
@@ -99,7 +101,7 @@ def test_op_application_reindexes_through_the_shared_composition(
 
 def test_snapshot_rewriting_reindexes_through_the_shared_composition(
         con, monkeypatch):
-    calls = _spy(monkeypatch, store, "reindex_refs_for_text")
+    calls = _spy(monkeypatch, page_changes, "reindex_refs_for_text")
 
     rewritten = rewrite_snapshotted_blocks(
         con, [(uid_of("uid_b3"), "[[Paper]] and ((uid_b1))")],

@@ -357,9 +357,9 @@ def test_delete_inlines_an_embed_of_a_page_block(client):
 
 def test_delete_rolls_back_every_rewrite_when_a_later_one_fails(
         client, seeded_config, monkeypatch):
-    from pkm.server import store
+    from pkm.server import page_changes
 
-    real = store.reindex_refs_for_text
+    real = page_changes.reindex_refs_for_text
     calls = []
 
     def failing_second(db, uid: BlockUid, text, now_ms):
@@ -368,10 +368,10 @@ def test_delete_rolls_back_every_rewrite_when_a_later_one_fails(
             raise RuntimeError("disk on fire")
         return real(db, uid, text, now_ms)
 
-    monkeypatch.setattr(store, "reindex_refs_for_text", failing_second)
+    monkeypatch.setattr(page_changes, "reindex_refs_for_text", failing_second)
     with pytest.raises(RuntimeError, match="disk on fire"):
         client.delete("/api/page/Machine Learning")
-    monkeypatch.setattr(store, "reindex_refs_for_text", real)
+    monkeypatch.setattr(page_changes, "reindex_refs_for_text", real)
 
     assert calls == ["uid_b4", "uid_b5"]
     page = client.get("/api/page/July 7th, 2026").json()
@@ -386,9 +386,9 @@ def test_delete_holds_the_write_lock_from_its_snapshot_on(
     """A batch committing between the delete's snapshot of referencing
     blocks and its rewrite would escape the unlink. The route must hold the
     write lock across the snapshot."""
-    from pkm.server import store
+    from pkm.server import page_changes
 
-    real_plan = store.plan_delete
+    real_plan = page_changes.plan_delete
     outcome = {}
 
     def racing(db, page_id: PageId, title: CanonicalTitle):
@@ -406,7 +406,7 @@ def test_delete_holds_the_write_lock_from_its_snapshot_on(
             con2.close()
         return plan
 
-    monkeypatch.setattr(store, "plan_delete", racing)
+    monkeypatch.setattr(page_changes, "plan_delete", racing)
     assert client.delete("/api/page/Machine Learning").status_code == 200
     assert outcome == {"locked": True}
 

@@ -34,7 +34,8 @@ from pkm.schema import DDL
 from pkm.server.db import init_db, open_db
 from pkm.server import ops_core
 from pkm.server.ops_apply import apply_batch
-from pkm.server.store import fetch_page, rename_page_rows
+from pkm.server.page_changes import rename_page_rows
+from pkm.server.store import fetch_page
 from pkm.server.sync_meta import title_reader
 
 if TYPE_CHECKING:

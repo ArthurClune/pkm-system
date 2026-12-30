@@ -18,7 +18,8 @@ def test_concurrent_page_delete_cannot_land_inside_the_batch(
         client, seeded_config, monkeypatch):
     from pkm.server import ops_apply
     from pkm.server.db import open_db
-    from pkm.server.store import delete_page_rows, fetch_page
+    from pkm.server.page_changes import delete_page_rows
+    from pkm.server.store import fetch_page
 
     real_context_for = ops_apply._context_for
     ai_title = canonical_title_of("AI")
@@ -49,7 +50,8 @@ def test_concurrent_rename_cannot_resurrect_the_old_title(
         client, seeded_config, monkeypatch):
     from pkm.server import ops_apply
     from pkm.server.db import open_db
-    from pkm.server.store import fetch_page, rename_page_rows
+    from pkm.server.page_changes import rename_page_rows
+    from pkm.server.store import fetch_page
     from pkm.server.sync_meta import title_reader
 
     real_hint_page = ops_apply._hint_page

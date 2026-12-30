@@ -268,7 +268,7 @@ the server journals them to bring the client back.
 ## Stale batches
 
 An offline device that never pulled a page delete still holds edits against
-the page. `apply_batch` asks `store.stale_titles` for the titles deleted
+the page. `apply_batch` asks `rewrite_log.stale_titles` for the titles deleted
 after the batch's `seen_seq`; a batch without `seen_seq` pays no query.
 Those edits apply with their links to the deleted page made plain or fenced,
 never resolved ([contract](contracts/write-path.md#stale-batches)). A fenced
@@ -311,10 +311,10 @@ look like making a new one. For the same reason the rows are never pruned.
 
 ## Page mutations and the sidebar
 
-`store.py` page mutations never commit; routes own the transaction. Rename
+`page_changes.py` page mutations never commit; routes own the transaction. Rename
 rewrites every referencing block through `rename.py` and, with `allow_merge`,
 merges by concatenating blocks. `DELETE /api/page/{title}` runs
-`store.delete_page_unlinking`, which plans with `unlink.plan_page_delete`
+`page_changes.delete_page_unlinking`, which plans with `unlink.plan_page_delete`
 before any write. Links to the page become plain text and `((uid))` refs to
 its blocks become copies. A reference the delete cannot remove refuses it
 whole, with `blockers`
@@ -370,12 +370,12 @@ for minutes.
 
 | Work | Charge |
 |---|---|
-| reading the rows from one base hash (`ops_apply._rewrites_within`) | each row's old and new text in bytes, plus `ROW_CHARS`, sized before any text loads (`_CHARGED_REWRITES`) |
+| reading the rows from one base hash (`rewrite_log.rewrites_within`) | each row's old and new text in bytes, plus `ROW_CHARS`, sized before any text loads (`_CHARGED_REWRITES`) |
 | an unlink | what the capped unlink can read (`unlink.unlink_reads`) |
 | a rename | the text it scans plus the text it splices, since a longer title grows every link |
 | the [rows](#replayed-rewrites) an op records for a step that changed its text (`replay_core._charged`) | each row's old and new text, plus `ROW_CHARS`; an inline row's new text is its copy |
 | a move or delete of a large subtree, which rewrites or hashes every descendant | nothing |
-| the stale-title loads (`store.stale_titles`, `store.older_pages`), each at most once per batch | nothing; linear in the pages deleted since the batch's `seen_seq`, which the client sends |
+| the stale-title loads (`rewrite_log.stale_titles`, `rewrite_log.older_pages`), each at most once per batch | nothing; linear in the pages deleted since the batch's `seen_seq`, which the client sends |
 
 The uncharged costs grow with stored data, and a batch can repeat them
 ([SECURITY.md § Known limitations](../SECURITY.md#known-limitations)).

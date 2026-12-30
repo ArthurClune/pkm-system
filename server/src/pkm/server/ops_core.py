@@ -151,6 +151,30 @@ def judge_batch(batch: OpBatch) -> JudgedBatch:
     return JudgedBatch(batch)
 
 
+def placing_title(op: BlockOp) -> RawTitle | None:
+    """The title that says which page `op` makes or puts a block on; None
+    for an op that names none. A child goes on its parent's page, whatever
+    its page_title says."""
+    if isinstance(op, CreatePageOp):
+        return op.page_title
+    if isinstance(op, (CreateOp, MoveOp)) and op.parent_uid is None:
+        return op.page_title
+    return None
+
+
+def placed_on(op: BlockOp, title: CanonicalTitle) -> BlockOp:
+    """`op`, one `placing_title` gives a title for, naming `title`."""
+    if isinstance(op, CreatePageOp):
+        return CreatePageOp(op=op.op, page_title=title)
+    if isinstance(op, MoveOp):
+        return MoveOp(op=op.op, uid=op.uid, parent_uid=op.parent_uid,
+                      order_idx=op.order_idx, page_title=title)
+    assert isinstance(op, CreateOp)
+    return CreateOp(op=op.op, uid=op.uid, page_title=title,
+                    parent_uid=op.parent_uid, order_idx=op.order_idx,
+                    text=op.text, heading=op.heading, view_type=op.view_type)
+
+
 SkipKind = Literal["noop", "orphan_structural", "orphan_edit",
                    "diverted_create", "move_parent_missing", "move_cycle",
                    "stale_create", "stale_move"]
@@ -175,9 +199,9 @@ class Skip:
     - move_cycle: block and target both exist, but the target is the block
       or one of its descendants (two devices moved blocks under each other
       concurrently); it stays put and a note says why
-    - stale_create: a top-level create whose page was deleted before the
-      sending device saw the delete (`page_stale`); it is not applied and
-      its text lands
+    - stale_create: a top-level create whose page was deleted, renamed
+      first or not, before the sending device saw the delete
+      (`page_stale`); it is not applied and its text lands
     - stale_move: a top-level move to such a page; the block stays put and
       a note says why
 
@@ -204,8 +228,8 @@ def classify_skip(
     a create/move's parent_uid does (ignored when parent_uid is None);
     `parent_chain` a move's target parent and its ancestors (read only for
     a move whose block and parent both exist); `page_stale` whether the
-    page_title of a top-level create / move (parent_uid None) is a page
-    deleted since the batch's `seen_seq`."""
+    page that had the page_title of a top-level create / move (parent_uid
+    None) at the batch's `seen_seq` has been deleted since."""
     if isinstance(op, CreatePageOp):
         return None
     if isinstance(op, CreateOp):
@@ -496,8 +520,9 @@ class SkipContext:
 class LandedSkipContext:
     """An orphan_edit, diverted_create, stale_create or orphan_structural
     with an entry to land. `hint_page` is the stored title of the page
-    op.page_title, the client's hint, names now, or None; it picks the
-    header's link-vs-code-span label (`conflict_notes.conflict_label`).
+    op.page_title, the client's hint, means, whatever it is titled now, or
+    None; it picks the header's link-vs-code-span label
+    (`conflict_notes.conflict_label`).
 
     `siblings`: the live blocks of an orphan move's destination sibling
     group, which the client's optimistic apply shifted and the server did

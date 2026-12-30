@@ -59,7 +59,7 @@ from pkm.server.ops_core import (Effect, OpTextLimitViolation,
                                  rewrite_effects)
 from pkm.server.replay_core import RewriteStep, StepKey
 from pkm.server.run import serve as serve_as_production
-from pkm.server.rewrite_log import stale_titles
+from pkm.server.rewrite_log import SeenEvents, load_events
 from pkm.text_limits import TextLimitViolation
 
 PORT = int(os.environ.get("PROPTEST_PORT", "8978"))
@@ -211,18 +211,18 @@ def build_template(path: Path) -> None:
         con.close()
 
 
-# Harness-only teeth for the sync oracle's "delete wins": while armed, every
-# batch is stale for no title, as before stale batches existed, so a stale
-# create or link re-creates a deleted page. ops_apply reads stale_titles
+# Harness-only teeth for the sync oracle's "delete wins": while armed, no
+# batch learns of a rename, merge or delete since its seen_seq, so a stale
+# create or link re-creates a deleted page. ops_apply reads load_events
 # through its module global, which build_app points here; disarmed, it is
 # the real function. Module state, not per app: one harness app serves at a
 # time, and build_app and every reset disarm it.
 _stale_teeth = {"empty": False}
 
 
-def _stale_titles_with_teeth(db: Db,
-                             seen_seq: SyncSeq | None) -> frozenset[CanonicalTitle]:
-    return frozenset() if _stale_teeth["empty"] else stale_titles(db, seen_seq)
+def _load_events_with_teeth(db: Db, seen_seq: SyncSeq) -> SeenEvents:
+    seen = load_events(db, seen_seq)
+    return seen._replace(events=()) if _stale_teeth["empty"] else seen
 
 
 # Harness-only teeth for the sync oracle's "conflict noise": while armed, a
@@ -367,7 +367,7 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         await broadcast(message)
 
     app.state.hub.broadcast = recording_broadcast
-    ops_apply.stale_titles = _stale_titles_with_teeth
+    ops_apply.load_events = _load_events_with_teeth
     _stale_teeth["empty"] = False
     ops_apply.rewrite_effects = _rewrite_effects_with_teeth
     _rewrite_teeth["drop_replayed"] = False

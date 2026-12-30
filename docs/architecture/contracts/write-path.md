@@ -15,16 +15,16 @@ belongs to one row sits in that row.
 | Op, situation | Outcome | Reason |
 |---|---|---|
 | any op in the batch is a 400 | nothing in the batch is written: `post_ops` applies it inside one `write_txn`, which a raise rolls back | a client keeps or [discards](../sync-recovery.md#a-batch-the-server-rejects) a batch whole |
-| top-level `create` | lands on `page_title`'s page, created if absent (`ops_apply._resolve_page`) | with no parent, the op names the page |
+| top-level `create` | lands on `page_title`'s page, created if absent (`ops_apply._resolve_page`). In a [stale batch](#stale-batches), that is the page the title [went to](#where-a-title-went) | with no parent, the op names the page |
 | `create` under a live parent | see [Concurrent structure edits](#concurrent-structure-edits) | |
 | `create`, any | the block stores the op's `text` (as [Stale batches](#stale-batches) leaves it), `heading` and `view_type`, with `collapsed` false (`plan_op`'s `InsertBlock`; `ops_apply._execute` inserts `collapsed` 0) | one op makes the block as the client drew it; collapse is view state |
-| top-level `move` with a `page_title` | lands on that page, created if absent | |
+| top-level `move` with a `page_title` | as a top-level `create` | |
 | top-level `move` without a `page_title` | stays on its page | `MoveOp.page_title` absent means the current page |
 | `move` that changes the block's page | the block and every descendant take the new page (`SetPageId` over the subtree) | a child sits on its parent's page |
 | `delete` | removes the block and every descendant | |
 | `set_heading`, `set_view_type`, `set_collapsed` | sets that one field | |
 | `create_page`, page absent | creates the page, empty | |
-| `create_page`, page exists | nothing changes; not an error | an empty page made offline has only this op to carry its title, and a retry sends it again (`CreatePageOp`) |
+| `create_page`, page exists, under this title or the one it [went to](#where-a-title-went) | nothing changes; not an error | an empty page made offline has only this op to carry its title, and a retry sends it again (`CreatePageOp`) |
 | a blank `page_title` (`is_blank_title`) that a `create`, `create_page` or `move` resolves | resolves to `UNTITLED_PAGE_TITLE`, one page for every blank title; never a 400 | `min_length=1` lets a whitespace-only title through, and a 400 would lose the rest of an offline client's batch |
 | text a write stores: an op's, a replay's or a conflict entry's | each `[[T]]`, `#T` and leading `T::` ref creates page T if absent (`ReindexRefs`, `store.index_ref`); a blank, refused or over-long title creates none | a `refs` row points at a page row |
 
@@ -46,8 +46,8 @@ conflict on a block the same day appends under the same header.
 | Case | Header text |
 |---|---|
 | Block exists, hash mismatch | `` [[conflict]] [[Page]] — overwritten by ((uid)) `` |
-| Block gone, hint names an existing page | `` [[conflict]] [[Page]] — edit to a block the server no longer has `` |
-| Block gone, hint names no current page | `` [[conflict]] `Page` (page not found) — edit to a block the server no longer has `` |
+| Block gone, hint names an existing page, by the title it [went to](#where-a-title-went) | `` [[conflict]] [[Page]] — edit to a block the server no longer has `` |
+| Block gone, hint names no current page, or one that is `gone`, though another page has the title now. `Page` is the title as sent | `` [[conflict]] `Page` (page not found) — edit to a block the server no longer has `` |
 | Block gone, hint missing, blank or [refused](../titles-and-refs.md#refused-titles) | `` [[conflict]] (page unknown) — edit to a block the server no longer has `` |
 | Block exists, move target gone or inside it, or a replayed edit over a text limit | `` [[conflict]] [[Page]] — ((uid)) `` |
 | Guarded `delete` whose subtree changed, or an undo's or redo's (`copy_unless`) that takes another client's words | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
@@ -161,8 +161,8 @@ null where nothing landed.
 | `update_text`, block gone | text lands | `block_not_found` | the uid |
 | `create`, parent gone | not created; text lands | `parent_not_found` | created uid with its page, and parent uid |
 | `move`, parent gone | block stays; `move skipped: target parent <uid> not found` | `parent_not_found` | the parent uid, then the moved subtree |
-| top-level `create` into a page deleted since `seen_seq` | not created; text lands under the deleted page's name | `page_deleted` | the created uid |
-| top-level `move` onto such a page | block stays; `` move skipped: page `Page` was deleted `` | `page_deleted` | the moved subtree |
+| top-level `create` into a page deleted since `seen_seq`, [renamed first](#where-a-title-went) or not | not created; text lands under the title as sent | `page_deleted` | the created uid |
+| top-level `move` onto such a page | block stays; `` move skipped: page `Page` was deleted ``, the title as sent | `page_deleted` | the moved subtree |
 
 - Where a row lands text, a blank text lands nothing. A conflict, by
   contrast, keeps a blank losing text.
@@ -193,17 +193,51 @@ text under:
 
 ## Stale batches
 
-A deletion is stale for a batch when its `page_deletions` row has a `seq`
-above the batch's `seen_seq` (`rewrite_log.stale_titles`). A batch without
-`seen_seq` has none; one beyond the journal head treats every deletion as
-stale. A page re-created after its delete still matches until its row is
-pruned.
+The `page_renames` and `page_deletions` rows together, in `seq` order, are the
+events. `rewrite_log.load_events` says which count for a batch:
+
+| `seen_seq` | Events that count |
+|---|---|
+| absent | none |
+| at or below the journal head | those with a `seq` above it |
+| beyond the journal head | all, since it is from a replaced database |
+
+### Where a title went
+
+`page_events.PageEvents.follow` takes the events that count, in order. It
+compares titles as the batch's title reader spells them, and looks up a blank
+one as `UNTITLED_PAGE_TITLE`.
+
+| Event | The title (`Fate.kind`) | Reason |
+|---|---|---|
+| a rename or merge away from it | `moved`: it becomes the new title, and is followed on from there | |
+| a delete of it | `gone`, whatever comes later | a page made since under the title is another |
+| a rename to it that is no merge, before any event of the two rows above | `unnamed`: it stays as sent, whatever comes later | no page had the title at `seen_seq`, so the sender meant one it made, not the page that borrowed the name |
+| any other, a merge into it included | no change; `same` when no event changes it | |
+
+A daily note's delete is no event. An op whose page was renamed or merged to a
+day deleted since makes that day again.
+
+| Op, its `page_title` | Outcome |
+|---|---|
+| `create_page`, top-level `create` or `move`: `moved` | applied as if it named the new title |
+| the same: `same` or `unnamed` | applied as sent |
+| `create_page`: `gone` | dropped, not reported; the replica removes its page (`dropStrandedLocalPages`) |
+| top-level `create`: `gone` | skipped as `stale_create` (a `SkipKind`), reported `page_deleted` (a `SkipReason`) ([above](#missing-targets)) |
+| top-level `move`: `gone` | skipped as `stale_move`, reported `page_deleted` ([above](#missing-targets)) |
+| `create` or `move` under a live parent | not looked up: the [parent's page](#concurrent-structure-edits) places it |
+| `update_text`, block gone; `create`, parent gone | names the page in the [header](#conflicts) |
+| top-level `move`, block gone: `moved` | the destination siblings journalled are the new title's page's |
+| the same: `same`, `unnamed` or `gone` | they are those of the page with the title as sent |
+
+### Links in a stale batch
+
+A stale title is one that an event that counts deleted
+(`page_events.deleted_titles`). A page re-created after its delete still
+matches until its row is pruned.
 
 | Op in a stale batch | Outcome |
 |---|---|
-| `create_page` for a stale title | dropped, not reported; the replica removes its page (`dropStrandedLocalPages`) |
-| top-level `create` with a stale `page_title` | skipped as `stale_create` (a `SkipKind`), reported `page_deleted` (a `SkipReason`) ([above](#missing-targets)) |
-| top-level `move` with a stale `page_title` | skipped as `stale_move`, reported `page_deleted` ([above](#missing-targets)) |
 | a `create`'s or hashless `update_text`'s text linking a stale title | the links become plain text (`replay_core.unlink_stale_text`) |
 | a hashed `update_text`'s text, the same | the links become plain text, but for those [the replay owns](#conflicts) |
 | a hashed `update_text` that lands `over_limit`, or whose block is gone | every link to a stale title becomes plain text |

@@ -211,21 +211,6 @@ def load_older_events(db: Db, up_to: SyncSeq) -> tuple[PageEvent, ...]:
                  db.select(_EVENTS_UP_TO, {"up_to": up_to}))
 
 
-def stale_titles(db: Db,
-                 seen_seq: SyncSeq | None) -> frozenset[CanonicalTitle]:
-    """Titles deleted after the journal position a batch was made against.
-    None means the client did not say, so nothing is stale and no query
-    runs. A seen_seq beyond the journal's head comes from a replaced
-    database: every recorded deletion is then newer than what it saw."""
-    if seen_seq is None:
-        return frozenset()
-    rows = db.select(
-        "SELECT DISTINCT title FROM page_deletions WHERE seq > ?"
-        "  OR ? > (SELECT COALESCE(MAX(seq), 0) FROM changes)",
-        (seen_seq, seen_seq))
-    return frozenset(r["title"] for r in rows)
-
-
 def live_titles(db: Db,
                 titles: AbstractSet[str]) -> frozenset[CanonicalTitle]:
     """Those of `titles` a page holds."""
@@ -239,11 +224,11 @@ def live_titles(db: Db,
 
 def older_pages(db: Db,
                 seen_seq: SyncSeq | None) -> frozenset[CanonicalTitle]:
-    """Of `stale_titles`, those a page made before the title's last delete
-    holds now: it was renamed to the title since, so it is not the page
-    deleted, nor one made in its place. Only the importer makes a page with
-    no creation time, and it starts a database with no deletes. A
-    `seen_seq` of None matches no row."""
+    """Of the titles deleted after `seen_seq`, those a page made before the
+    title's last delete holds now: it was renamed to the title since, so it
+    is not the page deleted, nor one made in its place. Only the importer
+    makes a page with no creation time, and it starts a database with no
+    deletes. A `seen_seq` of None matches no row."""
     rows = db.select(
         "SELECT p.title FROM pages p JOIN ("
         "  SELECT title, MAX(deleted_at) AS deleted_at FROM page_deletions"

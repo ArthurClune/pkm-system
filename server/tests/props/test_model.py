@@ -16,7 +16,7 @@ from props.harness import DAILY_TITLE
 from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
                                LONG_WITHIN_CAP, NEST_IN_CODE, PAST_LIMIT_TEXTS,
                                TEXT_CAP)
-from props.model import (CLIENT, MBlock, Model, Outcome, Rewrite, link_counts, positions_after,
+from props.model import (CLIENT, Event, MBlock, Model, Outcome, Rewrite, link_counts, positions_after,
                          replay_chain, unlink_stale)
 from props.strategies import (PAGES, batch_for, cli_batch, op_for, seed_tree,
                               texts, uid_pool)
@@ -340,7 +340,7 @@ def test_delete_missing_page_is_404():
     m = model()
     m.pages.discard("Gamma")
     assert m.delete_page(raw_title_of("Gamma"), {}, seq=seq_of(9)).status == 404
-    assert m.deletions == []
+    assert m.events == []
 
 
 def test_delete_page_refused_by_an_attribute_naming_it():
@@ -354,7 +354,7 @@ def test_delete_page_refused_by_an_attribute_naming_it():
     assert out.blockers == {B: "used_as_attribute", C: "attribute",
                             "other_1": "used_as_attribute"}
     assert m.snapshot() == before and "Alpha" in m.pages
-    assert m.deletions == [] and m.rewrites == {}
+    assert m.events == [] and m.rewrites == {}
 
 
 def test_delete_page_refused_when_a_copy_would_add_an_attribute():
@@ -379,7 +379,7 @@ def test_delete_page_removes_its_blocks_and_rewrites_references():
     assert m.blocks[B].text == "see Alpha copy Alpha inner  #Beta"
     assert m.blocks[C].text == "untouched [[Beta]]"
     assert out.rewrite("[[Alpha]] x")[0] == "Alpha x"
-    assert "Alpha" not in m.pages and m.deletions == [("Alpha", 9)]
+    assert "Alpha" not in m.pages and m.events == [Event(seq_of(9), "Alpha", None)]
     assert m.rewrites == {B: [Rewrite(
         text_hash(f"see [[Alpha]] (({P})) #Beta"),
         text_hash("see Alpha copy Alpha inner  #Beta"),
@@ -654,7 +654,7 @@ def test_rename_page_refuses_a_missing_page_and_a_taken_title():
     m = model(blk(A), blk(B, page="Beta"))
     assert m.rename_page(raw_title_of("Delta"), raw_title_of("Echo")) == 404
     assert m.rename_page(raw_title_of("Alpha"), raw_title_of("Beta")) == 409
-    assert m.renames == []
+    assert m.events == []
 
 
 def test_rename_page_records_a_rename_and_a_merge():
@@ -662,8 +662,82 @@ def test_rename_page_records_a_rename_and_a_merge():
     alpha, delta, beta = map(raw_title_of, ("Alpha", "Delta", "Beta"))
     assert m.rename_page(alpha, delta, seq=seq_of(3)) == 200
     assert m.rename_page(delta, beta, merge=True, seq=seq_of(7)) == 200
-    assert m.renames == [("Alpha", "Delta", False, 3),
-                         ("Delta", "Beta", True, 7)]
+    assert m.events == [Event(seq_of(3), "Alpha", "Delta"),
+                        Event(seq_of(7), "Delta", "Beta", merged=True)]
+
+
+# --- contracts/write-path.md § Stale batches, Where a title went ------------
+
+def history(*events: tuple[str, str | None]) -> Model:
+    """Pages Alpha, Beta and Gamma after `events`: a rename or merge as
+    `(old, new)`, a delete as `(title, None)`; the first at journal position
+    10, each next one 10 on."""
+    m = model()
+    for i, (old, new) in enumerate(events, start=1):
+        seq = seq_of(10 * i)
+        if new is None:
+            m.pages.add(old)   # a page made again since its last delete
+            assert m.delete_page(raw_title_of(old), {}, seq).status == 200
+        else:
+            assert m.rename_page(raw_title_of(old), raw_title_of(new),
+                                 new in m.pages, seq) == 200
+    return m
+
+
+@pytest.mark.parametrize("events, name, expected", [
+    ((), "Alpha", ("same", "Alpha")),
+    ((("Beta", "Delta"),), "Alpha", ("same", "Alpha")),
+    ((("Beta", "Alpha"),), "Alpha", ("same", "Alpha")),         # a merge
+    ((("Alpha", "Delta"),), "Alpha", ("moved", "Delta")),
+    ((("Alpha", "Beta"),), "Alpha", ("moved", "Beta")),
+    ((("Alpha", "Delta"), ("Delta", "Beta")), "Alpha", ("moved", "Beta")),
+    ((("Alpha", "Delta"), ("Delta", "Alpha")), "Alpha", ("moved", "Alpha")),
+    ((("Alpha", "Delta"), ("Beta", "Alpha")), "Alpha", ("moved", "Delta")),
+    ((("Alpha", None),), "Alpha", ("gone", "Alpha")),
+    ((("Alpha", "Delta"), ("Delta", None)), "Alpha", ("gone", "Delta")),
+    ((("Alpha", None), ("Beta", "Alpha")), "Alpha", ("gone", "Alpha")),
+    ((("Alpha", "Delta"),), "Delta", ("unnamed", "Delta")),
+    ((("Alpha", "Delta"), ("Delta", None)), "Delta", ("unnamed", "Delta")),
+    ((("Alpha", "Delta"), ("Delta", "Beta")), "Delta", ("unnamed", "Delta")),
+])
+def test_where_a_title_went(events, name, expected):
+    assert history(*events).where(name, seq_of(0)) == expected
+
+
+def test_only_the_events_after_seen_seq_count():
+    m = history(("Alpha", "Delta"), ("Delta", None))
+    assert m.where("Alpha", None) == ("same", "Alpha")
+    assert m.where("Alpha", seq_of(9)) == ("gone", "Delta")
+    assert m.where("Alpha", seq_of(10)) == ("same", "Alpha")
+    assert m.where("Delta", seq_of(10)) == ("gone", "Delta")
+    assert m.where("Delta", seq_of(20)) == ("same", "Delta")
+
+
+def test_ops_go_to_the_page_a_title_went_to():
+    m = model(blk(A), blk(B, page="Beta"))
+    assert m.rename_page(raw_title_of("Alpha"), raw_title_of("Delta"),
+                         seq=seq_of(5)) == 200
+    out = m.apply([create(X, 0, page="Alpha"), move(B, None, 0, page="Alpha"),
+                   {"op": "create_page", "page_title": "Alpha"}],
+                  seen_seq=seq_of(4))
+    assert out.skipped == () and "Alpha" not in m.pages
+    assert m.blocks[X].page == m.blocks[B].page == "Delta"
+    assert out.paths == ("create: on a page renamed since",
+                         "move: onto a page renamed since")
+
+
+def test_ops_on_a_page_renamed_then_deleted_are_skipped():
+    m = model(blk(B, page="Beta"))
+    assert m.rename_page(raw_title_of("Alpha"), raw_title_of("Delta"),
+                         seq=seq_of(5)) == 200
+    assert m.delete_page(raw_title_of("Delta"), {}, seq_of(6)).status == 200
+    out = m.apply([create(X, 0, page="Alpha", text="lost"),
+                   move(B, None, 0, page="Alpha"),
+                   {"op": "create_page", "page_title": "Alpha"}],
+                  seen_seq=seq_of(4))
+    assert [s[3] for s in out.skipped] == ["page_deleted"] * 2
+    assert out.kept_texts == ("lost",) and m.blocks[B].page == "Beta"
+    assert m.pages == {"Beta", "Gamma"}
 
 
 def test_a_replay_ends_part_way_at_the_current_text():

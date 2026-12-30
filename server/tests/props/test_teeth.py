@@ -27,6 +27,7 @@ from pkm.database import Db
 from pkm.server import ops_apply, ops_core, replay_core
 from pkm.server.ops_apply import BatchReplay
 from pkm.server.ops_core import OpContext
+from pkm.server.page_events import Fate, PageEvents
 from pkm.server.replay_core import RewriteHistory
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
@@ -99,6 +100,17 @@ def test_ops_asks_about_every_block_that_goes(
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=600, stateful_step_count=30))),
         "no_text_lost")
+
+
+def test_ops_follows_a_renamed_page(monkeypatch: pytest.MonkeyPatch
+                                    ) -> None:
+    """No event moves a title, so an op from before a page's rename or
+    delete goes on whichever page has the title now, or makes one."""
+    monkeypatch.setattr(PageEvents, "follow", lambda self, title, window:
+                        Fate("same", title, (), ()))
+    expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
+        settings(TEETH, max_examples=200, stateful_step_count=30))),
+        "model_agrees", "deletes_agree", "skips_match_model")
 
 
 def _walk_ends_at(monkeypatch: pytest.MonkeyPatch,

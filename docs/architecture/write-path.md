@@ -267,11 +267,20 @@ the server journals them to bring the client back.
 
 ## Stale batches
 
-An offline device that never pulled a page delete still holds edits against
-the page. `apply_batch` asks `rewrite_log.stale_titles` for the titles deleted
-after the batch's `seen_seq`; a batch without `seen_seq` pays no query.
-Those edits apply with their links to the deleted page made plain or fenced,
-never resolved ([contract](contracts/write-path.md#stale-batches)). A fenced
+An offline device that never pulled a page's rename or delete still holds
+edits against the page. `apply_batch` loads the renames, merges and deletes
+after the batch's `seen_seq` (`rewrite_log.load_events`); a batch without
+`seen_seq` pays no query.
+
+**The page an op names is the one that had the title when its device last
+synced**, wherever renames took it since
+([contract](contracts/write-path.md#where-a-title-went)). A line added offline
+lands on the renamed page, and does not make the old one again. Asking only
+whether a page has the title now would not do, since another page may have
+taken it.
+
+Links to a deleted page are made plain or fenced, never resolved
+([contract](contracts/write-path.md#links-in-a-stale-batch)). A fenced
 link stops resolving, and every character the user wrote stays. A hashed edit
 asks the block's rewrites first
 [which page a title meant](#links-to-a-deleted-title).
@@ -375,7 +384,7 @@ for minutes.
 | a rename | the text it scans plus the text it splices, since a longer title grows every link |
 | the [rows](#replayed-rewrites) an op records for a step that changed its text (`replay_core._charged`) | each row's old and new text, plus `ROW_CHARS`; an inline row's new text is its copy |
 | a move or delete of a large subtree, which rewrites or hashes every descendant | nothing |
-| the stale-title loads (`rewrite_log.stale_titles`, `rewrite_log.older_pages`), each at most once per batch | nothing; linear in the pages deleted since the batch's `seen_seq`, which the client sends |
+| the event loads (`rewrite_log.load_events`, `rewrite_log.older_pages`), each at most once per batch | nothing; linear in the pages renamed and deleted since the batch's `seen_seq`, which the client sends |
 
 The uncharged costs grow with stored data, and a batch can repeat them
 ([SECURITY.md § Known limitations](../SECURITY.md#known-limitations)).

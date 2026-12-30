@@ -28,6 +28,11 @@ class PageEvent:
     merged: bool = False
 
 
+def deleted_titles(events: Sequence[PageEvent]) -> frozenset[CanonicalTitle]:
+    """The title of each page `events` deleted, as it was at its delete."""
+    return frozenset(event.old for event in events if event.new is None)
+
+
 @dataclass(frozen=True)
 class Window:
     """The journal positions whose events count: low < seq <= high, for any

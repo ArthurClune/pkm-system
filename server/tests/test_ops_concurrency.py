@@ -24,9 +24,9 @@ def test_concurrent_page_delete_cannot_land_inside_the_batch(
     real_context_for = ops_apply._context_for
     ai_title = canonical_title_of("AI")
 
-    def racing(db, op, now_ms, is_stale=None, **kwargs):
+    def racing(db, op, now_ms, page_stale=False, **kwargs):
         # sees uid_b6 still on "AI"
-        ctx = real_context_for(db, op, now_ms, is_stale, **kwargs)
+        ctx = real_context_for(db, op, now_ms, page_stale, **kwargs)
         con2 = open_db(seeded_config.db_path)
         con2.execute("PRAGMA busy_timeout=50")
         with pytest.raises(sqlite3.OperationalError, match="locked"):
@@ -58,9 +58,9 @@ def test_concurrent_rename_cannot_resurrect_the_old_title(
     ml_title = canonical_title_of("Machine Learning")
     ml_renamed_title = canonical_title_of("ML Renamed")
 
-    def racing(db, page_title: RawTitle | None, canonical):
+    def racing(db, page_title: RawTitle | None, replay, canonical):
         # the page: not renamed yet
-        stored = real_hint_page(db, page_title, canonical)
+        stored = real_hint_page(db, page_title, replay, canonical)
         con2 = open_db(seeded_config.db_path)
         con2.execute("PRAGMA busy_timeout=50")
         page = fetch_page(con2, ml_title)

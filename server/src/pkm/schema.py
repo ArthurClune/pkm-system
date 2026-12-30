@@ -271,7 +271,7 @@ CREATE TABLE IF NOT EXISTS conflict_headers(
 -- The title of each page a user deleted and the journal seq the delete left
 -- behind. A stale device's batch (seen_seq below that seq) must not
 -- re-create the page from edits made before it saw the delete, so the push
--- consults this table (rewrite_log.stale_titles). Daily-note titles and the
+-- consults this table (rewrite_log.load_events). Daily-note titles and the
 -- journal cleanup record nothing, and a merge is in page_renames.
 -- Push-time resolution only,
 -- like block_rewrites: no journal trigger, never replicated, and pruned to

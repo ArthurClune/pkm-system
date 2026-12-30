@@ -27,6 +27,9 @@ T = TypeVar("T")
 # where the server lands conflict headers: ops there would interleave with
 # them and break the model's agreement with the server.
 PAGES = ("Alpha", "Beta", "Gamma")
+# A title pages get only by a rename, or from an op that names it after one.
+RENAMED = "Delta"
+TITLES = (*PAGES, RENAMED)
 
 # Fails UID_RE (space, "!"), so an op carrying it is a 400.
 INVALID_UID = "not a uid!"
@@ -185,17 +188,17 @@ def _edit_text(draw: st.DrawFn, model: Model, uid: BlockUid,
     return before if choice == "before" else f"{before} {draw(st.sampled_from(_WORDS))}"
 
 
-def _page(draw: st.DrawFn, stale: Sequence[str]) -> str:
-    """A page title; in a stale batch, half the time one of its deleted
-    `stale` titles, so its creates and moves reach the stale-page rows.
-    Its texts link them too (`texts`' `linked`)."""
-    if stale and draw(st.booleans()):
-        return draw(st.sampled_from(stale))
+def _page(draw: st.DrawFn, moved: Sequence[str]) -> str:
+    """A page title; in a stale batch, half the time one of `moved`, the
+    titles a page has lost or taken since, so its creates and moves reach
+    every row of where a title went."""
+    if moved and draw(st.booleans()):
+        return draw(st.sampled_from(moved))
     return draw(st.sampled_from(PAGES))
 
 
 def _create_op(draw: st.DrawFn, model: Model, uids: Sequence[BlockUid],
-               stale: Sequence[str]) -> dict:
+               stale: Sequence[str], moved: Sequence[str]) -> dict:
     """A create of a uid that is not live (1 in 40 is live, a 400), at top
     level or under a live, deleted or never-existed parent."""
     free = [u for u in uids if u not in model.blocks]
@@ -204,7 +207,7 @@ def _create_op(draw: st.DrawFn, model: Model, uids: Sequence[BlockUid],
         draw, [(39 if free else 0, free), (1 if taken else 0, taken)])))
     parent = _weighted(draw, [(3, None), (7, "target")])
     return {"op": "create", "uid": uid,
-            "page_title": _page(draw, stale),
+            "page_title": _page(draw, moved),
             "parent_uid": (None if parent is None
                            else _target(draw, model, uids)),
             "order_idx": _order_idx(draw, model),
@@ -227,18 +230,19 @@ def _move_parent(draw: st.DrawFn, model: Model, uids: Sequence[BlockUid],
 
 @st.composite
 def op_for(draw: st.DrawFn, model: Model, uids: list[BlockUid],
-           stale: Sequence[str] = ()) -> dict:
-    """One op of the eight kinds, in the wire shape of pkm.contracts.ops,
-    drawn against `model` as it stands. `create` is drawn less often than
-    the rest: the uid pool is only 8-12 wide, so a uniform draw exhausts
-    it (every later create hits an already-live uid, a 400) well before a
-    batch runs out of ops. About 1 in 150 ops carries an invalid uid, so
-    the 400 path is reached that way too."""
+           stale: Sequence[str] = (), moved: Sequence[str] = ()) -> dict:
+    """One op of the eight kinds, in the wire shape of pkm.contracts.ops, drawn
+    against `model` as it stands. Its text can link the deleted `stale` titles,
+    and its page_title be one of `moved` (`_page`). `create` is drawn less
+    often than the rest: the uid pool is only 8-12 wide, so a uniform draw
+    exhausts it (every later create hits an already-live uid, a 400) well
+    before a batch runs out of ops. About 1 in 150 ops carries an invalid uid,
+    so the 400 path is reached that way too."""
     kind = _weighted(draw, [*((4, k) for k in _KINDS[1:]), (1, "create")])
     if kind == "create_page":
-        return {"op": "create_page", "page_title": _page(draw, stale)}
+        return {"op": "create_page", "page_title": _page(draw, moved)}
     if kind == "create":
-        op = _create_op(draw, model, uids, stale)
+        op = _create_op(draw, model, uids, stale, moved)
     else:
         uid = _target(draw, model, uids)
         op: dict[str, Any] = {"op": kind, "uid": uid}
@@ -251,7 +255,7 @@ def op_for(draw: st.DrawFn, model: Model, uids: list[BlockUid],
         elif kind == "move":
             op["parent_uid"] = _move_parent(draw, model, uids, uid)
             op["order_idx"] = _order_idx(draw, model)
-            title = _page(draw, stale) if draw(st.booleans()) else None
+            title = _page(draw, moved) if draw(st.booleans()) else None
             if title is not None:
                 op["page_title"] = title
         elif kind == "delete":
@@ -283,9 +287,11 @@ def batch_for(draw: st.DrawFn, model: Model, uids: list[BlockUid],
     batch to it."""
     sim = copy.deepcopy(model)
     stale = sorted(model.stale_titles(seen_seq))
+    moved = sorted({title for e in model.since(seen_seq)
+                    for title in (e.old, e.new) if title is not None})
     ops: list[dict] = []
     for _ in range(draw(st.integers(1, 20))):
-        op = draw(op_for(sim, uids, stale))
+        op = draw(op_for(sim, uids, stale, moved))
         ops.append(op)
         sim.apply([op], seen_seq)
     return ops

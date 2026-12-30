@@ -340,6 +340,17 @@ class PageDelete:
         return None
 
 
+@dataclass(frozen=True)
+class Event:
+    """A rename or merge of page `old` to `new`, or its delete when `new`
+    is None, at journal position `seq` (contracts/write-path.md § Stale
+    batches). `merged`: a page had the title `new` already."""
+    seq: SyncSeq
+    old: str
+    new: str | None
+    merged: bool = False
+
+
 def link_counts(text: str) -> Counter[str]:
     """How many links, tags and leading attributes of `text` name each
     title."""
@@ -423,8 +434,7 @@ class Model:
     uid an op or a page delete removed and nothing has re-created since;
     strategies draw "deleted" targets from it. `pages` is every page that
     exists, `rewrites` each uid's recorded rewrites, newest first, and
-    `deletions` each page delete as `(title, journal head after it)`.
-    `renames` is each rename and merge as `(old, new, merged, seq)`.
+    `events` each page rename, merge and delete, oldest first.
     `made` is the turn each page was made at, which a rename keeps, and
     `died` the turn a title's page was last deleted at. `authors` has whose
     words each uid's block holds, and outlives the block."""
@@ -434,8 +444,7 @@ class Model:
         self.pages: set[str] = set()
         self.deleted: set[BlockUid] = set()
         self.rewrites: dict[BlockUid, list[Rewrite]] = {}
-        self.deletions: list[tuple[str, int]] = []
-        self.renames: list[tuple[str, str, bool, SyncSeq]] = []
+        self.events: list[Event] = []
         self.turn = 0
         self.made: dict[str, int] = {}
         self.died: dict[str, int] = {}
@@ -443,6 +452,7 @@ class Model:
         # filled per batch for Outcome.paths
         self._paths: list[str] = []
         self._client = CLIENT
+        self._seen: SyncSeq | None = None
 
     @classmethod
     def from_rows(cls, pages: Iterable[str], rows: Iterable[MBlock]) -> Model:
@@ -470,12 +480,30 @@ class Model:
         return dict(self.blocks)
 
     def stale_titles(self, seen_seq: SyncSeq | None) -> frozenset[str]:
-        """contracts/write-path.md § Stale batches: the titles deleted after
-        `seen_seq`; none without one. A `seen_seq` past the journal head is not
+        """contracts/write-path.md § Stale batches, Links in a stale batch:
+        the titles deleted after `seen_seq`."""
+        return frozenset(e.old for e in self.since(seen_seq)
+                         if e.new is None)
+
+    def since(self, seen_seq: SyncSeq | None) -> list[Event]:
+        """contracts/write-path.md § Stale batches, the events that count;
+        none without a `seen_seq`. One past the journal head is not
         modelled: the state machine never draws one."""
-        if seen_seq is None:
-            return frozenset()
-        return frozenset(t for t, seq in self.deletions if seq > seen_seq)
+        return [] if seen_seq is None else [
+            e for e in self.events if e.seq > seen_seq]
+
+    def where(self, name: str, seen_seq: SyncSeq | None) -> tuple[str, str]:
+        """contracts/write-path.md § Stale batches, Where a title went: what
+        became of the title `name` since `seen_seq`, and the one to use."""
+        fate, at = "same", name
+        for e in self.since(seen_seq):
+            if e.old == at and e.new is None:
+                return "gone", at
+            if e.old == at and e.new is not None:
+                fate, at = "moved", e.new
+            elif e.new == at and not e.merged and fate == "same":
+                return "unnamed", name
+        return fate, at
 
     def rewrite_rows(self) -> set[RewriteRow]:
         """Every `block_rewrites` row the model expects for its uids."""
@@ -490,6 +518,7 @@ class Model:
                  {u: list(s) for u, s in self.rewrites.items()},
                  dict(self.authors))
         self._client = client_id
+        self._seen = seen_seq
         stale = self.stale_titles(seen_seq)
         skipped: list[SkipEntry] = []
         kept: list[str] = []
@@ -542,7 +571,7 @@ class Model:
                 # delete that copies text in
                 self.authors[uid] = SHARED
         self.pages.discard(title)
-        self.deletions.append((title, seq))
+        self.events.append(Event(seq, title, None))
         self.died[title] = self.turn
         self._end_turn()
         return plan
@@ -580,7 +609,7 @@ class Model:
                 self._record(uid, Rewrite(
                     text_hash(block.text), text_hash(text),
                     before=block.text, retitled=((old, new), *own)))
-        self.renames.append((old, new, merging, seq))
+        self.events.append(Event(seq, old, new, merging))
         self.pages.remove(old)
         self.pages.add(new)
         if not merging:
@@ -700,10 +729,10 @@ class Model:
                   kept: list[str], stale: frozenset[str]) -> None:
         kind = op["op"]
         if kind == "create_page":
-            title = _page_name(op["page_title"])
-            # contracts/write-path.md § Stale batches: a stale batch's
-            # create_page for a deleted title is dropped, and not reported.
-            if title in stale:
+            fate, title = self.where(_page_name(op["page_title"]), self._seen)
+            # contracts/write-path.md § Stale batches: a create_page for a
+            # page that is gone is dropped, and not reported.
+            if fate == "gone":
                 return
             # contracts/write-path.md § Ops, rows `create_page`: the
             # page exists afterwards, whether or not it did before.
@@ -744,7 +773,7 @@ class Model:
         if kind == "update_text":
             self._update_text(op, block, text, skip, kept, stale)
         elif kind == "move":
-            self._move(op, block, skip, stale)
+            self._move(op, block, skip)
         elif kind == "delete":
             self._delete(op, uid, kept)
         elif kind == "set_collapsed":
@@ -784,9 +813,10 @@ class Model:
             page = self.blocks[parent].page
         else:
             # § Ops, row top-level `create`: page_title places (and may
-            # create) the page.
-            page = _page_name(op["page_title"])
-            if page in stale:
+            # create) the page, wherever it went since `seen_seq`.
+            sent = _page_name(op["page_title"])
+            fate, page = self.where(sent, self._seen)
+            if fate == "gone":
                 # § Missing targets, row top-level `create` into a page
                 # deleted since `seen_seq`: not created; its text lands, a
                 # blank text lands nothing.
@@ -794,6 +824,8 @@ class Model:
                 if text.strip():
                     kept.append(text)
                 return
+            if page != sent:
+                self._paths.append("create: on a page renamed since")
             self.pages.add(page)
         key = op["order_idx"]
         self._shift(page, parent, key)
@@ -949,8 +981,7 @@ class Model:
         # § Block authors, the row of a delete, by any route
         self.authors.setdefault(uid, SHARED)
 
-    def _move(self, op: Op, block: MBlock, skip: SkipFn,
-              stale: frozenset[str]) -> None:
+    def _move(self, op: Op, block: MBlock, skip: SkipFn) -> None:
         parent = op.get("parent_uid")
         key = op["order_idx"]
         if parent is not None:
@@ -973,12 +1004,17 @@ class Model:
             # § Ops, rows top-level `move`: page_title places it; absent,
             # the block stays on its page.
             title = op.get("page_title")
-            page = _page_name(title) if title is not None else block.page
-            if title is not None and page in stale:
-                # § Missing targets, row top-level `move` onto a page
-                # deleted since `seen_seq`: the block stays put.
-                skip("page_deleted")
-                return
+            page = block.page
+            if title is not None:
+                sent = _page_name(title)
+                fate, page = self.where(sent, self._seen)
+                if fate == "gone":
+                    # § Missing targets, row top-level `move` onto a page
+                    # deleted since `seen_seq`: the block stays put.
+                    skip("page_deleted")
+                    return
+                if page != sent:
+                    self._paths.append("move: onto a page renamed since")
             self.pages.add(page)
         # contracts/write-path.md § Planning, Ordering: shift the
         # destination's siblings at or after the key, then place the block.

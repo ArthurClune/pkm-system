@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import tracemalloc
+from collections import Counter
 from collections.abc import Callable, Sequence
 
 import pytest
@@ -488,17 +489,28 @@ def _one_event(text: str, change: PageEvent) -> str:
         normalize=spelled_or_canonical(canonical, replacements))
 
 
+def _history(text: str, *changes: Change) -> tuple[str, list[PageEvent]]:
+    return text, [PageEvent(seq_of(at), old, new)
+                  for at, (old, new) in enumerate(changes, 1)]
+
+
 # The start of an aliased link: its label holds no bracket.
 _ALIASED = re.compile(r"\[[^\[\]\n]*\]\(\[\[")
+
+
+def _link_counts(text: str) -> Counter[CanonicalTitle]:
+    return Counter(canonical(raw) for raw in unlink.linked_titles(text))
 
 
 def _event_by_event(text: str, events: Sequence[PageEvent]
                     ) -> tuple[str, set[str], bool]:
     """The text a block would have had, one rewrite per event; why it may
-    differ from one pass over the text as sent; and whether an unlink showed
-    a link that a later event is about."""
+    differ from one pass over the text as sent, by what the one pass does;
+    and whether an unlink showed a link that a later event is about."""
     sent = titles_linked(text, canonical)
     fate_of = _follow(events)
+    last_names = {fate.title for title in sent
+                  if (fate := fate_of(title)).kind == "gone" and fate.names}
     apart: set[str] = set()
     followed = False
     for at, change in enumerate(events):
@@ -507,19 +519,19 @@ def _event_by_event(text: str, events: Sequence[PageEvent]
         if change.old in linked and change.new in linked:
             apart.add("the new name was linked already")
         if change.new is None:
-            # `##[[Two words]]` leaves a link to `Two`, which one pass looks
-            # up as sent, and an event before this one has passed over.
-            # `##[[A]]` leaves one to the name just written, and that is
-            # looked up as sent too when the text sent had one.
-            shown = titles_linked(after, canonical) - linked
+            # `##[[Two words]]` leaves a link to `Two`, perhaps beside one
+            # the text had, so links are counted. `##[[A]]` leaves one to
+            # the name just written, looked up as sent if that was sent.
+            shown = set(_link_counts(after) - _link_counts(text))
             once = unlink._unlink_pass(text, _names(change.old))
             shown |= titles_linked(once, canonical) & sent & {change.old}
-            if any(earlier.old in shown for earlier in events[:at]):
-                apart.add("a link shown after its title's event")
             due = {later.old for later in events[at + 1:]} & shown
-            # one pass leaves such a link as it is, and the event does not
+            if any(earlier.old in shown for earlier in events[:at]):
+                apart.add("a shown link moves by an event before it showed")
             if any(fate_of(title).kind == "unnamed" for title in due):
-                apart.add("a link shown to an unnamed title")
+                apart.add("a shown link to an unnamed title stays")
+            if shown & last_names:
+                apart.add("a shown link to a gone page's last name is plain")
             followed |= bool(due)
         elif len(_ALIASED.findall(after)) < len(_ALIASED.findall(text)):
             apart.add("brackets in an alias's label")
@@ -538,10 +550,12 @@ def _event_by_event(text: str, events: Sequence[PageEvent]
               "excluded: the new name was linked already": 0.05}, per="case")
 @settings(max_examples=1500, deadline=None)
 @given(_histories([" ", "\n"]))
-@example(("##[[Two words]] x", [PageEvent(seq_of(1), TWO, None),
-                                PageEvent(seq_of(2), B, TWO),
-                                PageEvent(seq_of(3), TWO, WORD),
-                                PageEvent(seq_of(4), WORD, TWO)]))
+@example(_history("##[[Two words]] x",
+                  (TWO, None), (B, TWO), (TWO, WORD), (WORD, TWO)))
+@example(_history("[[A]] ##[[Two words]]", (A, WORD), (TWO, None), (WORD, A)))
+@example(_history("#A ##[[Two]]", (WORD, TWO), (A, WORD), (TWO, None)))
+@example(_history("##[[Two words]] #A",
+                  (TWO, None), (WORD, TWO), (A, WORD), (WORD, None)))
 def test_one_pass_is_one_rewrite_per_event(history):
     text, events = history
     count("case")

@@ -496,6 +496,39 @@ def test_an_unlink_pass_is_linear_in_the_links_it_removes(unit):
     assert out == unit.replace("[[T]]", "T").replace("[a](T)", "a") * 40_000
 
 
+def test_an_alias_label_full_of_tags_is_unlinked_in_one_splice():
+    # Each tag once copied the whole label: 300,000 of them took 8 s, in C,
+    # hence a wall-clock bound.
+    started = time.perf_counter()
+    out = unlink_title_refs("[" + "#T " * 300_000 + "]([[T]])", is_t)
+    assert time.perf_counter() - started < 3
+    assert out == "T " * 300_000
+
+
+# -- another name for the plain text --------------------------------------
+
+@pytest.mark.parametrize("text,expected", [
+    ("[[T]] #T #[[T]]", "Last Last Last"),
+    ("[label]([[T]])", "label"),
+    ("[a #T b]([[T]])", "a Last b"),
+    ("T:: v [[T]]", "`Last`:: v Last"),
+    ("##[[T]]", "#Last"),
+    ("[[[[T]]]]", "[[Last]]"),
+    ("[[Other]] `[[T]]`", "[[Other]] `[[T]]`"),
+])
+def test_a_link_may_be_made_plain_under_another_name(text, expected):
+    assert unlink_stale_refs(text, is_t, lambda _raw: "Last") == expected
+
+
+def test_a_link_fenced_since_it_did_not_settle_takes_the_other_name():
+    out = unlink_stale_refs(
+        "[[a[]]" + "[a[]]" * 20, lambda raw: raw == "a[",
+        lambda _raw: "a[")
+    assert out == unlink_stale_refs("[[a[]]" + "[a[]]" * 20,
+                                    lambda raw: raw == "a[")
+    assert "`a[`" in out
+
+
 # The alias label as the prefix search found it, kept as the oracle.
 _PREFIX_ALIAS = re.compile(r"\[([^\[\]\n]*)\]\(\Z")
 

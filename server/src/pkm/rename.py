@@ -16,7 +16,8 @@ via `normalize` -- see rewrite_title_refs_map().
 """
 from __future__ import annotations
 
-from typing import Callable, Iterable, Iterator, Literal, Mapping
+from functools import cache
+from typing import Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 from pkm.contracts.titles import RawTitle, as_raw_title
 from pkm.refs import (
@@ -59,6 +60,17 @@ def _form_of(kind: _FormKind, new_title: RawTitle) -> str:
     if kind == "attribute":
         return _attribute_form(new_title)
     return f"[[{new_title}]]"
+
+
+def _needs_brackets(kind: _FormKind, title: RawTitle) -> bool:
+    return "[[" in _form_of(kind, title)
+
+
+def attribute_needs_brackets(names: Iterable[RawTitle]) -> bool:
+    """Whether a leading attribute renamed to each of `names` in turn ends
+    as a `[[link]]`: one of them has no attribute form, and a link does not
+    turn back into an attribute."""
+    return any(_needs_brackets("attribute", name) for name in names)
 
 
 def _rewrite_tags(
@@ -141,18 +153,63 @@ def spelled_or_canonical(
     return normalize
 
 
+def _keep_brackets(
+    text: str,
+    spans: list[Span],
+    replacements: Mapping[str, RawTitle],
+    normalize: Callable[[str], str],
+    via: Mapping[str, Sequence[RawTitle]],
+) -> list[Span]:
+    """`spans`, with each tag and attribute whose title had a name on its
+    way (`via`) that needed brackets written as a `[[link]]`: renamed one
+    name at a time, it would have gained them there and kept them."""
+    @cache
+    def needed(kind: _FormKind, name: RawTitle) -> bool:
+        return _needs_brackets(kind, name)
+
+    # links to one title share one string, as `title_ref_spans` has it
+    @cache
+    def link(title: RawTitle) -> str:
+        return f"[[{title}]]"
+
+    @cache
+    def bracketed(kind: _FormKind, key: str) -> str | None:
+        if any(needed(kind, name) for name in via.get(key, ())):
+            return link(replacements[key])
+        return None
+
+    kept: list[Span] = []
+    for start, end, replacement in spans:
+        if not text.startswith("[[", start):
+            # a tag's name holds no colon
+            if text.startswith("::", end - 2):
+                form = bracketed("attribute",
+                                 normalize(text[start:end - 2].strip()))
+            else:
+                form = bracketed("tag", normalize(text[start + 1:end]))
+                start += form is not None  # its own `#` stays in front
+            replacement = replacement if form is None else form
+        kept.append((start, end, replacement))
+    return kept
+
+
 def title_ref_spans(
     text: str,
     replacements: Mapping[str, RawTitle],
     *,
     normalize: Callable[[str], str] = _verbatim,
+    via: Mapping[str, Sequence[RawTitle]] | None = None,
 ) -> list[Span]:
     """The spans `rewrite_title_refs_map` splices, without splicing them.
 
     Every span renaming to one title shares one replacement string, so the
     spans cost memory for the titles, not for every link: a caller can
     judge `spans.spliced_length` before building a text that a long title
-    repeated many times would make too long to hold."""
+    repeated many times would make too long to hold.
+
+    `via` holds the names a replacement key's page had on its way to the
+    new title: a link takes the form those renames in turn would give it
+    (`_keep_brackets`)."""
     if not replacements:
         return []
 
@@ -186,6 +243,8 @@ def title_ref_spans(
         clean, lookup, form, scan_from, len(clean),
         bracket_spans(clean, text), spans
     )
+    if via:
+        return _keep_brackets(text, spans, replacements, normalize, via)
     return spans
 
 

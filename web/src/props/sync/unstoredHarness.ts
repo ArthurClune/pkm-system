@@ -51,7 +51,7 @@
 //             or a batch it names, moved it, or one that a pending move puts
 //             it under, below one that a pending edit deletes. A text that a
 //             row or a batch it names brought may be under a pending edit.
-//             And a line whose row is to come may go with a block that a
+//             And a line with no row in the window may go with a block that a
 //             batch it names deletes, where the server's rows so far have it.
 //             All three are counted (harnessClient.ts)
 //   taken     no tab removes an entry of a page that is alive, unless that

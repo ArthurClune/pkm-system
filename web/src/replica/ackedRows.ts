@@ -40,8 +40,8 @@ export function splitAckedRows(
  * caller puts them back on. One whose rows this window has is too, since the
  * next may build on it. One with a seq at or before `since` is not: the
  * rewind leaves the rows of earlier windows, which may hold a newer edit. The
- * cost is a delete, whose tombstone those windows put off: its block shows
- * again until the head. */
+ * cost is a delete: where the window with its tombstone was short of the head,
+ * and none has reached the head since, its block shows again until the head. */
 export function appliedPendingRows(
   rows: readonly PendingBatch[], applied: readonly AppliedBatch[],
   droppable?: ReadonlySet<PendingRowId>, since?: number,

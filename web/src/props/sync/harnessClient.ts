@@ -602,7 +602,8 @@ export async function startClient(
    * replica has what the text came with, by a row or by a batch that the
    * window names, and an edit still pending goes on top of that. Or a batch it
    * names deletes the text with a block that another device had moved it out
-   * of, and its row is to come (mayBeMissing). */
+   * of, alone or along with one above it, and the row of what moved is to come
+   * (mayBeMissing). */
   const noteHidden = async (
     feed: Changes, before: { shown: Shown; queue: Queue; given: Parents }, after: { shown: Shown; queue: Queue },
   ): Promise<void> => {

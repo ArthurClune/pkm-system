@@ -1,8 +1,14 @@
 // pattern: Functional Core
 // Which line may be missing from the replica after a window that names a
 // batch, though the server has it (docs/architecture/contracts/
-// sync-recovery.md § Putting it back). Another device moved it out of a block
-// that the batch deletes, and the replica has not been given its row.
+// sync-recovery.md § Putting it back). Another device moved it, or a block
+// above it, out of one that the batch deletes, and the replica has not been
+// given the row of what moved.
+//
+// This passes over too much in one case. `given` holds no batch of this
+// browser that was acked, or named by an earlier window, with its rows still
+// to come. So a line that such a batch moved out counts as one that may be
+// missing, though the replica should still show it.
 import type { BlockUid } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 

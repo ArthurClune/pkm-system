@@ -242,9 +242,10 @@ pending batch, so later rewinds leave it on.
 It is replayed even where the window has its rows, since a later named batch may
 build on it. The window's rows land afterwards and win. One with a `seq`
 that the replica's cursor has reached is not replayed (`appliedPendingRows`):
-earlier windows brought its rows, and they may hold a newer edit. A delete is
-the exception, since those windows [put its tombstone off](#block-tombstones).
-Its block shows again until the head.
+earlier windows brought its rows, and they may hold a newer edit. A delete can
+be the exception, since a window short of the head
+[puts its tombstone off](#block-tombstones). If no window has reached the head
+since, the block shows again until one does.
 
 Named batches keep their queue order among themselves, which can differ from the
 order of their `seq`. Where two of them write one line, the replica may then

@@ -35,6 +35,7 @@ function renderBar(openInSidebar: SidebarApi["openInSidebar"] = () => undefined)
         <Routes>
           <Route path="/" element={<p>home</p>} />
           <Route path="/page/*" element={<p>page view here</p>} />
+          <Route path="/todos" element={<p>todos view here</p>} />
         </Routes>
       </SidebarContext.Provider>
     </MemoryRouter>,
@@ -386,4 +387,51 @@ it("a quoted result draws its quote, not its mark", async () => {
   const snippet = (await screen.findByText("paper")).closest(".result-snippet");
   expect(snippet?.querySelector(":scope > .quote")?.textContent).toBe("a paper");
   expect(snippet?.textContent).toBe("a paper");
+});
+
+const rowTexts = async () =>
+  (await screen.findAllByRole("listitem")).map((li) => li.textContent);
+
+it("offers the app's own view, not a new page of its name", async () => {
+  const fetchMock = stubFetch([["/api/search?q=todos",
+                                { pages: [], blocks: [] }]]);
+  const input = renderBar();
+  fireEvent.change(input, { target: { value: "todos" } });
+  expect(await rowTexts()).toEqual(["TodosApp view"]);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(screen.getByText("todos view here")).toBeInTheDocument();
+  expect(input).toHaveValue("");
+  expect(fetchMock).toHaveBeenCalledTimes(1); // the search, no create
+});
+
+it("puts a view above a page of the same name and tells them apart",
+   async () => {
+  stubFetch([["/api/search?q=Todos",
+              { pages: [{ id: 9, title: "Todos" }], blocks: [] }]]);
+  const input = renderBar();
+  fireEvent.change(input, { target: { value: "Todos" } });
+  expect(await rowTexts()).toEqual(["TodosApp view", "Todos"]);
+  fireEvent.click(screen.getAllByRole("listitem")[1]);
+  expect(screen.getByTestId("location")).toHaveTextContent("/page/Todos");
+});
+
+it("puts a view named only in part below the pages", async () => {
+  stubFetch([["/api/search?q=todo", {
+    pages: [{ id: 8, title: "TODO" }],
+    blocks: [{ uid: "uid_b1", page_title: "Alpha", snippet: "a todo" }] }]]);
+  const input = renderBar();
+  fireEvent.change(input, { target: { value: "todo" } });
+  expect(await rowTexts()).toEqual(["TODO", "TodosApp view", "Alphaa todo"]);
+});
+
+it("Shift+Enter on a view opens it in the main pane: the sidebar holds pages",
+   async () => {
+  stubFetch([["/api/search?q=todos", { pages: [], blocks: [] }]]);
+  const openInSidebar = vi.fn();
+  const input = renderBar(openInSidebar);
+  fireEvent.change(input, { target: { value: "todos" } });
+  await screen.findAllByRole("listitem");
+  fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+  expect(openInSidebar).not.toHaveBeenCalled();
+  expect(screen.getByText("todos view here")).toBeInTheDocument();
 });

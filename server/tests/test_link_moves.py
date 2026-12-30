@@ -208,6 +208,17 @@ def test_a_gone_links_longer_last_name_is_held_to_the_cap():
     moved = _move(text, (A, longer), (longer, None))
     assert (moved.text, moved.lost) == (None, {A})
     assert moved.reads == unlink_reads(text)
+    # an attribute is written last, in a fence
+    text = _padded("A:: ")
+    assert _move(text, (A, B), (B, None)).text == "`B`" + text[1:]
+    assert _move(text, (A, fits), (fits, None)).text is None
+
+
+def test_a_text_already_past_the_cap_may_only_not_grow():
+    text = _padded("[[A]] ", FULL + 10)
+    assert _move(text, (A, B)).text == _padded("[[B]] ", FULL + 10)
+    assert _move(text, (A, None)).text == "A " + text[6:]
+    assert _move(text, (A, canonical_title_of("Ab"))).text is None
 
 
 def test_a_fence_does_not_count_as_growth():
@@ -302,18 +313,88 @@ def test_hostile_text_costs_no_more_than_its_charge_grows(shape, names):
     assert large <= 1.1 * grown * small, (small, large, grown)
 
 
-def test_a_text_too_long_to_hold_is_never_built():
-    # 100,000 links that each grow by a thousand characters
-    text = "[[A]] " * 100_000
-    for changes in ([(A, LONG)], [(A, LONG), (LONG, None)]):
-        for allowance in (None, 16 * MAX_BLOCK_TEXT_CHARS):
-            fates = _fates(*changes)
-            tracemalloc.start()
-            moved = move_links(text, fates, canonical, allowance)
-            peak = tracemalloc.get_traced_memory()[1]
-            tracemalloc.stop()
-            assert (moved.text, moved.lost) == (None, {A})
-            assert peak < 100_000_000, peak
+# Old titles could end in `[`: made plain, each leaves one that forms the
+# next link. The passes run out just as the last shows a link to `C`, so
+# the fence is what writes that one's last name.
+OPEN = canonical_title_of("a[")
+UNSETTLED = "[[a[]]" + "[a[]]" * 3 + "[C]]"
+WIDE = canonical_title_of("漢" * 1000)
+
+
+@pytest.mark.parametrize("text,changes", [
+    ("[[A]] " * 10_000, [(A, WIDE)]),
+    ("[[A]] " * 10_000, [(A, WIDE), (WIDE, None)]),
+    ("[" + "#A " * 10_000 + "]([[A]])", [(A, WIDE), (WIDE, None)]),
+    ("[#A]([[A]]) " * 10_000, [(A, WIDE), (WIDE, None)]),
+    ((UNSETTLED + " ") * 10_000, [(OPEN, None), (C, WIDE), (WIDE, None)]),
+], ids=["renamed", "gone", "one alias", "aliases", "fenced"])
+@pytest.mark.parametrize("allowance", [None, 16 * MAX_BLOCK_TEXT_CHARS])
+def test_a_text_too_long_to_hold_is_never_built(text, changes, allowance):
+    # built, each would hold 10,000 names of 2,000 bytes
+    fates = _fates(*changes)
+    tracemalloc.start()
+    moved = move_links(text, fates, canonical, allowance)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert moved.text is None
+    assert peak < 12_000_000, peak
+
+
+def _late_growth(depth: int) -> str:
+    """Tags that grow the text nearly to the cap in the first pass, and
+    links that show only after `depth` of them, and take it past."""
+    return "#A " * 900 + (
+        "##" + "[[" * (depth - 1) + "A x" + "]]" * (depth - 1) + " ") * 200
+
+
+@pytest.mark.parametrize("text,changes,passes", [
+    *((_late_growth(depth),
+       [(A, LONG), (LONG, None), (canonical_title_of("A x"), None)],
+       depth - 1 + 3) for depth in (2, 4, 12)),
+    # the passes grow the text, and the fence stops
+    ("#A " * 900 + (UNSETTLED + " ") * 200,
+     [(OPEN, None), (C, LONG), (LONG, None), (A, LONG), (LONG, None)], 4),
+], ids=["2 deep", "4 deep", "12 deep", "fence"])
+def test_a_stop_at_the_cap_pays_for_what_the_passes_read(
+        monkeypatch, text, changes, passes):
+    read: list[int] = []
+    pass_spans = unlink._pass_spans
+
+    def noting(text: str, *rest) -> list[spans.Span]:
+        read.append(len(text))
+        return pass_spans(text, *rest)
+
+    monkeypatch.setattr(unlink, "_pass_spans", noting)
+    ample = 100 * MAX_BLOCK_TEXT_CHARS
+    moved = _move(text, *changes, allowance=ample)
+    # `titles_linked` makes the first, which is free
+    assert moved.text is None
+    assert max(read) > 800_000 and sum(read[1:]) <= moved.reads
+    assert moved.reads == max(passes * max(read), sum(read[1:]))
+    assert _move(text, *changes, allowance=None).reads == moved.reads
+
+
+def test_the_fence_is_charged_and_held_to_the_cap():
+    changes = [(OPEN, None), (C, LONG), (LONG, None)]
+    fenced = "aaaa[[`" + LONG + "`]]"
+    moved = _move(UNSETTLED, *changes)
+    assert moved.text == fenced and moved.grew
+    assert moved.reads == 4 * (len(fenced) - 2)
+    # with no longer name, the fence's own passes are the difference
+    moved = _move(UNSETTLED, (OPEN, None), (C, None))
+    assert moved.text == "aaaa[[`C`]]"
+    assert moved.reads == 4 * 25
+    # The text grows in the first pass, and the fence reads it twice more
+    # than the passes charged for.
+    text = "#A #A #A " + UNSETTLED
+    changes = [(OPEN, None), (A, LONG), (LONG, None), (C, None)]
+    moved = _move(text, *changes)
+    assert moved.text == (LONG + " ") * 3 + "aaaa[[`C`]]"
+    after = 3 * len(LONG + " ")
+    assert moved.reads == 9 + 25 + 5 * after + 21 + 17 + 13 + 9 + 11
+    assert _move(text, *changes, allowance=moved.reads) == moved
+    assert _move(text, *changes, allowance=moved.reads - 1) == Moved(
+        None, moved.lost, False, moved.reads - 1)
 
 
 def test_a_link_an_unlink_shows_cannot_outgrow_the_cap_either():
@@ -341,7 +422,9 @@ def test_plain_links_of_every_link():
 
 # -- against one rewrite per event ----------------------------------------
 
-_TITLES = [A, B, C, TWO, COLON, canonical_title_of("é/1")]
+# `##[[Two words]]` made plain shows a link to `Two`.
+_TITLES = [A, B, C, TWO, canonical_title_of("Two"), COLON,
+           canonical_title_of("é/1")]
 _SPELLINGS = ["[[{}]]", "[[ {} ]]", "#[[{}]]", "#{}", "##[[{}]]", "(#{})",
               "[x]([[{}]])", "[[x [[{}]]]]", "[[[[{}]]]]", "`[[{}]]`",
               "[[{}]]:: ", "[x #{0}]([[{0}]])", "{}"]
@@ -402,39 +485,44 @@ _ALIASED = re.compile(r"\[[^\[\]\n]*\]\(\[\[")
 
 
 def _event_by_event(text: str, events: Sequence[PageEvent]
-                    ) -> tuple[str, set[str]]:
-    """The text a block would have had, one rewrite per event, and why it
-    may differ from one pass over the text as sent."""
+                    ) -> tuple[str, set[str], bool]:
+    """The text a block would have had, one rewrite per event; why it may
+    differ from one pass over the text as sent; and whether an unlink showed
+    a link that a later event is about."""
     sent = titles_linked(text, canonical)
     apart: set[str] = set()
+    followed = False
     for at, change in enumerate(events):
         linked = titles_linked(text, canonical)
         after = _one_event(text, change)
         if change.old in linked and change.new in linked:
             apart.add("the new name was linked already")
         if change.new is None:
-            # `##[[A]]` shows a link to the name just written, which is
-            # looked up as sent when the text sent had one too
+            # `##[[Two words]]` leaves a link to `Two`, which one pass looks
+            # up as sent, and an event before this one has passed over.
+            # `##[[A]]` leaves one to the name just written, and that is
+            # looked up as sent too when the text sent had one.
+            shown = titles_linked(after, canonical) - linked
             once = unlink._unlink_pass(text, _names(change.old))
-            if change.old in titles_linked(once, canonical) & sent and any(
-                    earlier.old == change.old for earlier in events[:at]):
-                apart.add("a link shown to a name the text had")
+            shown |= titles_linked(once, canonical) & sent & {change.old}
+            if any(earlier.old in shown for earlier in events[:at]):
+                apart.add("a link shown after its title's event")
+            followed |= any(later.old in shown for later in events[at + 1:])
         elif len(_ALIASED.findall(after)) < len(_ALIASED.findall(text)):
             apart.add("brackets in an alias's label")
         text = after
-    return text, apart
+    return text, apart, followed
 
 
-@with_floors({"compared: same": 0.171,
-              "compared: moved": 0.212,
-              "compared: moved twice": 0.146,
-              "compared: moved to a name the text had": 0.022,
-              "compared: swapped": 0.007,
-              "compared: gone": 0.038,
-              "compared: gone after a rename": 0.008,
-              "excluded: unnamed": 0.037,
-              "excluded: the new name was linked already": 0.042,
-              "excluded: brackets in an alias's label": 0.007}, per="case")
+@with_floors({"compared: same": 0.155,
+              "compared: moved": 0.216,
+              "compared: moved twice": 0.151,
+              "compared: moved to a name the text had": 0.025,
+              "compared: swapped": 0.009,
+              "compared: gone": 0.039,
+              "compared: gone after a rename": 0.009,
+              "excluded: unnamed": 0.038,
+              "excluded: the new name was linked already": 0.05}, per="case")
 @settings(max_examples=1500, deadline=None)
 @given(_histories([" ", "\n"]))
 def test_one_pass_is_one_rewrite_per_event(history):
@@ -450,7 +538,7 @@ def test_one_pass_is_one_rewrite_per_event(history):
         if fate.kind == "gone"
         or fate.kind == "moved" and fate.title != title}
 
-    stored, apart = _event_by_event(text, events)
+    stored, apart, followed = _event_by_event(text, events)
     kinds = {fate.kind for fate in fates.values()}
     if "unnamed" in kinds:
         apart.add("unnamed")
@@ -461,6 +549,8 @@ def test_one_pass_is_one_rewrite_per_event(history):
     assert moved.text == stored, (text, events)
     for kind in kinds:
         event(f"compared: {kind}")
+    if followed:
+        event("compared: a link shown before its title's event")
     if any(fate.kind == "gone" and fate.names for fate in fates.values()):
         event("compared: gone after a rename")
     if any(fate.kind == "moved" and len(fate.names) > 1
@@ -475,8 +565,8 @@ def test_one_pass_is_one_rewrite_per_event(history):
         event("compared: swapped")
 
 
-@with_floors({"changed": 0.334,
-              "a link formed as others went": 0.048}, per="case")
+@with_floors({"changed": 0.331,
+              "a link formed as others went": 0.029}, per="case")
 @settings(max_examples=1000, deadline=None)
 @given(_histories(["", "", "#", "]]", " "]))
 def test_no_text_keeps_a_link_to_a_title_that_went(history):

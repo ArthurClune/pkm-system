@@ -130,8 +130,9 @@ def move_links(
     length the text has on the way, which is over the length sent only when
     a last name is longer than the title written; the rename, the text it
     reads and the text it makes. The length limit is judged before a splice
-    too, a fence's backticks left out, and a text it stops pays for what it
-    had read. A text already past the limit may only not grow."""
+    too, a fence's backticks left out, and a text it stops is charged the
+    same way as far as it got. A text already past the limit may only not
+    grow."""
     linked = titles_linked(text, canonical)
     fates = _Fates(fate_of, canonical, linked, only)
     lost = frozenset(
@@ -159,11 +160,15 @@ def move_links(
         paid = longest if allowance is None else allowance // passes
         unlinked = unlink_stale_within(
             text, fates.is_gone, fates.plain_name, min(longest, paid))
-        if unlinked is None:
-            return stopped(reads if allowance is None or paid >= longest
-                           else allowance)
+        # a fence's passes come after those counted in `passes`
+        reads = max(passes * unlinked.longest, unlinked.read)
+        if allowance is not None and (
+                reads > allowance or unlinked.text is None
+                and paid < longest):
+            return stopped(allowance)
+        if unlinked.text is None:
+            return stopped(reads)
         text, ticks = unlinked.text, unlinked.ticks
-        reads = passes * unlinked.longest
         linked = titles_linked(text, canonical)
     moved = fates.moved(linked)
     if moved:

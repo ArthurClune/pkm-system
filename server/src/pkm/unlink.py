@@ -122,25 +122,35 @@ def _unlink_bracket(
         return
     alias = _alias_label(clean, bracket.start)
     if alias is not None and clean[bracket.end:bracket.end + 1] == ")":
-        # The label replaces the whole `[label](` run, so spans already
+        # Only the label stays of the whole `[label](...)` run. Spans already
         # collected inside it are dropped and its tags are unlinked here:
         # once the brackets go, a `#tag` at the label's start reads as one.
         # Spans are collected in order of their start, so those are the
-        # last ones; rebuilding the list per alias was quadratic.
+        # last ones; rebuilding the list per alias was quadratic. An earlier
+        # alias's spans all start before this one, as a label holds no
+        # bracket. Each tag is a span of its own, since the label built here
+        # with long names could be too long to hold (`_run_passes`).
         label_start, label_end = alias
         alias_start = label_start - 1
         while spans and spans[-1][0] >= alias_start:
             spans.pop()
         before = clean[alias_start - 1:alias_start]
         probe = before + clean[label_start:label_end]
-        label = splice(text[label_start:label_end], [
-            (tag.start - len(before), tag.end - len(before),
-             plain_name(tag.raw_title))
-            for tag in tag_spans(probe, len(before))
-            if is_target(tag.raw_title)])
-        spans.append((alias_start, bracket.end + 1, label))
+        offset = label_start - len(before)
+        spans.append((alias_start, label_start, ""))
+        spans.extend((tag.start + offset, tag.end + offset,
+                      plain_name(tag.raw_title))
+                     for tag in tag_spans(probe, len(before))
+                     if is_target(tag.raw_title))
+        spans.append((label_end, bracket.end + 1, ""))
         return
     spans.append((bracket.start, bracket.end, plain_name(inner)))
+
+
+def _fenced(start: int, end: int, name: str) -> tuple[Span, Span, Span]:
+    """The spans that put `name` in backticks over `[start, end)`. Links
+    share the string of a long name, which `` f"`{name}`" `` would copy."""
+    return (start, start, "`"), (start, end, name), (end, end, "`")
 
 
 def _fence_tags(
@@ -150,7 +160,7 @@ def _fence_tags(
     for tag in tag_spans(clean, start, stop):
         if is_target(tag.raw_title):
             name = plain_name(text[tag.start + 1:tag.end])
-            spans.append((tag.start + 1, tag.end, f"`{name}`"))
+            spans.extend(_fenced(tag.start + 1, tag.end, name))
 
 
 def _fence_bracket(
@@ -158,7 +168,7 @@ def _fence_bracket(
     spans: list[Span], plain_name: PlainName = _as_written,
 ) -> None:
     inner = plain_name(text[bracket.inner_start:bracket.inner_end])
-    spans.append((bracket.inner_start, bracket.inner_end, f"`{inner}`"))
+    spans.extend(_fenced(bracket.inner_start, bracket.inner_end, inner))
 
 
 def _unlink_range(
@@ -237,36 +247,40 @@ def unlink_reads(text: str) -> int:
 
 
 class _Passed(NamedTuple):
-    """What some passes left: whether the last found nothing to change, the
-    greatest length the text had on the way, and the backticks they added,
-    which that length leaves out."""
-    text: str
+    """What some passes left: the text, None when they stopped at `most`;
+    whether the last found nothing to change; the greatest length the text
+    had on the way, without the backticks they added; how many those are;
+    and the characters the passes read, a stopped one's too."""
+    text: str | None
     settled: bool
     longest: int
     ticks: int
+    read: int
 
 
 def _run_passes(
     text: str, is_target: TitleMatch, passes: int, *, fence: bool = False,
     plain_name: PlainName = _as_written, most: int | None = None,
-) -> _Passed | None:
-    """At most `passes` passes, until one changes nothing. None when one
-    would leave more than `most` characters, judged before it is spliced:
-    a longer name for each of many links can make a text too long to
-    hold."""
+) -> _Passed:
+    """At most `passes` passes, until one changes nothing. They stop at one
+    that would leave more than `most` characters, judged before it is
+    spliced: a longer name for each of many links can make a text too long
+    to hold."""
     longest = len(text)
-    ticks = 0
+    ticks = read = 0
     for _ in range(passes):
+        read += len(text)
         spans = _pass_spans(text, is_target, fence, plain_name)
-        added = ticks + (2 * len(spans) if fence else 0)
+        # two of each three spans are a backtick (`_fenced`)
+        added = ticks + (2 * len(spans) // 3 if fence else 0)
         length = spliced_length(text, spans) - added
         if most is not None and length > most:
-            return None
+            return _Passed(None, False, longest, ticks, read)
         passed = splice(text, spans)
         if passed == text:
-            return _Passed(text, True, longest, ticks)
+            return _Passed(text, True, longest, ticks, read)
         text, longest, ticks = passed, max(longest, length), added
-    return _Passed(text, False, longest, ticks)
+    return _Passed(text, False, longest, ticks, read)
 
 
 def unlink_settled(text: str, is_target: TitleMatch) -> tuple[str, bool]:
@@ -283,7 +297,7 @@ def unlink_settled(text: str, is_target: TitleMatch) -> tuple[str, bool]:
     # `[a[]]`), such titles stored before they were refused still exist,
     # and a code span that moves as links go can show another link.
     passed = _run_passes(text, is_target, unlink_passes(text))
-    assert passed is not None  # no `most` to stop it
+    assert passed.text is not None  # no `most` to stop it
     return passed.text, passed.settled
 
 
@@ -300,7 +314,7 @@ def unlink_title_refs(text: str, is_target: TitleMatch) -> str:
 
 
 def _run_fence(text: str, is_target: TitleMatch, plain_name: PlainName,
-               most: int | None) -> _Passed | None:
+               most: int | None) -> _Passed:
     """`text` with every link, tag and aliased link to the target kept but
     its title fenced in backticks (`[[`a[`]]`, `` #`AI` ``). Nothing is
     removed, so nothing re-forms. A run whose title holds a backtick is no
@@ -314,7 +328,7 @@ def _run_fence(text: str, is_target: TitleMatch, plain_name: PlainName,
 def _fence_title_refs(text: str, is_target: TitleMatch) -> str:
     """`_run_fence`, each title as it is written."""
     fenced = _run_fence(text, is_target, _as_written, None)
-    assert fenced is not None  # no `most` to stop it
+    assert fenced.text is not None  # no `most` to stop it
     return fenced.text
 
 
@@ -333,37 +347,38 @@ def defuse_attribute(text: str, is_target: TitleMatch,
 
 
 class Unlinked(NamedTuple):
-    """A text unlinked (`unlink_stale_within`), the greatest length it had
-    on the way, and the backticks its fences added, which that length
-    leaves out."""
-    text: str
+    """A text unlinked (`unlink_stale_within`), None when it would be too
+    long; the greatest length it had on the way, without the backticks its
+    fences added; how many those are; and the characters all the passes
+    read, up to where they stopped."""
+    text: str | None
     longest: int
     ticks: int
+    read: int
 
 
 def unlink_stale_within(text: str, is_target: TitleMatch,
                         plain_name: PlainName,
-                        most: int | None) -> Unlinked | None:
-    """`unlink_stale_refs`, or None once the text would be longer than
+                        most: int | None) -> Unlinked:
+    """`unlink_stale_refs`, stopped once the text would be longer than
     `most`, the backticks of its fences apart. That is found before such a
     text is built."""
     passed = _run_passes(text, is_target, unlink_passes(text),
                          plain_name=plain_name, most=most)
-    if passed is not None and not passed.settled:
-        unsettled = passed
-        passed = _run_fence(unsettled.text, is_target, plain_name, most)
-        if passed is not None:
-            passed = passed._replace(
-                longest=max(unsettled.longest, passed.longest))
-    if passed is None:
-        return None
-    defused = defuse_attribute(passed.text, is_target, plain_name)
-    if defused == passed.text:
-        return Unlinked(defused, passed.longest, passed.ticks)
-    ticks = passed.ticks + 2
-    if most is not None and len(defused) - ticks > most:
-        return None
-    return Unlinked(defused, max(passed.longest, len(defused) - ticks), ticks)
+    if passed.text is not None and not passed.settled:
+        fenced = _run_fence(passed.text, is_target, plain_name, most)
+        passed = fenced._replace(longest=max(passed.longest, fenced.longest),
+                                 read=passed.read + fenced.read)
+    text_left, _, longest, ticks, read = passed
+    if text_left is None:
+        return Unlinked(None, longest, ticks, read)
+    defused = defuse_attribute(text_left, is_target, plain_name)
+    if defused == text_left:
+        return Unlinked(defused, longest, ticks, read)
+    length = len(defused) - ticks - 2
+    if most is not None and length > most:
+        return Unlinked(None, longest, ticks, read)
+    return Unlinked(defused, max(longest, length), ticks + 2, read)
 
 
 def unlink_stale_refs(text: str, is_target: TitleMatch,
@@ -376,7 +391,7 @@ def unlink_stale_refs(text: str, is_target: TitleMatch,
     title, by default as it is written."""
     unlinked = unlink_stale_within(
         text, is_target, plain_name or _as_written, None)
-    assert unlinked is not None  # no `most` to stop it
+    assert unlinked.text is not None  # no `most` to stop it
     return unlinked.text
 
 

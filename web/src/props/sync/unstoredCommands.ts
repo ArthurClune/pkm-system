@@ -51,9 +51,10 @@ export type UnstoredCmd =
   /** The tab with no replica, opened if need be, types into a line and makes an
    * edit, neither sent. It loses its lock, and the other tab takes both. Its
    * page is shown again and types on. Then as `end` says. `full`: the line has
-   * no copy as the lock goes. */
+   * no copy as the lock goes. `landsFirst`, for scripted runs alone: the edit
+   * taken is on the server before this tab may send. */
   | { t: "lockLost"; target: number; text: string; later: string; drafts: OpDraft[];
-      full: boolean; end: LockLostEnd }
+      full: boolean; end: LockLostEnd; landsFirst?: true }
   /** The tab with no replica, opened if need be, edits and dies while the
    * other is busy. */
   | { t: "lateClaim"; busy: Busy; own: OpDraft[]; drafts: OpDraft[]; fault: PutBackFault }

@@ -589,6 +589,7 @@ async function runUnstored(
         await last.settled;
       }
       if (c.end === "dies" || c.end === "edits and dies") await die(tab, true);
+      if (c.landsFirst) await waitUntil(() => committed(edit.id), REST_WAIT_MS);
       return `${losing.loadId()}: ${edit.id} ${taken ? "" : "not "}taken`;
     } finally {
       release();

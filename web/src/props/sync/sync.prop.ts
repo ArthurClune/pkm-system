@@ -176,7 +176,8 @@ const REACH: Reach = {
   // "Reload with batches left undelivered" was floored from one run on
   // 2026-12-24, which reached it in 0.248 of the examples: a quarter of that.
   // So were the three put-back labels, from one run on 2026-12-29: 0.064,
-  // 0.064 and 0.053 of the examples.
+  // 0.064 and 0.053 of the examples. That of text put back from the device is
+  // a quarter of the lowest share of eight runs on 2026-12-30.
   // "Reload, its put-back fails" was floored from four runs on 2026-12-30: a
   // quarter of the lowest share. "examples with a batch behind a later one,
   // its put-back failed" came 9 to 17 times a run, so its floor is only at
@@ -289,7 +290,7 @@ const REACH: Reach = {
     "Reload connect timed, offline": 0.028,
     "Reload connect untimed": 0.203,
     "Reload of a dead worker": 0.028,
-    "Reload put back text from the device": 0.015,
+    "Reload put back text from the device": 0.007,
     "Reload with a lane to put back": 0.016,
     "Reload, its put-back fails": 0.005,
     "Reload, worker died at discovery": 0.024,

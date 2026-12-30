@@ -535,9 +535,11 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
         // for, so it records none and forgets any seq held for the id:
         // forgetting costs at most one refetch, vouching wrongly would let a
         // window apply over a batch it does not carry. Forgetting also drops
-        // that seq as a reason to refuse a window; that is safe because a
-        // delete matches nothing only after a payload that carried the batch
-        // (an applied_batches drop or a rebase settle) removed its row.
+        // that seq as a reason to refuse a window. That is safe in both ways
+        // a delete can match nothing: a payload that carried the batch (an
+        // applied_batches drop or a rebase settle) removed its row, or a late
+        // put-back gave the row a new id. That row is still pending, so a
+        // window replays it, and its second POST brings the seq again.
         const matched = deleteBatch(d, id, batchId);
         noteAck(id, matched ? ackedSeq : undefined);
         return { pending: pendingCount(d) };

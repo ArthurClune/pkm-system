@@ -297,6 +297,7 @@ by row:
 | the same, `storesAtOnce` false | stays pending, and the browser asks |
 | the same, the draft sending nothing (`draftSends`) | stays pending, and nothing is asked |
 | the same, the draft linking to a title the server refuses, with a copy or without | stays pending, and the browser asks |
+| the same, a refused draft listed in `DroppedDraftNotice` | stays listed, and the browser asks until each is dismissed |
 
 The draft's copy is an entry of its own
 ([contracts/sync-recovery.md § The copy on the device](sync-recovery.md#the-copy-on-the-device)):

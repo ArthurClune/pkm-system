@@ -562,6 +562,130 @@ describe("claiming a dead page load's entries", () => {
   });
 });
 
+describe("a page load that lives on after its entries were claimed", () => {
+  /** Tab A kept B1 and D1 and lost its lock, and B, listening, has the claim.
+   * `back` shows A again, which then waits for its lock or has it. */
+  async function claimed({ atStartup = false, noReplica = false } = {}) {
+    const env = fakeUnstoredEnv();
+    const maker = await open(env);
+    if (noReplica) maker.noReplica();
+    maker.putBatch(B1, OPS, null);
+    maker.putDraft(D1, typed("x"));
+    const tab = env.tab(B);
+    const request = vi.spyOn(tab.locks, "request");
+    const store = createUnstoredStore({ ...tab, now: () => 0 });
+    await settle();
+    if (noReplica) store.noReplica();
+    const claims: Claim[] = [];
+    const listen = () => store.onLaterClaim((claim) => { claims.push(claim); });
+    if (atStartup) {
+      env.takeBack(lockOf(A));
+      await store.claimEarlier((claim) => { claims.push(claim); });
+      listen();
+    } else {
+      listen();
+      await settle();
+      env.takeBack(lockOf(A));
+    }
+    await settle();
+    const back = async () => { env.show(A); await settle(); };
+    const asks = () =>
+      request.mock.calls.filter(([name]) => name === lockOf(A)).length;
+    return { env, maker, store, claims, back, asks };
+  }
+
+  it.each([
+    ["in mid-session", {}],
+    ["at startup", { atStartup: true }],
+    ["with no replica in either", { noReplica: true }],
+  ])("has what it keeps later claimed too, first claimed %s",
+     async (_name, how) => {
+    const { env, maker, store, claims, back } = await claimed(how);
+    expect(idsOf(claims)).toEqual([[B1, D1]]);
+    await back();
+    store.remove(B1);
+    await settle();
+    expect(maker.putBatch(B2, OPS, null)).toBe(false);
+    store.remove(D1);
+    await settle();
+    expect(maker.putBatch(B2, OPS, null)).toBe(true);
+    await settle();
+    env.kill(A);
+    await settle();
+    expect(idsOf(claims)).toEqual([[B1, D1], [B2]]);
+    store.remove(B2);
+    await settle();
+    expect(env.held()).toEqual({ [lockOf(B)]: B });
+  });
+
+  it("is asked for once more, not once for each entry it keeps", async () => {
+    const { maker, store, back, asks } = await claimed();
+    const before = asks();
+    await back();
+    store.remove(B1);
+    store.remove(D1);
+    await settle();
+    maker.putBatch(B2, OPS, null);
+    await settle();
+    maker.putBatch(batchIdOf("b3"), OPS, null);
+    await settle();
+    expect(asks()).toBe(before + 1);
+  });
+
+  it("is not asked for again while it keeps nothing", async () => {
+    const { env, store, back, asks } = await claimed();
+    const before = asks();
+    await back();
+    store.remove(B1);
+    store.remove(D1);
+    await settle();
+    expect(asks()).toBe(before);
+    expect(env.asked(B)).toEqual([lockOf(B)]);
+  });
+
+  // The next page load tries a put-back that failed again, not this one.
+  it.each([
+    ["released", (claim: Claim) => { claim.release(); }],
+    ["with one entry left", (claim: Claim) => { claim.leave(D1); }],
+  ])("is not asked for again after a claim %s", async (_name, end) => {
+    const { env, maker, store, claims, back, asks } = await claimed();
+    const before = asks();
+    await back();
+    store.remove(B1);
+    end(claims[0]);
+    await settle();
+    expect(maker.putBatch(B2, OPS, null)).toBe(true);
+    env.kill(A);
+    await settle();
+    expect(asks()).toBe(before);
+    expect(claims).toHaveLength(1);
+    const next = await open(env, C);
+    expect(idsOf(await next.claimEarlier())).toEqual([[D1, B2]]);
+  });
+
+  it("has what it keeps later claimed, though its lock was first found with "
+     + "nothing there", async () => {
+    const env = fakeUnstoredEnv();
+    const maker = await open(env);
+    maker.putBatch(B1, OPS, null);
+    const store = await open(env, B);
+    const claims: Claim[] = [];
+    store.onLaterClaim((claim) => { claims.push(claim); });
+    await settle();
+    maker.remove(B1);
+    env.takeBack(lockOf(A));
+    await settle();
+    expect(claims).toEqual([]);
+    env.show(A);
+    await settle();
+    expect(maker.putBatch(B2, OPS, null)).toBe(true);
+    await settle();
+    env.kill(A);
+    await settle();
+    expect(idsOf(claims)).toEqual([[B2]]);
+  });
+});
+
 describe("a page load without a replica, of what one with a replica made", () => {
   /** B, which has no replica, listening beside tab A, which has one. */
   async function beside() {

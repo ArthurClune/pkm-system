@@ -141,7 +141,9 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
   /** What removing each claimed entry does. The id alone is the key: an
    * entry is never copied to a new owner, so no two owners hold one id. */
   const claimed = new Map<BatchId, () => void>();
-  /** Page loads not to ask for: asked already, claimed, or done with. */
+  /** Page loads not to ask for: asked already, claimed, or left with an
+   * entry by a claim, which the next page load is to try again. One claimed
+   * in full may be alive, its lock lost, and keep more once it has it back. */
   const asked = new Set<ClientId>([owner]);
   /** By page load, what takes this one out of the line for its lock. */
   const inLine = new Map<ClientId, AbortController>();
@@ -224,37 +226,53 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     return { claim: { entries, release, leave: letGo }, done };
   };
 
+  /** Gives out the claim on a page load whose lock this one now holds. The
+   * result settles when the lock is to go back, with whether the claim left
+   * an entry. */
+  const giveOut = async (
+    from: ClientId, give: (claim: Claim | null) => void,
+  ): Promise<boolean> => {
+    const taken = claimOf(from);
+    give(taken?.claim ?? null);
+    if (taken === undefined) return false;
+    await taken.done;
+    return entriesOf(from).length > 0;
+  };
+
+  /** `from` may be asked for again, its lock given back. What it kept since
+   * was heard of while it could not be. */
+  const mayAskAgain = (from: ClientId): void => {
+    asked.delete(from);
+    if (listening > 0 && entriesOf(from).length > 0) waitFor(from);
+  };
+
   /** Claim `from` once its page is gone. */
   const waitFor = (from: ClientId): void => {
     if (locks === null || asked.has(from) || !worthAsking(from)) return;
     asked.add(from);
     const leaving = new AbortController();
     inLine.set(from, leaving);
-    withLock(from, false, () => {
+    let left = false;
+    withLock(from, false, async () => {
       inLine.delete(from);
-      if (listening === 0) {
-        asked.delete(from);
-        return undefined;
-      }
-      const taken = claimOf(from);
-      if (taken !== undefined) later.emit(taken.claim);
-      return taken?.done;
-    }, leaving.signal).catch(() => undefined);
+      if (listening === 0) return;
+      left = await giveOut(from, (claim) => {
+        if (claim !== null) later.emit(claim);
+      });
+    }, leaving.signal).then(() => {
+      if (!left) mayAskAgain(from);
+    }).catch(() => undefined);
   };
 
   const claimNow = (from: ClientId): Promise<Claim | null> =>
     new Promise((resolve) => {
       asked.add(from);
-      withLock(from, true, (held) => {
-        if (!held) {
-          asked.delete(from);
-          if (listening > 0) waitFor(from);
-          resolve(null);
-          return undefined;
-        }
-        const taken = claimOf(from);
-        resolve(taken?.claim ?? null);
-        return taken?.done;
+      let left = false;
+      withLock(from, true, async (held) => {
+        if (held) left = await giveOut(from, resolve);
+        else resolve(null);
+      }).then(() => {
+        if (!left) mayAskAgain(from);
       }).catch(() => { resolve(null); });
     });
 

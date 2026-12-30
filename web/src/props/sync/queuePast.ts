@@ -12,13 +12,15 @@
 //           startup waits for past its limit comes late
 import type { BatchId, ClientId } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
-import type { PendingBatch, PutBackBatch } from "../../replica/client";
+import type { PendingBatch, PutBackBatch, SeenAt } from "../../replica/client";
+import { sha256Hex } from "../../replica/sha256";
 import type { OpQueue, PutBackOutcome, WriteTicket } from "../../sync/opQueue";
 import { createPutBackFlow, type PutBackFlow } from "../../sync/putBackFlow";
 import { entryKey } from "../../sync/unstoredCore";
 import { type Claim, createUnstoredStore, type UnstoredStore } from "../../sync/unstoredStore";
-import { batchIdOf, canonicalTitleOf, clientIdOf, type FakeUnstoredEnv, uidOf }
+import { batchIdOf, canonicalTitleOf, clientIdOf, type FakeUnstoredEnv, seqOf, uidOf }
   from "../../test-helpers";
+import { asTyped, samePosition, showPosition } from "./asTyped";
 import { type BatchInfo, type Fate, holders, inPlace, type PastInfo, type PastKind,
          type PastLoad, type QueueModel, toSend } from "./queueModel";
 
@@ -107,7 +109,9 @@ export async function createPast(
 ): Promise<Past> {
   const { env, model, rows, count } = deps;
   const loads: Load[] = [];
-  const opsOf = new Map<BatchId, readonly BlockOp[]>();
+  /** What each edit was made as, and where the device's replica was then. */
+  const madeAs = new Map<BatchId, { ops: readonly BlockOp[]; seen: SeenAt | null }>();
+  let position: SeenAt | null = null;
   let made = 0;
 
   const startLoad = (replica: boolean, fate: Fate): Load => {
@@ -123,11 +127,11 @@ export async function createPast(
   const note = (load: Load, id: BatchId, kind: PastKind, ops: readonly BlockOp[],
                 bad = false, over: Partial<PastInfo> = {}): void => {
     made += 1;
-    opsOf.set(id, ops);
+    madeAs.set(id, { ops, seen: position });
     model.batches.set(id, {
       idx: PAST_BASE + made, persist: "ok", refusal: "none", bad, mark: "ok", full: false,
       past: { load, kind, copied: true, row: false, applied: false, queuedAt: null,
-              dismissed: false, ...over },
+              behindEarlier: false, dismissed: false, ...over },
     });
   };
 
@@ -138,9 +142,15 @@ export async function createPast(
     const id = batchIdOf(`p${load.at}-${made + 1}`);
     const uid = uidOf(`tuid-p${made + 1}`);
     const line = { uid, base: "old", pageTitle: canonicalTitleOf("P") };
+    // The device's first edit is made before any position is known.
+    if (made > 0) {
+      position = { cursor: seqOf(made), generation: "past" };
+      load.store.notePosition(position);
+    }
     if (kind === "batch" || kind === "flushed") {
       const draft = batchIdOf(`${id}-draft`);
-      const ops: BlockOp[] = [{ op: "delete", uid }];
+      const ops: BlockOp[] = [
+        { op: "set_collapsed", uid, collapsed: true }, { op: "delete", uid }];
       if (over.copied !== false) {
         const takesIn = kind === "flushed" ? draft : null;
         if (takesIn !== null) load.store.putDraft(draft, { ...line, text: "typed" });
@@ -151,7 +161,9 @@ export async function createPast(
       return id;
     }
     if (!load.store.putDraft(id, { ...line, text: DRAFT_TEXT[kind] })) return null;
-    note(load, id, kind, [], kind === "draft" && bad);
+    note(load, id, kind, [{
+      op: "update_text", uid, text: DRAFT_TEXT[kind], base_text_hash: sha256Hex(line.base),
+      page_title: line.pageTitle }], kind === "draft" && bad);
     return id;
   };
 
@@ -173,7 +185,7 @@ export async function createPast(
       if (isBatch && !row) onlyInPage = true;
       if (applied) model.applied.push(id);
       if (row) {
-        rows.push({ id: deps.nextRowId(), batch_id: id, ops: [...opsOf.get(id)!],
+        rows.push({ id: deps.nextRowId(), batch_id: id, ops: [...madeAs.get(id)!.ops],
                     poisoned: false });
       }
     }
@@ -279,11 +291,13 @@ export async function createPast(
       for (const l of mine) {
         if (!l.dead) model.violations.push(`put back: load ${l.at} is alive`);
       }
-      for (const { batchId, ops } of batches) {
-        // A draft's op is made only as it is put back.
-        const held = opsOf.get(batchId) ?? [];
-        if (held.length > 0 && JSON.stringify(held) !== JSON.stringify(ops)) {
-          model.violations.push(`put back: the ops of ${batchId} changed`);
+      for (const { batchId, ops, seen } of batches) {
+        const as = madeAs.get(batchId)!;
+        const { problem } = asTyped(as.ops, ops, false);
+        if (problem !== null) model.violations.push(`put back: ${batchId} ${problem}`);
+        if (!samePosition(as.seen, seen)) {
+          model.violations.push(`put back: ${batchId} was made at ${
+            showPosition(as.seen)}, and goes back at ${showPosition(seen)}`);
         }
       }
       const held = holders(model).filter((o) => o !== "lane");
@@ -319,7 +333,11 @@ export async function createPast(
           if (late && deps.posting().length > 0) count("put back: late, while a POST is out");
           if (late && model.inLane.size > 0) count("put back: late, beside a waiting lane");
           if (mine.length > 1) count("put back: two loads in one call");
-          put.forEach(([, info]) => { queued(info); });
+          put.forEach(([id, info], i) => {
+            info.past!.behindEarlier = late && !kinds.includes("row", i) &&
+              !model.applied.includes(id);
+            queued(info);
+          });
           if (fate !== "lostReply") setState("stored");
         },
         failed: () => {

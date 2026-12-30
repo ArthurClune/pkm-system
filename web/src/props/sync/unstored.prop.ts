@@ -24,8 +24,12 @@ const tally: Tally = new Map();
 // Each floor is half the lowest share over 32 unseeded runs of this generator
 // on 2026-12-29, rounded down to three decimals.
 // No floor, under ten in some run, so half of it is noise:
+//   "a draft and the batch it stood in for land"
+//   "hidden, passed over: moved under a pending delete"
+//   "left out of the order rule: a stand-in draft after a later batch"
 //   "online"
 //   "put back: its page load dies first, stored"
+// "left, passed over: a put-back failed" has none either: fewer is better.
 // The "skipped" labels have none, since skipping less is no loss of reach.
 const REACH: Reach = {
   per: EXAMPLES,
@@ -38,6 +42,7 @@ const REACH: Reach = {
     "a window leaves queued a batch whose rows are to come": 0.01,
     "ackedAhead": 0.01,
     "answerLocks": 0.008,
+    "as typed: but for what the replica filled in": 0.1,
     "bad": 0.014,
     "close": 0.08,
     "dies between a batch's copy and its draft's going": 0.043,
@@ -61,6 +66,8 @@ const REACH: Reach = {
     "otherRename": 0.065,
     "page load with something to put back": 0.342,
     "pull": 0.032,
+    "put back: a batch of several ops": 0.1,
+    "put back: a batch with its position": 0.1,
     "put back: ahead of a stored row": 0.092,
     "put back: beside one the server has acked": 0.01,
     "put back: fails": 0.015,

@@ -5,6 +5,8 @@
 // that failed, with the evidence:
 //   convergence       each replica's graph equals the server's snapshot
 //   accounting        applied_batches holds exactly the expected batches,
+//                     each with the ops its client was told to send but for
+//                     what the replica fills in as it stores them (asTyped.ts),
 //                     no rejected batch, every rejected batch was reported
 //                     as poisoned, and no pending or poisoned rows remain
 //   per-client order  each client's batches landed in its enqueue order,
@@ -45,6 +47,7 @@
 // command and at settle, before a dead worker's reload and after quiesce.
 import type { BatchId, SyncSeq } from "../../api/brands";
 import { computeEditability, type SyncEvent } from "../../sync/syncState";
+import { asTyped } from "./asTyped";
 import { expectedBanner, viewOf } from "./bannerModel";
 import { conflictLane, conflictNoise } from "./conflictNoise";
 import { deleteWins, replaySeenSeq, withSeenSeq } from "./deleteWins";
@@ -106,8 +109,8 @@ function convergence(clients: HarnessClient[], server: NormalGraph): Findings {
   });
 }
 
-async function accounting(clients: HarnessClient[], applied: Applied,
-                          exp: Expectation): Promise<Findings> {
+async function accounting(clients: HarnessClient[], applied: Applied, exp: Expectation,
+                          committed: ReadonlyMap<BatchId, string>): Promise<Findings> {
   const out: Findings = [];
   const landed = new Set(applied.map((r) => r.batch_id));
   const expected = new Set([...exp.good.values()].flat());
@@ -118,6 +121,15 @@ async function accounting(clients: HarnessClient[], applied: Applied,
   const rejectedLanded = [...exp.bad].filter((id) => landed.has(id));
   if (rejectedLanded.length > 0) {
     out.push(`expected rejected but applied: ${list(rejectedLanded)}`);
+  }
+  for (const c of clients) {
+    for (const [id, ops] of c.typed) {
+      const body = committed.get(id);
+      if (body === undefined) continue;
+      const sent = JSON.parse(body) as { ops: unknown[] };
+      const { problem } = asTyped(ops, sent.ops, c.mayFill(id));
+      if (problem !== null) out.push(`${id} landed otherwise: ${problem}`);
+    }
   }
   for (const id of exp.bad) {
     const owner = clients.find((c) => c.enqueued.includes(id));
@@ -301,7 +313,7 @@ export async function checkQuiescent(clients: HarnessClient[], server: ServerCon
     [name, opts.only?.includes(name) === false ? [] : await guarded(run)];
   const results: [Invariant, Findings][] = [
     await evaluate("convergence", () => convergence(clients, fromSnapshot(faulted))),
-    await evaluate("accounting", () => accounting(clients, applied, exp)),
+    await evaluate("accounting", () => accounting(clients, applied, exp, committed)),
     await evaluate("per-client order", () => perClientOrder(clients, applied, exp)),
     await evaluate("desync/poison", () => desyncPoison(clients, exp)),
     await evaluate("delete wins", () =>

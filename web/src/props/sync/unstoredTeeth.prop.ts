@@ -14,6 +14,13 @@
 //                        own cursor (as kept)
 //   hashes filled        a missing base hash is taken from the replica's text
 //                        (as kept)
+//   first op only        a batch of several ops goes back with its first (as
+//                        typed)
+//   other text           a draft goes back with another text (as typed)
+//   no position          a batch goes back as made at no known position (as
+//                        typed)
+//   stand-in stays       a draft whose copy stands in for its batch's is not
+//                        forgotten once the batch is safe (once)
 //   live tab's taken     a lock is taken for granted whoever holds it (taken)
 //   replica's in lane    without a replica, the entries of a page load that
 //                        had one go to the lane (order, landed)
@@ -40,7 +47,7 @@ const mutants = vi.hoisted(() => ({
   armed: null as "atTheEnd" | "replicaUnasked" | "ackedUnheard" | "rowsNotWaitedFor"
     | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
     | "draftTwice" | "refusedUnshown" | "keptNowhere" | "lateUnclaimed" | "lateUnheeding"
-    | "outstays" | null,
+    | "outstays" | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
 }));
 
 vi.mock("../../replica/putBackOrder", async (importOriginal) => {
@@ -109,7 +116,15 @@ vi.mock("../../sync/unstoredCore", async (importOriginal) => {
         entries.map((e) => e.kind === "batch" ? { ...e, takesIn: null } : e));
       const { plan, left } = real.planPutBack(
         held, hasReplica || mutants.armed === "replicaInLane");
-      if (mutants.armed !== "refusedUnshown") return { plan, left };
+      const lossy = (b: PutBackBatch): PutBackBatch =>
+        mutants.armed === "firstOpOnly" ? { ...b, ops: b.ops.slice(0, 1) }
+          : mutants.armed === "noPosition" ? { ...b, seen: null }
+          : mutants.armed === "otherText" && b.draft ? { ...b, ops: b.ops.map((op) =>
+            op.op === "update_text" ? { ...op, text: `${op.text}!` } : op) }
+          : b;
+      if (mutants.armed !== "refusedUnshown") {
+        return { plan: { ...plan, batches: plan.batches.map(lossy) }, left };
+      }
       return { left, plan: { ...plan, refused: [],
                              drop: [...plan.drop, ...plan.refused.map((d) => d.id)] } };
     },
@@ -128,17 +143,26 @@ vi.mock("../../sync/unstoredStore", async (importOriginal) => {
             : Promise.resolve(callback({ name, mode: "exclusive" })) },
       });
       const own = new Set<string>();
+      const standIns = new Set<string>();
       return {
         ...store,
         putBatch: (id, ops, takesIn) => {
           own.add(id);
-          return mutants.armed === "keptNowhere" || store.putBatch(id, ops, takesIn);
+          if (mutants.armed === "keptNowhere") return true;
+          const kept = store.putBatch(id, ops, takesIn);
+          const held = takesIn === null ? null : store.draft(takesIn);
+          if (!kept && takesIn !== null &&
+              ops.some((op) => op.op === "update_text" && op.text === held?.text)) {
+            standIns.add(takesIn);
+          }
+          return kept;
         },
         putDraft: (id, draft) => {
           own.add(id);
           return store.putDraft(id, draft);
         },
         remove: (id) => {
+          if (mutants.armed === "standInStays" && standIns.has(id)) return;
           if (mutants.armed !== "outstays" || own.has(id)) store.remove(id);
         },
         onLaterClaim: (fn) =>
@@ -189,6 +213,10 @@ expectMutantsCaught({
     "a window that takes off what it has no rows of": mutant("rowsNotWaitedFor", "hidden"),
     "a batch put back at the worker's own position": mutant("workersPosition", "as kept"),
     "a missing hash filled in": mutant("hashesFilled", "as kept"),
+    "a batch put back with its first op alone": mutant("firstOpOnly", "as typed"),
+    "a draft put back with another text": mutant("otherText", "as typed"),
+    "a batch put back with no position": mutant("noPosition", "as typed"),
+    "a stand-in kept once its batch is safe": mutant("standInStays", "once"),
     "a live tab's entries claimed": mutant("liveTaken", "taken"),
     "a replica's entries put in a lane": mutant("replicaInLane", "order", "landed"),
     "a draft put back beside the batch that names it": mutant("draftTwice", "once"),

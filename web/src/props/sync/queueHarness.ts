@@ -55,7 +55,8 @@ import { batchIdOf, clientIdOf, fakeUnstoredEnv, pendingRowIdOf, seqOf,
          uidOf } from "../../test-helpers";
 import { behindProblems, claimProblems, copyProblems, deliveryProblems, followsLane, heardProblems, heldBy,
          holders, initialModel, keepsUpProblems, keptProblems, laneProblems, lockProblems,
-         noteApplied, notePoisonRelease, notePost, noteRead, noteRepairDelete, noteSafe, releaseProblems,
+         noteApplied, notePoisonRelease, notePost, noteRead, noteRepairDelete, noteSafe,
+         passedInLane, releaseProblems,
          ticketProblem, unloadProblems, waitingProblems, type BatchInfo, type Fate, type Mark,
          type Owner, type Persist, type Refusal } from "./queueModel";
 import { createPast, type EditKind, type PastLoadDraw } from "./queuePast";
@@ -582,6 +583,10 @@ export async function runQueueExample(
         if (c.kind === "netFail") {
           p.reject(new ApiError(503, "/api/ops"));
           return true;
+        }
+        if (passedInLane(model, p.batchId)) {
+          // Most come as the example settles, when `count` is off.
+          tally("order, passed over: a late put-back goes ahead of an edit in the lane");
         }
         noteApplied(model, p.batchId);
         if (p.copy === "lane") {

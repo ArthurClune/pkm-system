@@ -72,6 +72,8 @@
 //                        have come, behind the edits made meanwhile (order)
 //   at the end always    a missing batch goes behind the stored row that
 //                        follows it (order)
+//   late put first       a missing batch goes ahead of the whole queue
+//                        (order)
 //   gone on failure      a put-back that failed drops the copies (kept)
 //   gone unshown         a refused draft's copy goes with its claim (kept)
 //   lock outstays        a claim that is left keeps its lock (lock)
@@ -128,6 +130,7 @@ const mutants = vi.hoisted(() => ({
   startupUnlimited: false,
   placeNotKept: false,
   atTheEnd: false,
+  latePutFirst: false,
   goneOnFailure: false,
   goneUnshown: false,
   lockOutstays: false,
@@ -194,10 +197,15 @@ vi.mock("../../replica/putBackOrder", async (importOriginal) => {
   const atTheEnd: typeof real.queueFromFirstMissing = (rows, batches, _, acked) => batches
     .filter((b) => !acked.has(b.batchId) && !rows.some((r) => r.batch_id === b.batchId))
     .map((batch) => ({ batch }));
+  const putFirst: typeof real.queueFromFirstMissing = (rows, ...rest) => {
+    const missing = atTheEnd(rows, ...rest);
+    return missing.length === 0 ? [] : [...missing, ...rows.map((row) => ({ row }))];
+  };
   return {
     ...real,
     queueFromFirstMissing: (...args: Parameters<typeof real.queueFromFirstMissing>) =>
-      mutants.atTheEnd ? atTheEnd(...args) : real.queueFromFirstMissing(...args),
+      mutants.atTheEnd ? atTheEnd(...args)
+        : mutants.latePutFirst ? putFirst(...args) : real.queueFromFirstMissing(...args),
   };
 });
 
@@ -630,6 +638,10 @@ expectMutantsCaught({
     "a batch put back at the end always breaks the order": {
       catches: ["order"], disarm,
       arm: () => { mutants.atTheEnd = true; },
+    },
+    "a put-back that goes ahead of the whole queue breaks the order": {
+      catches: ["order"], disarm,
+      arm: () => { mutants.latePutFirst = true; },
     },
     "a put-back that fails and drops the copies loses them": {
       catches: ["kept"], disarm,

@@ -184,6 +184,20 @@ describe("planPutBack", () => {
     });
   });
 
+  it("gives back every op of a batch, in order, once it has been stored", () => {
+    const entry = batch("b1", 1, { ops: [
+      { op: "create", uid: U1, page_title: rawTitleOf("Page"), parent_uid: null,
+        order_idx: orderIdxOf(0), text: "one" },
+      { op: "update_text", uid: U1, text: "two" },
+      { op: "set_collapsed", uid: U1, collapsed: true }] });
+    const { plan } = planPutBack([[parseEntry(serialiseEntry(entry))!]], true);
+    expect(plan.batches[0].ops).toEqual([
+      { op: "create", uid: "tuid-u1", page_title: "Page", parent_uid: null,
+        order_idx: 0, text: "one" },
+      { op: "update_text", uid: "tuid-u1", text: "two" },
+      { op: "set_collapsed", uid: "tuid-u1", collapsed: true }]);
+  });
+
   it("drops a draft that a batch takes in", () => {
     const { plan } = planPutBack(
       [[draft("d1", 1), batch("b2", 2, { takesIn: batchIdOf("d1") })]], true);

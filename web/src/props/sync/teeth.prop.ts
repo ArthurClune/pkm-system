@@ -133,7 +133,7 @@ test("skipWindow trips convergence", async () => {
     .toContain("convergence");
 });
 
-test("a tampered committed body trips serial replay", async () => {
+test("a tampered committed body trips accounting and serial replay", async () => {
   const { a, b, exp } = await scenario();
   const [a1] = exp.good.get("A") ?? [];
   const committed = new Map<BatchId, string>([
@@ -144,7 +144,7 @@ test("a tampered committed body trips serial replay", async () => {
   committed.set(a1, (body ?? "").replace("A one", "tampered"));
   expect(await failures("tampered",
                         checkQuiescent([a, b], server, exp, { committed })))
-    .toContain("serial replay");
+    .toEqual(["accounting", "serial replay"]);
 });
 
 /** A edits and its batch lands; the generation rotates, so A's next pull

@@ -74,10 +74,14 @@
 //   order     what one call puts back is applied in the order it was made,
 //             drafts last, with the rows of the same loads. All of it goes
 //             before this page load's edits when its lock was free in time, and
-//             before the edits that follow the call when it came late.
-//             Between a late one and earlier edits either order will do, and
-//             so will a row that the drain had read before the call, which
-//             it then posts
+//             before the edits that follow the call when it came late. A late
+//             one goes behind the edits made before the call, unless a row
+//             is known to come after it. Beside an edit whose write failed,
+//             which waits in the lane, either order will do, and is counted:
+//             a row stored with no lane entry named ahead of it goes ahead of
+//             the lane (§ The in-memory fallback lane). So will either order
+//             for a row that the drain had read before the call, which it then
+//             posts
 //   delivery  once quiescent, a row or a batch put back is applied unless the
 //             server refuses it. A draft that a batch took in, one with
 //             nothing to send, one whose title is refused, and whatever was
@@ -91,7 +95,9 @@
 //             is still waiting, in the lane or in a notice, and none once it
 //             ends
 //   put back  each call holds what the claims hold: every batch and unnamed
-//             draft, in the order above, ops unchanged, of dead loads alone
+//             draft, in the order above, of dead loads alone, each with its
+//             ops, a draft's being the edit its flush would have made, and
+//             the position it was made at
 //   hold      no late put-back is sent while startup, poison or a recovery
 //             holds the barrier
 //   typing    with the replica's gate open, no edit waits to be sent to it
@@ -144,6 +150,9 @@ export interface PastInfo {
   /** When it was in this page load's queue, on the model's clock; null while
    * it is not. */
   queuedAt: number | null;
+  /** It was put back late, not applied by then, with no row and none known to
+   * come after it. */
+  behindEarlier: boolean;
   /** Its copy's notice was dismissed. */
   dismissed: boolean;
 }
@@ -282,6 +291,23 @@ export function inPlace(infos: readonly BatchInfo[]): BatchInfo[] {
   });
 }
 
+const sentFirst = (a: BatchInfo, b: BatchInfo): boolean =>
+  a.sent !== undefined && b.sent !== undefined && a.sent < b.sent;
+
+/** An edit the replica did not store goes from the lane. */
+const waitsInLane = (info: BatchInfo): boolean => info.persist === "writeFails";
+
+/** Whether `batchId`, now applied, was passed as it waited in the lane by a
+ * late put-back made after it. */
+export function passedInLane(m: QueueModel, batchId: BatchId): boolean {
+  const info = m.batches.get(batchId);
+  return info !== undefined && !info.past && waitsInLane(info) &&
+    !m.applied.includes(batchId) && m.applied.some((id) => {
+      const late = m.batches.get(id);
+      return late?.past?.behindEarlier === true && sentFirst(info, late);
+    });
+}
+
 /** Whether the server must apply `a` before `b`, both being in the queue. */
 export function goesBefore(a: BatchInfo, b: BatchInfo): boolean {
   if (a.past && b.past) {
@@ -289,10 +315,10 @@ export function goesBefore(a: BatchInfo, b: BatchInfo): boolean {
       || (a.sent !== undefined && a.sent === b.sent);
     return together && inPlace([a, b])[0] === a;
   }
-  if (b.past) return false;
+  if (b.past) return b.past.behindEarlier && !waitsInLane(a) && sentFirst(a, b);
   if (!a.past) return a.idx < b.idx;
   return a.past.row || a.past.load.inTime
-    || (a.sent !== undefined && b.sent !== undefined && a.sent < b.sent);
+    || sentFirst(a, b);
 }
 
 /** The server applies `batchId` (first time or replay). */

@@ -59,6 +59,8 @@ const REACH: Reach = {
   // mark meets a running repair here; a repair holds poison, so no
   // rejection, and so no mark, comes while it runs.
   floors: {
+    "behind: a batch names a lane entry": 0.39,
+    "behind: a batch passes over a lane entry with no copy": 0.02,
     "copy: a batch stored before the lane filled has none": 0.074,
     "copy: a lane entry has none": 0.099,
     "copy: a lane entry has one": 0.387,

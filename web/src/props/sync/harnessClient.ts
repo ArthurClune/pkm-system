@@ -58,7 +58,7 @@
 import type { BatchId, BlockUid, ClientId, SyncSeq } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import type { Changes } from "../../replica/apply";
-import { createReplica, type PutBackBatch, type Replica } from "../../replica/client";
+import { createReplica, type PutBackBatch, type Replica, type SeenAt } from "../../replica/client";
 import { ReplicaUnusableError, RpcLifecycleError } from "../../replica/errors";
 import { computeEditability, heldForPoison, type ReplicaMode, type SyncEvent,
          type SyncProblem } from "../../sync/syncState";
@@ -130,22 +130,28 @@ export interface Device {
   findings: string[];
   /** Ticks at each first POST of a batch and each batch put back. */
   clock: number;
-  /** Each batch's first POST, and the page load that made it. */
-  posted: Map<BatchId, { at: number; by: ClientId }>;
+  /** Each batch's POST that the server took: when it went out, the page load
+   * that made it, and what `leftOut` held then. */
+  went: Map<BatchId, { at: number; by: ClientId; leftOut: ReadonlySet<BatchId> }>;
   /** The batches whose last put-back failed, with no row to go by. */
   leftOut: Set<BatchId>;
-  /** What `leftOut` held at each batch's first POST. */
-  leftOutWhenSent: Map<BatchId, ReadonlySet<BatchId>>;
+  /** Put back with no row or ack before, so stored as they were typed. */
+  asMade: Set<BatchId>;
+  /** Where the replica was when a session was last told that it had moved. */
+  position: SeenAt | null;
   /** Every tab's batches the server took, by the body it took first. */
   committed: Map<BatchId, string>;
   /** A window short of the head left queued a batch it named. */
   keptForRows: boolean;
+  /** A window took a text off the replica by moving its block (noteHidden). */
+  movedAway: boolean;
 }
 
 export async function newDevice(): Promise<Device> {
   return { raw: await openRawTestDb(), env: fakeUnstoredEnv(), holder: null, alive: new Set(),
-           poisonIntents: [], findings: [], clock: 0, posted: new Map(), committed: new Map(),
-           leftOut: new Set(), leftOutWhenSent: new Map(), keptForRows: false };
+           poisonIntents: [], findings: [], clock: 0, went: new Map(), committed: new Map(),
+           leftOut: new Set(), asMade: new Set(), position: null, keptForRows: false,
+           movedAway: false };
 }
 
 /** One call that puts batches back, as the page load that made it saw it. */
@@ -154,6 +160,8 @@ export interface PutBackRecord {
   /** It came after startup, from a tab that closed or a lock answered late. */
   late: boolean;
   ids: BatchId[];
+  /** What it was given. */
+  batches: readonly PutBackBatch[];
   outcome: "waiting" | "stored" | "failed" | "lost" | "unusable";
   /** When the worker had stored them. */
   storedAt: number | null;
@@ -269,12 +277,19 @@ export interface HarnessClient {
   open(connectAt?: number): Promise<void>;
   /** A new page load that dies once `wait` resolves, wherever it is by then. */
   openThenDie(wait: () => Promise<void>, hard: boolean): Promise<void>;
+  /** What `edit` was told to send, by batch. */
+  readonly typed: ReadonlyMap<BatchId, readonly BlockOp[]>;
+  /** Whether the replica may have filled in what `id`'s ops lacked: not in a
+   * batch it only ever had from a put-back. */
+  mayFill(id: BatchId): boolean;
   /** An edit whose answer is not waited for. */
-  startEdit(ops: BlockOp[], takesIn?: BatchId): { id: BatchId; settled: Promise<unknown> };
+  startEdit(ops: BlockOp[], takesIn?: BatchId): { id: BatchId } &
+    Pick<WriteTicket, "settled" | "delivered">;
   keepDraft(id: BatchId, draft: DraftText): boolean;
   forgetDraft(id: BatchId): void;
-  /** Whether the device holds a copy of `id` that this page load made. */
-  hasCopy(id: BatchId): boolean;
+  /** Whether the device holds a copy of `id` that `load` made, or this page
+   * load. */
+  hasCopy(id: BatchId, load?: ClientId): boolean;
   /** From the next entry this page load removes, that one included, nothing
    * it writes to the storage counts: the page dies between two writes that
    * one call makes. The caller closes the tab as soon as the call returns. */
@@ -284,8 +299,8 @@ export interface HarnessClient {
   clearPutBackFault(): void;
   readonly putBacks: readonly PutBackRecord[];
   /** The earlier batches that `id` may land before, since a put-back of them
-   * had failed: of `id`'s own page load, those left out when `id` was first
-   * sent; of one before it, those that `id`'s page load had failed to put
+   * had failed: of `id`'s own page load, those left out when `id` went to the
+   * server; of one before it, those that `id`'s page load had failed to put
    * back when `id` was made. */
   mayLandBefore(id: BatchId): ReadonlySet<BatchId>;
   /** The drafts this page load has shown as refused, each with its Dismiss. */
@@ -296,6 +311,8 @@ export interface HarnessClient {
   putBackFailures(): number;
   /** The entries on the device that dead page loads left. */
   leftOnDevice(): number;
+  /** The dead page loads that left them. */
+  leftBy(): ClientId[];
   /** At rest: what is wrong with the device. It holds no entry, and no lock
    * but this page load's own. */
   deviceFindings(): string[];
@@ -486,6 +503,7 @@ export async function startClient(
   let writeArmed = false;
   let lanePushes = 0;
   let putBackFailures = 0;
+  const typed = new Map<BatchId, readonly BlockOp[]>();
   /** Each batch's page load, and what that had failed to put back by then. */
   const madeAt = new Map<BatchId, { load: ClientId; failed: ReadonlySet<BatchId> }>();
   let losePutBack = false;
@@ -522,24 +540,35 @@ export async function startClient(
     : db.select("SELECT batch_id FROM pending_ops ORDER BY id", ["batch_id"])
       .map((row) => batchIdOf(String(row.batch_id)));
 
-  const shownTexts = (): Map<BlockUid, string> => new Map(
-    db.select("SELECT uid, text FROM blocks", ["uid", "text"]).map((r) => [r.uid, r.text]));
-  /** Texts the server has that a window took off the replica, though it
-   * brought nothing of their block or of one above it. Where it did, a delete
-   * still pending may take the block with the parent it has now. */
-  const noteHidden = async (feed: Changes, before: ReadonlyMap<BlockUid, string>,
-                            now: ReadonlyMap<BlockUid, string>): Promise<void> => {
+  /** The replica now holds the server's state at `at`, and the session has
+   * been told so. */
+  const nowAt = (at: { cursor: SyncSeq; generation: string | null }): void => {
+    if (at.generation !== null) {
+      device.position = { cursor: at.cursor, generation: at.generation };
+    }
+  };
+
+  type Shown = ReadonlyMap<BlockUid, { text: string; parent: string | null }>;
+  const shownBlocks = (): Shown => new Map(
+    db.select("SELECT uid, text, parent_uid FROM blocks", ["uid", "text", "parent_uid"])
+      .map((r) => [r.uid, { text: r.text, parent: r.parent_uid }]));
+  /** Texts the server has that a window took off the replica. One way is right,
+   * and counted: the window gave the block, or one above it, a new parent, and
+   * a delete still pending takes that parent. */
+  const noteHidden = async (feed: Changes, before: Shown, now: Shown): Promise<void> => {
     const { blocks } = await server.snapshot();
     const above = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
-    const brought = new Set<string>([...feed.blocks.map((b) => b.uid),
-                                     ...feed.tombstones.map((t) => t.entity_id)]);
+    const moved = new Set(feed.blocks
+      .filter((b) => before.get(b.uid)?.parent !== b.parent_uid).map((b) => b.uid));
     for (const { uid, text } of blocks) {
-      if (before.get(uid) !== text || now.get(uid) === text) continue;
+      if (before.get(uid)?.text !== text || now.get(uid)?.text === text) continue;
       let at: BlockUid | null = uid;
-      while (at !== null && !brought.has(at)) at = above.get(at) ?? null;
-      if (at !== null) continue;
-      device.findings.push(`hidden: a window took ${JSON.stringify(text)} off ${uid}, ` +
-        "which the server has and the window did not bring");
+      while (at !== null && !moved.has(at)) at = above.get(at) ?? null;
+      if (at !== null) device.movedAway = true;
+      else {
+        device.findings.push(`hidden: a window took ${JSON.stringify(text)} off ${uid}, ` +
+          "which the server has");
+      }
     }
   };
 
@@ -656,7 +685,7 @@ export async function startClient(
       putBack: async (batches) => {
         const call: PutBackRecord = {
           life: clientId, late: !session.queue.holds("startup"),
-          ids: batches.map((b) => b.batchId), outcome: "waiting", storedAt: null,
+          ids: batches.map((b) => b.batchId), batches: structuredClone(batches), outcome: "waiting", storedAt: null,
           hadRow: [], stored: [], rows: [], acked: [], onServer: [], aheadOfRow: false, cutOff: false,
           error: null,
         };
@@ -679,6 +708,7 @@ export async function startClient(
           for (const id of call.ids) device.leftOut.delete(id);
           const now = storedIds();
           call.stored = call.ids.filter((id) => !before.includes(id) && now.includes(id));
+          for (const id of call.stored) if (!device.committed.has(id)) device.asMade.add(id);
           call.aheadOfRow = call.stored.some((id) =>
             now.slice(now.indexOf(id) + 1).some((later) => before.includes(later)));
           device.findings.push(...call.stored.flatMap((id) =>
@@ -730,9 +760,11 @@ export async function startClient(
         return Promise.reject(new RpcLifecycleError(
           "timeout", "proptest: replica RPC enqueue timed out"));
       },
-      init: () => {
+      init: async () => {
         state.startAttempted = true;
-        return replica.init();
+        const res = await replica.init();
+        nowAt(res);
+        return res;
       },
       applyChanges: async (feed, expectedPendingIds) => {
         const named = new Set((feed.applied_batches ?? []).map((b) => b.batch_id));
@@ -741,11 +773,14 @@ export async function startClient(
         // A batch the server has, behind one it has not, whose rows a window
         // short of the head may not have.
         const before = feed.next_since < feed.latest_seq && first !== -1 &&
-          queued.slice(first).some((id) => named.has(id)) ? shownTexts() : null;
+          queued.slice(first).some((id) => named.has(id)) ? shownBlocks() : null;
         const res = await replica.applyChanges(feed, expectedPendingIds);
+        if (res.status === "applied") {
+          nowAt({ cursor: feed.next_since, generation: feed.generation });
+        }
         if (before !== null && res.status === "applied") {
           if (storedIds().some((id) => named.has(id))) device.keptForRows = true;
-          await noteHidden(feed, before, shownTexts());
+          await noteHidden(feed, before, shownBlocks());
         }
         if (killOnNeedsBootstrap && res.status === "needs-bootstrap") {
           killOnNeedsBootstrap = false;
@@ -755,8 +790,14 @@ export async function startClient(
       },
       // A first applySnapshot drawn to time out rejects here while the
       // worker applies it.
-      applySnapshot: (snapshot, expectedPendingIds) => {
-        if (!snapshotTimeoutArmed) return replica.applySnapshot(snapshot, expectedPendingIds);
+      applySnapshot: async (snapshot, expectedPendingIds) => {
+        if (!snapshotTimeoutArmed) {
+          const res = await replica.applySnapshot(snapshot, expectedPendingIds);
+          if (res.status === "applied") {
+            nowAt({ cursor: snapshot.seq, generation: snapshot.generation });
+          }
+          return res;
+        }
         snapshotTimeoutArmed = false;
         replica.applySnapshot(snapshot, expectedPendingIds).catch(() => undefined);
         return Promise.reject(new RpcLifecycleError(
@@ -780,6 +821,7 @@ export async function startClient(
       },
       commitRecovery: async (token, input) => {
         await leaseCall("commit", replica.commitRecovery(token, input));
+        nowAt({ cursor: input.snapshot.seq, generation: input.snapshot.generation });
         const run = recoveryOf.get(token);
         if (run) run.record.committedAt = suiteNow();
       },
@@ -833,11 +875,14 @@ export async function startClient(
       queue: {
         post: (body) => {
           device.clock += 1;
-          if (!device.posted.has(body.batch_id)) {
-            device.posted.set(body.batch_id, { at: device.clock, by: clientId });
-            device.leftOutWhenSent.set(body.batch_id, new Set(device.leftOut));
-          }
+          const out = { at: device.clock, by: clientId, leftOut: new Set(device.leftOut) };
+          const noteTaken = (): void => {
+            if (device.committed.has(body.batch_id) && !device.went.has(body.batch_id)) {
+              device.went.set(body.batch_id, out);
+            }
+          };
           const sent = doors.post(body);
+          void sent.then(noteTaken, noteTaken);
           if (!offlineAfterPost) return sent;
           offlineAfterPost = false;
           return sent.then((ack) => {
@@ -1088,6 +1133,7 @@ export async function startClient(
       const ticket = l.session.actions.enqueue(ops);
       await ticket.settled;
       if (slot.id === undefined) throw new Error("the queue minted no batch id");
+      typed.set(slot.id, structuredClone(ops));
       return slot.id;
     },
     async pull() {
@@ -1138,10 +1184,11 @@ export async function startClient(
     putBackFailures: () => putBackFailures,
     mayLandBefore: (id) => {
       const made = madeAt.get(id);
-      const sent = [...device.leftOutWhenSent.get(id) ?? []];
+      const sent = [...device.went.get(id)?.leftOut ?? []];
       return new Set([...made?.failed ?? [],
                       ...sent.filter((left) => madeAt.get(left)?.load === made?.load)]);
     },
+    leftBy: () => [...new Set(entryOwners().filter((o) => !device.alive.has(o)))],
     leftOnDevice: () => entryOwners().filter((o) => !device.alive.has(o)).length,
     deviceFindings: () => [
       ...entryOwners().map((o) => `${name}: an entry of ${o} is still on the device`),
@@ -1187,15 +1234,17 @@ export async function startClient(
       life.idSlots.push(slot);
       const ticket = life.session.actions.enqueue(ops, undefined, takesIn);
       if (slot.id === undefined) throw new Error("the queue minted no batch id");
-      return { id: slot.id, settled: ticket.settled };
+      return { id: slot.id, settled: ticket.settled, delivered: ticket.delivered };
     },
     keepDraft: (id, draft) => life.session.actions.keepDraft(id, draft),
     forgetDraft: (id) => { life.session.actions.forgetDraft(id); },
-    hasCopy: (id) => env.storage.getItem(entryKey(life.clientId, id)) !== null,
+    hasCopy: (id, load = life.clientId) => env.storage.getItem(entryKey(load, id)) !== null,
     dieAtNextRemoval() { life.state.storageEnds = "at the next removal"; },
     loseNextPutBack() { losePutBack = true; },
     clearPutBackFault() { losePutBack = false; },
     putBacks,
+    typed,
+    mayFill: (id) => !device.asMade.has(id),
     refusedShown: () => life.state.refused,
     putBackNamed: () => putBackNamed,
     connectLanded: () => landed,

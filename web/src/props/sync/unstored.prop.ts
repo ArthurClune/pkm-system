@@ -23,10 +23,13 @@ const PROPERTY_LIMIT_MS = 240_000;
 const tally: Tally = new Map();
 // Each floor is half the lowest share over 32 unseeded runs of this generator
 // on 2026-12-29, rounded down to three decimals.
+// Provisional, from a few runs each: those of the page loads without a replica,
+// of a page load that dies in its put-back, and of a page that loses its lock.
 // No floor, under ten in some run, so half of it is noise:
 //   "a draft and the batch it stood in for land"
 //   "hidden, passed over: a pending edit goes on top"
 //   "hidden, passed over: moved under a pending delete"
+//   "left out of the order rule: a live page's draft after its batch"
 //   "left out of the order rule: a stand-in draft after a later batch"
 //   "online"
 //   "put back: its page load dies first, stored"
@@ -37,8 +40,12 @@ const REACH: Reach = {
   floors: {
     "a batch is overtaken by a later one": 0.007,
     "a batch with no copy dies with its page": 0.041,
+    "a draft from before the lock was lost, typed into": 0.07,
     "a draft is put back": 0.057,
     "a draft's copy stands in for its batch": 0.037,
+    "a live page's draft and the batch that sent it land": 0.01,
+    "a live page's draft is put back": 0.06,
+    "a live page's text is put back by the other tab": 0.07,
     "a refused draft is shown": 0.025,
     "a window leaves queued a batch whose rows are to come": 0.01,
     "ackedAhead": 0.01,
@@ -59,6 +66,9 @@ const REACH: Reach = {
     "late claim during: pull": 0.012,
     "late claim during: recovery": 0.027,
     "lateClaim": 0.092,
+    "leftToBare": 0.03,
+    "lockLost": 0.08,
+    "loseLock": 0.06,
     "offline": 0.067,
     "open": 0.139,
     "openThenDie": 0.077,
@@ -73,15 +83,18 @@ const REACH: Reach = {
     "put back: beside one the server has acked": 0.01,
     "put back: fails": 0.015,
     "put back: into the lane": 0.01,
-    "put back: its page load dies first, not stored": 0.02,
+    "put back: its page load dies first, not stored": 0.01,
     "put back: its row is there": 0.1,
     "put back: late": 0.369,
+    "put back: left for a page load with a replica": 0.03,
     "put back: named by a sync payload": 0.067,
     "put back: no replica": 0.02,
     "put back: only the replica knows of a later one": 0.01,
     "put back: stored after a timeout": 0.031,
     "put back: the server has it, its row gone": 0.063,
     "shortWindows": 0.01,
+    "show": 0.05,
+    "shown again without its lock": 0.08,
     "slowLocks": 0.05,
     "startup stops waiting for the locks": 0.017,
     "storedBehind": 0.105,

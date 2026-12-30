@@ -23,7 +23,7 @@
 //                        forgotten once the batch is safe (once)
 //   live tab's taken     a lock is taken for granted whoever holds it (taken)
 //   replica's in lane    without a replica, the entries of a page load that
-//                        had one go to the lane (order, landed)
+//                        had one go to the lane (lane)
 //   draft sent twice     a draft goes back beside the batch that took it in
 //                        (once)
 //   refused unshown      a refused draft's copy goes with its claim (shown)
@@ -32,9 +32,16 @@
 //   late unheeding       a late put-back asks nobody who holds the queue
 //                        (hold)
 //   outstays             a claimed entry is never removed (device)
+//   closed reopened      a draft from before the page lost its lock is kept
+//                        again under its id, which the server may have
+//                        answered (as typed)
+//   risk untold          the queue says that nothing is at risk (asked)
 import { afterAll, beforeAll, vi } from "vitest";
 import type { ReplicaDb } from "../../replica/db";
+import type { BatchId } from "../../api/brands";
 import type { PutBackBatch } from "../../replica/client";
+import { type DraftText, entryKey, parseEntry, serialiseEntry } from "../../sync/unstoredCore";
+import { batchIdOf } from "../../test-helpers";
 import { expectMutantsCaught } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
 import { connectServer } from "./serverControl";
@@ -47,7 +54,7 @@ const mutants = vi.hoisted(() => ({
   armed: null as "atTheEnd" | "replicaUnasked" | "ackedUnheard" | "rowsNotWaitedFor"
     | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
     | "draftTwice" | "refusedUnshown" | "keptNowhere" | "lateUnclaimed" | "lateUnheeding"
-    | "outstays" | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
+    | "outstays" | "closedReopened" | "riskUntold" | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
 }));
 
 vi.mock("../../replica/putBackOrder", async (importOriginal) => {
@@ -142,6 +149,17 @@ vi.mock("../../sync/unstoredStore", async (importOriginal) => {
           name.endsWith(deps.owner) ? deps.locks!.request(name, options, callback)
             : Promise.resolve(callback({ name, mode: "exclusive" })) },
       });
+      /** Writes the draft's entry if a new one could be written now. */
+      const writeAnyway = (id: BatchId, draft: DraftText): boolean => {
+        const probe = batchIdOf(`probe-${id}`);
+        if (!store.putBatch(probe, [{ op: "delete", uid: draft.uid }], null)) return false;
+        const base = parseEntry(deps.storage!.getItem(entryKey(deps.owner, probe)))!;
+        store.remove(probe);
+        const { order, replica, seen } = base;
+        deps.storage!.setItem(entryKey(deps.owner, id), serialiseEntry({
+          kind: "draft", id, order, replica, seen, ...draft }));
+        return true;
+      };
       const own = new Set<string>();
       const standIns = new Set<string>();
       return {
@@ -159,7 +177,8 @@ vi.mock("../../sync/unstoredStore", async (importOriginal) => {
         },
         putDraft: (id, draft) => {
           own.add(id);
-          return store.putDraft(id, draft);
+          if (store.putDraft(id, draft)) return true;
+          return mutants.armed === "closedReopened" && writeAnyway(id, draft);
         },
         remove: (id) => {
           if (mutants.armed === "standInStays" && standIns.has(id)) return;
@@ -180,6 +199,7 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
       const queue = real.createOpQueue(...args);
       return {
         ...queue,
+        atRisk: () => mutants.armed !== "riskUntold" && queue.atRisk(),
         putBackLate: (claim) => mutants.armed === "lateUnheeding"
           ? queue.putBack(Promise.resolve([claim])) : queue.putBackLate(claim),
       } satisfies typeof queue;
@@ -218,13 +238,15 @@ expectMutantsCaught({
     "a batch put back with no position": mutant("noPosition", "as typed"),
     "a stand-in kept once its batch is safe": mutant("standInStays", "once"),
     "a live tab's entries claimed": mutant("liveTaken", "taken"),
-    "a replica's entries put in a lane": mutant("replicaInLane", "order", "landed"),
+    "a replica's entries put in a lane": mutant("replicaInLane", "lane"),
     "a draft put back beside the batch that names it": mutant("draftTwice", "once"),
     "a refused draft dropped unshown": mutant("refusedUnshown", "shown"),
     "a batch said to be kept that is not": mutant("keptNowhere", "copy"),
     "a tab that closes and is not claimed": mutant("lateUnclaimed", "left"),
     "a late put-back that asks nobody": mutant("lateUnheeding", "hold"),
     "an entry put back and not removed": mutant("outstays", "device", "left"),
+    "a draft kept again under an id already sent": mutant("closedReopened", "as typed"),
+    "text at risk that nobody is told of": mutant("riskUntold", "asked"),
   },
   arbs: [unstoredCommands],
   problems: async (_mutant, cmds) => (await examples.run(cmds)).findings,

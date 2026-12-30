@@ -72,7 +72,7 @@ import { LEASE_EXPIRED } from "../../replica/recoveryLease";
 import { buildHandlers } from "../../replica/workerHandlers";
 import type { OpQueue, PoisonEvent, WriteTicket } from "../../sync/opQueue";
 import { type DraftText, entryKey, ownerOf } from "../../sync/unstoredCore";
-import { createUnstoredStore } from "../../sync/unstoredStore";
+import { type Claim, createUnstoredStore, type UnstoredStore } from "../../sync/unstoredStore";
 import type { ReplicaSync } from "../../sync/replicaSync";
 import { createSyncSession, type SyncSession } from "../../sync/session";
 import { BAD_UID } from "./arbitraries";
@@ -124,6 +124,8 @@ export interface Device {
   env: FakeUnstoredEnv;
   /** The page load that has the replica's file open. */
   holder: ClientId | null;
+  /** Every page load that has had it open. */
+  opened: Set<ClientId>;
   alive: Set<ClientId>;
   poisonIntents: PoisonEvent[];
   /** What a tab did to another that was alive. */
@@ -136,6 +138,8 @@ export interface Device {
   /** The page loads whose put-back of a batch failed, since one last stored it.
    * A row it had before is not counted. */
   leftOut: Map<BatchId, Set<ClientId>>;
+  /** What was claimed from a page that was alive: its lock had been lost. */
+  takenAlive: Set<BatchId>;
   /** Put back with no row or ack before, so stored as they were typed. */
   asMade: Set<BatchId>;
   /** Where the replica was when a session was last told that it had moved. */
@@ -151,11 +155,15 @@ export interface Device {
 }
 
 export async function newDevice(): Promise<Device> {
-  return { raw: await openRawTestDb(), env: fakeUnstoredEnv(), holder: null, alive: new Set(),
+  return { raw: await openRawTestDb(), env: fakeUnstoredEnv(), holder: null, opened: new Set(),
+           alive: new Set(),
            poisonIntents: [], findings: [], clock: 0, went: new Map(), committed: new Map(),
-           leftOut: new Map(), asMade: new Set(), position: null, keptForRows: false,
+           leftOut: new Map(), asMade: new Set(), takenAlive: new Set(), position: null, keptForRows: false,
            movedAway: false, editedAway: false };
 }
+
+/** The lock a page load holds while it lives (unstoredStore.ts). */
+export const lockOf = (load: ClientId): string => `pkm.unstored.${load}`;
 
 /** One call that puts batches back, as the page load that made it saw it. */
 export interface PutBackRecord {
@@ -165,7 +173,7 @@ export interface PutBackRecord {
   ids: BatchId[];
   /** What it was given. */
   batches: readonly PutBackBatch[];
-  /** The dead page loads with entries whose locks its page load held. */
+  /** The other page loads with entries whose locks its page load held. */
   claimed: ClientId[];
   outcome: "waiting" | "stored" | "failed" | "lost" | "unusable";
   /** When the worker had stored them. */
@@ -670,6 +678,7 @@ export async function startClient(
           throw new Error("another tab has the replica's file open");
         }
         device.holder = clientId;
+        device.opened.add(clientId);
         state.replica = true;
         return handle.db;
       },
@@ -711,7 +720,7 @@ export async function startClient(
     let readLeftovers = false;
     const claimed = (): ClientId[] => {
       const held = Object.entries(env.held()).filter(([, by]) => by === clientId);
-      return [...new Set(entryOwners())].filter((o) => !device.alive.has(o) &&
+      return [...new Set(entryOwners())].filter((o) => o !== clientId &&
         held.some(([lock]) => lock.endsWith(`.${o}`)));
     };
     /** The queue asks next which of what it put back has a row. */
@@ -907,6 +916,27 @@ export async function startClient(
       },
     };
     const tab = env.tab(clientId);
+    /** `store`, with what it claims from a page that is alive noted. */
+    const notingClaims = (store: UnstoredStore): UnstoredStore => {
+      const note = (claim: Claim): void => {
+        for (const { id } of claim.entries) {
+          if ([...device.alive].some((o) => env.storage.getItem(entryKey(o, id)) !== null)) {
+            device.takenAlive.add(id);
+          }
+        }
+      };
+      return {
+        ...store,
+        claimEarlier: (each) => store.claimEarlier((claim) => {
+          note(claim);
+          each?.(claim);
+        }),
+        onLaterClaim: (fn) => store.onLaterClaim((claim) => {
+          note(claim);
+          fn(claim);
+        }),
+      };
+    };
     const session = createSyncSession({
       replica: sessionReplica,
       clientId,
@@ -935,7 +965,7 @@ export async function startClient(
             return ack;
           });
         },
-        unstored: createUnstoredStore({ ...tab, storage: {
+        unstored: notingClaims(createUnstoredStore({ ...tab, storage: {
           get length() { return tab.storage.length; },
           key: (i) => tab.storage.key(i),
           getItem: (key) => tab.storage.getItem(key),
@@ -946,12 +976,13 @@ export async function startClient(
             if (state.storageEnds !== "never") state.storageEnds = "ended";
             if (state.storageEnds === "ended") return;
             const from = ownerOf(key);
-            if (from !== null && from !== clientId && device.alive.has(from) && !state.ended) {
-              device.findings.push(`taken: ${clientId} removed ${key} of a live page`);
+            if (from !== null && from !== clientId && device.alive.has(from) && !state.ended &&
+                env.held()[lockOf(from)] !== clientId) {
+              device.findings.push(`taken: ${clientId} removed ${key} of a live page that has its lock`);
             }
             tab.storage.removeItem(key);
           },
-        } }),
+        } })),
         poisonStore: {
           read: () => [...device.poisonIntents],
           write: (intents) => { device.poisonIntents = [...intents]; },

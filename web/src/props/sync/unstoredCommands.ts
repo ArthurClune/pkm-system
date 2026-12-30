@@ -15,6 +15,10 @@ export type Busy = "nothing" | "post" | "recovery" | "poison" | "pull";
 
 export type TabFault = "writeFails" | "lostReply" | "losePutBack" | "dropAck" | "lostPull";
 
+/** What the page that lost its lock does last: nothing, sends its line, dies
+ * with it unsent, or makes one more edit and dies with that unsent too. */
+export type LockLostEnd = "goes on" | "flushes" | "dies" | "edits and dies";
+
 /** What goes wrong with the next put-back. */
 export type PutBackFault = "losePutBack" | "writeFails" | null;
 
@@ -40,6 +44,15 @@ export type UnstoredCmd =
   | { t: "bad"; tab: number }
   | { t: "slowLocks" }
   | { t: "answerLocks" }
+  /** The browser takes the tab's own lock back. */
+  | { t: "loseLock"; tab: number }
+  /** The tab's page is shown again. */
+  | { t: "show"; tab: number }
+  /** The tab with no replica, opened if need be, types into a line and makes an
+   * edit, neither sent. It loses its lock, and the other tab takes both. Its
+   * page is shown again and types on. Then as `end` says. */
+  | { t: "lockLost"; target: number; text: string; later: string; drafts: OpDraft[];
+      end: LockLostEnd }
   /** The tab with no replica, opened if need be, edits and dies while the
    * other is busy. */
   | { t: "lateClaim"; busy: Busy; own: OpDraft[]; drafts: OpDraft[]; fault: PutBackFault }
@@ -55,6 +68,10 @@ export type UnstoredCmd =
    * a later edit that the server took, which goes back behind it. The first
    * then catches up by windows of one change. */
   | { t: "shortWindows"; other: OpDraft[]; first: OpDraft[]; second: OpDraft[] }
+  /** The tab with the replica dies with an edit that was not stored, and its
+   * next page load fails to put it back. The other tab starts anew, claims
+   * what was left, and has no replica for it. */
+  | { t: "leftToBare"; drafts: OpDraft[] }
   | { t: "otherEdit"; drafts: OpDraft[] }
   | { t: "otherRename"; from: number; to: number }
   | { t: "otherDelete"; at: number };
@@ -87,6 +104,9 @@ export function showUnstored(c: UnstoredCmd): string {
     case "lateClaim":
       return `lateClaim(${c.busy}, own ${ops(c.own)}, ${ops(c.drafts)}` +
         `${c.fault === null ? "" : `, ${c.fault}`})`;
+    case "lockLost":
+      return `lockLost(#${c.target} ${JSON.stringify(c.text)}, ${ops(c.drafts)}, ` +
+        `then ${JSON.stringify(c.later)}, ${c.end})`;
     case "storedBehind":
       return `storedBehind(${ops(c.first)}, ${ops(c.second)}` +
         `${flag(c.full, "storage full")}${flag(c.hard, "hard")})`;
@@ -94,6 +114,7 @@ export function showUnstored(c: UnstoredCmd): string {
       return `ackedAhead(${ops(c.first)}, ${ops(c.second)}, ${ops(c.third)})`;
     case "shortWindows":
       return `shortWindows(other ${ops(c.other)}, ${ops(c.first)}, ${ops(c.second)})`;
+    case "leftToBare": return `leftToBare(${ops(c.drafts)})`;
     case "otherEdit": return `otherEdit(${ops(c.drafts)})`;
     case "otherRename":
       return `otherRename(${PAGE_TITLES[c.from]} -> ${PAGE_TITLES[c.to]})`;
@@ -151,6 +172,12 @@ const command: fc.Arbitrary<UnstoredCmd> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ t: fc.constant("bad" as const), tab }) },
   { weight: 1, arbitrary: fc.constant<UnstoredCmd>({ t: "slowLocks" }) },
   { weight: 2, arbitrary: fc.constant<UnstoredCmd>({ t: "answerLocks" }) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant("loseLock" as const), tab }) },
+  { weight: 2, arbitrary: fc.record({ t: fc.constant("show" as const), tab }) },
+  { weight: 3, arbitrary: fc.record({
+      t: fc.constant("lockLost" as const), target: fc.nat({ max: 63 }), text: typed,
+      later: typed, drafts: editDrafts, end: fc.constantFrom<LockLostEnd>(
+        "goes on", "flushes", "dies", "edits and dies") }) },
   { weight: 3, arbitrary: fc.record({
       t: fc.constant("lateClaim" as const),
       busy: fc.constantFrom<Busy>("nothing", "post", "recovery", "recovery", "poison", "pull"),
@@ -164,6 +191,8 @@ const command: fc.Arbitrary<UnstoredCmd> = fc.oneof(
   { weight: 2, arbitrary: fc.record({
       t: fc.constant("shortWindows" as const), other: editDrafts, first: editDrafts,
       second: editDrafts }) },
+  { weight: 2, arbitrary: fc.record({
+      t: fc.constant("leftToBare" as const), drafts: editDrafts }) },
   { weight: 3, arbitrary: fc.record({
       t: fc.constant("otherEdit" as const), drafts: editDrafts }) },
   { weight: 1, arbitrary: fc.tuple(title, fc.integer({ min: 1, max: PAGE_TITLES.length - 1 }))

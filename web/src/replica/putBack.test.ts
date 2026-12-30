@@ -1,7 +1,7 @@
 // @vitest-environment node
 import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { BlockUid, SyncSeq } from "../api/brands";
+import type { BatchId, BlockUid, SyncSeq } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { applyChanges, applySnapshot, type Changes } from "./apply";
 import type { PutBackBatch, SeenAt } from "./client";
@@ -518,6 +518,76 @@ test("a named batch whose rows an earlier window brought does not cover the newe
 
   expect([LINE, OTHER].map(textOf)).toEqual(["newer", "older"]);
   expect(queued()).toEqual(["p"]);
+});
+
+test("a named delete whose tombstone an earlier window put off shows its block again "
+  + "until the head", () => {
+  store("p", [edit(LINE, "older")]);
+  const window = (over: Partial<Changes>) => {
+    applyChanges(t.db, headWindow({ latest_seq: seqOf(1500), ...over }), 200);
+    return textOf(OTHER);
+  };
+  window({ next_since: seqOf(1000), tombstones: [{ kind: "block", entity_id: OTHER }] });
+  putBackBatches(t.db, [back("n", [{ op: "delete", uid: OTHER }])], NOW);
+  expect(textOf(OTHER)).toBeUndefined();
+
+  expect(window({ next_since: seqOf(1200), applied_batches: [
+    { batch_id: batchIdOf("n"), seq: seqOf(1000), skipped: [] }] })).toBe("server 1");
+  expect(window({ next_since: seqOf(1500) })).toBeUndefined();
+});
+
+// No drawn batch has a seq that the cursor has reached: that one is not
+// replayed, and the acked copy would cover the rows it came with.
+test("a window that names batches behind one still waiting leaves the rows as if they "
+  + "had been acked before the others were stored", async () => {
+  const drawn = replicaStateArb.filter((s) => s.blocks.length > 0)
+    .chain((state) => fc.record({
+      state: fc.constant(state), batches: batchesArb(state).filter((b) => b.length > 1),
+      later: fc.array(fc.constantFrom("unnamed" as const, seqOf(900), seqOf(1400), null),
+                      { minLength: 2, maxLength: 2 }),
+      shipped: fc.subarray(state.blocks),
+    }));
+  const acked = await openTestDb();
+  const settleAll = (db: ReplicaDb) => {
+    for (const row of readPendingRows(db)) deleteBatch(db, row.id, row.batch_id);
+  };
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  try {
+    await fc.assert(fc.property(drawn, ({ state, batches, later, shipped }) => {
+      for (const db of [acked.db, t.db]) {
+        settleAll(db);
+        applySnapshot(db, snapshotOf(state, 5), 1);
+      }
+      const named = batches.flatMap(({ batchId }, i) => {
+        const seq = i === 0 ? "unnamed" : later[i - 1];
+        return seq === "unnamed" ? [] : [{ batch_id: batchId, seq, skipped: [] }];
+      });
+      const isNamed = (id: BatchId) => named.some((n) => n.batch_id === id);
+      for (const { batchId, ops } of batches) enqueueBatch(t.db, ops, NOW, batchId);
+      for (const { batchId, ops } of batches.filter((b) => isNamed(b.batchId))) {
+        enqueueBatch(acked.db, ops, NOW, batchId);
+      }
+      settleAll(acked.db);
+      for (const { batchId, ops } of batches.filter((b) => !isNamed(b.batchId))) {
+        enqueueBatch(acked.db, ops, NOW, batchId);
+      }
+
+      for (const over of [
+        { next_since: seqOf(1000), applied_batches: named,
+          blocks: shipped.map((b) => ({ ...b, text: "newer", refs: [] })) },
+        { next_since: seqOf(1500) },
+      ]) {
+        const [one, other] = [t.db, acked.db].map((db) =>
+          applyChanges(db, headWindow({ latest_seq: seqOf(1500), ...over }), NOW).status);
+        expect(one).toBe(other);
+        // A drawn row may lie under a block that a named batch deleted.
+        if (one !== "applied") return;
+        expect(graph()).toEqual(graph(acked.db));
+      }
+    }), { numRuns: 200 });
+  } finally {
+    acked.close();
+  }
 });
 
 test("a line that a named batch moved under a block, and the window's row has since "

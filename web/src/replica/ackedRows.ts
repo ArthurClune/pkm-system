@@ -38,8 +38,10 @@ export function splitAckedRows(
  * batch takes off every batch behind it. Such a window may lack the rows of
  * one it names, so those behind a pending one are among `toReplay`: the
  * caller puts them back on. One whose rows this window has is too, since the
- * next may build on it. One whose rows an earlier window brought is not:
- * the rewind leaves those, and they may hold a newer edit. */
+ * next may build on it. One with a seq at or before `since` is not: the
+ * rewind leaves the rows of earlier windows, which may hold a newer edit. The
+ * cost is a delete, whose tombstone those windows put off: its block shows
+ * again until the head. */
 export function appliedPendingRows(
   rows: readonly PendingBatch[], applied: readonly AppliedBatch[],
   droppable?: ReadonlySet<PendingRowId>, since?: number,

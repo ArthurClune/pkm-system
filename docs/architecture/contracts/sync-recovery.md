@@ -145,7 +145,8 @@ order they were made, then the drafts in theirs.
 | was acked since the last window (`ackedInLog`) | is not stored again, though a row stored behind it still places those before it |
 | has an op with no base hash | keeps it so |
 | goes ahead of one the server turns out to have | is rewound together with that one, whose pre-images hold its effect (`rewind`, `replica/rewind.ts`). A window short of the head that names the other replays it before its own rows and before every batch still pending, then deletes its row (`freezeApplied`). Several such go in queue order |
-| is named by a window short of the head, with a `seq` at or before the cursor the window starts from | is not replayed (`appliedPendingRows`, `toReplay`): an earlier window brought its rows. One with a later `seq`, or none, is, whether the window has its rows or not |
+| is named by a window short of the head, with a `seq` at or before the cursor the window starts from | is not replayed (`appliedPendingRows`, `toReplay`), so the rows of earlier windows show. One with a later `seq`, or none, is, whether the window has its rows or not |
+| the same, and it deletes a block | is not replayed either. Earlier windows put the block's tombstone off ([block tombstones](sync-and-offline.md#block-tombstones)), so the block shows again until the head, as if the batch had never been put back |
 | deletes a block, and is replayed so by a window that lacks the row of a line which another device had moved out of it | takes that line with the block, as the replica has it. The line is missing until the window with its row. The replica cannot tell it from a line the server deleted with the block, and to hold the delete back would show every deleted block until the head |
 | has a row that the drain had read before a late put-back | is posted first, and may be posted once more under its new row id |
 

@@ -27,8 +27,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from types import FrameType
@@ -45,7 +44,7 @@ from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING, BatchId, 
 from pkm.contracts.strict import StrictModel
 from pkm.database import Db
 from pkm.contracts.titles import RawTitle
-from pkm.refs import CanonicalTitle, link_nesting_depth
+from pkm.refs import link_nesting_depth
 from pkm.server import ops_apply, ops_core, sync_meta
 from pkm.server.app import create_app
 from pkm.server.auth import require_auth
@@ -57,7 +56,7 @@ from pkm.server.ops_apply import apply_batch
 from pkm.server.ops_core import (Effect, OpTextLimitViolation,
                                  find_op_text_limit_violation, judge_batch,
                                  rewrite_effects)
-from pkm.server.replay_core import RewriteStep, StepKey
+from pkm.server.replay_core import RewriteStep
 from pkm.server.run import serve as serve_as_production
 from pkm.server.rewrite_log import SeenEvents, load_events
 from pkm.text_limits import TextLimitViolation
@@ -226,26 +225,23 @@ def _load_events_with_teeth(db: Db, seen_seq: SyncSeq) -> SeenEvents:
 
 
 # Harness-only teeth for the sync oracle's "conflict noise": while armed, a
-# hashed edit whose replay of a rename or delete changed the text it wrote
-# records no rewrite rows for that replay, as before such rows existed, so
-# the same device's next edit of the block, hashed against its own previous
-# text, matches nothing and lands a conflict. Stale-unlink rows are kept.
-# ops_apply reads rewrite_effects through its module global, which build_app
-# points here; disarmed, it is the real function. Reset disarms it, as it
-# does _stale_teeth.
+# hashed edit whose walk took a step records none of its own, as before such
+# steps existed, so the same device's next edit of the block, hashed against
+# its own previous text, matches nothing and lands a conflict. The step of an
+# edit whose walk took none is kept. ops_apply reads rewrite_effects through
+# its module global, which build_app points here; disarmed, it is the real
+# function. Reset disarms it, as it does _stale_teeth.
 _rewrite_teeth = {"drop_replayed": False}
 
 
-def _rewrite_effects_with_teeth(uid: BlockUid, sent: str, written: str,
-                                unlinked: AbstractSet[CanonicalTitle],
-                                canonical: Callable[[str], str],
-                                replayed: Sequence[RewriteStep] = (),
-                                known: Mapping[StepKey, str] | None = None,
-                                ) -> tuple[Effect, ...]:
-    if _rewrite_teeth["drop_replayed"]:
-        replayed = ()
-    return rewrite_effects(uid, sent, written, unlinked, canonical, replayed,
-                           known)
+def _rewrite_effects_with_teeth(
+        uid: BlockUid, sent: str, written: str, base_seq: SyncSeq,
+        after_seq: SyncSeq, steps: Sequence[RewriteStep],
+        client_id: ClientId) -> tuple[Effect, ...]:
+    if _rewrite_teeth["drop_replayed"] and steps:
+        return ()
+    return rewrite_effects(uid, sent, written, base_seq, after_seq, steps,
+                           client_id)
 
 
 # Harness-only teeth for the ops property's "rejection" check. With "off",

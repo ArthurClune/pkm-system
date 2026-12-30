@@ -1,11 +1,10 @@
 """`PageLinks.judge` on histories where a stale edit's link could open a
 page that took the title since. Unmarked: these run in the default suite.
 `typed_back` draws two of the three too rarely to rely on."""
-from collections.abc import Callable
-
 import pytest
 
-from pkm.server import ops_apply, replay_core
+from pkm.contracts.titles import CanonicalTitle
+from pkm.server.page_events import Fate, PageEvents, Window
 from pkm.test_data.ids import uid_of
 from props.harness import fresh_app, template_db_path
 from props.page_links import PageLinks, link_pairs
@@ -16,36 +15,28 @@ from test_ops_endpoint import (_chained_push, _latest_seq, _ml_texts, _rename,
 BASE = "see [[Aa]]"
 LENT = [("rename", "Aa", "Dd"), ("rename", "Bb", "Aa"), ("delete", "Aa")]
 
-ownership = replay_core.ownership
+
+follow = PageEvents.follow
 
 
-def as_if_reached(linked, followed, current, _, *rest):
-    return ownership(linked, followed, current, True, *rest)
+def first_event_only(self: PageEvents, title: CanonicalTitle,
+                     window: Window) -> Fate:
+    fate = follow(self, title, window)
+    return (Fate("moved", fate.names[0], fate.names[:1], fate.seqs[:1])
+            if fate.names else Fate("same", title, (), ()))
 
 
-def deletes_unknown(linked, followed, current, reached, _, *rest):
-    return ownership(linked, followed, current, reached, frozenset(), *rest)
-
-
-def block_links_all(linked, followed, _, reached, deleted, older, live,
-                    canonical):
-    text = " ".join(f"[[{name}]]" for name in live)
-    return ownership(linked, followed, text, reached, deleted, older, live,
-                     canonical)
-
-
-# Each history, and the part of the rule it needs, undone.
-@pytest.mark.parametrize("steps, undone", [
-    ([("type", "see [[Aa]] and [[Bb]]"), ("delete", "Aa"),
-      ("rename", "Bb", "Aa")], as_if_reached),
-    ([*LENT, ("type", "see [[Dd]] and [[Ff]]"), ("delete", "Dd"),
-      ("rename", "Ff", "Dd")], deletes_unknown),
-    ([*LENT, ("type", "see [[Dd]] typed"), ("rename", "Dd", "Ee"),
-      ("rename", "Ff", "Dd")], block_links_all),
+@pytest.mark.parametrize("steps", [
+    [("type", "see [[Aa]] and [[Bb]]"), ("delete", "Aa"),
+     ("rename", "Bb", "Aa")],
+    [*LENT, ("type", "see [[Dd]] and [[Ff]]"), ("delete", "Dd"),
+     ("rename", "Ff", "Dd")],
+    [*LENT, ("type", "see [[Dd]] typed"), ("rename", "Dd", "Ee"),
+     ("rename", "Ff", "Dd")],
 ], ids=["its own title", "a title renamed to", "a title renamed from"])
 def test_a_stale_link_opens_no_page_that_took_its_title(
-        monkeypatch: pytest.MonkeyPatch, steps: list[tuple[str, ...]],
-        undone: Callable) -> None:
+        monkeypatch: pytest.MonkeyPatch, steps: list[tuple[str, ...]]
+        ) -> None:
     def judge() -> None:
         app = fresh_app(template_db_path())
         try:
@@ -75,5 +66,6 @@ def test_a_stale_link_opens_no_page_that_took_its_title(
             app.close()
 
     judge()
-    monkeypatch.setattr(ops_apply, "ownership", undone)
+    # the first of a title's events alone, as a block's own rows give them
+    monkeypatch.setattr(PageEvents, "follow", first_event_only)
     expect_caught(judge, "links_open_their_pages")

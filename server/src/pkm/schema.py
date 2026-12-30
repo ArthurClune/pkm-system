@@ -210,20 +210,21 @@ CREATE TABLE IF NOT EXISTS applied_batches(
   applied_at   INTEGER NOT NULL
 );
 
--- What a rename, merge, the title migration or a page delete did to one
--- block's text: the sha256 of that text before and after, plus what moved.
+-- Each time the server changed one block's text: a rename, merge, page delete
+-- or the title migration, or an op whose text was brought up to date. The
+-- sha256 of that text before and after, plus what moved.
 -- `kind` says what old_title/new_title mean:
---   retitle  old_title -> new_title (rename, merge, title migration); the
---            two are equal for a title the block linked before a merge
---            moved another page's links to it
+--   retitle  old_title -> new_title (rename, merge, title migration); both
+--            '' for an op, whose rows name no title
 --   unlink   old_title = the deleted page's title, new_title = ''
 --   inline   old_title = the target block uid, new_title = the copied text
 -- The allowed values are enforced by SQLite's CHECK and the RewriteKind type.
--- page_changes.rewrite_snapshotted_blocks writes a row per changed block per title
--- it rewrote there, and replay_core.replay
--- replays them over a stale device's update_text so an unsynced edit cannot
--- carry the old title (or ref) back and re-create the page it was renamed
--- or deleted away from.
+-- A stale device's update_text walks from the text it was made on to the
+-- text the block holds (replay_core.RewriteHistory): that says how old the
+-- edit is, and gives the copies for its refs to deleted blocks. Where its
+-- links went, page_renames and page_deletions say; only an older server
+-- reads the titles here. The rows of one before/after pair are one step, and
+-- a repeat replaces it (rewrite_log.write_steps).
 -- Push-time resolution only: no journal trigger, never replicated, and
 -- pruned to the last 30 days on every rewrite. No FK on uid -- a row
 -- outliving its block is inert, and the block may be deleted and its edit
@@ -232,10 +233,11 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 -- before and after are as of: for a route's rows, the journal head before
 -- its first write, and its event's seq (page_renames, page_deletions). A
 -- route with no event, a daily note's delete or the title migration, gives
--- the head after its last write.
--- copy_seq is what an inline row's copied text is as of, and sent_by the
--- client whose op wrote the row. All four are NULL on a row from before
--- they existed, and on an op's rows.
+-- the head after its last write. For an op's, how old the text sent was, and
+-- how far it was brought (replay_core.op_step).
+-- copy_seq is what an inline row's copied text is as of, NULL on the others,
+-- and sent_by the client whose op wrote the row, NULL on a route's. A row
+-- with no base_seq is from before the four existed, and is not read.
 CREATE TABLE IF NOT EXISTS block_rewrites(
   uid        TEXT NOT NULL,
   base_hash  TEXT NOT NULL,

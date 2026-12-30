@@ -123,15 +123,14 @@ def move_links(
     Links are made plain first, and the rest renamed in one splice, so
     nothing reads a link after its rename.
 
-    The charge is judged against `allowance` before the work, as a replayed
-    step's is (`replay_core._replay_step`), and a text it stops spends all
-    of that. Finding the titles is free, so a text with no title to change
-    costs nothing. The unlink is charged its passes times the greatest
-    length the text has on the way, which is over the length sent only when
-    a last name is longer than the title written; the rename, the text it
-    reads and the text it makes. The length limit is judged before a splice
-    too, a fence's backticks left out, and a text it stops is charged the
-    same way as far as it got. A text already past the limit may only not
+    The charge is judged against `allowance` before the work, and a text it
+    stops spends all of that. Finding the titles is free, so a text with no
+    title to change costs nothing. The unlink is charged its passes times the
+    greatest length the text has on the way, which is over the length sent
+    only when a last name is longer than the title written; the rename, the
+    text it reads and the text it makes. The length limit is judged before a
+    splice too, a fence's backticks left out, and a text it stops is charged
+    the same way as far as it got. A text already past the limit may only not
     grow."""
     linked = titles_linked(text, canonical)
     fates = _Fates(fate_of, canonical, linked, only)

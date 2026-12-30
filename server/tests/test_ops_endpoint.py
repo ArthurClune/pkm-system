@@ -522,7 +522,7 @@ def test_orphan_conflict_hint_naming_a_renamed_away_page_does_not_recreate_it(
     # The client's hint can be stale -- "Machine Learning" was renamed
     # away before this offline edit reached the server. The header must name
     # it without linking it (a [[link]] would make the ref indexer recreate
-    # an empty page under the old title -- exactly what replay_core.replay
+    # an empty page under the old title -- exactly what replay_core.land_text
     # exists to prevent for live blocks).
     from pkm.server.db import open_db
 
@@ -1730,7 +1730,7 @@ def test_a_stale_edit_of_retyped_text_recreates_a_page_it_links(client):
 def test_edits_made_between_a_rename_and_its_undo_take_only_the_undo(
         client, one_batch):
     # Mid's row leads to the current text, and an older row leads on from
-    # there: replaying that one too would undo the undo.
+    # there: taking that one too would undo the undo.
     _rename(client, "AI", "Mid")
     _rename(client, "Mid", "AI")
 
@@ -1808,6 +1808,8 @@ def test_a_stale_unlink_after_a_replay_keeps_the_overwritten_text(client):
 @pytest.mark.parametrize("one_batch", [False, True])
 def test_a_link_typed_back_whose_page_is_then_renamed_follows_the_rename(
         client, one_batch):
+    # The block's own link does. The edit's is to the page deleted, so it
+    # goes plain, and the overwritten text is kept.
     seen = _latest_seq(client)
     assert client.delete("/api/page/AI").status_code == 200
     _type(client, STALE_BASE)
@@ -1816,9 +1818,9 @@ def test_a_link_typed_back_whose_page_is_then_renamed_follows_the_rename(
     _chained_push(client, STALE_BASE, STALE_EDIT, STALE_EDIT + " and more",
                   seen_seq=seen, one_batch=one_batch)
 
-    assert _ml_texts(client)[0] == (
-        "Tags:: #Cognition plus offline words and more")
-    assert _conflicts(client) == []
+    assert _ml_texts(client)[0] == "Tags:: AI plus offline words and more"
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["Tags:: #Cognition"]
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
@@ -1843,8 +1845,9 @@ def test_a_queue_follows_its_own_unlink_past_a_newer_rename(client, one_batch):
 
 def test_the_same_edit_sent_again_adds_no_rows_to_a_chain_that_goes_round(
         client, seeded_config):
-    # The replay passes the edit's own text twice: AI > Mid > AI > Cognition.
-    # Only the later row from it has to be the newest.
+    # The rows lead AI > Mid > AI, and an older one on from there to
+    # Cognition, a page of the same name before. The walk goes forward only,
+    # so it ends at AI.
     _rename(client, "AI", "Cognition")
     _type(client, STALE_BASE)
     _rename(client, "AI", "Mid")
@@ -1852,7 +1855,7 @@ def test_the_same_edit_sent_again_adds_no_rows_to_a_chain_that_goes_round(
     _type(client, "online")
     _stale_push(client, STALE_BASE)
     rows = _rewrite_rows(seeded_config)
-    assert _ml_texts(client)[0] == "Tags:: #Cognition plus offline words"
+    assert _ml_texts(client)[0] == "Tags:: #AI plus offline words"
 
     for _ in range(3):
         _stale_push(client, STALE_BASE)
@@ -1915,26 +1918,14 @@ def test_taking_out_the_link_of_a_page_that_took_the_name_applies_clean(
     assert _conflicts(client) == []
 
 
-def _forget_kept_titles(seeded_config):
-    con = connect(seeded_config.db_path)
-    con.execute("DELETE FROM block_rewrites WHERE old_title = new_title")
-    con.commit()
-    con.close()
-
-
-@pytest.mark.parametrize("recorded", [True, False])
-def test_a_stale_unlink_of_one_of_two_links_to_a_page_keeps_the_text(
-        client, seeded_config, recorded):
+def test_a_stale_unlink_of_one_of_two_links_to_a_page_keeps_the_text(client):
     # The link typed back and the merged page's link read the same, and the
-    # edit keeps only the second. A merge from before merges recorded the
-    # title the block linked already leaves only the count to tell.
+    # edit keeps only the second.
     _type(client, BOTH)
     seen = _latest_seq(client)
     assert client.delete("/api/page/AI").status_code == 200
     _type(client, BOTH)
     _rename(client, "AI2", "AI", allow_merge=True)
-    if not recorded:
-        _forget_kept_titles(seeded_config)
 
     _chained_push(client, BOTH, BOTH + " x", seen_seq=seen)
 
@@ -2026,17 +2017,15 @@ def test_a_link_added_to_a_renamed_page_hides_no_lost_one(client, one_batch):
     assert _conflicts(client) == []
 
 
-def test_an_edit_records_the_rename_that_owned_its_deleted_title(
-        client, seeded_config):
+def test_an_edit_records_one_step_with_no_title(client, seeded_config):
+    # two renames and a delete moved its links, and the record says which
     seen = _ai_renamed_and_ai2_deleted_under_its_name(client)
     before = len(_rewrite_rows(seeded_config))
 
     _chained_push(client, BOTH, BOTH + " x", seen_seq=seen)
 
     assert _rewrite_rows(seeded_config)[before:] == [
-        ("uid_b1", "retitle", "AI", "Cognition"),
-        ("uid_b1", "retitle", "AI2", "AI"),
-        ("uid_b1", "unlink", "AI", "")]
+        ("uid_b1", "retitle", "", "")]
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
@@ -2091,8 +2080,8 @@ def test_a_dead_link_does_not_open_the_page_that_took_its_name(
 @pytest.mark.parametrize("one_batch", [False, True])
 def test_a_link_to_a_renamed_page_deleted_since_opens_no_other(
         client, one_batch):
-    # The rename's row takes the link to Cognition. That page was deleted
-    # after a user typed in the block, and AI3 has its name now.
+    # The page the link is to became Cognition, and was deleted after a user
+    # typed in the block. AI3 has its name now.
     text = "see [[AI]]"
     _type(client, text + " [[AI2]] [[AI3]]")
     _type(client, text)
@@ -2107,15 +2096,16 @@ def test_a_link_to_a_renamed_page_deleted_since_opens_no_other(
     _chained_push(client, text, text + " x", text + " x y", seen_seq=seen,
                   one_batch=one_batch)
 
-    assert _ml_texts(client)[0] == "see AI x y"
+    assert _ml_texts(client)[0] == "see Cognition x y"
     [(_, lost)] = _conflicts(client)
     assert lost == ["see Cognition typed"]
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
 def test_a_link_to_a_page_renamed_twice_opens_no_other(client, one_batch):
-    # The rows know the first rename only, since a user typed in the block
-    # before the second. AI3 has the name between the two now.
+    # The block's rows know the first rename only, since a user typed in it
+    # before the second. AI3 has the name between the two now, and the link
+    # follows its own page past it.
     text = "see [[AI]]"
     _type(client, text + " [[AI2]] [[AI3]]")
     _type(client, text)
@@ -2130,7 +2120,7 @@ def test_a_link_to_a_page_renamed_twice_opens_no_other(client, one_batch):
     _chained_push(client, text, text + " x", text + " x y", seen_seq=seen,
                   one_batch=one_batch)
 
-    assert _ml_texts(client)[0] == "see AI x y"
+    assert _ml_texts(client)[0] == "see [[Thought]] x y"
     [(_, lost)] = _conflicts(client)
     assert lost == ["see [[Thought]] typed"]
 
@@ -2180,20 +2170,14 @@ def test_a_link_in_a_copy_makes_up_for_no_lost_one(client, copies):
     assert lost == ["[[AI]] see [[AI]]"]
 
 
-@pytest.mark.parametrize("text,kept", [
-    ("see [[AI]] and [[AI2]]", [("uid_b1", "retitle", "AI", "AI")]),
-    ("see #AI2 and [[AI2]]", []),
-    ("see [[ AI2 ]] and `[[AI]]`", []),
-])
-def test_a_merge_records_that_the_block_linked_the_target_already(
-        client, seeded_config, text, kept):
-    _match_titles_without_their_padding(seeded_config)
-    _type(client, text)
+def test_a_merge_leaves_one_row_though_the_block_linked_the_target(
+        client, seeded_config):
+    _type(client, "see [[AI]] and [[AI2]]")
 
     _rename(client, "AI2", "AI", allow_merge=True)
 
     assert _rewrite_rows(seeded_config) == [
-        ("uid_b1", "retitle", "AI2", "AI"), *kept]
+        ("uid_b1", "retitle", "AI2", "AI")]
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
@@ -2219,8 +2203,8 @@ def test_a_link_typed_back_before_a_merge_is_not_lost_unreported(
 @pytest.mark.parametrize("one_batch", [False, True])
 def test_a_link_typed_back_to_a_page_renamed_and_back_is_lost_once(
         client, one_batch):
-    # Replaying both renames leaves the first edit as sent, so no rewrite
-    # tells the second edit what they did.
+    # The first edit keeps the overwritten text, and leaves no link to lose
+    # to the second.
     seen = _latest_seq(client)
     assert client.delete("/api/page/AI").status_code == 200
     _type(client, STALE_BASE)

@@ -4,7 +4,7 @@ an edit. The shell (`rewrite_log.load_events`) reads the events. Titles are
 compared as given: every one must be canonical already."""
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -26,11 +26,6 @@ class PageEvent:
     old: CanonicalTitle
     new: CanonicalTitle | None
     merged: bool = False
-
-
-def deleted_titles(events: Sequence[PageEvent]) -> frozenset[CanonicalTitle]:
-    """The title of each page `events` deleted, as it was at its delete."""
-    return frozenset(event.old for event in events if event.new is None)
 
 
 @dataclass(frozen=True)
@@ -87,6 +82,16 @@ class PageEvents:
             if event.new is not None and not event.merged:
                 self._taken[event.new].append(event.seq)
         self._fates: dict[tuple[CanonicalTitle, Window], Fate] = {}
+
+    def any_after(self, seq: SyncSeq) -> bool:
+        return bool(self._events) and self._events[-1].seq > seq
+
+    def deleted_at(self, seq: SyncSeq) -> CanonicalTitle | None:
+        """The page whose delete is at `seq`, if one is."""
+        at = bisect_left(self._events, seq, key=lambda event: event.seq)
+        event = self._events[at] if at < len(self._events) else None
+        return (event.old if event is not None and event.seq == seq
+                and event.new is None else None)
 
     def with_older(self, events: Sequence[PageEvent]) -> PageEvents:
         return PageEvents((*events, *self._events))

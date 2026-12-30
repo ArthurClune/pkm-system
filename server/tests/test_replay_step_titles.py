@@ -1,43 +1,44 @@
 """What a block's rewrite rows cost an op of an `/api/ops` batch.
 
-One stale edit linking many deleted titles records a step with a row per
-title. Every later hashed edit made before that step replays it, in any
-batch, for the rows' retention. Each such op read every row of the block,
-canonicalised and sorted the step's titles, and, when the step changed
-its text, recorded the whole step again as new rows, which the next op
-then read back: work set by the server's history, not the request, and
-quadratic in the ops of a batch. A batch now reads only the base hashes
-an edit's walk reaches, charged to its replay budget, keeps them as it
-records more, derives each step once, and charges the rows it records;
-an identical row is never stored twice. Past the budget an edit lands as
-sent."""
+A rename of many titles, a migration, or a stale edit after a delete with
+copies leaves a step with many rows, and every later hashed edit made before
+that step walks it, in any batch, for the rows' retention. Work set by the
+server's history, not the request, must not be done per op. So a batch reads
+only the base hashes an edit's walk reaches, charged to its budget, keeps
+them as it records more, and charges the rows it records. A step replaces the
+older one between the same two texts. Past the budget an edit's moved links
+are made plain."""
 from __future__ import annotations
 
 import sqlite3
-import subprocess
-import sys
+from dataclasses import replace
 from collections.abc import Callable
 
 import pytest
 
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
-from replay_cases import classify
+from replay_cases import deleted, renamed, step_row, store_rewrites
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
 
 from pkm import refs, spans, text_limits, unlink
 from pkm.database import connect
-from pkm.contracts.ops import BlockUid, Sha256Hex, SyncSeq, text_hash
-from pkm.refs import normalize_title
+from pkm.contracts.ops import (BlockUid, ClientId, RewriteKind, Sha256Hex, SyncSeq,
+                               text_hash)
 from pkm.server import ops_apply, ops_core, replay_core, rewrite_log
 from pkm.server.config import Config
 from pkm.server.db import open_db
-from pkm.test_data.ids import batch_id_of, client_id_of, seq_of, uid_of
+from pkm.server.replay_core import BlockRewrite
+from pkm.server.page_events import PageEvents
+from pkm.test_data.ids import (batch_id_of, canonical_title_of, client_id_of,
+                               seq_of, uid_of)
+from rawread import query_plan, trace
 
 MODULES = (unlink, refs, spans, ops_core, replay_core, ops_apply,
            text_limits)
 ORIGINAL = "the text the step started from"
+GONE = uid_of("rst_gone_001")
 _batch_counter = 0
 _block_counter = 0
 
@@ -66,32 +67,31 @@ def _fresh_uid() -> BlockUid:
     return uid_of(f"rst_blk_{_block_counter:04d}")
 
 
-def _insert_rows(config, uid: BlockUid,
-                 rows: list[tuple[str, str, str, str, str]]) -> None:
-    """`(base_hash, after_hash, kind, old, new)` rows for `uid`, written in
-    that order, so the last is the newest."""
-    con = open_db(config.db_path)
-    try:
-        con.executemany(
-            "INSERT INTO block_rewrites(uid, base_hash, after_hash,"
-            " old_title, new_title, created_at, kind)"
-            " VALUES (?,?,?,?,?,?,?)",
-            [(uid, base, after, old, new, i, kind)
-             for i, (base, after, kind, old, new) in enumerate(rows)])
-        con.commit()
-    finally:
-        con.close()
+def _row(base: str, after: str, old: str = "", new: str = "",
+         kind: RewriteKind = "unlink", at: int = 1) -> BlockRewrite:
+    """A row of the step from the text `base` to `after` that the event at
+    `at` made."""
+    return step_row(text_hash(base), text_hash(after), at - 1, at, old, new,
+                    kind)
 
 
 def _titled_step(config: Config, k: int) -> BlockUid:
     """A fresh block holding `current`, whose one recorded step, from
-    `ORIGINAL`, unlinked `k` titles: what one stale edit linking `k`
-    deleted titles leaves."""
+    `ORIGINAL`, has `k` rows, a title each, and those pages' deletes."""
     uid = _fresh_uid()
     _seed(config, [(uid, "Src", "current")])
-    _insert_rows(config, uid, [
-        (text_hash(ORIGINAL), text_hash("after"), "unlink", f"t{i}", "")
-        for i in range(k)])
+    store_rewrites(config, [(uid, _row(ORIGINAL, "after", f"t{i}"))
+                            for i in range(k)],
+                   [deleted(1, f"t{i}") for i in range(k)])
+    return uid
+
+
+def _copied_step(config: Config, copy: str) -> BlockUid:
+    """`_titled_step` with one row, of `copy` for a deleted block `GONE`."""
+    uid = _fresh_uid()
+    _seed(config, [(uid, "Src", "current")])
+    store_rewrites(config, [(uid, _row(ORIGINAL, "after", GONE, copy,
+                                       "inline"))])
     return uid
 
 
@@ -114,9 +114,8 @@ def _per_op(work: Callable[[int, int], int], k: int, few: int,
 
 def test_tiny_edits_after_a_step_of_many_titles_cost_the_same_per_op(
         client, seeded_config):
-    # Each edit is a few characters and changes nothing the step names,
-    # so it records no rows. Its replay read every row, rebuilt the steps
-    # and canonicalised every title of the step, per op.
+    # Each edit is a few characters and links nothing the step names. Its
+    # walk read every row and rebuilt the steps, per op.
     def work(k: int, ops: int) -> int:
         uid = _titled_step(seeded_config, k)
         return loop_steps(MODULES, lambda: _post(
@@ -129,20 +128,19 @@ def test_tiny_edits_after_a_step_of_many_titles_cost_the_same_per_op(
 
 def test_edits_a_step_changes_cost_what_the_budget_affords(
         client, seeded_config):
-    # Each edit links one of the step's titles, so the step changes it and
-    # the op records the whole step again, and the batch's next op read
-    # those rows back: quadratic in the ops. The rows are charged now, so
-    # a few edits record them and the rest land as sent; four times the
-    # ops cost about what the budget does.
-    k = 20_000
+    # Each edit cites the block the step holds a copy for, so it makes the
+    # copy's text and records the copy again. Both are charged, so a few
+    # edits take the budget and the rest keep the ref; four times the ops
+    # cost about what the budget does.
+    copy = "[[a]] " * 60_000
 
     def work(ops: int) -> tuple[int, list[str]]:
-        uid = _titled_step(seeded_config, k)
+        uid = _copied_step(seeded_config, copy)
         got: list[list[str]] = []
 
         def run() -> None:
             got.append(_skipped(client, _edits(
-                uid, [f"[[t0]] y{i}" for i in range(ops)])))
+                uid, [f"(({GONE})) y{i}" for i in range(ops)])))
 
         return loop_steps(MODULES, run), got[0]
 
@@ -151,15 +149,19 @@ def test_edits_a_step_changes_cost_what_the_budget_affords(
     assert skipped.count("text_limit") > 30
 
 
-def test_an_op_a_step_changes_records_the_whole_step(client, seeded_config):
-    # The next edit of the client's queue is hashed on what this op sent
-    # and replays these rows, so they name every title of the step, not
-    # only the one this text links.
+def test_an_op_records_one_row_however_many_titles_its_step_has(
+        client, seeded_config):
+    # The next edit of the client's queue is hashed on what this op sent,
+    # and walks this row for the age of that text. The events say where each
+    # title went, one this text does not link too.
     k = 50
     uid = _titled_step(seeded_config, k)
     _post(client, _edits(uid, [f"[[t0]] y{i}" for i in range(3)]))
-    assert _rows_of(seeded_config, uid) == k + 3 * k
+    assert _rows_of(seeded_config, uid) == k + 3
     assert _text(seeded_config, uid) == "t0 y2"
+    _post(client, [{"op": "update_text", "uid": uid, "text": "[[t1]] y",
+                    "base_text_hash": text_hash("[[t0]] y2")}])
+    assert _text(seeded_config, uid) == "t1 y"
 
 
 def test_a_batch_reads_a_hashs_rows_once_however_many_ops_record(
@@ -178,15 +180,15 @@ def test_a_batch_reads_a_hashs_rows_once_however_many_ops_record(
     monkeypatch.setattr(ops_apply, "rewrites_within", counted)
     _post(client, _edits(uid, [f"[[t0]] y{i}" for i in range(10)]))
     assert read[0] == 50
-    assert _rows_of(seeded_config, uid) == 50 + 10 * 50
+    assert _rows_of(seeded_config, uid) == 50 + 10
 
 
 def test_an_edit_replays_the_rows_its_own_batch_recorded(
         client, seeded_config):
     # The batch keeps the rows it records in what it read: the same
-    # device's next edit, hashed against the text it sent, replays them
-    # onto the text the server wrote, and applies cleanly. The second
-    # edit's rows are the first's, stored once; the third records its own.
+    # device's next edit, hashed against the text it sent, walks them to
+    # the text the server wrote, and applies cleanly. The second edit's row
+    # replaces the first's; the third records its own.
     uid = _titled_step(seeded_config, 3)
     sent = "[[t0]] [[t1]] y"
     _post(client, [
@@ -194,7 +196,7 @@ def test_an_edit_replays_the_rows_its_own_batch_recorded(
         {"op": "update_text", "uid": uid, "text": f"{sent} more",
          "base_text_hash": text_hash(sent)}])
     assert _text(seeded_config, uid) == "t0 t1 y more"
-    assert _rows_of(seeded_config, uid) == 3 + 3 + 3
+    assert _rows_of(seeded_config, uid) == 3 + 1 + 1
 
 
 def test_tiny_edits_cost_the_same_per_op_however_many_steps_the_block_has(
@@ -204,10 +206,10 @@ def test_tiny_edits_cost_the_same_per_op_however_many_steps_the_block_has(
     def work(steps: int, ops: int) -> int:
         uid = _fresh_uid()
         _seed(seeded_config, [(uid, "Src", "current")])
-        _insert_rows(seeded_config, uid, [
-            (text_hash(ORIGINAL), text_hash("after"), "unlink", "t", ""),
-            *((text_hash(f"other {i}"), text_hash(f"after {i}"), "unlink",
-               "t", "") for i in range(steps))])
+        store_rewrites(seeded_config, [
+            (uid, _row(ORIGINAL, "after", "t")),
+            *((uid, _row(f"other {i}", f"after {i}", "t"))
+              for i in range(steps))])
         return loop_steps(MODULES, lambda: _post(
             client, _edits(uid, [f"x{i}" for i in range(ops)])))
 
@@ -218,13 +220,12 @@ def test_tiny_edits_cost_the_same_per_op_however_many_steps_the_block_has(
 
 def test_an_edit_reads_only_the_rows_its_walk_reaches(client, seeded_config):
     # An ordinary edit, hashed on the text the block holds, has no step
-    # to replay; it read every row the block held all the same.
+    # to take; it read every row the block held all the same.
     def work(rows: int) -> int:
         uid = _fresh_uid()
         _seed(seeded_config, [(uid, "Src", "current")])
-        _insert_rows(seeded_config, uid, [
-            (text_hash(ORIGINAL), text_hash("after"), "unlink", f"t{i}", "")
-            for i in range(rows)])
+        store_rewrites(seeded_config, [
+            (uid, _row(ORIGINAL, "after", f"t{i}")) for i in range(rows)])
         return loop_steps(MODULES, lambda: _post(client, [
             {"op": "update_text", "uid": uid, "text": "edited",
              "base_text_hash": text_hash("current")}]))
@@ -236,7 +237,7 @@ def test_rows_past_the_budget_cost_what_the_budget_does(
         client, seeded_config, monkeypatch):
     # The edit's base hash holds more rows than the batch may read. They
     # were read whole; now the read measures what the budget could pay
-    # for, stops, and the edit lands as sent.
+    # for, stops, and the edit lands with every link plain.
     monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
                         1_000 * replay_core.ROW_CHARS)
 
@@ -254,15 +255,14 @@ def test_rows_past_the_budget_cost_what_the_budget_does(
 
 def test_one_statement_charges_a_hashs_rows_and_reads_only_what_fits(
         seeded_config):
-    # The charge and the read are one statement. Each row is charged at
-    # least its titles in bytes, rows alike; past the allowance it
-    # joins no row, so no title the batch cannot pay for is loaded, and
-    # the read returns None.
+    # The charge and the read are one statement. Each row is charged its two
+    # hashes and its titles in bytes; past the allowance it joins no row, so
+    # no title the batch cannot pay for is loaded, and the read returns None.
     uid = _fresh_uid()
     base = text_hash(ORIGINAL)
-    _insert_rows(seeded_config, uid, [
-        (base, text_hash("after"), "unlink", f"é{i}", "") for i in range(5)]
-        + [(text_hash("other"), text_hash("after"), "unlink", "o", "")])
+    store_rewrites(seeded_config, [
+        *((uid, _row(ORIGINAL, "after", f"é{i}")) for i in range(5)),
+        (uid, _row("other", "after", "o"))])
     con = open_db(seeded_config.db_path)
     try:
         def read(allowance: int):
@@ -275,8 +275,8 @@ def test_one_statement_charges_a_hashs_rows_and_reads_only_what_fits(
         got = read(replay_core.MAX_BATCH_REPLAY_WORK)
         assert got is not None
         rows, cost = got
-        assert cost >= 5 * len("é0".encode()) and cost % 5 == 0, cost
-        each = cost // 5
+        each = replay_core.ROW_CHARS + len("é0".encode())
+        assert cost == 5 * each
         assert [r.old_text for r in rows] == [f"é{i}" for i in range(4, -1, -1)]
         assert read(cost) == got
         assert read(cost - 1) is None
@@ -288,10 +288,30 @@ def test_one_statement_charges_a_hashs_rows_and_reads_only_what_fits(
         assert rewrite_log.rewrites_within(
             con, uid, text_hash("nothing"), 0) == ((), 0)
         other = rewrite_log.rewrites_within(con, uid, text_hash("other"), each)
-        assert other is not None
-        assert other[0] == (replay_core.BlockRewrite(
-            text_hash("other"), text_hash("after"), "o", "", "unlink"),)
-        assert len("o") <= other[1] <= each
+        assert other == ((_row("other", "after", "o"),),
+                         replay_core.ROW_CHARS + 1)
+    finally:
+        con.close()
+
+
+def test_a_row_with_no_position_costs_a_row_and_is_not_read(seeded_config):
+    # One from before the positions were recorded. It is counted, so that a
+    # hash of a great many of them is still too costly to go through.
+    uid, base = _fresh_uid(), text_hash(ORIGINAL)
+    old = replace(_row(ORIGINAL, "after", "x" * 500), base_seq=None,
+                  after_seq=None)
+    new = _row(ORIGINAL, "after", "t")
+    store_rewrites(seeded_config, [(uid, old), (uid, new), (uid, old)])
+    cost = 3 * replay_core.ROW_CHARS + 1
+    con = open_db(seeded_config.db_path)
+    try:
+        assert rewrite_log.rewrites_within(con, uid, base, cost) == (
+            (new,), cost)
+        assert rewrite_log.rewrites_within(con, uid, base, cost - 1) is None
+        # only the old
+        con.execute("DELETE FROM block_rewrites WHERE base_seq IS NOT NULL")
+        assert rewrite_log.rewrites_within(con, uid, base, cost) == (
+            (), 2 * replay_core.ROW_CHARS)
     finally:
         con.close()
 
@@ -329,8 +349,9 @@ def test_the_charge_sizes_rows_without_reading_their_text(seeded_config):
     uid = _fresh_uid()
     base = text_hash(ORIGINAL)
     long = "x" * 50_000
-    _insert_rows(seeded_config, uid, [
-        (base, text_hash("after"), "inline", long, long) for _ in range(3)])
+    store_rewrites(seeded_config, [
+        (uid, _row(ORIGINAL, "after", long, long, "inline"))
+        for _ in range(3)])
     con = open_db(seeded_config.db_path)
     try:
         got = rewrite_log.rewrites_within(con, uid, base,
@@ -351,13 +372,29 @@ def test_the_charge_sizes_rows_without_reading_their_text(seeded_config):
         con.close()
 
 
+def test_a_row_with_no_position_has_none_of_its_text_read(seeded_config):
+    # its titles are not charged, so they must not be loaded
+    uid = _fresh_uid()
+    old = _row(ORIGINAL, "after", "x" * 50_000)
+    store_rewrites(seeded_config, [
+        (uid, replace(old, base_seq=None, after_seq=None))])
+    assert _break_overflow_chains(seeded_config.db_path, "block_rewrites")
+    con = open_db(seeded_config.db_path)
+    try:
+        assert rewrite_log.rewrites_within(
+            con, uid, text_hash(ORIGINAL), replay_core.ROW_CHARS) == (
+            (), replay_core.ROW_CHARS)
+    finally:
+        con.close()
+
+
 def test_a_negative_allowance_still_measures_at_most_one_row(seeded_config):
     # SQLite reads a negative LIMIT as none, so an allowance below zero
     # must still cap the measure, at the one row that shows it is past.
     uid = _fresh_uid()
     base = text_hash(ORIGINAL)
-    _insert_rows(seeded_config, uid, [
-        (base, text_hash("after"), "unlink", "t", "") for _ in range(20)])
+    store_rewrites(seeded_config,
+                   [(uid, _row(ORIGINAL, "after", "t"))] * 20)
     con = open_db(seeded_config.db_path)
     try:
         got = rewrite_log.rewrites_within(con, uid, base,
@@ -376,9 +413,9 @@ def test_a_negative_allowance_still_measures_at_most_one_row(seeded_config):
 
 def test_an_edit_whose_rows_cost_past_the_budget_lands_every_link_plain(
         client, seeded_config, monkeypatch):
-    # Rows too costly to read leave the titles the chain deleted unknown,
-    # so the landing makes every link plain: any could name a deleted page,
-    # and left linked it would re-create it. The block keeps its text.
+    # Rows too costly to read leave the age of the text unknown, so the
+    # landing makes every link plain: any could name a deleted page, and
+    # left linked it would re-create it. The block keeps its text.
     monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
                         10 * replay_core.ROW_CHARS)
     uid = _titled_step(seeded_config, 100)
@@ -393,28 +430,19 @@ def test_an_edit_whose_rows_cost_past_the_budget_lands_every_link_plain(
 
 def test_the_same_stale_edit_posted_again_adds_no_rows(
         client, seeded_config):
-    # Each post of one stale edit recorded its unlink's rows again, so
-    # posting it repeatedly multiplied the block's rows without bound.
-    k = 1_000
-    con = open_db(seeded_config.db_path)
-    try:
-        con.executemany("INSERT INTO page_deletions(title, seq, deleted_at)"
-                        " VALUES (?, 1, 0)", [(f"t{i}",) for i in range(k)])
-        con.commit()
-    finally:
-        con.close()
-    text = " ".join(f"[[t{i}]]" for i in range(k))
+    store_rewrites(seeded_config, [], [deleted(1, "t0"), renamed(1, "t1", "u")])
+    b4 = uid_of("uid_b4")
     for _ in range(3):
-        _post(client, [{"op": "update_text", "uid": "uid_b4", "text": text}],
-              seen_seq=seq_of(0))
-    assert _rows_of(seeded_config, uid_of("uid_b4")) == k
+        _post(client, [{"op": "update_text", "uid": b4,
+                        "text": "[[t0]] [[t1]]"}], seen_seq=seq_of(0))
+    assert _rows_of(seeded_config, b4) == 1
 
 
 def test_a_batch_touching_many_blocks_reads_what_its_budget_pays_for(
         client, seeded_config, monkeypatch):
     # One tiny edit each on blocks whose step holds many titles: the batch
     # read every block's rows, however many blocks it touched. The reads
-    # are charged now, so past the budget the edits land as sent.
+    # are charged now, so past the budget no more are read.
     monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
                         5 * 2_000 * (replay_core.ROW_CHARS + 5))
 
@@ -426,26 +454,18 @@ def test_a_batch_touching_many_blocks_reads_what_its_budget_pays_for(
     assert work(40) < 1.5 * work(10)
 
 
-def test_a_row_is_stored_again_under_another_step_of_the_same_text(
+def test_the_same_text_sent_from_an_older_position_records_its_own_step(
         client, seeded_config):
-    # The same stale text sent with two `seen_seq`s unlinks two sets of
-    # titles from it: two steps from one hash, both naming t0. The second
-    # step's t0 row is no copy of the first's, and without it the client's
-    # next edit, which replays the newest step, would leave t0 linked.
-    con = open_db(seeded_config.db_path)
-    try:
-        con.executemany("INSERT INTO page_deletions(title, seq, deleted_at)"
-                        " VALUES (?, ?, 0)", [("t1", 5), ("t0", 10)])
-        con.commit()
-    finally:
-        con.close()
+    # The same stale text sent with two `seen_seq`s lands as two texts: two
+    # steps from one hash. The client's next edit takes the newest, and with
+    # the first alone it would leave t1 linked.
+    store_rewrites(seeded_config, [], [deleted(5, "t1"), deleted(10, "t0")])
     x = _fresh_uid()
     _seed(seeded_config, [(x, "Src", "current")])
     sent = "[[t0]] [[t1]] w"
     _post(client, [{"op": "update_text", "uid": x, "text": sent}], seen_seq=seq_of(7))
     _post(client, [{"op": "update_text", "uid": x, "text": sent}], seen_seq=seq_of(0))
-    # t0 from the first step; t0 and t1 from the second
-    assert _rows_of(seeded_config, x) == 3
+    assert _rows_of(seeded_config, x) == 2
     _post(client, [{"op": "update_text", "uid": x, "text": "[[t0]] [[t1]] z",
                     "base_text_hash": text_hash(sent)}])
     assert _text(seeded_config, x) == "t0 t1 z"
@@ -453,8 +473,8 @@ def test_a_row_is_stored_again_under_another_step_of_the_same_text(
 
 def test_edits_past_the_budget_cost_the_same_per_op_however_many_titles(
         client, seeded_config, monkeypatch):
-    # With the budget spent each edit lands as sent, its links made plain.
-    # The step's titles were canonicalised again for every op.
+    # With the budget spent each edit lands with its links made plain. The
+    # step's titles were canonicalised again for every op.
     monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK", 0)
 
     def work(k: int, ops: int) -> int:
@@ -467,96 +487,35 @@ def test_edits_past_the_budget_cost_the_same_per_op_however_many_titles(
     assert large < 1.5 * small, (small, large)
 
 
-def test_each_step_derives_its_titles_once_per_batch(
-        client, seeded_config, monkeypatch):
-    # Canonicalising a step's titles is work in the step's size; part of
-    # it runs in C, which loop steps do not see, so this counts how often
-    # it runs.
-    uid = _titled_step(seeded_config, 1_000)
-    derived = [0]
-    real = replay_core._derive
-
-    def counted(step, canonical):
-        derived[0] += 1
-        return real(step, canonical)
-
-    monkeypatch.setattr(replay_core, "_derive", counted)
-    _post(client, _edits(uid, [f"x{i}" for i in range(20)]))
-    assert derived[0] == 1
-
-
 def test_the_rows_a_batch_records_for_its_replays_fit_its_budget(
         client, seeded_config):
-    # A delete step inlined a copy dense with links to the step's own
-    # titles. Each tiny edit referring to the copy replays it, unlinks
-    # every link and records the step again, a row per title and the copy:
-    # writing them costs more than reading the links, which was all the
-    # budget charged. The rows are charged too, so the batch writes no
-    # more of them than its budget, and the edits past it land as sent.
+    # A step holds copies for many blocks. Each tiny edit citing one gets
+    # it, and records every copy again, since its device's next edit can
+    # cite any. The rows are charged, so the batch writes no more of them
+    # than its budget, and the edits past it land with the ref.
     k = 2_000
-    copy = " ".join(f"[[t{i}]]" for i in range(k))
-    ref = f"(({_UID}))"
+    uids = [uid_of(f"rst_many_{i:04d}") for i in range(k)]
     uid = _fresh_uid()
     _seed(seeded_config, [(uid, "Src", "current")])
-    _insert_rows(seeded_config, uid, [
-        (text_hash(ref), text_hash("after"), "inline", _UID, copy),
-        *((text_hash(ref), text_hash("after"), "unlink", f"t{i}", "")
-          for i in range(k))])
-    _post(client, [{"op": "update_text", "uid": uid, "text": f"{ref} x{i}",
-                    "base_text_hash": text_hash(ref)} for i in range(500)])
+    store_rewrites(seeded_config, [
+        (uid, _row(ORIGINAL, "after", cited, "a copy of it", "inline"))
+        for cited in uids])
+    skipped = _skipped(client, _edits(
+        uid, [f"(({uids[i]})) x{i}" for i in range(500)]))
     recorded = _scalar(
         seeded_config,
         "SELECT sum(? + length(old_title) + length(new_title)) AS n"
         " FROM block_rewrites WHERE uid = ? AND base_hash <> ?",
-        (replay_core.ROW_CHARS, uid, text_hash(ref)))
+        (replay_core.ROW_CHARS, uid, text_hash(ORIGINAL)))
     assert isinstance(recorded, int)
     assert 0 < recorded <= replay_core.MAX_BATCH_REPLAY_WORK, recorded
-
-
-def test_a_step_derives_under_one_canonicalisation():
-    # A batch derives every step under its one title reader; a second
-    # function asking for the same step's titles is a shell bug, which
-    # would otherwise derive the step again under it.
-    step = replay_core.RewriteStep(text_hash("a"), text_hash("b"), {},
-                                   {"t"}, {})
-    replay_core._derived(step, normalize_title)
-    with pytest.raises(AssertionError):
-        replay_core._derived(step, lambda raw: normalize_title(raw).lower())
-
-
-def test_the_one_canonicalisation_guard_survives_optimisation():
-    # Under `python -O` an assert is stripped, and the second function
-    # would silently get the first one's titles.
-    code = (
-        "from pkm.contracts.ops import text_hash\n"
-        "from pkm.refs import normalize_title\n"
-        "from pkm.server import replay_core\n"
-        "step = replay_core.RewriteStep(text_hash('a'), text_hash('b'),"
-        " {}, {'t'}, {})\n"
-        "replay_core._derived(step, normalize_title)\n"
-        "try:\n"
-        "    replay_core._derived(step, str.lower)\n"
-        "except AssertionError:\n"
-        "    raise SystemExit(0)\n"
-        "raise SystemExit(1)\n")
-    done = subprocess.run([sys.executable, "-O", "-c", code],
-                          capture_output=True, text=True, check=False)
-    assert done.returncode == 0, done.stderr
-
-
-def test_a_step_keeps_its_key_for_every_op():
-    # The step's share of its key is frozensets of its titles, built once:
-    # rebuilt for each op, it hashed every title per op, in C.
-    step = replay_core.RewriteStep(text_hash("a"), text_hash("b"), {},
-                                {f"t{i}" for i in range(100)}, {})
-    first = replay_core._step_key("x0", step, normalize_title)
-    assert replay_core._step_key("x1", step, normalize_title)[1] is first[1]
+    assert "text_limit" in skipped
 
 
 # --- a later edit of the same queue -----------------------------------------
 #
-# A replay's rows are keyed by the text the op sent, and the client's next
-# queued edit is hashed on that text. These pin what that edit gets when it
+# An op's rows are keyed by the text it sent, and the client's next queued
+# edit is hashed on that text. These pin what that edit gets when it
 # adds back a ref or link the op's own text had dropped.
 
 
@@ -578,7 +537,8 @@ def test_a_queued_edit_that_adds_a_ref_back_gets_its_copy(
 
 def test_a_queued_edit_that_adds_a_link_back_does_not_recreate_the_page(
         client, seeded_config):
-    # The second batch carries no seen_seq, so no stale unlink catches it.
+    # The second batch carries no seen_seq, so only the first edit's step
+    # says how old its text is.
     x = uid_of("rrx222")
     _seed(seeded_config, [(x, "Src2", "current")])
     con = open_db(seeded_config.db_path)
@@ -603,31 +563,26 @@ def test_a_queued_edit_that_adds_a_link_back_does_not_recreate_the_page(
 
 # --- the batch's history ---------------------------------------------------
 
-_UID = "uid_u0000002"
 _HASHES = [text_hash(f"h{i}") for i in range(4)]
-_ROW = st.tuples(st.sampled_from(_HASHES), st.sampled_from(_HASHES),
-                 st.sampled_from(["unlink", "retitle", "inline"]),
-                 st.sampled_from(["a", "b", _UID]),
-                 st.sampled_from(["", "c", "d"]))
+_CITED = "uid_u0000002"
+_ROW = st.builds(
+    lambda base, after, kind, old, new, low, wide: step_row(
+        base, after, low, low + wide, old, new, kind),
+    st.sampled_from(_HASHES), st.sampled_from(_HASHES),
+    st.sampled_from(["unlink", "retitle", "inline"]),
+    st.sampled_from(["a", "b", _CITED]), st.sampled_from(["", "c", "d"]),
+    st.integers(0, 2), st.integers(1, 2))
 
 
-def _rows(drawn) -> tuple[replay_core.BlockRewrite, ...]:
-    """Drawn rows in the order written."""
-    return tuple(replay_core.BlockRewrite(base, after, old, new, kind)
-                 for base, after, kind, old, new in drawn)
-
-
-def _walks(history: replay_core.RewriteHistory
-           ) -> dict[Sha256Hex, list[tuple[object, ...]]]:
-    """Each base hash's steps, newest first, as what they hold."""
-    out: dict[Sha256Hex, list[tuple[object, ...]]] = {}
+def _steps(history: replay_core.RewriteHistory
+           ) -> dict[Sha256Hex, list[replay_core.RewriteStep]]:
+    """Each base hash's steps, newest first."""
+    out: dict[Sha256Hex, list[replay_core.RewriteStep]] = {}
     for base in _HASHES:
         taken: set[int] = set()
-        while (step := history.newest(base, taken)) is not None:
+        while (step := history.newest(base, taken, seq_of(0))) is not None:
             taken.add(id(step))
-            out.setdefault(base, []).append(
-                (step.after_hash, list(step.retitles.items()),
-                 step.unlinked, list(step.inlines.items())))
+            out.setdefault(base, []).append(step)
     return out
 
 
@@ -639,59 +594,46 @@ def _walks(history: replay_core.RewriteHistory
 def test_a_batch_keeps_the_rows_it_reads_and_records_as_a_read_of_all(
         stored, recorded, reached, costly):
     # The batch reads one base hash's rows at a time, in the order its
-    # walks reach them, then keeps what it records. The rows it records
-    # are newer than every stored row, and read back newest first they
-    # come in reverse of the order they were written. For each hash it
-    # has read, its steps are the ones a read of every row makes, in the
-    # same order. One too costly to read stays so, whatever is recorded.
-    newest_first = list(reversed(_rows(stored)))
+    # walks reach them, then keeps what it records, one step per write. A
+    # step recorded takes the place of the stored one between the same two
+    # texts. For each hash it has read, its steps are the ones a read of
+    # every row makes, in the same order. One too costly to read stays so,
+    # whatever is recorded.
+    table = list(stored)
     history = replay_core.RewriteHistory.lazy()
     for base in costly:
         history.add_too_costly(base)
-    for base in reached:
+
+    def read_in(base: Sha256Hex) -> None:
         if history.needs_read(base):
-            history.add_read(base, [r for r in newest_first
+            history.add_read(base, [r for r in reversed(table)
                                     if r.base_hash == base])
-    for rows in recorded:
-        for base in {b for b, *_ in rows}:
-            if history.needs_read(base):
-                history.add_read(base, [r for r in newest_first
-                                        if r.base_hash == base])
-        history.record(_rows(rows))
-        newest_first = [*reversed(_rows(rows)), *newest_first]
-    whole = replay_core.RewriteHistory(newest_first)
+
+    for base in reached:
+        read_in(base)
+    replaced = False
+    for drawn in recorded:
+        first = drawn[0]
+        rows = [replace(r, base_hash=first.base_hash,
+                        after_hash=first.after_hash, base_seq=first.base_seq,
+                        after_seq=first.after_seq) for r in drawn]
+        read_in(first.base_hash)
+        history.record(rows)
+        older = [r for r in table if (r.base_hash, r.after_hash)
+                 == (first.base_hash, first.after_hash)]
+        replaced |= bool(older)
+        table = [r for r in table if r not in older] + rows
+    whole = replay_core.RewriteHistory(list(reversed(table)))
     read = {b for b in _HASHES if not history.needs_read(b)} - costly
-    assert {b: w for b, w in _walks(history).items() if b in read} == \
-        {b: w for b, w in _walks(whole).items() if b in read}
-    for base in read:
-        assert history.stored(base) == whole.stored(base)
+    assert {b: w for b, w in _steps(history).items() if b in read} == \
+        {b: w for b, w in _steps(whole).items() if b in read}
     for base in costly:
         assert history.too_costly(base) and history.next_unread(base, None) is None
         assert _walked(history, base) == [(base, None)]
-    stored_pairs = {(b, a) for b, a, *_ in stored}
-    if any((b, a) in stored_pairs for rows in recorded
-           for b, a, *_ in rows):
-        event("a recorded row joins a step the batch read")
-    if read and len(read) < len({b for b, *_ in stored}):
+    if replaced:
+        event("a recorded step replaces a stored one")
+    if read and len(read) < len({r.base_hash for r in stored}):
         event("some hashes never read")
-
-
-def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
-    # The shell reads each hash the walk reaches; one too costly is marked
-    # so, and the replay stops there, an over_limit edit whose landing
-    # knows no titles.
-    history = replay_core.RewriteHistory.lazy()
-    first, second = text_hash("a"), text_hash("b")
-    assert history.next_unread(first, None) == first
-    history.add_read(first, [replay_core.BlockRewrite(first, second, "z", "",
-                                                   "unlink")])
-    assert history.next_unread(first, None) == second
-    history.add_too_costly(second)
-    assert history.next_unread(first, None) is None
-    assert _walked(history, first) == [(first, second), (second, None)]
-    outcome = classify("[[z]] [[y]] #w", first, "current",
-                       history, normalize_title)
-    assert (outcome.kind, outcome.text) == ("over_limit", "z y w")
 
 
 def _walked(history: replay_core.RewriteHistory, base: Sha256Hex
@@ -702,50 +644,74 @@ def _walked(history: replay_core.RewriteHistory, base: Sha256Hex
             for at in history.walk(base, None)]
 
 
-def _row(base: Sha256Hex, after: Sha256Hex,
-         old_text: str) -> replay_core.BlockRewrite:
-    return replay_core.BlockRewrite(base, after, old_text, "", "unlink")
+def _hop(base: Sha256Hex, after: Sha256Hex, low: int, high: int,
+         sent_by: ClientId | None = None) -> BlockRewrite:
+    return replace(step_row(base, after, low, high), sent_by=sent_by)
 
 
-def test_only_a_stored_row_a_walk_would_take_is_not_written_again():
-    h0, h1, h2 = (text_hash(f"w{i}") for i in range(3))
-    row, other = _row(h0, h1, "a"), _row(h0, h2, "b")
+def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
+    # The shell reads each hash the walk reaches; one too costly is marked
+    # so, and the walk stops there, an over_limit edit with no link left.
+    history = replay_core.RewriteHistory.lazy()
+    first, second = text_hash("a"), text_hash("b")
+    assert history.next_unread(first, None) == first
+    history.add_read(first, [_hop(first, second, 0, 1)])
+    assert history.next_unread(first, None) == second
+    history.add_too_costly(second)
+    assert history.next_unread(first, None) is None
+    assert _walked(history, first) == [(first, second), (second, None)]
+    walk = history.walk_to(first, text_hash("current"))
+    assert walk.blind
+    outcome = replay_core.classify_text_edit(
+        "[[z]] [[y]] #w", walk, None, PageEvents(()), "current",
+        lambda raw: canonical_title_of(raw))
+    assert (outcome.kind, outcome.text) == ("over_limit", "z y w")
 
-    def fresh(stored, rows):
-        return replay_core.RewriteHistory(stored).not_stored(rows)
 
-    assert fresh([], [row]) == (row,)
-    assert fresh([row], [row]) == ()
-    assert fresh([row], [_row(h0, h1, "b")]) == (_row(h0, h1, "b"),)
-    # behind a later rewrite of the same text
-    assert fresh([other, row], [row]) == (row,)
-    # a chain that passes h0 twice: only its last step from there must be
-    # the newest
-    assert fresh([other, row], [row, other]) == ()
-
-    costly = replay_core.RewriteHistory.lazy()
-    costly.add_too_costly(h0)
-    costly.record([row])
-    assert costly.not_stored([row]) == (row,)
+def test_a_step_is_its_pairs_newest_rows():
+    h0, h1 = text_hash("w0"), text_hash("w1")
+    me, other = client_id_of("me_client"), client_id_of("other_client")
+    copy = replace(step_row(h0, h1, 4, 6, _CITED, "new", "inline"),
+                   sent_by=me)
+    stale = replace(step_row(h0, h1, 2, 6, GONE, "old", "inline"), sent_by=me)
+    theirs = replace(stale, base_seq=seq_of(4), sent_by=other)
+    old = replace(_hop(h0, h1, 9, 9), base_seq=None, after_seq=None)
+    history = replay_core.RewriteHistory(
+        [old, copy, _hop(h0, h1, 4, 6, me), stale, theirs])
+    [step] = history.walk_to(h0, None).steps
+    assert (step.base_seq, step.after_seq, step.sent_by) == (4, 6, me)
+    assert set(step.copies) == {_CITED}
 
 
 def test_walk_yields_steps_newest_first_until_an_unread_hash():
-    # Two steps start from h0. The walk takes the newer, comes back to h0,
-    # takes the older one, the only one left, and stops at h2, unread.
+    # Two steps start from h0. The walk takes the newer that is not before
+    # the step it came by, and stops at h2, unread.
     h0, h1, h2 = (text_hash(f"w{i}") for i in range(3))
     history = replay_core.RewriteHistory.lazy()
-    history.add_read(h0, [_row(h0, h1, "newer"), _row(h0, h2, "older")])
-    history.add_read(h1, [_row(h1, h0, "back")])
+    history.add_read(h0, [_hop(h0, h1, 0, 1), _hop(h0, h2, 2, 3)])
+    history.add_read(h1, [_hop(h1, h0, 1, 2)])
     assert _walked(history, h0) == [(h0, h1), (h1, h0), (h0, h2), (h2, None)]
     # at a read hash with no step left the chain ends, not blind
     history.add_read(h2, [])
     assert _walked(history, h0) == [(h0, h1), (h1, h0), (h0, h2)]
 
 
+def test_a_walk_goes_forward_in_time():
+    # A to B, back to A, and to B again: from the third rename the second
+    # leads on, but it was before it. A step may start where one ended.
+    a, b = text_hash("[[A]]"), text_hash("[[B]]")
+    renames = [_hop(a, b, 0, 1), _hop(b, a, 1, 2)]
+    history = replay_core.RewriteHistory(list(reversed(renames)))
+    assert _walked(history, a) == [(a, b), (b, a)]
+    history.record([_hop(a, b, 2, 3)])
+    assert _walked(history, a) == [(a, b)]
+    assert _walked(history, b) == [(b, a), (a, b)]
+
+
 def test_walk_ends_with_none_at_a_hash_too_costly():
     h0, h1 = text_hash("w0"), text_hash("w1")
     history = replay_core.RewriteHistory.lazy()
-    history.add_read(h0, [_row(h0, h1, "a")])
+    history.add_read(h0, [_hop(h0, h1, 0, 1)])
     history.add_too_costly(h1)
     assert _walked(history, h0) == [(h0, h1), (h1, None)]
 
@@ -758,10 +724,88 @@ def test_walk_stops_at_the_bound_without_none():
     hashes = [text_hash(f"w{i}") for i in range(n + 1)]
     history = replay_core.RewriteHistory.lazy()
     for i in range(n):
-        history.add_read(hashes[i], [_row(hashes[i], hashes[i + 1], "a")])
+        history.add_read(hashes[i], [_hop(hashes[i], hashes[i + 1], i, i + 1)])
     walked = _walked(history, hashes[0])
     assert walked == [(hashes[i], hashes[i + 1]) for i in range(n)]
     assert history.next_unread(hashes[0], None) is None
     walk = history.walk_to(hashes[0], None)
     assert not walk.blind and len(walk.steps) == n
-    assert replay_core.replay("x", walk, normalize_title).text == "x"
+
+
+# --- the writer ------------------------------------------------------------
+
+
+def _stored(config: Config, uid: BlockUid) -> list[tuple[str, int]]:
+    con = open_db(config.db_path)
+    try:
+        return [(r["rewrite_old_text"], r["base_seq"] or 0)
+                for r in con.select(
+                    "SELECT old_title AS rewrite_old_text, base_seq"
+                    " FROM block_rewrites WHERE uid = ? ORDER BY rowid",
+                    (uid,))]
+    finally:
+        con.close()
+
+
+def test_a_step_written_replaces_its_blocks_older_one(seeded_config):
+    # of the same two texts, whoever wrote it and with no position too
+    uid, near = _fresh_uid(), _fresh_uid()
+    old = _row("a", "b", "old", at=1)
+    store_rewrites(seeded_config, [
+        (uid, replace(old, base_seq=None, after_seq=None)), (uid, old),
+        (uid, _row("a", "c", "other end")), (uid, _row("x", "b", "other base")),
+        (near, old)])
+    con = open_db(seeded_config.db_path)
+    try:
+        rewrite_log.write_steps(con, [
+            (uid, [_row("a", "b", "new", at=3), _row("a", "b", "too", at=3)])],
+            0)
+        con.commit()
+    finally:
+        con.close()
+    assert _stored(seeded_config, uid) == [
+        ("other end", 0), ("other base", 0), ("new", 2), ("too", 2)]
+    assert _stored(seeded_config, near) == [("old", 0)]
+
+
+def test_replacing_a_step_costs_one_statement_and_the_pairs_own_rows(
+        seeded_config):
+    # A rename writes a step for each of many blocks, and any of them can
+    # hold a great many rows of other texts.
+    uids = [_fresh_uid() for _ in range(50)]
+    store_rewrites(seeded_config, [
+        (uid, _row(f"other {i}", "after")) for uid in uids for i in range(20)])
+    con = open_db(seeded_config.db_path)
+    try:
+        ran: list[str] = []
+        trace(con, ran.append)
+        rewrite_log.write_steps(con, [(uid, [_row("a", "b")])
+                                      for uid in uids], 0)
+        trace(con, None)
+        [deleting] = [sql for sql in ran if "DELETE" in sql]
+        plan = query_plan(con, deleting)
+        assert any("idx_block_rewrites_uid" in step and "base_hash=?" in step
+                   for step in plan), plan
+    finally:
+        con.close()
+
+
+def test_a_step_from_a_hash_too_costly_to_read_is_written_beside_its_rows(
+        client, seeded_config, monkeypatch):
+    # An edit with no hash of a text many rows start from. The batch cannot
+    # pay to go through them, and the device's next edit needs its step.
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
+                        20 * replay_core.ROW_CHARS)
+    uid, sent = _fresh_uid(), "[[t]] x"
+    _seed(seeded_config, [(uid, "Src", "current")])
+    store_rewrites(seeded_config, [(uid, _row(sent, "t x", f"old {i}"))
+                                   for i in range(30)], [deleted(1, "t")])
+    _post(client, [{"op": "update_text", "uid": uid, "text": sent}],
+          seen_seq=seq_of(0))
+    assert _text(seeded_config, uid) == "t x"
+    assert _rows_of(seeded_config, uid) == 30 + 1
+    # read by a batch that can pay: the newest is the step
+    monkeypatch.undo()
+    _post(client, [{"op": "update_text", "uid": uid, "text": f"{sent} y",
+                    "base_text_hash": text_hash(sent)}])
+    assert _text(seeded_config, uid) == "t x y"

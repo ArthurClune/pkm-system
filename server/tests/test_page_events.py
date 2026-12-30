@@ -13,7 +13,7 @@ from pkm.database import Db, connect
 from pkm.refs import CanonicalTitle
 from pkm.schema import DDL
 from pkm.server.page_events import (END_OF_JOURNAL, Fate, PageEvent,
-                                    PageEvents, Window, deleted_titles)
+                                    PageEvents, Window)
 from pkm.server.rewrite_log import (SeenEvents, load_events,
                                     load_older_events)
 from pkm.test_data.ids import canonical_title_of, seq_of
@@ -331,8 +331,3 @@ def test_the_loads_seek_by_seq(recorded, load):
         assert len(reads) == 1, plan
         assert reads[0].startswith(
             f"SEARCH {table} USING INDEX idx_{table}_seq (seq"), plan
-
-
-def test_the_deleted_titles_leave_out_renames_and_merges():
-    assert deleted_titles((*HISTORY, _delete(9, B))) == {X, B}
-    assert deleted_titles((_rename(2, A, B), _rename(6, C, B, True))) == set()

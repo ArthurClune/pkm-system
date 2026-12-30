@@ -1,6 +1,6 @@
 """A batch built before its device saw a page renamed, merged or deleted:
-the page an op names is the one that had the title when the device last
-synced, wherever it went since."""
+the page an op names, and each its text links, is the one that had the title
+when the device last synced, wherever it went since."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -11,8 +11,10 @@ from fastapi.testclient import TestClient
 
 from pkm.contracts.daily import title_for_date
 from pkm.contracts.ops import (BlockOp, BlockUid, CreateOp, CreatePageOp,
-                               DeleteOp, MoveOp, SyncSeq, UpdateTextOp)
+                               DeleteOp, MoveOp, SyncSeq, UpdateTextOp,
+                               text_hash)
 from pkm.database import connect
+from pkm.server import ops_apply
 from pkm.server.config import Config
 from pkm.server.ops_core import placed_on, placing_title
 from pkm.server.sync_meta import latest_seq
@@ -20,7 +22,7 @@ from pkm.test_data.ids import (canonical_title_of, order_idx_of,
                                raw_title_of, seq_of, uid_of)
 
 A, B = "Machine Learning", "Deep Learning"
-AI = "AI"
+AI, C = "AI", "Cognition"
 DAY = "July 7th, 2026"
 LINE, CHILD = uid_of("line0001"), uid_of("child001")
 # uid_b6 is the one block of the page AI
@@ -41,11 +43,12 @@ def post(client: TestClient) -> Post:
     """Sends one batch and returns what the ack says was skipped."""
     sent = 0
 
-    def send(*ops: dict, seen_seq: SyncSeq | None) -> list[dict]:
+    def send(*ops: dict, seen_seq: SyncSeq | None,
+             device: str = "offline") -> list[dict]:
         nonlocal sent
         sent += 1
         body: dict[str, object] = {
-            "client_id": "offline", "batch_id": f"renamed_page_{sent}",
+            "client_id": device, "batch_id": f"renamed_page_{sent}",
             "ops": list(ops)}
         if seen_seq is not None:
             body["seen_seq"] = seen_seq
@@ -380,3 +383,447 @@ def test_an_op_put_on_another_page_keeps_all_but_the_title(op):
     DeleteOp(op="delete", uid=LINE)], ids=lambda op: op.op)
 def test_no_title_places_a_child_or_an_op_that_stays(op):
     assert placing_title(op) is None
+
+
+# -- links in a text ------------------------------------------------------
+#
+# One block on a page of its own, which another device types in.
+
+NOTE, COPIED = uid_of("note0001"), uid_of("copied01")
+OWN = "Own page"
+Typed = Callable[[str], SyncSeq]
+
+
+@pytest.fixture()
+def typed(client: TestClient, post: Post, seeded_config: Config) -> Typed:
+    """Leaves the block holding a text, and returns the journal head."""
+    made = False
+
+    def type_text(text: str) -> SyncSeq:
+        nonlocal made
+        post({"op": "update_text", "uid": NOTE, "text": text} if made
+             else _create(NOTE, text, OWN), seen_seq=None, device="online")
+        made = True
+        assert _note_text(client) == text
+        return _head(seeded_config)
+
+    return type_text
+
+
+def _note_text(client: TestClient) -> str:
+    [text] = _texts(client, OWN)
+    return text
+
+
+def _edit(base: str, text: str, uid: BlockUid = NOTE) -> dict:
+    return {"op": "update_text", "uid": uid, "text": text,
+            "base_text_hash": text_hash(base)}
+
+
+def _queue(base: str, *texts: str) -> list[dict]:
+    """Edits each hashed on the text the device left before it."""
+    return [_edit(before, text) for before, text
+            in zip((base, *texts[:-1]), texts, strict=True)]
+
+
+def _send(post: Post, ops: list[dict], one_batch: bool,
+          seen_seq: SyncSeq | None) -> None:
+    for batch in [ops] if one_batch else [[op] for op in ops]:
+        assert post(*batch, seen_seq=seen_seq) == []
+
+
+def _copies(client: TestClient) -> list[str]:
+    """Every text kept on today's note."""
+    return [text for _, texts in _notes(client) for text in texts]
+
+
+SEE_A = f"see [[{A}]]"
+
+
+def test_a_new_lines_link_follows_the_rename(client, post, seen):
+    _rename(client, A, B)
+    assert post(_create(LINE, SEE_A, AI), seen_seq=seen) == []
+    assert _texts(client, AI)[0] == f"see [[{B}]]"
+    assert _outline(client, A) is None
+
+
+def test_a_hashless_edits_link_follows_the_rename(client, post, typed):
+    seen = typed("plain")
+    _rename(client, A, B)
+    assert post({"op": "update_text", "uid": NOTE, "text": SEE_A},
+                seen_seq=seen) == []
+    assert _note_text(client) == f"see [[{B}]]"
+    assert _outline(client, A) is None
+
+
+def test_a_page_renamed_after_a_user_typed_over_the_block(
+        client, post, typed):
+    seen = typed(SEE_A)
+    typed(SEE_A + " typed")
+    _rename(client, A, B)
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see [[{B}]] x"
+    assert _copies(client) == [f"see [[{B}]] typed"]
+    assert _outline(client, A) is None
+
+
+def test_a_page_renamed_back_and_away_again_is_followed(client, post, typed):
+    seen = typed(SEE_A)
+    for old, new in ((A, B), (B, A), (A, B)):
+        _rename(client, old, new)
+    typed("typed over")
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see [[{B}]] x"
+    assert _copies(client) == ["typed over"]
+    assert _outline(client, A) is None
+
+
+def test_without_seen_seq_the_newest_rename_from_the_text_is_followed(
+        client, post, typed):
+    """The third rename leads the block on, and the walk goes no further
+    back to the second."""
+    typed(SEE_A)
+    for old, new in ((A, B), (B, A), (A, B)):
+        _rename(client, old, new)
+    typed("typed over")
+    post(_edit(SEE_A, SEE_A + " x"), seen_seq=None)
+    assert _note_text(client) == f"see [[{B}]] x"
+    assert _copies(client) == ["typed over"]
+
+
+def test_a_page_renamed_then_deleted_after_a_user_typed_over_the_block(
+        client, post, typed):
+    seen = typed(SEE_A)
+    _rename(client, A, C)
+    typed("typed over")
+    _delete(client, C)
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see {C} x"
+    assert _copies(client) == ["typed over"]
+    assert _outline(client, A) is None and _outline(client, C) is None
+
+
+@pytest.mark.parametrize("one_batch", [True, False])
+def test_a_link_taken_out_and_put_back_follows_the_rename(
+        client, post, typed, one_batch):
+    base = f"see [[{A}]] and [[{AI}]]"
+    seen = typed(base)
+    _rename(client, A, C)
+    _send(post, _queue(base, f"see [[{AI}]]", f"see [[{AI}]] [[{A}]]"),
+          one_batch, seen)
+    assert _note_text(client) == f"see [[{AI}]] [[{C}]]"
+    assert _copies(client) == []
+    assert _outline(client, A) is None
+
+
+def test_a_link_typed_back_whose_new_page_was_renamed_goes_plain(
+        client, post, typed):
+    seen = typed(SEE_A)
+    _delete(client, A)
+    typed(SEE_A)
+    _rename(client, A, C)
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see {A} x"
+    assert _copies(client) == [f"see [[{C}]]"]
+
+
+def test_a_link_typed_back_after_a_rename_is_kept_and_the_edit_follows(
+        client, post, typed):
+    seen = typed(SEE_A)
+    _rename(client, A, B)
+    typed(SEE_A)
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see [[{B}]] x"
+    assert _copies(client) == [SEE_A]
+
+
+@pytest.mark.parametrize("typed_over", [True, False])
+def test_a_link_to_a_page_renamed_then_deleted_has_its_last_name(
+        client, post, typed, typed_over):
+    seen = typed(SEE_A)
+    _rename(client, A, B)
+    if typed_over:
+        typed(f"see [[{B}]] typed")
+    _delete(client, B)
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see {B} x"
+    assert _copies(client) == ([f"see {B} typed"] if typed_over else [])
+
+
+def test_a_page_renamed_again_after_a_user_typed_is_followed_all_the_way(
+        client, post, typed):
+    seen = typed(SEE_A)
+    _rename(client, A, B)
+    typed(f"see [[{B}]] typed")
+    _rename(client, B, C)
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see [[{C}]] x"
+    assert _copies(client) == [f"see [[{C}]] typed"]
+
+
+def test_a_link_to_a_page_made_offline_stays_though_the_name_was_borrowed(
+        client, post, typed):
+    seen = typed("plain")
+    _rename(client, AI, B)
+    _delete(client, B)
+    assert post(_make(B), _edit("plain", f"plain [[{B}]]"),
+                seen_seq=seen) == []
+    assert _note_text(client) == f"plain [[{B}]]"
+    assert _outline(client, B) == [] and _copies(client) == []
+
+
+@pytest.mark.parametrize("one_batch", [True, False])
+def test_a_link_to_a_deleted_day_stays_and_makes_it_again(
+        client, post, typed, one_batch):
+    base = f"on [[{DAY}]]"
+    seen = typed(base)
+    _delete(client, DAY)
+    assert _note_text(client) == f"on {DAY}"
+    _send(post, _queue(base, base + " x", base + " x y"), one_batch, seen)
+    assert _note_text(client) == base + " x y"
+    assert _outline(client, DAY) == [] and _copies(client) == []
+
+
+def test_pages_that_swapped_names_swap_in_a_text(client, post, typed):
+    base = f"[[{A}]] [[{AI}]]"
+    seen = typed(base)
+    for old, new in ((A, "Aside"), (AI, A), ("Aside", AI)):
+        _rename(client, old, new)
+    assert _note_text(client) == f"[[{AI}]] [[{A}]]"
+    assert post(_edit(base, base + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"[[{AI}]] [[{A}]] x"
+    assert _copies(client) == []
+
+
+def test_a_page_renamed_away_and_back_applies_clean(client, post, typed):
+    seen = typed(SEE_A)
+    _rename(client, A, B)
+    _rename(client, B, A)
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == SEE_A + " x"
+    assert _copies(client) == [] and _outline(client, B) is None
+
+
+def test_a_device_that_saw_the_rename_links_a_new_page(
+        client, post, seeded_config):
+    _rename(client, A, B)
+    assert post(_create(LINE, SEE_A, AI),
+                seen_seq=_head(seeded_config)) == []
+    assert _texts(client, AI)[0] == SEE_A
+    assert _outline(client, A) == []
+
+
+@pytest.mark.parametrize("renamed_between", [True, False])
+def test_a_queue_sent_in_separate_batches_applies_clean(
+        client, post, typed, renamed_between):
+    seen = typed(SEE_A)
+    _rename(client, A, B)
+    now = B
+    first, *rest = _queue(SEE_A, *(SEE_A + " x" * n for n in range(1, 4)))
+    assert post(first, seen_seq=seen) == []
+    if renamed_between:
+        _rename(client, B, C)
+        now = C
+    _send(post, rest, False, seen)
+    assert _note_text(client) == f"see [[{now}]] x x x"
+    assert _copies(client) == []
+
+
+@pytest.mark.parametrize("op", [
+    _edit(SEE_A, SEE_A, GONE),
+    {"op": "update_text", "uid": GONE, "text": SEE_A},
+    _create(LINE, SEE_A, A, GONE)], ids=["hashed", "hashless", "create"])
+def test_an_edit_of_a_gone_block_lands_with_its_links_moved(
+        client, post, seen, op):
+    _rename(client, A, B)
+    [skip] = post(op, seen_seq=seen)
+    assert skip["reason"] in ("block_not_found", "parent_not_found")
+    assert _copies(client) == [f"see [[{B}]]"]
+    assert _outline(client, A) is None
+
+
+def test_a_line_parked_for_its_gone_page_has_its_links_moved(
+        client, post, seen):
+    _rename(client, AI, C)
+    _delete(client, A)
+    [skip] = post(_create(LINE, f"[[{AI}]] and [[{A}]]", A), seen_seq=seen)
+    assert skip["reason"] == "page_deleted"
+    assert _copies(client) == [f"[[{C}]] and {A}"]
+    assert _outline(client, A) is None and _outline(client, AI) is None
+
+
+def test_a_create_past_the_budget_lands_plain_and_its_next_edit_is_clean(
+        client, post, seen, monkeypatch):
+    _rename(client, A, B)
+    sent = f"see [[{A}]] and [[{AI}]]"
+    with monkeypatch.context() as spent:
+        spent.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK", 0)
+        assert post(_create(LINE, sent, OWN), seen_seq=seen) == []
+    assert _texts(client, OWN) == [f"see {A} and [[{AI}]]"]
+    assert post(_edit(sent, sent + " x", LINE), seen_seq=seen) == []
+    assert _texts(client, OWN) == [f"see [[{B}]] and [[{AI}]] x"]
+    assert _notes(client) == [] and _outline(client, A) is None
+
+
+@pytest.mark.parametrize("hashless", [True, False])
+def test_a_create_a_rename_would_take_past_the_cap_lands_plain(
+        client, post, typed, hashless):
+    seen = typed("plain")
+    _rename(client, A, "Z" * 1000)
+    text = f"[[{A}]] " * 2000
+    assert post({"op": "update_text", "uid": NOTE, "text": text} if hashless
+                else _create(LINE, text, AI), seen_seq=seen) == []
+    assert (_note_text(client) if hashless else _texts(client, AI)[0]
+            ) == f"{A} " * 2000
+    assert _notes(client) == [] and _outline(client, A) is None
+
+
+def test_without_seen_seq_the_blocks_notes_still_move_a_link(
+        client, post, typed):
+    typed(SEE_A)
+    _rename(client, A, B)
+    _send(post, _queue(SEE_A, SEE_A + " x", SEE_A + " x y"), False, None)
+    assert _note_text(client) == f"see [[{B}]] x y"
+    assert _copies(client) == [] and _outline(client, A) is None
+
+
+def test_without_seen_seq_a_text_with_no_notes_lands_as_sent(
+        client, post, typed):
+    typed("plain")
+    _rename(client, A, B)
+    post(_edit("plain", SEE_A), seen_seq=None)
+    assert _note_text(client) == SEE_A
+    assert _outline(client, A) == []
+
+
+def test_an_old_row_with_no_position_is_not_read(
+        client, post, typed, seeded_config):
+    """A rename from a server that recorded no positions, nor the rename."""
+    typed(SEE_A)
+    _rename(client, A, B)
+    con = connect(seeded_config.db_path)
+    con.execute("UPDATE block_rewrites SET base_seq = NULL,"
+                " after_seq = NULL, copy_seq = NULL")
+    con.execute("DELETE FROM page_renames")
+    con.commit()
+    con.close()
+    post(_edit(SEE_A, SEE_A + " x"), seen_seq=None)
+    assert _note_text(client) == SEE_A + " x"
+    assert _copies(client) == [f"see [[{B}]]"]
+
+
+@pytest.mark.parametrize("one_batch", [True, False])
+def test_more_than_ten_deletes_leave_no_false_conflict(
+        client, post, typed, one_batch):
+    """However many events moved a sent text, it is one step to the next."""
+    pages = [f"Gone{n}" for n in range(12)]
+    post(*(_make(page) for page in pages), seen_seq=None)
+    seen = typed("plain")
+    for page in pages:
+        _delete(client, page)
+    linked = "plain " + " ".join(f"[[{page}]]" for page in pages)
+    _send(post, _queue("plain", linked, linked + " x"), one_batch, seen)
+    assert _note_text(client) == "plain " + " ".join(pages) + " x"
+    assert _copies(client) == []
+
+
+def test_a_draft_older_than_its_devices_sync_follows_the_rename(
+        client, post, typed, seeded_config):
+    """The rename reached the device while the line was being typed. Its
+    event is older than the `seen_seq`, so the first edit brings the older
+    ones in, and they say nothing of the titles of the ops round it."""
+    typed(SEE_A)
+    _rename(client, A, B)
+    seen = _head(seeded_config)
+    assert post(_create(LINE, "one", A), _edit(SEE_A, SEE_A + " x"),
+                _create(CHILD, SEE_A, A), seen_seq=seen) == []
+    assert _note_text(client) == f"see [[{B}]] x"
+    assert _outline(client, A) == [(SEE_A, []), ("one", [])]
+    assert _copies(client) == []
+
+
+def _with_a_copy(client: TestClient, post: Post, typed: Typed) -> SyncSeq:
+    """The block refers to a block that links A, on a page deleted before A
+    is renamed. Returns the head before either."""
+    post(_create(COPIED, SEE_A, "Source"), seen_seq=None)
+    seen = typed(f"(({COPIED}))")
+    _delete(client, "Source")
+    assert _note_text(client) == SEE_A
+    return seen
+
+
+@pytest.mark.parametrize("one_batch", [True, False])
+def test_a_copys_link_follows_a_later_rename(client, post, typed, one_batch):
+    seen = _with_a_copy(client, post, typed)
+    _rename(client, A, B)
+    ref = f"(({COPIED}))"
+    _send(post, _queue(ref, ref + " x", ref + " x y"), one_batch, seen)
+    assert _note_text(client) == f"see [[{B}]] x y"
+    assert _copies(client) == [] and _outline(client, A) is None
+
+
+def test_a_copy_from_another_devices_step_is_as_old_as_it_was(
+        client, post, typed, seeded_config):
+    """That step does not age this device's text, but the copy in it is
+    older than the `seen_seq` all the same."""
+    seen = _with_a_copy(client, post, typed)
+    ref = f"(({COPIED}))"
+    assert post(_edit(ref, ref + " x"), seen_seq=seen, device="third") == []
+    _rename(client, A, B)
+    assert post(_edit(ref + " x", ref + " x y"),
+                seen_seq=_head(seeded_config)) == []
+    assert _note_text(client) == f"see [[{B}]] x y"
+    assert _copies(client) == [] and _outline(client, A) is None
+
+
+def test_another_devices_step_does_not_age_a_text(
+        client, post, typed, seeded_config):
+    """Both send the same text, one before it saw the rename. The other had
+    seen it, so its link is to a new page."""
+    seen = typed("plain")
+    _rename(client, A, B)
+    assert post(_edit("plain", SEE_A), seen_seq=seen, device="third") == []
+    assert _note_text(client) == f"see [[{B}]]"
+    assert post(_edit(SEE_A, SEE_A + " x"),
+                seen_seq=_head(seeded_config)) == []
+    assert _note_text(client) == SEE_A + " x"
+    assert _outline(client, A) == []
+
+
+def test_a_link_typed_back_is_kept_after_an_edit_with_no_seen_seq(
+        client, post, typed):
+    """The first edit was brought no further than the first rename. A step
+    that claimed the head would hide the second from the next edit."""
+    seen = typed(SEE_A)
+    _rename(client, A, B)
+    _rename(client, B, C)
+    typed(f"see [[{B}]]")
+    post(_edit(SEE_A, SEE_A + " one"), seen_seq=None)
+    assert _note_text(client) == f"see [[{B}]] one" and _notes(client) == []
+    assert post(_edit(SEE_A + " one", SEE_A + " two"), seen_seq=seen) == []
+    assert _note_text(client) == f"see [[{C}]] two"
+    assert _copies(client) == [f"see [[{B}]] one"]
+
+
+def test_the_older_events_load_once_and_only_for_a_step(
+        client, post, typed, seeded_config, monkeypatch):
+    loads = [0]
+    real = ops_apply.load_older_events
+
+    def counted(*args):
+        loads[0] += 1
+        return real(*args)
+
+    monkeypatch.setattr(ops_apply, "load_older_events", counted)
+    before = typed(SEE_A)
+    _rename(client, A, B)
+    seen = _head(seeded_config)
+    now = f"see [[{B}]]"
+    post(_edit(now, now + " y"), _create(LINE, SEE_A, AI), seen_seq=seen)
+    typed(now)
+    post(_edit(SEE_A, SEE_A + " x"), seen_seq=before)
+    assert loads == [0]
+    typed(now)
+    post(*_queue(SEE_A, SEE_A + " x", SEE_A + " x y"), seen_seq=seen)
+    assert loads == [1]
+    assert _note_text(client) == f"see [[{B}]] x y"

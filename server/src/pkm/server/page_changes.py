@@ -87,8 +87,8 @@ def rewrite_snapshotted_blocks(
     The complete replacement map is applied to original text rather than to
     intermediate database text, so multi-source migrations never hide a later
     source reference. Every changed block also leaves a `block_rewrites`
-    record so the ops path can replay this rewrite over a stale device's
-    edit to the same block. `canonical` is the caller's `title_reader`,
+    record so the ops path can walk a stale device's edit of the same block
+    through this rewrite. `canonical` is the caller's `title_reader`,
     passed in so a rename reads the title flag once. The records carry
     `base_seq`, the journal head before the caller's first write, and
     `after_seq`, its event's position. None is a caller with no event, the

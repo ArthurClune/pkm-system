@@ -167,8 +167,8 @@ def build(dest: Path, seed: int = 1, scale: float = 1.0) -> None:
             con.commit()
         # Seeded once, directly through the store function a real rename
         # uses (rename is a route, not an op batch): leaves a block_rewrites
-        # row for ops/edit-rename-replay (perfcheck.backend) to exercise
-        # replay_core.replay.
+        # row for ops/edit-rename-replay (perfcheck.backend) to walk, and
+        # a page_renames row to follow.
         canonical = title_reader(con)
         rename_source_title = canonical(RENAME_SOURCE_TITLE)
         rename_target_title = canonical(RENAME_TARGET_TITLE)

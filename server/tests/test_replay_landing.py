@@ -16,7 +16,7 @@ from pkm.server import replay_core
 from pkm.server.page_events import (END_OF_JOURNAL, PageEvent, PageEvents,
                                     Window)
 from pkm.server.replay_core import (ROW_CHARS, BlockRewrite, Landed,
-                                    NotedStep, StepCopy, TextAge,
+                                    RewriteStep, StepCopy, TextAge,
                                     drops_typed_link, land_text, op_step,
                                     text_age)
 from pkm.test_data.ids import (canonical_title_of, client_id_of, seq_of,
@@ -44,28 +44,28 @@ def _delete(at: int, title: CanonicalTitle) -> PageEvent:
 
 def _step(low: int, high: int,
           copies: Mapping[BlockUid, tuple[str, int]] | None = None,
-          sent_by: ClientId | None = None) -> NotedStep:
+          sent_by: ClientId | None = None) -> RewriteStep:
     """A step over (low, high]. Nothing here reads its hashes: finding a
     walk's steps is not this code's work."""
-    return NotedStep(
+    return RewriteStep(
         text_hash(f"at {low}"), text_hash(f"at {high}"), seq_of(low),
         seq_of(high), sent_by,
         {uid: StepCopy(text, seq_of(at))
          for uid, (text, at) in (copies or {}).items()})
 
 
-def _age(seen: int | None, steps: Sequence[NotedStep]) -> TextAge | None:
+def _age(seen: int | None, steps: Sequence[RewriteStep]) -> TextAge | None:
     return text_age(None if seen is None else seq_of(seen), steps, ME)
 
 
-def _land(text: str, *events: PageEvent, steps: Sequence[NotedStep] = (),
+def _land(text: str, *events: PageEvent, steps: Sequence[RewriteStep] = (),
           seen: int | None = 0, allowance: int | None = None) -> Landed:
     return land_text(text, steps, _age(seen, steps), PageEvents(events),
                      canonical, allowance)
 
 
 def _drops(sent: str, current: str, *events: PageEvent,
-           steps: Sequence[NotedStep] = (), seen: int | None = 0) -> bool:
+           steps: Sequence[RewriteStep] = (), seen: int | None = 0) -> bool:
     return drops_typed_link(sent, current, steps, _age(seen, steps),
                             PageEvents(events), canonical)
 
@@ -298,6 +298,18 @@ def test_a_link_formed_across_a_copys_edge():
                  ).text == "`A`:: v"
 
 
+def test_a_link_a_copy_forms_to_the_page_its_own_delete_took_is_plain():
+    # the delete put the copy in the block first and unlinked it after
+    steps = [_step(3, 5, {U: ("A", 5)})]
+    for text in (f"[[(({U}))]]", f"#(({U}))"):
+        assert _land(text, _delete(5, A), steps=steps).text == "A"
+        # a page of that name made since, and renamed, is another
+        assert _land(text, _delete(5, A), _rename(7, A, B), steps=steps
+                     ).text == "A"
+        assert _land(text, _delete(5, B), _rename(7, A, B), steps=steps
+                     ).text == text.replace(f"(({U}))", "B")
+
+
 def test_a_formed_link_is_moved_and_the_links_beside_it_are_not_again():
     # The text's own A goes to B, which is not the page a copy at 7 calls B.
     events = [_rename(5, A, B), _rename(6, B, C), _rename(8, B, D),
@@ -527,7 +539,7 @@ def test_a_copy_used_many_times_is_judged_before_it_is_spliced(monkeypatch):
 
 # -- charges --------------------------------------------------------------
 
-def _exact(text: str, *events: PageEvent, steps: Sequence[NotedStep] = (),
+def _exact(text: str, *events: PageEvent, steps: Sequence[RewriteStep] = (),
            ) -> Landed:
     """Lands on exactly what it is charged, and on no less."""
     free = _land(text, *events, steps=steps)
@@ -652,14 +664,14 @@ def test_an_op_step_holds_every_copy_of_its_steps():
                      seq_of(8), ME))
 
 
-def _read_back(rows: Sequence[BlockRewrite]) -> NotedStep:
+def _read_back(rows: Sequence[BlockRewrite]) -> RewriteStep:
     """The one step `rows` are, as they are stored."""
     first = rows[0]
     assert first.base_seq is not None and first.after_seq is not None
     copies = {uid_of(row.old_text): StepCopy(row.new_text, row.copy_seq)
               for row in rows
               if row.kind == "inline" and row.copy_seq is not None}
-    return NotedStep(first.base_hash, first.after_hash, first.base_seq,
+    return RewriteStep(first.base_hash, first.after_hash, first.base_seq,
                      first.after_seq, first.sent_by, copies)
 
 

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from collections.abc import Set as AbstractSet
 from typing import NamedTuple
 
 from pkm.contracts.ops import NO_SEQ, BlockUid, Sha256Hex, SyncSeq
@@ -22,13 +21,30 @@ from pkm.server.sync_meta import latest_seq
 BLOCK_REWRITE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
 
+# CROSS JOIN: each pair seeks its rows through `idx_block_rewrites_uid`.
+_DELETE_PAIRS = """
+    DELETE FROM block_rewrites WHERE rowid IN (
+      SELECT r.rowid FROM json_each(?) AS pair CROSS JOIN block_rewrites AS r
+       WHERE r.uid = pair.value ->> 0 AND r.base_hash = pair.value ->> 1
+         AND r.after_hash = pair.value ->> 2)"""
+
+
 def write_steps(
     db: Db, steps: Sequence[tuple[BlockUid, Sequence[BlockRewrite]]],
-    now_ms: int,
+    now_ms: int, *, replace: bool = True,
 ) -> None:
     """The one writer of `block_rewrites`: each block's rows. They land in
-    the order given: replay reads a hash's rows newest first by rowid, and an
-    older row's copy of a key wins."""
+    the order given: a walk reads a hash's rows newest first by rowid.
+
+    A step replaces the block's older one between the same two texts, so
+    that a stale edit sent again adds no rows. `replace` false leaves the
+    older rows, for a batch with no budget to go through them. A reader drops
+    them all the same (`replay_core.RewriteHistory`)."""
+    if replace:
+        pairs = {(uid, r.base_hash, r.after_hash)
+                 for uid, rows in steps for r in rows}
+        if pairs:
+            db.execute(_DELETE_PAIRS, (json.dumps(sorted(pairs)),))
     db.executemany(
         "INSERT INTO block_rewrites(uid, base_hash, after_hash, old_title,"
         " new_title, created_at, kind, base_seq, after_seq, copy_seq,"
@@ -68,22 +84,25 @@ def record_deletion(db: Db, title: CanonicalTitle, now_ms: int) -> SyncSeq:
 def _rewrites_of(rows: Sequence[Row]) -> tuple[BlockRewrite, ...]:
     return tuple(BlockRewrite(row["base_hash"], row["after_hash"],
                               row["rewrite_old_text"], row["rewrite_new_text"],
-                              row["rewrite_kind"])
+                              row["rewrite_kind"], row["base_seq"],
+                              row["after_seq"], row["copy_seq"],
+                              row["sent_by"])
                  for row in rows)
 
 
 # One statement both charges and reads a base hash's rows. `spent` is
 # what reading them costs: each row's `ROW_CHARS` and its titles, in bytes
-# where writing them counts characters (`_step_records`), summed over at
+# where writing them counts characters (`replay_core.op_step`), summed over at
 # most the rows `allowance` could pay for, by rowid through
 # `idx_block_rewrites_uid`, so a hash holding millions of rows costs what
-# the budget does. `octet_length` takes a title's size
+# the budget does. A row with no positions is passed over, not read, and
+# costs `ROW_CHARS` alone. `octet_length` takes a title's size
 # from the row's record header and reads none of its text, overflow pages
 # included; `length(CAST(.. AS BLOB))` would load every measured title.
 # The titles load only when the sum fits: past it the join's seek key is
 # NULL and finds none. With no rows joined, one row of placeholders
 # carries `n` alone. Newest first, by rowid: the order
-# `replay_core.replay` walks the chain in, and a row a batch
+# `replay_core.RewriteHistory` takes them in, and a row a batch
 # writes is always newest, as its history keeps it
 # (`RewriteHistory.record`), even after the clock steps back.
 _CHARGED_REWRITES = """
@@ -92,15 +111,17 @@ _CHARGED_REWRITES = """
            COALESCE(r.kind, 'retitle') AS rewrite_kind,
            COALESCE(r.old_title, '') AS rewrite_old_text,
            COALESCE(r.new_title, '') AS rewrite_new_text,
+           r.base_seq, r.after_seq, r.copy_seq, r.sent_by,
            spent.n
       FROM (SELECT COALESCE(SUM(size), 0) AS n
-              FROM (SELECT :row_chars + octet_length(old_title)
-                             + octet_length(new_title) AS size
+              FROM (SELECT :row_chars + CASE WHEN base_seq IS NULL THEN 0
+                             ELSE octet_length(old_title)
+                                  + octet_length(new_title) END AS size
                       FROM block_rewrites
                      WHERE uid = :uid AND base_hash = :base_hash
                      ORDER BY rowid DESC LIMIT :rows)) AS spent
       LEFT JOIN block_rewrites AS r
-        ON r.uid = :uid
+        ON r.uid = :uid AND r.base_seq IS NOT NULL
        AND r.base_hash = CASE WHEN spent.n <= :allowance
                               THEN :base_hash END
      ORDER BY r.rowid DESC"""
@@ -119,20 +140,19 @@ def _charge_params(uid: BlockUid, base_hash: Sha256Hex,
 def rewrites_within(
         db: Db, uid: BlockUid, base_hash: Sha256Hex,
         allowance: int) -> tuple[tuple[BlockRewrite, ...], int] | None:
-    """The rows of this block's rewrites from `base_hash`, newest first,
-    and what reading them is charged (`_CHARGED_REWRITES`); None when
-    that is past `allowance`. A row costs more than nothing, so a charge
-    of 0 is a hash with no rows."""
+    """The rows of this block's rewrites from `base_hash` that have
+    positions, newest first, and what reading them is charged
+    (`_CHARGED_REWRITES`); None when that is past `allowance`."""
     rows = db.select(_CHARGED_REWRITES,
                      _charge_params(uid, base_hash, allowance))
     cost = rows[0]["n"]
     if cost > allowance:
         return None
-    return (_rewrites_of(rows) if cost else ()), cost
+    return _rewrites_of([r for r in rows if r["base_seq"] is not None]), cost
 
 
 def prune_block_rewrites(db: Db, now_ms: int) -> None:
-    """Drop records past the retention window. A replay only ever matches an
+    """Drop records past the retention window. A walk only ever matches an
     edit made before the rewrite it describes, and no offline queue survives
     a month, so old rows are dead weight -- and pruning here keeps the table
     bounded without a scheduled job."""
@@ -209,32 +229,3 @@ def load_older_events(db: Db, up_to: SyncSeq) -> tuple[PageEvent, ...]:
     load left out."""
     return tuple(_event_of(row) for row in
                  db.select(_EVENTS_UP_TO, {"up_to": up_to}))
-
-
-def live_titles(db: Db,
-                titles: AbstractSet[str]) -> frozenset[CanonicalTitle]:
-    """Those of `titles` a page holds."""
-    if not titles:
-        return frozenset()
-    rows = db.select(
-        "SELECT title FROM pages WHERE title IN"
-        " (SELECT value FROM json_each(?))", (json.dumps(sorted(titles)),))
-    return frozenset(r["title"] for r in rows)
-
-
-def older_pages(db: Db,
-                seen_seq: SyncSeq | None) -> frozenset[CanonicalTitle]:
-    """Of the titles deleted after `seen_seq`, those a page made before the
-    title's last delete holds now: it was renamed to the title since, so it
-    is not the page deleted, nor one made in its place. Only the importer
-    makes a page with no creation time, and it starts a database with no
-    deletes. A `seen_seq` of None matches no row."""
-    rows = db.select(
-        "SELECT p.title FROM pages p JOIN ("
-        "  SELECT title, MAX(deleted_at) AS deleted_at FROM page_deletions"
-        "   WHERE seq > ?"
-        "      OR ? > (SELECT COALESCE(MAX(seq), 0) FROM changes)"
-        "   GROUP BY title) d ON d.title = p.title"
-        " WHERE COALESCE(p.created_at, 0) < d.deleted_at",
-        (seen_seq, seen_seq))
-    return frozenset(r["title"] for r in rows)

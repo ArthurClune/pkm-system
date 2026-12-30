@@ -9,7 +9,8 @@ import pytest
 from pkm.refs import normalize_title
 
 from rawread import read, trace
-from replay_cases import replay_rows
+from replay_cases import (deleted, land_rows, renamed, step_row,
+                          store_rewrites)
 from pkm.contracts.daily import title_for_date
 from pkm.contracts.ops import (MAX_OUTLINE_DEPTH, BlockUid, CreateOp, CreatePageOp, DeleteOp, MoveOp, OpBatch,
                                SetCollapsedOp, SetHeadingOp, SetViewTypeOp, subtree_hash,
@@ -18,9 +19,10 @@ from pkm.server import ops_apply, ops_core, replay_core
 from pkm.server.db import open_db
 from pkm.server.ops_apply import (_subtree_deepest_first, parent_chain,
                                   subtree_rows, apply_batch)
+from pkm.server.page_events import PageEvents
 from pkm.server.ops_core import DeleteBlocks, OpError, SubtreeRow, judge_batch
 from pkm.server.sync_meta import title_reader
-from pkm.test_data.ids import batch_id_of, client_id_of, order_idx_of, raw_title_of, sha_of, uid_of
+from pkm.test_data.ids import batch_id_of, client_id_of, order_idx_of, raw_title_of, seq_of, sha_of, uid_of
 
 NOW = 1_800_000_000_000
 NOW_DAY = title_for_date(datetime.fromtimestamp(NOW / 1000).date())
@@ -653,7 +655,7 @@ def _rewrite_chain(steps: int) -> tuple[replay_core.BlockRewrite, ...]:
 
 
 def test_replay_follows_a_chain_of_records_up_to_the_cap():
-    replayed = replay_rows(
+    replayed = land_rows(
         "[[T0]] edited", text_hash("[[T0]]"), _rewrite_chain(12),
         normalize_title, current=None)
 
@@ -667,7 +669,7 @@ def test_replay_rewrites_a_padded_spelling_that_canonicalises_to_the_old_title()
         base_hash=text_hash("[[Old]]"), after_hash=text_hash("[[New]]"),
         old_text="Old", new_text="New"),)
 
-    replayed = replay_rows(
+    replayed = land_rows(
         "[[ Old ]] edited", text_hash("[[Old]]"), rewrites,
         lambda raw: normalize_title(raw).strip(" "), current=None)
 
@@ -678,7 +680,7 @@ def test_replay_leaves_an_unrecorded_base_hash_untouched():
     stale = text_hash("never rewritten")
 
     for rows in (_rewrite_chain(3), ()):
-        replayed = replay_rows(
+        replayed = land_rows(
             "[[T0]] edited", stale, rows, normalize_title, current=None)
         assert (replayed.text, replayed.end) == ("[[T0]] edited", stale)
 
@@ -689,12 +691,13 @@ def test_replay_ignores_an_inline_record_whose_key_is_no_uid():
         base_hash=text_hash(before), after_hash=text_hash(after),
         old_text="not a uid", new_text="copy", kind="inline")
 
-    replayed = replay_rows(
+    replayed = land_rows(
         before, text_hash(before), (record,), normalize_title, current=None)
     assert (replayed.text, replayed.end) == (before, text_hash(after))
 
 
-def test_clean_edit_with_block_rewrites_does_not_create_daily_page(db):
+def test_clean_edit_with_block_rewrites_does_not_create_daily_page(
+        db, seeded_config):
     # A block with recorded rename rewrites still applies cleanly when the
     # replayed edit matches the live text's hash -- having block_rewrites at
     # all must not force paying for today's daily page.
@@ -704,11 +707,10 @@ def test_clean_edit_with_block_rewrites_does_not_create_daily_page(db):
         " heading, collapsed, created_at, updated_at)"
         " VALUES (?,?,?,?,?,?,0,?,?)",
         ("rew_uid1", 1, None, 99, t1, None, NOW, NOW))
-    db.execute(
-        "INSERT INTO block_rewrites(uid, base_hash, after_hash, old_title,"
-        " new_title, created_at) VALUES (?,?,?,?,?,?)",
-        ("rew_uid1", text_hash(t0), text_hash(t1), "Old", "New", NOW))
     db.commit()
+    store_rewrites(seeded_config, [(uid_of("rew_uid1"), step_row(
+        text_hash(t0), text_hash(t1), 0, 1, "Old", "New"))],
+        [renamed(1, "Old", "New")])
 
     apply_batch(db, judge_batch(_batch(
         {"op": "update_text", "uid": "rew_uid1",
@@ -765,32 +767,34 @@ def test_a_batch_that_resolves_no_title_reads_the_flag_once(db):
                                   "collapsed": True}) == 1
 
 
-def _rewritten_block(db, uid: BlockUid, kind, t0, t1):
+def _rewritten_block(db, config, uid: BlockUid, t0, t1, event):
     db.execute(
         "INSERT INTO blocks(uid, page_id, parent_uid, order_idx, text,"
         " heading, collapsed, created_at, updated_at)"
         " VALUES (?,?,?,?,?,?,0,?,?)", (uid, 1, None, 99, t1, None, NOW, NOW))
-    db.execute(
-        "INSERT INTO block_rewrites(uid, base_hash, after_hash, old_title,"
-        " new_title, created_at, kind) VALUES (?,?,?,?,?,?,?)",
-        (uid, text_hash(t0), text_hash(t1), "Old",
-         "" if kind == "unlink" else "New", NOW, kind))
     db.commit()
+    store_rewrites(config, [(uid, step_row(
+        text_hash(t0), text_hash(t1), event.seq - 1, event.seq))], [event])
 
 
 def test_replay_reads_the_title_flag_no_more_often_for_a_delete_than_a_rename(
-        db):
+        db, seeded_config):
     # the unlink replay's one flag read serves both the classification and
     # the rewrite rows, so it costs no more than the rename path's reads
-    _rewritten_block(db, uid_of("rew_ren1"), "retitle", "see [[Old]]", "see [[New]]")
-    _rewritten_block(db, uid_of("rew_del1"), "unlink", "see [[Old]]", "see Old")
+    _rewritten_block(db, seeded_config, uid_of("rew_ren1"), "see [[Old]]",
+                     "see [[New]]", renamed(1, "Old", "New"))
+    _rewritten_block(db, seeded_config, uid_of("rew_del1"), "see [[Off]]",
+                     "see Off", deleted(2, "Off"))
     rename = _flag_reads(db, {
         "op": "update_text", "uid": "rew_ren1", "text": "see [[Old]] x",
         "base_text_hash": text_hash("see [[Old]]")})
     delete = _flag_reads(db, {
-        "op": "update_text", "uid": "rew_del1", "text": "see [[Old]] x",
-        "base_text_hash": text_hash("see [[Old]]")})
+        "op": "update_text", "uid": "rew_del1", "text": "see [[Off]] x",
+        "base_text_hash": text_hash("see [[Off]]")})
 
+    assert [r["text"] for r in db.select(
+        "SELECT text FROM blocks WHERE uid LIKE 'rew_%' ORDER BY uid")] == [
+        "see Off x", "see [[New]] x"]
     assert delete <= rename
 
 
@@ -853,7 +857,7 @@ def test_replay_applies_one_multi_title_rewrite_as_a_single_step():
         replay_core.BlockRewrite(text_hash(before), text_hash(after), old, new)
         for old, new in (("A", "A2"), ("B", "B2")))
 
-    replayed = replay_rows(
+    replayed = land_rows(
         "[[A]] and [[B]] edited", text_hash(before), records, normalize_title, current=None)
     assert (replayed.text, replayed.end) == (
         "[[A2]] and [[B2]] edited", text_hash(after))
@@ -1084,9 +1088,40 @@ def test_hashed_edit_contexts_are_exactly_the_hashed_edit_union():
         get_args(ops_core.HashedEditContext))
 
 
+def test_the_older_events_load_for_what_the_batchs_own_leave_out(
+        db, seeded_config):
+    # A batch holds the events past its `seen_seq`. A text as old as that
+    # needs no more, but a copy of that position needs the delete at it.
+    store_rewrites(seeded_config, [], [deleted(5, "Gone"),
+                                       renamed(7, "Old", "New")])
+
+    def replay():
+        return ops_apply.BatchReplay(
+            100, PageEvents([renamed(7, "Old", "New")]), seq_of(5), seq_of(9))
+
+    for low, copied, loads in ((5, None, False), (6, 6, False),
+                               (5, 5, True), (4, None, True), (6, 4, True)):
+        events = replay().events_from(
+            db, seq_of(low), None if copied is None else seq_of(copied))
+        assert events.deleted_at(seq_of(5)) == ("Gone" if loads else None), (
+            low, copied)
+        assert events.any_after(seq_of(6))
+
+
+def test_a_read_that_stops_at_the_budget_spends_the_rest(db, seeded_config):
+    # or each later edit of a batch would measure as many rows again
+    uid, base = uid_of("rew_many1"), text_hash("a")
+    store_rewrites(seeded_config, [
+        (uid, step_row(base, text_hash(f"b{i}"), 0, 1)) for i in range(9)])
+    replay = ops_apply.BatchReplay(5 * replay_core.ROW_CHARS)
+    walk = replay.walk(db, uid, base, text_hash("current"))
+    assert walk.blind
+    assert replay.allowance == 0
+
+
 def test_the_replay_allowance_falls_in_one_place():
     # Every debit of a batch's replay budget goes through
-    # `BatchReplay._spend`, so what a batch is charged is read in one place.
+    # `BatchReplay.charge`, so what a batch is charged is read in one place.
     tree = ast.parse(Path(ops_apply.__file__).read_text())
     owners: dict[int, str] = {}
     for cls in ast.walk(tree):
@@ -1112,7 +1147,7 @@ def test_the_replay_allowance_falls_in_one_place():
                 if isinstance(part, ast.Attribute) and part.attr == "allowance":
                     debits.append(
                         f"{owners.get(id(node), '<module>')}:{node.lineno}")
-    assert debits and all(d.startswith("BatchReplay._spend:")
+    assert debits and all(d.startswith("BatchReplay.charge:")
                           for d in debits), debits
 
 

@@ -18,11 +18,13 @@ before and after the rewrite: one pair for all the rows one rewrite writes.
 |---|---|---|
 | a rename that changed the block's text | one `retitle` row: `old_title` and `new_title` the page's titles | a stale edit replays it, so it cannot re-create the old page |
 | a merge that changed the block's text | the same row, `new_title` the target's title | |
-| the same, the block linking the target's title already | that row, and a `retitle` row with the target's title as both titles (`RewriteStep.kept`) | the block's own link to the target reads the same as the moved one from then on; a replay moves nothing for this row, but it tells [whose link a deleted title was](write-path.md#conflicts) |
+| the same, the block linking the target's title already | the same one row | |
 | a page delete whose unlink changed the block's text, after its copies were inlined | one `unlink` row: `old_title` the page's stored title, `new_title` `''` | a stale edit replays it, so it cannot re-create the page |
 | a page delete, the block holding a `((uid))` to a page block | one `inline` row per uid: `old_title` the uid, `new_title` the copied text | a stale edit's `((uid))` to the gone block gets the same copy |
 | a page delete, the block doing both | both, under one hash pair | |
-| an ops batch's stale unlink or replay | the chain of [contracts/write-path.md § Conflicts](write-path.md#conflicts): an `unlink` row per title the stale unlink made plain, then each replayed step's rows | |
+| an op whose text the server changed as it wrote it to the op's own block | one `retitle` row with both titles `''`, and one `inline` row per copy the walk's steps hold, whether or not the text has a `((uid))` to it (`replay_core.op_step`) | the renames and deletes say where a title went, and an older server reads empty titles as no change. The client's next edit can bring a `((uid))` back |
+| any of these, the block having rows with the same `base_hash` and `after_hash` | the new rows, and the old ones go (`rewrite_log.write_steps`) | a stale edit sent again adds no rows |
+| the same, by an op with too little of the batch's budget left to read the rows from that `base_hash` | the new rows, beside the old | the client's next edit needs them; a walk drops the old ones |
 
 | `DELETE /api/page/{title}` | `page_deletions` | Reason |
 |---|---|---|
@@ -49,6 +51,9 @@ text after it, and `copy_seq` those in an `inline` row's copied text.
 | a page delete | the journal head before its first write | its `page_deletions` row's `seq` | `after_seq` on an `inline` row, else NULL |
 | a daily note's delete | the same | the journal head after the delete's own journal rows | the same |
 | the title migration | the journal head before its first write | the journal head after its last | NULL |
-| an ops batch, or a server from before the columns | NULL | NULL | NULL |
+| an op, in a batch with a `seen_seq` | how old its text was: that `seen_seq`, or the `base_seq` of its walk's first step where that is lower and a route or the same client wrote it (`replay_core.text_age`) | the journal head as the batch began | on an `inline` row, what the copy had |
+| a hashed edit, in a batch with no `seen_seq` | the `base_seq` of its walk's first step | the `after_seq` of its last | the same |
+| a server from before the columns | NULL | NULL | NULL |
 
-`sent_by` is NULL on every row.
+`sent_by` is the batch's `client_id` on an op's rows, and NULL on the rest.
+A walk passes over a row with no `base_seq`.

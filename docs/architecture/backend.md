@@ -152,7 +152,7 @@ tables kept in step by triggers. `blocks_fts` is keyed by implicit rowid, so
 |---|---|---|
 | `changes` | The append-only journal: `seq`, `kind`, `entity_id`, `deleted`, `page_id` | Triggers on `blocks`, `pages` and `sidebar_entries`, so a new write path is journalled automatically; also `JournalBlock` ([Missing targets](write-path.md#missing-targets)) |
 | `applied_batches` | Each batch's request hash and stored ack | `post_ops` |
-| `block_rewrites` | What a rename, merge, title migration or page delete did to one block's text, replayed over a stale edit ([Conflicts](write-path.md#conflicts)); `schema.py` says what each `kind` stores, and [contracts/backend.md](contracts/backend.md#database) the rows each write leaves. Pruned after `BLOCK_REWRITE_RETENTION_MS` | `rewrite_log.write_steps` only, which `page_changes`' rewrites and a planned `RecordRewrite` effect both call |
+| `block_rewrites` | Each time a rename, merge, title migration, page delete or op brought one block's text up to date, which a stale edit walks for its age and its copies ([Conflicts](write-path.md#conflicts)); `schema.py` says what each `kind` stores, and [contracts/backend.md](contracts/backend.md#database) the rows each write leaves. Pruned after `BLOCK_REWRITE_RETENTION_MS` | `rewrite_log.write_steps` only, which `page_changes`' rewrites and a planned `RecordRewrite` effect both call |
 | `page_deletions` | Each user-deleted page's title and the journal head after it ([Stale batches](write-path.md#stale-batches)). Pruned on the same window | `rewrite_log.record_deletion` only, from `page_changes.delete_page_unlinking` |
 | `page_renames` | Each rename and merge: both titles, and the journal head once the page's row was retitled or removed ([Stale batches](write-path.md#stale-batches)). Pruned on the same window | `rewrite_log.record_rename` only, from `page_changes.rename_page_rows` and `merge_page_rows` |
 | `block_authors` | Which client made each block and which last put it back, while no other has written in it ([Block authors](write-path.md#block-authors)). Never pruned | `store.set_block_authors`, and a trigger on a `blocks` delete |
@@ -177,7 +177,7 @@ Shapes a read can still meet:
 | `blocks.heading` 0, Roam's "no heading", from older imports | `Row.heading` is `StoredHeadingLevel`, so the row check admits it; `rows.heading_level` and `StoredHeading` read it as `None`, so the wire never carries it. A SQL `NULLIF` would cost VM steps on every block row |
 | a journal without `changes.page_id` | `db._ensure_changes_page_id`; old rows stay NULL |
 | `block_rewrites` rows without `kind` | the column default, `retitle` |
-| `block_rewrites` rows without journal positions | NULL; nothing reads the positions yet |
+| `block_rewrites` rows without journal positions | NULL; a walk passes over them (`rewrite_log.rewrites_within`) |
 | `applied_batches` rows holding the strict `batch_request_hash` | `post_ops` accepts either that or `batch_replay_hash` |
 | acks stored before `seq` or `skipped` | replayed through `OpsAck` as `seq: null` (unknown) and `skipped: []` |
 | asset links with an unencoded filename | `/assets/{sha256}/{filename}` ignores the name segment |

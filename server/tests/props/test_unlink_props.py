@@ -16,7 +16,7 @@ import pytest
 from hypothesis import given, settings, strategies as st
 
 from hostile import count, event
-from replay_cases import replay_rows
+from replay_cases import land_rows
 from pkm.contracts.ops import BlockUid, text_hash
 from pkm.refs import extract, normalize_title, strip_code
 from pkm.server.replay_core import BlockRewrite, delete_rows
@@ -197,7 +197,7 @@ def replay_reproduces(original: str, new: str, uid: BlockUid,
                       plan: DeletePlan) -> None:
     rows = _rows(original, new, uid, plan)
     assert rows, (original, new)
-    replayed = replay_rows(
+    replayed = land_rows(
         original, text_hash(original), rows[::-1], normalize_title, current=None)
     assert (replayed.text, replayed.end) == (new, text_hash(new)), (
         original, new)

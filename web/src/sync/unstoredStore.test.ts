@@ -190,6 +190,132 @@ describe("keeping an entry", () => {
   });
 });
 
+describe("a page load that loses its own lock", () => {
+  /** Tab A, how often it has asked for its own lock, and what makes its next
+   * request fail. */
+  async function losing() {
+    const env = fakeUnstoredEnv();
+    const tab = env.tab(A);
+    const { request } = tab.locks;
+    let refusals = 0;
+    const asked = vi.spyOn(tab.locks, "request")
+      .mockImplementation((name, options, callback) => {
+        if (refusals === 0) return request(name, options, callback);
+        refusals -= 1;
+        return Promise.reject(new DOMException("no", "InvalidStateError"));
+      });
+    const make = async () => {
+      const store = createUnstoredStore({ ...tab, now: () => 0 });
+      await settle();
+      return store;
+    };
+    return { env, make, asks: () => asked.mock.calls.length,
+             refuse: (times: number) => { refusals = times; } };
+  }
+  const show = async (env: FakeUnstoredEnv) => { env.show(A); await settle(); };
+
+  it("asks again when shown, once each time, after a request that failed",
+     async () => {
+    const { env, make, asks, refuse } = await losing();
+    refuse(2);
+    const store = await make();
+    await settle();
+    expect(asks()).toBe(1);
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+    await show(env);
+    expect(asks()).toBe(2);
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+    await show(env);
+    expect(asks()).toBe(3);
+    expect(store.putBatch(B2, OPS, null)).toBe(true);
+    expect(keys(env)).toEqual([entryKey(A, B2)]);
+  });
+
+  it("asks again when shown, after the browser has taken the lock back",
+     async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    env.takeBack(lockOf(A));
+    await settle();
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+    await show(env);
+    expect(env.held()).toEqual({ [lockOf(A)]: A });
+    expect(store.putBatch(B1, OPS, null)).toBe(true);
+  });
+
+  it("asks for nothing when shown with its lock", async () => {
+    const { env, make, asks } = await losing();
+    await make();
+    await show(env);
+    expect(asks()).toBe(1);
+  });
+
+  it("asks once though shown again before the answer", async () => {
+    const { env, make, asks } = await losing();
+    env.slow = true;
+    const store = await make();
+    await show(env);
+    expect(asks()).toBe(1);
+    env.answer();
+    await settle();
+    env.takeBack(lockOf(A));
+    await settle();
+    env.show(A);
+    env.show(A);
+    await settle();
+    expect(asks()).toBe(2);
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+    env.answer();
+    await settle();
+    expect(store.putBatch(B1, OPS, null)).toBe(true);
+  });
+
+  it("waits behind the page load that has claimed its entries, and keeps "
+     + "nothing until then", async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    store.putBatch(B1, OPS, null);
+    const other = await open(env, B);
+    other.onLaterClaim(() => undefined);
+    await settle();
+    env.takeBack(lockOf(A));
+    await settle();
+    expect(env.held()).toHaveProperty([lockOf(A)], B);
+    await show(env);
+    expect(store.putBatch(B2, OPS, null)).toBe(false);
+    other.remove(B1);
+    await settle();
+    expect(env.held()).toHaveProperty([lockOf(A)], A);
+    expect(store.putBatch(B2, OPS, null)).toBe(true);
+  });
+
+  // Another page load may have sent the draft under this id, and the server
+  // answers an id once: a longer text under it would be dropped.
+  it("never keeps more of a draft that it had an entry for before",
+     async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    store.putDraft(D1, typed("x"));
+    env.takeBack(lockOf(A));
+    await settle();
+    await show(env);
+    expect(store.putDraft(D1, typed("xy"))).toBe(false);
+    expect(entry(env, A, D1)).toMatchObject({ text: "x" });
+    const D2 = batchIdOf("d2");
+    expect(store.putDraft(D2, typed("xyz"))).toBe(true);
+    store.remove(D1);
+    expect(store.putDraft(D1, typed("xy"))).toBe(false);
+    expect(keys(env)).toEqual([entryKey(A, D2)]);
+  });
+
+  it("with no Web Locks asks for nothing when shown", async () => {
+    const env = fakeUnstoredEnv();
+    const store = createUnstoredStore({ ...env.tab(A), locks: null });
+    await show(env);
+    expect(store.putBatch(B1, OPS, null)).toBe(false);
+  });
+});
+
 describe("claiming a dead page load's entries", () => {
   /** An env in which tab A wrote B1 and D1 and died. */
   async function leftBehind(): Promise<FakeUnstoredEnv> {

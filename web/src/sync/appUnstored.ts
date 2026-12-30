@@ -21,4 +21,10 @@ export const appUnstored: UnstoredStore = createUnstoredStore({
     window.addEventListener("storage", hear);
     return () => window.removeEventListener("storage", hear);
   },
+  onShown: (fn) => {
+    window.addEventListener("pageshow", fn);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") fn();
+    });
+  },
 });

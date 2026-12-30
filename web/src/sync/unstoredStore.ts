@@ -75,12 +75,14 @@ export interface UnstoredDeps {
   locks: EntryLocks | null;
   /** Calls `fn` with the key each time another tab changes the storage. */
   onStorage(fn: (key: string | null) => void): () => void;
+  /** Calls `fn` each time the page is shown again, for as long as it lives. */
+  onShown(fn: () => void): void;
   /** The device's clock, in milliseconds. */
   now?: () => number;
 }
 
 export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
-  const { owner, storage, locks, onStorage, now = Date.now } = deps;
+  const { owner, storage, locks, onStorage, onShown, now = Date.now } = deps;
 
   // Any access can throw: storage switched off, or full.
   const read = (key: string): string | null => {
@@ -117,7 +119,9 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     return found;
   };
 
-  let granted = false;
+  /** This page load's own lock. "none": it asked, and has it no longer or
+   * never got it. */
+  let ownLock: "none" | "asked" | "held" = "none";
   let replica = true;
   let lastOrder =
     readAll().reduce((most, { entry }) => Math.max(most, entry.order), 0);
@@ -130,6 +134,10 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
   };
   /** This page load's entries, with the place each keeps when rewritten. */
   const own = new Map<BatchId, number>();
+  /** Those of `own` from before the lock was last lost. Another page load may
+   * have sent one since, and the server answers an id once: a draft's later
+   * text, kept under the same id, would be dropped. */
+  const closed = new Set<BatchId>();
   /** What removing each claimed entry does. The id alone is the key: an
    * entry is never copied to a new owner, so no two owners hold one id. */
   const claimed = new Map<BatchId, () => void>();
@@ -152,13 +160,25 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
                          (lock) => use(lock !== null));
   };
 
-  withLock(owner, false, () => {
-    granted = true;
-    return new Promise<void>(() => undefined);
-  }).catch(() => { granted = false; });
+  /** Ask for this page load's own lock, unless it has it or has asked. The
+   * browser can refuse it, or take it back. */
+  const askForOwn = (): void => {
+    if (ownLock !== "none") return;
+    ownLock = "asked";
+    withLock(owner, false, () => {
+      ownLock = "held";
+      return new Promise<void>(() => undefined);
+    }).catch(() => {
+      ownLock = "none";
+      for (const id of own.keys()) closed.add(id);
+    });
+  };
+  askForOwn();
+  // Not as it is lost: a browser that goes on refusing would be asked for ever.
+  onShown(askForOwn);
 
   const put = (id: BatchId, entryOf: (base: EntryBase) => Entry): boolean => {
-    if (!granted) return false;
+    if (ownLock !== "held" || closed.has(id)) return false;
     const order = own.get(id) ?? nextOrder();
     own.set(id, order);
     const seen = parsePosition(read(POSITION_KEY));

@@ -69,7 +69,9 @@ without running any event, and a write to `localStorage` needs no worker.
 Each page load holds a lock named after its `clientId` for its whole life, and
 the browser frees it however the page goes. That is how a dead page's text is
 told from a live tab's. An entry is therefore never written before the
-writer's own lock is granted.
+writer's own lock is granted. The browser can refuse the lock, or take it back,
+and a page without it keeps nothing. It asks again when it is next shown and
+not at once, since a browser that goes on refusing would be asked for ever.
 
 | Rule | Why |
 |---|---|

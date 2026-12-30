@@ -306,6 +306,7 @@ The draft's copy is an entry of its own
 | changes, held or not, or the tree changes under it | holds the text a flush would send, with its `base` (`keepDraftCopy`) |
 | would send nothing | is removed, and comes back if the tree moves on |
 | changes, and the write fails | stays as it was. The write is tried again when the draft or the tree next changes, at `beforeunload`, and as a refused draft goes to its notice |
+| had one when the page lost its lock, and changes once the page has it again | stays as it was, or stays removed. Another page load may have sent it, and the server answers a batch id once, so a later text under the same id would be dropped |
 | flushes, and the batch's entry is written | is removed after that write. The batch's entry names the draft (`takesIn`), so a death between the two brings the text back once |
 | flushes, the batch's entry cannot be written, and the copy holds the text sent | stands in for the batch's entry, and goes when that would have gone |
 | the same, and a later batch that has an entry was typed over exactly that text (`base_text_hash`) | is removed then: drafts are put back after every batch, so the older text would win |

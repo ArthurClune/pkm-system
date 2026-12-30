@@ -59,6 +59,7 @@ rows for a draft's entry while its page lives are in
 | enqueued | written before `enqueue` returns |
 | over a text limit | none is written |
 | enqueued before the page's own lock is granted, or when the write fails | none, and it is not tried again |
+| enqueued after the browser refused the page its lock or took it back | the same. The page asks for the lock again each time it is shown (`onShown`), unless it is still waiting for an answer, and what is enqueued once it has the lock gets an entry |
 | stored, with no mark in `follows` | removed |
 | stored behind a lane entry (a mark in `follows`) | stays until the mark goes: the lane is empty, or the batch itself is delivered, refused or gone from the replica |
 | in the lane | stays until the server acks or refuses it |

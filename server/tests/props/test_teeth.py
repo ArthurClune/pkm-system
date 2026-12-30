@@ -22,12 +22,12 @@ from pkm.assistant.claude_engine import ClaudeConversation
 from pkm.contracts.ops import (BlockOp, BlockUid, MoveOp, Sha256Hex,
                                UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockRefText
-from pkm.contracts.titles import RawTitle
+from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.database import Db
 from pkm.server import ops_apply, ops_core, replay_core
 from pkm.server.ops_apply import BatchReplay
 from pkm.server.ops_core import OpContext
-from pkm.server.page_events import Fate, PageEvents
+from pkm.server.page_events import Fate, PageEvents, Window
 from pkm.server.replay_core import RewriteHistory
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
@@ -104,10 +104,18 @@ def test_ops_asks_about_every_block_that_goes(
 
 def test_ops_follows_a_renamed_page(monkeypatch: pytest.MonkeyPatch
                                     ) -> None:
-    """No event moves a title, so an op from before a page's rename or
-    delete goes on whichever page has the title now, or makes one."""
-    monkeypatch.setattr(PageEvents, "follow", lambda self, title, window:
-                        Fate("same", title, (), ()))
+    """No rename moves a title, so an op from before a page's rename goes
+    on whichever page has the title now, or makes one. A deleted page's
+    title is still gone, or a machine that draws no rename would see it."""
+    real = PageEvents.follow
+
+    def deletes_only(self: PageEvents, title: CanonicalTitle,
+                     window: Window) -> Fate:
+        fate = real(self, title, window)
+        return (fate if fate.kind == "gone" and not fate.names
+                else Fate("same", title, (), ()))
+
+    monkeypatch.setattr(PageEvents, "follow", deletes_only)
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=200, stateful_step_count=30))),
         "model_agrees", "deletes_agree", "skips_match_model")

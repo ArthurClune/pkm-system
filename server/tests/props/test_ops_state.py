@@ -476,8 +476,18 @@ class OpsMachine(RuleBasedStateMachine):
                      "base_text_hash": text_hash(before)}], None)
 
     def _submit(self, data: st.DataObject, seen_seq: SyncSeq | None) -> None:
+        """One batch in 24 ends in a create past a text limit: some runs
+        seldom draw one among a batch's own texts."""
         ops = data.draw(batch_for(self.model, UIDS, seen_seq).map(ClippedOps),
                         label="ops")
+        if data.draw(st.integers(0, 23), label="ends past a limit") == 23:
+            uid = next((u for u in UIDS if u not in self.model.blocks),
+                       UIDS[0])
+            ops += data.draw(st.sampled_from(PAST_LIMIT_TEXTS).map(
+                lambda text: ClippedOps([{
+                    "op": "create", "uid": uid, "page_title": PAGES[0],
+                    "parent_uid": None, "order_idx": 0, "text": text}])),
+                label="last op")
         self._send(ops, seen_seq, data.draw(
             st.sampled_from((CLIENT, OTHER)), label="client"))
 
@@ -763,6 +773,10 @@ class OpsMachine(RuleBasedStateMachine):
 
 
 # Floors: half the lowest share over 36 unseeded merge runs, 2026-12-30.
+# From 36 later runs, for the labels that the last op `_submit` adds moves:
+# "skip: block_not_found", "skip: cycle", "skip: parent_not_found",
+# "status: 400" and "text: past a limit". The "seed" ones are from 60 runs,
+# 2026-12-26 and 2026-12-28: a seed is drawn before any rule.
 # No floor, under twelve events in some run:
 #   "delete page blocker: limit"
 #   "offline over the cap: first delete refused"
@@ -784,7 +798,6 @@ class OpsMachine(RuleBasedStateMachine):
 #   "update_text: records a rewrite a newer one hides"
 # No floor, a run under half the lowest share is too likely:
 #   "delete page blocker: attribute"
-#   "text: past a limit" (3 events in one earlier run)
 #   "update_text replay: clean, edit rewritten"
 @merge_floors({
     "batch: records a rewrite": 0.16,
@@ -811,15 +824,16 @@ class OpsMachine(RuleBasedStateMachine):
     "rename page: 409": 0.043,
     "replay": 0.631,
     "reuse": 0.912,
-    "seed: dense or empty": 0.029,
-    "seed: gapped": 0.376,
-    "skip: block_not_found": 8.85,
-    "skip: cycle": 0.134,
+    "seed: dense or empty": 0.026,
+    "seed: gapped": 0.367,
+    "skip: block_not_found": 7.992,
+    "skip: cycle": 0.137,
     "skip: page_deleted": 0.016,
-    "skip: parent_not_found": 0.31,
+    "skip: parent_not_found": 0.246,
     "skip: text_limit": 0.055,
     "status: 200": 3.576,
-    "status: 400": 0.333,
+    "status: 400": 0.349,
+    "text: past a limit": 0.076,
     "update_text hash: absent": 1.502,
     "update_text hash: block gone": 1.726,
     "update_text hash: match": 0.483,

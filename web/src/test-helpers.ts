@@ -312,6 +312,8 @@ export interface FakeUnstoredEnv {
   answer(): void;
   /** Who holds each lock, by the lock's name. */
   held(): Record<string, ClientId>;
+  /** The locks that `owner` holds or is in line for, by name. */
+  asked(owner: ClientId): string[];
   /** Tells the page load `owner` that its page is shown again. */
   show(owner: ClientId): void;
   /** The browser takes the lock `name` back: its holder's request rejects,
@@ -352,6 +354,8 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
     answer() { unanswered.splice(0).forEach((meet) => { meet(); }); },
     held: () => Object.fromEntries(
       [...lines].map(([name, line]) => [name, line[0].owner])),
+    asked: (owner) => [...lines]
+      .filter(([, line]) => line.some((ask) => ask.owner === owner)).map(([name]) => name),
     show(owner) {
       for (const [fn, by] of shown) if (by === owner && !dead.has(by)) fn();
     },

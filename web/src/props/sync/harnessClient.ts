@@ -58,7 +58,7 @@
 import type { BatchId, BlockUid, ClientId, SyncSeq } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import type { Changes } from "../../replica/apply";
-import { createReplica, type PutBackBatch, type Replica, type SeenAt } from "../../replica/client";
+import { createReplica, type PendingBatch, type PutBackBatch, type Replica, type SeenAt } from "../../replica/client";
 import { ReplicaUnusableError, RpcLifecycleError } from "../../replica/errors";
 import { computeEditability, heldForPoison, type ReplicaMode, type SyncEvent,
          type SyncProblem } from "../../sync/syncState";
@@ -146,13 +146,15 @@ export interface Device {
   keptForRows: boolean;
   /** A window took a text off the replica by moving its block (noteHidden). */
   movedAway: boolean;
+  /** One did so with a pending edit on top of a row that had come. */
+  editedAway: boolean;
 }
 
 export async function newDevice(): Promise<Device> {
   return { raw: await openRawTestDb(), env: fakeUnstoredEnv(), holder: null, alive: new Set(),
            poisonIntents: [], findings: [], clock: 0, went: new Map(), committed: new Map(),
            leftOut: new Map(), asMade: new Set(), position: null, keptForRows: false,
-           movedAway: false };
+           movedAway: false, editedAway: false };
 }
 
 /** One call that puts batches back, as the page load that made it saw it. */
@@ -179,6 +181,8 @@ export interface PutBackRecord {
   onServer: BatchId[];
   /** One it stored went ahead of a row that was there. */
   aheadOfRow: boolean;
+  /** Another page load had the replica's file open. */
+  fileTaken: boolean;
   /** Its page load died before it was answered. */
   cutOff: boolean;
   error: string | null;
@@ -280,6 +284,9 @@ export interface HarnessClient {
   open(connectAt?: number): Promise<void>;
   /** A new page load that dies once `wait` resolves, wherever it is by then. */
   openThenDie(wait: () => Promise<void>, hard: boolean): Promise<void>;
+  /** The same, as it asks for its first put-back: the worker never hears of
+   * it. It dies soon after its start when it asks for none. */
+  openThenDieAsking(): Promise<void>;
   /** What `edit` was told to send, by batch. */
   readonly typed: ReadonlyMap<BatchId, readonly BlockOp[]>;
   /** Whether the replica may have filled in what `id`'s ops lacked: not in a
@@ -372,6 +379,8 @@ export interface HarnessClient {
 /** What one page load's instances share with the harness. */
 interface LifeState {
   events: SyncEvent[];
+  /** It goes as it asks for a put-back, which the worker never hears of. */
+  endsAtPutBack: boolean;
   /** The session's startup() has resolved. */
   startupDone: boolean;
   /** An injected mark failure no Retry or Discard has answered. */
@@ -555,20 +564,39 @@ export async function startClient(
   const shownBlocks = (): Shown => new Map(
     db.select("SELECT uid, text, parent_uid FROM blocks", ["uid", "text", "parent_uid"])
       .map((r) => [r.uid, { text: r.text, parent: r.parent_uid }]));
-  /** Texts the server has that a window took off the replica. One way is right,
-   * and counted: the window gave the block, or one above it, a new parent, and
-   * a delete still pending takes that parent. */
-  const noteHidden = async (feed: Changes, before: Shown, now: Shown): Promise<void> => {
+  /** Whether a batch still queued types `text` on `uid`, or, where that is
+   * null, deletes it or one of `above`. */
+  const queuedOnTop = async (uid: BlockUid, text: string | null,
+                             above: ReadonlySet<string>): Promise<boolean> =>
+    (await current().replica.pendingBatches()).flatMap((b) => b.ops)
+      .some((op) => text === null ? op.op === "delete" && above.has(op.uid)
+        : op.op === "update_text" && op.uid === uid && op.text === text);
+  /** Texts the server has that a window took off the replica. Two ways are
+   * right, and counted: the window gave the block, or one above it, a new
+   * parent, and a delete still pending takes that parent; or the replica has
+   * the row that the text came with, by this window or one before it, and an
+   * edit still pending goes on top of that. */
+  const noteHidden = async (
+    feed: Changes, before: { shown: Shown; queue: readonly PendingBatch[] }, now: Shown,
+  ): Promise<void> => {
     const { blocks } = await server.snapshot();
     const above = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
+    const brought = new Set(feed.blocks.map((b) => b.uid));
+    /** The batches whose rows had come by the end of this window. */
+    const landed = (feed.applied_batches ?? []).filter((b) => b.seq !== null && b.seq <= feed.next_since)
+      .flatMap((b) => before.queue.find((q) => q.batch_id === b.batch_id)?.ops ?? []);
+    const come = (uid: BlockUid, text: string): boolean => brought.has(uid) ||
+      landed.some((op) => op.op === "update_text" && op.uid === uid && op.text === text);
     const moved = new Set(feed.blocks
-      .filter((b) => before.get(b.uid)?.parent !== b.parent_uid).map((b) => b.uid));
+      .filter((b) => before.shown.get(b.uid)?.parent !== b.parent_uid).map((b) => b.uid));
     for (const { uid, text } of blocks) {
-      if (before.get(uid)?.text !== text || now.get(uid)?.text === text) continue;
-      let at: BlockUid | null = uid;
-      while (at !== null && !moved.has(at)) at = above.get(at) ?? null;
-      if (at !== null) device.movedAway = true;
-      else {
+      if (before.shown.get(uid)?.text !== text || now.get(uid)?.text === text) continue;
+      const line = new Set<BlockUid>();
+      for (let at: BlockUid | null = uid; at !== null; at = above.get(at) ?? null) line.add(at);
+      if ([...line].some((at) => moved.has(at))) device.movedAway = true;
+      else if (come(uid, text) && await queuedOnTop(uid, now.get(uid)?.text ?? null, line)) {
+        device.editedAway = true;
+      } else {
         device.findings.push(`hidden: a window took ${JSON.stringify(text)} off ${uid}, ` +
           "which the server has");
       }
@@ -627,7 +655,7 @@ export async function startClient(
     const clientId = clientIdOf(`proptest-${name}-${lives}`);
     const idSlots: { id?: BatchId }[] = [];
     const state: LifeState = {
-      events: [], startupDone: false, failedMarkUnanswered: false,
+      events: [], endsAtPutBack: false, startupDone: false, failedMarkUnanswered: false,
       workerDead: false, startAttempted: false, unsentInMemory: 0, ended: false,
       leftoversRead: Promise.resolve(), leftovers: [], left: null,
       replica: false, refused: [], storageEnds: "never",
@@ -695,7 +723,8 @@ export async function startClient(
           life: clientId, late: !session.queue.holds("startup"),
           ids: batches.map((b) => b.batchId), batches: structuredClone(batches), claimed: claimed(),
           outcome: "waiting", storedAt: null,
-          hadRow: [], stored: [], rows: [], acked: [], onServer: [], aheadOfRow: false, cutOff: false,
+          hadRow: [], stored: [], rows: [], acked: [], onServer: [], aheadOfRow: false,
+          fileTaken: device.holder !== null && device.holder !== clientId, cutOff: false,
           error: null,
         };
         putBacks.push(call);
@@ -714,6 +743,7 @@ export async function startClient(
             device.leftOut.set(id, new Set([...device.leftOut.get(id) ?? [], clientId]));
           }
         };
+        if (state.endsAtPutBack) return new Promise(() => undefined);
         const sent = replica.putBack(batches).then((result) => {
           device.clock += 1;
           call.storedAt = device.clock;
@@ -785,7 +815,8 @@ export async function startClient(
         // A batch the server has, behind one it has not, whose rows a window
         // short of the head may not have.
         const before = feed.next_since < feed.latest_seq && first !== -1 &&
-          queued.slice(first).some((id) => named.has(id)) ? shownBlocks() : null;
+          queued.slice(first).some((id) => named.has(id))
+          ? { shown: shownBlocks(), queue: await replica.pendingBatches() } : null;
         const res = await replica.applyChanges(feed, expectedPendingIds);
         if (res.status === "applied") {
           nowAt({ cursor: feed.next_since, generation: feed.generation });
@@ -1102,6 +1133,17 @@ export async function startClient(
   };
 
   /** The page load of each entry on the device. */
+  const openThenDie = async (wait: () => Promise<void>, hard: boolean): Promise<void> => {
+    if (!closed) throw new Error(`${name} is open`);
+    openLife();
+    const begun = begin(undefined);
+    begun.catch(() => undefined);
+    await wait();
+    await close(hard);
+    // A mount that never ends with its page would go on into the next.
+    await Promise.race([begun, ticks(20)]);
+  };
+
   const entryOwners = (): ClientId[] =>
     Array.from({ length: env.storage.length }, (_, i) =>
       ownerOf(env.storage.key(i) ?? "")).filter((o) => o !== null);
@@ -1234,15 +1276,13 @@ export async function startClient(
       openLife();
       await begin(at);
     },
-    async openThenDie(wait, hard) {
-      if (!closed) throw new Error(`${name} is open`);
-      openLife();
-      const begun = begin(undefined);
-      begun.catch(() => undefined);
-      await wait();
-      await close(hard);
-      // A mount that never ends with its page would go on into the next.
-      await Promise.race([begun, ticks(20)]);
+    openThenDie,
+    openThenDieAsking() {
+      const calls = putBacks.length;
+      return openThenDie(async () => {
+        life.state.endsAtPutBack = true;
+        for (let i = 0; i < 100 && putBacks.length === calls; i += 1) await ticks(1);
+      }, true);
     },
     startEdit(ops, takesIn) {
       const slot: { id?: BatchId } = {};

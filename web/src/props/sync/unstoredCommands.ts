@@ -31,7 +31,8 @@ export type UnstoredCmd =
   | { t: "close"; tab: number; hard: boolean }
   /** `slow`: the locks do not answer from now on. */
   | { t: "open"; tab: number; connectAt: number | undefined; fault: PutBackFault; slow: boolean }
-  | { t: "openThenDie"; tab: number; turns: Turns; hard: boolean }
+  /** "asking": as it asks for its first put-back, before the worker hears. */
+  | { t: "openThenDie"; tab: number; turns: Turns | "asking"; hard: boolean }
   | { t: "fault"; tab: number; kind: TabFault }
   | { t: "offline"; tab: number }
   | { t: "online"; tab: number }
@@ -80,7 +81,8 @@ export function showUnstored(c: UnstoredCmd): string {
       return `open(${c.tab}${c.connectAt === undefined ? "" : `, connect at tick ${c.connectAt}`}` +
         `${c.fault === null ? "" : `, ${c.fault}`}${flag(c.slow, "slow locks")})`;
     case "openThenDie":
-      return `openThenDie(${c.tab}, after ${turnsOf(c.turns)}${flag(c.hard, "hard")})`;
+      return `openThenDie(${c.tab}, ${c.turns === "asking" ? "asking"
+        : `after ${turnsOf(c.turns)}${flag(c.hard, "hard")}`})`;
     case "fault": return `fault(${c.tab}, ${c.kind})`;
     case "lateClaim":
       return `lateClaim(${c.busy}, own ${ops(c.own)}, ${ops(c.drafts)}` +
@@ -138,7 +140,8 @@ const command: fc.Arbitrary<UnstoredCmd> = fc.oneof(
       connectAt: fc.option(fc.integer({ min: 1, max: 7 }), { nil: undefined, freq: 1 }),
       fault: putBackFault, slow: seldom }) },
   { weight: 4, arbitrary: fc.record({
-      t: fc.constant("openThenDie" as const), tab, turns, hard: fc.boolean() }) },
+      t: fc.constant("openThenDie" as const), tab,
+      turns: fc.oneof(turns, fc.constant("asking" as const)), hard: fc.boolean() }) },
   { weight: 4, arbitrary: fc.record({
       t: fc.constant("fault" as const), tab, kind: fc.constantFrom<TabFault>(
         "writeFails", "writeFails", "lostReply", "losePutBack", "dropAck", "lostPull") }) },

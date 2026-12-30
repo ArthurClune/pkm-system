@@ -162,6 +162,8 @@ export async function runQueueExample(
   const rows: PendingBatch[] = [];
   let nextRow = 1;
   const fifo: { run: () => void; die: () => void }[] = [];
+  /** A call of this page load has been told that there is no replica. */
+  let toldNoReplica = false;
   /** The drain's nextBatch calls the worker has not answered: reach only. */
   let reading = 0;
   let recoveryHold = false;
@@ -182,6 +184,7 @@ export async function runQueueExample(
         },
         die: () => {
           onDeath?.();
+          toldNoReplica ||= unusable;
           reject(unusable ? new ReplicaUnusableError("no storage for a replica")
             : new RpcLifecycleError("worker-error", "replica worker failed"));
         },
@@ -467,7 +470,7 @@ export async function runQueueExample(
     env, owner: OWNER, store, model, rows, nextRowId, count,
     posting: () => inFlight.map((p) => p.batchId),
     onTicket: (id, ticket) => { outcomes.push(heardBy(id, ticket)); },
-    live: () => !ended,
+    live: () => !ended, toldNoReplica: () => toldNoReplica,
   }, first?.loads ?? [], unusable);
   const flow = past.flowFor(queue, () => Promise.resolve());
 
@@ -501,6 +504,7 @@ export async function runQueueExample(
   /** What is wrong now of what other page loads kept. */
   const pastProblems = (): string[] => [
     ...keptProblems(model, past.copies()), ...lockProblems(model, past.held()),
+    ...past.askedInVain().map((l) => `lock: load ${l.at}'s is asked for, with no replica`),
     ...(gateHeld() || past.startupWaits() || unsentEdits.size === 0 ? []
       : [`typing: edit ${[...unsentEdits].join(", ")} waits to be stored`]),
   ];
@@ -881,9 +885,13 @@ export async function runQueueExample(
       findings.push(`not quiescent after ${QUIESCE_ROUNDS} rounds: ` +
         `in flight ${inFlight.map((p) => p.batchId).join(" ") || "none"}, ` +
         `rebases ${rebases.length}, reads ${reads.length}, rows ${rows.length}, ` +
-        `lane ${unsent}, held ${holders(model).join(", ") || "none"}, ` +
-        `not put back ${past.unclaimed().map((l) => `load ${l.at}`).join(", ") || "none"}`);
+        `lane ${unsent}, held ${holders(model).join(", ") || "none"}`);
+      findings.push(...past.unclaimed().map((l) => `put back: load ${l.at} never is`));
     }
+    const next = await past.notTakenNext();
+    if (next.left > 0) tally("the next page load is given what was left");
+    findings.push(...next.missed
+      .map((l) => `lock: the next page load is not given what load ${l.at} kept`));
     findings.push(...releaseProblems(model, queue.holds));
     findings.push(...waitProblems());
     findings.push(...deliveryProblems(model, new Set(rows.map((r) => r.batch_id))));

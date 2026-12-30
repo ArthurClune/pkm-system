@@ -93,11 +93,16 @@
 //             refused draft's goes when the notice is dismissed
 //   lock      this page holds a dead load's lock only while something of it
 //             is still waiting, in the lane or in a notice, and none once it
-//             ends
+//             ends. Once it knows that it has no replica it neither holds nor
+//             waits for the lock of a load that had one and kept something.
+//             The next page load that has one is given what this one left,
+//             while this one lives
 //   put back  each call holds what the claims hold: every batch and unnamed
 //             draft, in the order above, of dead loads alone, each with its
 //             ops, a draft's being the edit its flush would have made, and
-//             the position it was made at
+//             the position it was made at. No claim is left with no call but
+//             one that this page load knows it has no replica for, and each
+//             of the rest comes to a call
 //   hold      no late put-back is sent while startup, poison or a recovery
 //             holds the barrier
 //   typing    with the replica's gate open, no edit waits to be sent to it
@@ -458,6 +463,9 @@ export function lockProblems(m: QueueModel, held: ReadonlySet<PastLoad>): string
   return [...held].filter((load) => !inUse.has(load))
     .map((load) => `lock: the lock of load ${load.at} is held, ${load.state}`);
 }
+
+/** Whether only a page load with a replica may put back what `load` kept. */
+export const needsReplica = (load: PastLoad): boolean => load.replica;
 
 /** As the batch `id` is sent to the replica, `ahead` said to be before it. An
  * entry that the lane took or lost this moment may be named or not. */

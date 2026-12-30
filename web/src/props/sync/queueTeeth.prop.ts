@@ -81,6 +81,10 @@
 //                        (put back)
 //   replica's in lane    without a replica, the entries of a page load that
 //                        had one go to the lane (kept, delivery)
+//   all left             a page load without a replica leaves every claim,
+//                        those it could have taken too (put back)
+//   all asked for        it asks for every lock, and keeps the ones it cannot
+//                        use (lock)
 //   live tab's taken     a lock is taken for granted whoever holds it (put
 //                        back)
 import { afterEach, beforeEach, vi } from "vitest";
@@ -137,6 +141,8 @@ const mutants = vi.hoisted(() => ({
   draftTwice: false,
   replicaInLane: false,
   liveTaken: false,
+  allLeft: false,
+  allAskedFor: false,
   /** The drain's read threw, and its next look at the barrier is due. */
   readThrew: false,
   inLeased: false,
@@ -213,6 +219,8 @@ vi.mock("../../sync/unstoredCore", async (importOriginal) => {
   const real = await importOriginal<typeof import("../../sync/unstoredCore")>();
   return {
     ...real,
+    needsReplica: (entries: Parameters<typeof real.needsReplica>[0]) =>
+      mutants.allLeft ? entries.length > 0 : !mutants.allAskedFor && real.needsReplica(entries),
     planPutBack: (...[claims, hasReplica]: Parameters<typeof real.planPutBack>) => {
       const held = !mutants.draftTwice ? claims : claims.map((entries) =>
         entries.map((e) => e.kind === "batch" ? { ...e, takesIn: null } : e));
@@ -498,6 +506,8 @@ const disarm = (): void => {
   mutants.draftTwice = false;
   mutants.replicaInLane = false;
   mutants.liveTaken = false;
+  mutants.allLeft = false;
+  mutants.allAskedFor = false;
   mutants.notTerminal = new WeakSet();
 };
 
@@ -666,6 +676,14 @@ expectMutantsCaught({
     "a replica's entries put in the lane are noticed": {
       catches: ["kept", "delivery"], disarm,
       arm: () => { mutants.replicaInLane = true; },
+    },
+    "a claim left though it could be taken is noticed": {
+      catches: ["put back"], disarm,
+      arm: () => { mutants.allLeft = true; },
+    },
+    "a lock kept though its entries can only be left is noticed": {
+      catches: ["lock"], disarm,
+      arm: () => { mutants.allAskedFor = true; },
     },
     "a live tab's entries taken are noticed": {
       catches: ["put back"], disarm,

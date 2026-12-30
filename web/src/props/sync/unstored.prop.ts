@@ -25,6 +25,7 @@ const tally: Tally = new Map();
 // on 2026-12-29, rounded down to three decimals.
 // No floor, under ten in some run, so half of it is noise:
 //   "a draft and the batch it stood in for land"
+//   "hidden, passed over: a pending edit goes on top"
 //   "hidden, passed over: moved under a pending delete"
 //   "left out of the order rule: a stand-in draft after a later batch"
 //   "online"
@@ -71,11 +72,12 @@ const REACH: Reach = {
     "put back: ahead of a stored row": 0.092,
     "put back: beside one the server has acked": 0.01,
     "put back: fails": 0.015,
-    "put back: its page load dies first, not stored": 0.019,
-    "put back: its row is there": 0.226,
+    "put back: into the lane": 0.01,
+    "put back: its page load dies first, not stored": 0.02,
+    "put back: its row is there": 0.1,
     "put back: late": 0.369,
     "put back: named by a sync payload": 0.067,
-    "put back: no replica": 0.168,
+    "put back: no replica": 0.02,
     "put back: only the replica knows of a later one": 0.01,
     "put back: stored after a timeout": 0.031,
     "put back: the server has it, its row gone": 0.063,

@@ -37,8 +37,9 @@
 //   hold      no late put-back goes while a recovery or a poison repair runs
 //   hidden    a window that names a batch the server has takes no text off
 //             the replica that the server has. A block that the window moved
-//             under one a pending edit deletes may go, and is counted
-//             (harnessClient.ts)
+//             under one a pending edit deletes may go. One whose row has
+//             come, now or before, may show a pending edit of it on top. Both
+//             are counted (harnessClient.ts)
 //   taken     no tab removes an entry of a page that is alive
 //             (harnessClient.ts)
 //   left      once the locks have answered, what a dead page load kept is put
@@ -166,6 +167,8 @@ async function runUnstored(
   const online = [true, true];
   /** The page loads that started while the locks did not answer. */
   const unanswered = new Set<ClientId>();
+  /** The page loads that made their edits without a replica. */
+  const bare = new Set<ClientId>();
   let draftsMade = 0;
 
   const committed = (id: BatchId): boolean =>
@@ -206,6 +209,7 @@ async function runUnstored(
     env.full = full;
     const sent = c.startEdit(ops, takesIn);
     env.full = false;
+    if (!c.hasReplica()) bare.add(c.loadId());
     const kept = c.hasCopy(sent.id);
     if (kept !== room) {
       findings.push(`copy: ${sent.id} has ${kept ? "a" : "no"} copy, with ` +
@@ -538,7 +542,9 @@ async function runUnstored(
     if (c.t === "openThenDie") {
       if (!it.closed()) return null;
       loading();
-      await it.openThenDie(() => spin(c.turns), c.hard);
+      const { turns } = c;
+      if (turns === "asking") await it.openThenDieAsking();
+      else await it.openThenDie(() => spin(turns), c.hard);
       loaded(it);
       return it.putBacks.at(-1)?.cutOff ? "cut a put-back off" : "";
     }
@@ -587,6 +593,7 @@ async function runUnstored(
         const kept = it.keepDraft(draft.id, { uid: draft.uid, text: c.text, base: draft.base,
                                               pageTitle: canonicalTitleOf("Proptest") });
         env.full = false;
+        if (!it.hasReplica()) bare.add(it.loadId());
         if (kept) {
           draft.keptText = c.text;
           Object.assign(made.get(draft.id)!, { ops: [typedOp(draft, c.text)],
@@ -824,6 +831,12 @@ async function runUnstored(
       count("put back: only the replica knows of a later one");
       if (call.acked.length > 0) count("put back: beside one the server has acked");
     }
+    // Without a replica a call can only fail or go to the lane.
+    if (call.fileTaken) {
+      count("put back: no replica");
+      if (call.ids.some((id) => bare.has(made.get(id)!.load))) count("put back: into the lane");
+      continue;
+    }
     if (call.hadRow.length > 0) count("put back: its row is there");
     if (call.onServer.length > 0) count("put back: the server has it, its row gone");
     if (call.cutOff) {
@@ -831,10 +844,10 @@ async function runUnstored(
     }
     if (call.outcome === "lost" && call.stored.length > 0) count("put back: stored after a timeout");
     if (call.outcome === "failed") count("put back: fails");
-    if (call.outcome === "unusable") count("put back: no replica");
   }
   for (const c of tabs) if (c.putBackNamed() > 0) count("put back: named by a sync payload");
   if (device.movedAway) count("hidden, passed over: moved under a pending delete");
+  if (device.editedAway) count("hidden, passed over: a pending edit goes on top");
   if (leftUnjudged) count("left, passed over: a put-back failed");
   if (device.keptForRows) count("a window leaves queued a batch whose rows are to come");
   findings.push(...device.findings, ...tabs[0].deviceFindings().map((f) => `device: ${f}`));

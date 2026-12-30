@@ -34,9 +34,8 @@ export function createPutBackFlow(deps: {
   /** Have the views show what startup's own reads do not cover, once the
    * server has it. */
   refresh: () => Promise<void>;
-  /** Have the views read again as things stand. Left out only where there
-   * are no views. */
-  reread?: () => void;
+  /** Have the views read again as things stand. */
+  reread: () => void;
 }): PutBackFlow {
   const { unstored, queue, live } = deps;
   const held = new Set<Claim>();
@@ -92,7 +91,7 @@ export function createPutBackFlow(deps: {
       }
       // Offline a read is answered by the replica, which has the text now.
       if (late && outcome.status === "stored" && outcome.tickets.length > 0) {
-        deps.reread?.();
+        deps.reread();
       }
     } catch (error: unknown) {
       console.error("putting back unstored text failed", error);

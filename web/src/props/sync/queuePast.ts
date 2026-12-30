@@ -22,7 +22,7 @@ import { batchIdOf, canonicalTitleOf, clientIdOf, type FakeUnstoredEnv, seqOf, u
   from "../../test-helpers";
 import { asTyped, samePosition, showPosition } from "./asTyped";
 import { type BatchInfo, type Fate, holders, inPlace, type PastInfo, type PastKind,
-         type PastLoad, type QueueModel, toSend } from "./queueModel";
+         type PastLoad, needsReplica, type QueueModel, toSend } from "./queueModel";
 
 /** "flushed": a batch, with the entry of the draft it took in still there. */
 export type EditKind = "batch" | "flushed" | "draft" | "refused" | "nothing";
@@ -65,6 +65,8 @@ export interface PastDeps {
   /** A ticket for a batch some other page load made. */
   onTicket: (id: BatchId, ticket: WriteTicket) => void;
   live: () => boolean;
+  /** This page load has had the answer that it has no usable replica. */
+  toldNoReplica: () => boolean;
 }
 
 /** One replica call that puts batches back. */
@@ -96,8 +98,15 @@ export interface Past {
   copies: () => Set<BatchId>;
   /** The other page loads whose lock this one holds. */
   held: () => Set<PastLoad>;
-  /** The dead loads whose claim is not put back, nor left. */
+  /** The other page loads whose lock this one holds or waits for though it
+   * could only leave what they kept. */
+  askedInVain: () => PastLoad[];
+  /** The dead loads whose claim is not put back, nor left, though this page
+   * load may take it. */
   unclaimed: () => PastLoad[];
+  /** How many loads' copies were left, and those of them that a page load with
+   * a replica, started now, is not given. */
+  notTakenNext: () => Promise<{ left: number; missed: PastLoad[] }>;
 }
 
 const DRAFT_TEXT = { draft: "typed", refused: "a [[bad#title]]", nothing: "old" };
@@ -216,6 +225,9 @@ export async function createPast(
     for (const l of loads.slice(0, draws.length)) if (claimable(l)) l.inTime = true;
   };
 
+  /** Whether this page load, having no replica, can only leave `load`. */
+  const onlyLeft = (load: PastLoad): boolean => unusable && needsReplica(load);
+
   /** The claims the queue was handed whose call has not come, oldest first. */
   const toCall: { mine: Load[]; late: boolean }[] = [];
   const loadOf = (claim: Claim): Load => {
@@ -236,7 +248,7 @@ export async function createPast(
   return {
     flowFor: (queue, refresh) => {
       const flow = createPutBackFlow({
-        unstored: deps.store, live: deps.live, refresh,
+        unstored: deps.store, live: deps.live, refresh, reread: () => undefined,
         showRefused: (draft, forget) => {
           count("put back: a refused draft is shown");
           shown.push({ id: draft.id, forget });
@@ -257,9 +269,22 @@ export async function createPast(
             count(`late claim: of a ${load.at < draws.length ? "slow lock" : "closed tab"}`);
             for (const o of holders(model)) count(`late claim: while ${o} is held`);
             if (deps.posting().length > 0) count("late claim: while a POST is out");
-            toCall.push({ mine: [load], late: true });
+            const due = { mine: [load], late: true };
+            toCall.push(due);
             const done = queue.putBackLate(claim);
-            void done.then((outcome) => { hearTickets([load], outcome); });
+            void done.then((outcome) => {
+              const at = toCall.indexOf(due);
+              if (at !== -1 && deps.live()) {
+                toCall.splice(at, 1);
+                if (!onlyLeft(load) || !deps.toldNoReplica() || outcome.status !== "lane"
+                    || !outcome.left.includes(claim)) {
+                  model.violations.push(`put back: load ${load.at} is ${outcome.status}, uncalled`);
+                }
+                load.state = "left";
+                count("put back: left uncalled for want of a replica");
+              }
+              hearTickets([load], outcome);
+            });
             return done;
           },
         },
@@ -278,9 +303,11 @@ export async function createPast(
     limitPassed: () => { limited = true; },
     calling: (batches) => {
       const sent = batches.map((b) => b.batchId).join(", ") || "nothing";
-      // Calls with nothing to store look alike, and startup's is due first.
+      // Calls with nothing to store look alike. Startup's is due first, and
+      // none comes for a load known to be left.
       const same = toCall.filter(({ mine }) => idsOf(mine) === sent);
-      const due = same.find(({ late }) => !late) ?? same.at(0);
+      const due = same.find(({ late }) => !late)
+        ?? same.find(({ mine }) => !deps.toldNoReplica() || !mine.some(onlyLeft)) ?? same.at(0);
       const at = due === undefined ? -1 : toCall.indexOf(due);
       if (at === -1) {
         model.violations.push(`put back: sent ${sent}, and the claims hold ${
@@ -393,6 +420,22 @@ export async function createPast(
       const holding = env.held();
       return new Set(loads.filter((l) => holding[LOCK + l.owner] === deps.owner));
     },
-    unclaimed: () => loads.filter((l) => l.dead && l.state === "waiting" && claimable(l)),
+    askedInVain: () => {
+      if (!deps.toldNoReplica()) return [];
+      const names = new Set(env.asked(deps.owner));
+      return loads.filter((l) => onlyLeft(l) && claimable(l) && names.has(LOCK + l.owner));
+    },
+    unclaimed: () => loads.filter((l) => l.dead && l.state === "waiting" && claimable(l)
+      && !onlyLeft(l)),
+    notTakenNext: async () => {
+      const due = loads.filter((l) => l.dead && claimable(l) &&
+        (l.state === "left" || (l.state === "waiting" && onlyLeft(l) && deps.toldNoReplica())));
+      const owner = clientIdOf("next");
+      const next = createUnstoredStore(env.tab(owner));
+      await turn();
+      const taken = new Set((await next.claimEarlier()).map(loadOf));
+      env.kill(owner);
+      return { left: due.length, missed: due.filter((l) => !taken.has(l)) };
+    },
   };
 }

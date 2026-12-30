@@ -93,6 +93,9 @@ export interface CheckOptions {
   /** The invariants to judge; by default all. The unstored-text property has
    * its own accounting and order (unstoredHarness.ts). */
   only?: readonly Invariant[];
+  /** Hears how many members `accounting` left out, since the replica may have
+   * filled them in. */
+  onFilled?: (members: number) => void;
 }
 
 type Applied = { batch_id: BatchId; applied_at: number }[];
@@ -110,7 +113,8 @@ function convergence(clients: HarnessClient[], server: NormalGraph): Findings {
 }
 
 async function accounting(clients: HarnessClient[], applied: Applied, exp: Expectation,
-                          committed: ReadonlyMap<BatchId, string>): Promise<Findings> {
+                          committed: ReadonlyMap<BatchId, string>,
+                          onFilled?: (members: number) => void): Promise<Findings> {
   const out: Findings = [];
   const landed = new Set(applied.map((r) => r.batch_id));
   const expected = new Set([...exp.good.values()].flat());
@@ -122,15 +126,18 @@ async function accounting(clients: HarnessClient[], applied: Applied, exp: Expec
   if (rejectedLanded.length > 0) {
     out.push(`expected rejected but applied: ${list(rejectedLanded)}`);
   }
+  let filled = 0;
   for (const c of clients) {
     for (const [id, ops] of c.typed) {
       const body = committed.get(id);
       if (body === undefined) continue;
       const sent = JSON.parse(body) as { ops: unknown[] };
-      const { problem } = asTyped(ops, sent.ops, c.mayFill(id));
-      if (problem !== null) out.push(`${id} landed otherwise: ${problem}`);
+      const read = asTyped(ops, sent.ops, c.mayFill(id));
+      filled += read.filled;
+      if (read.problem !== null) out.push(`${id} landed otherwise: ${read.problem}`);
     }
   }
+  onFilled?.(filled);
   for (const id of exp.bad) {
     const owner = clients.find((c) => c.enqueued.includes(id));
     if (!owner) out.push(`expected rejection ${id} was never enqueued by any client`);
@@ -313,7 +320,8 @@ export async function checkQuiescent(clients: HarnessClient[], server: ServerCon
     [name, opts.only?.includes(name) === false ? [] : await guarded(run)];
   const results: [Invariant, Findings][] = [
     await evaluate("convergence", () => convergence(clients, fromSnapshot(faulted))),
-    await evaluate("accounting", () => accounting(clients, applied, exp, committed)),
+    await evaluate("accounting", () =>
+      accounting(clients, applied, exp, committed, opts.onFilled)),
     await evaluate("per-client order", () => perClientOrder(clients, applied, exp)),
     await evaluate("desync/poison", () => desyncPoison(clients, exp)),
     await evaluate("delete wins", () =>

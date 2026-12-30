@@ -687,13 +687,18 @@ test("two that one put-back failed to store trip it out of their own order", asy
 /** A makes an edit that only its device keeps, then one that is stored behind
  * it, and its next page load sends the second without the first. */
 async function sentWithoutScenario(
-  why: "its put-back fails" | "it does not ask",
+  why: "its put-back fails" | "it does not ask" | "the one before failed to, and it does not ask",
 ): Promise<{ a: HarnessClient; exp: Expectation; ids: BatchId[] }> {
   const a = await start("A");
   a.offline();
   a.failNextWrite();
   const a1 = await a.edit(setText("pt_seed_1", "first"));
   const a2 = await a.edit(setText("pt_seed_2", "second"));
+  if (why === "the one before failed to, and it does not ask") {
+    a.failNextWrite();
+    await a.reload();
+    expect(a.putBackFailures()).toBe(1);
+  }
   if (why === "its put-back fails") a.failNextWrite();
   else skipped.next = true;
   await a.reload();
@@ -716,6 +721,14 @@ test("one that no put-back failed to store trips per-client order there too", as
   const { a, ids: [a1, a2], exp } = await sentWithoutScenario("it does not ask");
   expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
   expect(await failures("sent without asking", checkQuiescent([a], server, exp)))
+    .toEqual(["per-client order"]);
+});
+
+test("nor does a failure of the page load before excuse it", async () => {
+  const { a, ids: [a1, a2], exp } =
+    await sentWithoutScenario("the one before failed to, and it does not ask");
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
+  expect(await failures("another's failure", checkQuiescent([a], server, exp)))
     .toEqual(["per-client order"]);
 });
 

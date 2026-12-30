@@ -127,7 +127,7 @@ export async function createPast(
   const note = (load: Load, id: BatchId, kind: PastKind, ops: readonly BlockOp[],
                 bad = false, over: Partial<PastInfo> = {}): void => {
     made += 1;
-    madeAs.set(id, { ops, seen: position });
+    madeAs.set(id, { ops: structuredClone(ops), seen: position });
     model.batches.set(id, {
       idx: PAST_BASE + made, persist: "ok", refusal: "none", bad, mark: "ok", full: false,
       past: { load, kind, copied: true, row: false, applied: false, queuedAt: null,

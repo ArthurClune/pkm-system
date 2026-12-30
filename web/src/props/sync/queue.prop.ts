@@ -55,6 +55,8 @@ const REACH: Reach = {
   // No floor, under ten in some run of those 30: a reset that drops a row
   // the server acked; a put-back between the drain's read and its POST, and
   // one that fails with nothing to store.
+  // Nor has a late put-back ahead of an edit in the lane, which the order rule
+  // passes over: fewer is better.
   // Never reached: a mark during a repair, so no unmatched round or failed
   // mark meets a running repair here; a repair holds poison, so no
   // rejection, and so no mark, comes while it runs.

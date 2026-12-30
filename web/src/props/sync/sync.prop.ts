@@ -308,6 +308,7 @@ const REACH: Reach = {
     "examples with a leading attribute": 0.191,
     "examples with a rejected batch": 0.15,
     "examples with a stale batch naming a deleted page": 0.039,
+    "examples with an op the replica filled in": 0.4,
     "examples with an overwritten conflict": 0.036,
     "examples with no window limit": 0.324,
     "examples with window limit 1": 0.028,
@@ -491,7 +492,9 @@ async function runExample(names: readonly string[], cmds: Commands,
     }
     transcript.push("check");
     await checkQuiescent(all(), guard.server, { good: model.good, bad: model.bad },
-                         { applied, conflicts });
+                         { applied, conflicts, onFilled: (members) => {
+                           if (members > 0) count("examples with an op the replica filled in");
+                         } });
   };
   let abandon = (): void => undefined;
   const abandoned = new Promise<typeof ABANDONED>((resolve) => {

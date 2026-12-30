@@ -103,6 +103,8 @@ interface Made {
   seen: SeenAt | null;
   /** What the page has heard of it, a turn ago or more. */
   heard: "nothing" | "stored" | "answered";
+  /** Nothing waited in the lane when it heard so first. */
+  laneEmpty: boolean;
 }
 
 interface OpenDraft {
@@ -200,6 +202,7 @@ async function runUnstored(
   const enqueue = (c: HarnessClient, ops: BlockOp[], full: boolean, what: "batch" | "bad" = "batch",
                    takesIn?: BatchId): { id: BatchId; settled: Promise<unknown> } => {
     const room = granted(c) && !full;
+    const asDrawn = structuredClone(ops);
     env.full = full;
     const sent = c.startEdit(ops, takesIn);
     env.full = false;
@@ -210,10 +213,11 @@ async function runUnstored(
     }
     if (!room) count(full ? "edit with the storage full" : "edit before the page's own lock");
     const note: Made = { id: sent.id, load: c.loadId(), what, kept, must: what === "batch",
-                         never: what === "bad", ops: structuredClone(ops),
-                         seen: device.position, heard: "nothing" };
+                         never: what === "bad", ops: asDrawn,
+                         seen: device.position, heard: "nothing", laneEmpty: false };
     made.set(sent.id, note);
     void sent.settled.then(async ({ status }) => {
+      note.laneEmpty = c.unsentInMemory() === 0;
       await spin({ macro: 1, micro: 0 });
       if (status === "persisted" && note.heard === "nothing") note.heard = "stored";
     });
@@ -280,9 +284,10 @@ async function runUnstored(
 
   const die = async (tab: number, hard: boolean): Promise<void> => {
     const load = tabs[tab].loadId();
-    const laneEmpty = tabs[tab].unsentInMemory() === 0;
-    const safe = new Set([...made.values()].filter(({ heard }) =>
-      heard === "answered" || (heard === "stored" && laneEmpty)).map((m) => m.id));
+    // One stored behind the lane is safe once the lane has emptied.
+    const emptied = tabs[tab].unsentInMemory() === 0;
+    const safe = new Set([...made.values()].filter(({ heard, laneEmpty }) =>
+      heard === "answered" || (heard === "stored" && (laneEmpty || emptied))).map((m) => m.id));
     await tabs[tab].close(hard);
     bury(tab, load, safe);
     count(hard ? "tab dies, its worker at once" : "tab dies");
@@ -493,9 +498,11 @@ async function runUnstored(
       case "shortWindows": return shortWindows(c);
       case "otherEdit": {
         const ops = resolve("B", c.drafts);
+        const asDrawn = structuredClone(ops);
         const id = await other.edit(ops);
         made.set(id, { id, load: other.loadId(), what: "batch", kept: true, must: true,
-                       never: false, ops: structuredClone(ops), seen: null, heard: "answered" });
+                       never: false, ops: asDrawn, seen: null, heard: "answered",
+                       laneEmpty: true });
         return `${id}: ${ops.map(showOp).join("; ")}`;
       }
       case "otherRename": case "otherDelete": {
@@ -564,7 +571,8 @@ async function runUnstored(
           draft = { id, uid, base, text: base, keptText: null };
           drafts[tab] = draft;
           made.set(id, { id, load: it.loadId(), what: "draft", kept: false, must: false,
-                         never: true, ops: [], seen: null, heard: "nothing" });
+                         never: true, ops: [], seen: null, heard: "nothing",
+                         laneEmpty: false });
         }
         draft.text = c.text;
         if (c.text === draft.base) {
@@ -658,11 +666,18 @@ async function runUnstored(
     const left = holder.leftBy();
     const spared = new Set(given.flatMap((call) => call.ids.map((id) => made.get(id)?.load)));
     // A failed call leaves every claim it took, that of a page load that has
-    // only refused drafts and the like included, which no call names.
-    const unnamed = (load: ClientId): boolean => given.length > 0 && [...made.values()]
+    // only refused drafts and the like included, which no call names. Startup's
+    // took all that were held then; a late one with no batches took one such.
+    const unnamed = left.filter((load) => !spared.has(load) && [...made.values()]
       .filter((m) => m.load === load && holder.hasCopy(m.id, load))
-      .every((m) => m.what === "draft" && m.never);
-    const owing = left.filter((load) => !spared.has(load) && !unnamed(load));
+      .every((m) => m.what === "draft" && m.never));
+    const atStartup = new Set(given.flatMap((call) => call.late ? [] : call.claimed));
+    const lateOnes = given.filter((call) => call.late && call.ids.length === 0).length;
+    for (const load of unnamed.filter((l) => atStartup.has(l))) spared.add(load);
+    for (const load of unnamed.filter((l) => !atStartup.has(l)).slice(0, lateOnes)) {
+      spared.add(load);
+    }
+    const owing = left.filter((load) => !spared.has(load));
     if (owing.length < left.length) leftUnjudged = true;
     return owing.length > 0;
   };

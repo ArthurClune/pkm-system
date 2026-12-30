@@ -131,10 +131,11 @@ export interface Device {
   /** Ticks at each first POST of a batch and each batch put back. */
   clock: number;
   /** Each batch's POST that the server took: when it went out, the page load
-   * that made it, and what `leftOut` held then. */
+   * that made it, and what that page load had failed to put back by then. */
   went: Map<BatchId, { at: number; by: ClientId; leftOut: ReadonlySet<BatchId> }>;
-  /** The batches whose last put-back failed, with no row to go by. */
-  leftOut: Set<BatchId>;
+  /** The page loads whose put-back of a batch failed, since one last stored it.
+   * A row it had before is not counted. */
+  leftOut: Map<BatchId, Set<ClientId>>;
   /** Put back with no row or ack before, so stored as they were typed. */
   asMade: Set<BatchId>;
   /** Where the replica was when a session was last told that it had moved. */
@@ -150,7 +151,7 @@ export interface Device {
 export async function newDevice(): Promise<Device> {
   return { raw: await openRawTestDb(), env: fakeUnstoredEnv(), holder: null, alive: new Set(),
            poisonIntents: [], findings: [], clock: 0, went: new Map(), committed: new Map(),
-           leftOut: new Set(), asMade: new Set(), position: null, keptForRows: false,
+           leftOut: new Map(), asMade: new Set(), position: null, keptForRows: false,
            movedAway: false };
 }
 
@@ -162,6 +163,8 @@ export interface PutBackRecord {
   ids: BatchId[];
   /** What it was given. */
   batches: readonly PutBackBatch[];
+  /** The dead page loads with entries whose locks its page load held. */
+  claimed: ClientId[];
   outcome: "waiting" | "stored" | "failed" | "lost" | "unusable";
   /** When the worker had stored them. */
   storedAt: number | null;
@@ -299,9 +302,9 @@ export interface HarnessClient {
   clearPutBackFault(): void;
   readonly putBacks: readonly PutBackRecord[];
   /** The earlier batches that `id` may land before, since a put-back of them
-   * had failed: of `id`'s own page load, those left out when `id` went to the
-   * server; of one before it, those that `id`'s page load had failed to put
-   * back when `id` was made. */
+   * had failed: of `id`'s own page load, those that the page load which sent
+   * `id` had itself failed to put back by then; of one before it, those that
+   * `id`'s page load had failed to put back when `id` was made. */
   mayLandBefore(id: BatchId): ReadonlySet<BatchId>;
   /** The drafts this page load has shown as refused, each with its Dismiss. */
   refusedShown(): readonly { id: BatchId; forget: () => void }[];
@@ -678,6 +681,11 @@ export async function startClient(
     // applySnapshot and the recovery lease's calls, and only the runtime
     // asks for poisonedBatches.
     let readLeftovers = false;
+    const claimed = (): ClientId[] => {
+      const held = Object.entries(env.held()).filter(([, by]) => by === clientId);
+      return [...new Set(entryOwners())].filter((o) => !device.alive.has(o) &&
+        held.some(([lock]) => lock.endsWith(`.${o}`)));
+    };
     /** The queue asks next which of what it put back has a row. */
     let readsPutBack = false;
     const sessionReplica: Replica = {
@@ -685,7 +693,8 @@ export async function startClient(
       putBack: async (batches) => {
         const call: PutBackRecord = {
           life: clientId, late: !session.queue.holds("startup"),
-          ids: batches.map((b) => b.batchId), batches: structuredClone(batches), outcome: "waiting", storedAt: null,
+          ids: batches.map((b) => b.batchId), batches: structuredClone(batches), claimed: claimed(),
+          outcome: "waiting", storedAt: null,
           hadRow: [], stored: [], rows: [], acked: [], onServer: [], aheadOfRow: false, cutOff: false,
           error: null,
         };
@@ -700,7 +709,10 @@ export async function startClient(
           call.outcome = error instanceof ReplicaUnusableError ? "unusable" : "failed";
           call.error = String(error);
           if (call.outcome === "unusable") return;
-          for (const id of call.ids) if (!call.hadRow.includes(id)) device.leftOut.add(id);
+          for (const id of call.ids) {
+            if (call.hadRow.includes(id)) continue;
+            device.leftOut.set(id, new Set([...device.leftOut.get(id) ?? [], clientId]));
+          }
         };
         const sent = replica.putBack(batches).then((result) => {
           device.clock += 1;
@@ -712,7 +724,7 @@ export async function startClient(
           call.aheadOfRow = call.stored.some((id) =>
             now.slice(now.indexOf(id) + 1).some((later) => before.includes(later)));
           device.findings.push(...call.stored.flatMap((id) =>
-            asKept(batches.find((b) => b.batchId === id)!)));
+            asKept(call.batches.find((b) => b.batchId === id)!)));
           return result;
         });
         if (losePutBack) {
@@ -875,7 +887,9 @@ export async function startClient(
       queue: {
         post: (body) => {
           device.clock += 1;
-          const out = { at: device.clock, by: clientId, leftOut: new Set(device.leftOut) };
+          const leftOut = new Set([...device.leftOut].filter(([, by]) => by.has(clientId))
+            .map(([id]) => id));
+          const out = { at: device.clock, by: clientId, leftOut };
           const noteTaken = (): void => {
             if (device.committed.has(body.batch_id) && !device.went.has(body.batch_id)) {
               device.went.set(body.batch_id, out);
@@ -1130,10 +1144,11 @@ export async function startClient(
       const l = life;
       const slot: { id?: BatchId } = {};
       l.idSlots.push(slot);
+      const asDrawn = structuredClone(ops);
       const ticket = l.session.actions.enqueue(ops);
       await ticket.settled;
       if (slot.id === undefined) throw new Error("the queue minted no batch id");
-      typed.set(slot.id, structuredClone(ops));
+      typed.set(slot.id, asDrawn);
       return slot.id;
     },
     async pull() {

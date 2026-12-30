@@ -34,7 +34,9 @@
 //             and counts it: a draft standing in for its batch is judged by
 //             the table in § What the copy does not cover, not by this. So
 //             does a draft taken from a page that lives on: what the page
-//             typed later may be there before it
+//             typed later may be there before it. So does a batch with no
+//             copy, unsent in a page that then lost its lock: a later one,
+//             taken by the other tab, may land first
 //   stands in a draft whose copy stood in for its batch lands beside it, or
 //             for it, only if the page died before it had heard that the
 //             batch was safe: stored with nothing waiting in the lane, or
@@ -910,6 +912,10 @@ async function runUnstored(
     if (sent === undefined || sent.at > (storedAt ?? 0)) return false;
     return late || failed || unanswered.has(sent.by);
   };
+  /** `x` had no copy to take when the other tab took the later `y` from their
+   * page, which had lost its lock (§ What the copy does not cover). */
+  const leftWithItsPage = (x: Made, y: Made): boolean =>
+    !x.kept && device.takenAlive.has(y.id);
   const fromLive = (m: Made): boolean => m.what === "draft" && device.takenAlive.has(m.id);
   const landing = [...made.values()].filter((m) =>
     landed.has(m.id) && !standIns.has(m.id) && !fromLive(m));
@@ -918,6 +924,9 @@ async function runUnstored(
   inOrder.forEach((x, i) => inOrder.slice(i + 1).forEach((y) => {
     if (x.load !== y.load || order.indexOf(x.id) < order.indexOf(y.id)) return;
     if (overtaken(x.id, y.id)) count("a batch is overtaken by a later one");
+    else if (leftWithItsPage(x, y)) {
+      count("left out of the order rule: a batch with no copy after one taken from its page");
+    }
     else findings.push(`order: ${y.id} landed before ${x.id}`);
   }));
   for (const [draft, batch] of standIns) {

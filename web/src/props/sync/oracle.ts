@@ -49,7 +49,7 @@ import type { BatchId, SyncSeq } from "../../api/brands";
 import { computeEditability, type SyncEvent } from "../../sync/syncState";
 import { asTyped } from "./asTyped";
 import { expectedBanner, viewOf } from "./bannerModel";
-import { conflictLane, conflictNoise } from "./conflictNoise";
+import { conflictLane, conflictNoise, overtookAtDeath } from "./conflictNoise";
 import { deleteWins, replaySeenSeq, withSeenSeq } from "./deleteWins";
 import type { HarnessClient } from "./harnessClient";
 import { canonicaliseMintedUids, diffGraphs, fromReplica, fromSnapshot,
@@ -161,7 +161,7 @@ async function accounting(clients: HarnessClient[], applied: Applied, exp: Expec
 }
 
 type OrderClient = Pick<HarnessClient,
-  "name" | "laneBatches" | "lostReplyBatches" | "undeliveredAtDeath" | "mayLandBefore">;
+  "name" | "laneBatches" | "lostReplyIn" | "workerDeaths" | "mayLandBefore">;
 
 /** Each pair that landed out of its enqueue order because a put-back of the
  * earlier one had failed (docs/architecture/contracts/sync-recovery.md
@@ -188,9 +188,6 @@ function perClientOrder(clients: readonly OrderClient[], applied: Applied,
   const landedSet = new Set(landed);
   return [...exp.good].flatMap(([name, ids]) => {
     const c = clients.find((x) => x.name === name);
-    const lane = new Set([...c?.laneBatches ?? [], ...c?.lostReplyBatches ?? []]);
-    const deferred = (id: BatchId): boolean =>
-      (c?.undeliveredAtDeath.has(id) ?? false) && !lane.has(id);
     const mine = new Set(ids);
     const actual = landed.filter((id) => mine.has(id));
     const wanted = ids.filter((id) => landedSet.has(id));
@@ -198,7 +195,7 @@ function perClientOrder(clients: readonly OrderClient[], applied: Applied,
     const leftOut = c === undefined ? [] : landedBehindAPutBack(c, actual);
     const inverted = actual.some((later, j) => actual.slice(j + 1).some((earlier) =>
       (rank.get(earlier) ?? 0) < (rank.get(later) ?? 0) &&
-      !(deferred(earlier) && lane.has(later)) &&
+      !(c !== undefined && overtookAtDeath(c, earlier, later)) &&
       !leftOut.some((p) => p.earlier === earlier && p.later === later)));
     return inverted
       ? [`client ${name} enqueued ${list(wanted)} but they landed as ${list(actual)}`]

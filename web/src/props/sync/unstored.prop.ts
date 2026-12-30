@@ -29,6 +29,8 @@ const tally: Tally = new Map();
 //   "a draft and the batch it stood in for land"
 //   "hidden, passed over: a pending edit goes on top"
 //   "hidden, passed over: moved under a pending delete"
+//   "left out of the order rule: a batch with no copy after one taken from
+//     its page"
 //   "left out of the order rule: a live page's draft after its batch"
 //   "left out of the order rule: a stand-in draft after a later batch"
 //   "online"

@@ -684,6 +684,43 @@ test("two that one put-back failed to store trip it out of their own order", asy
     .toEqual(["per-client order"]);
 });
 
+/** A's first edit is stored with its reply lost, and its second goes to the
+ * lane of a page load whose worker is dead: the next one, or the same. */
+async function lostThenDeadScenario(
+  dies: "in the next page load" | "in the same page load" | "never",
+): Promise<{ a: HarnessClient; exp: Expectation; ids: BatchId[] }> {
+  const a = await start("A");
+  a.offline();
+  a.loseNextReply();
+  const a1 = await a.edit(setText("pt_seed_1", "first"));
+  if (dies !== "in the same page load") await a.reload();
+  if (dies !== "never") a.killWorker();
+  const a2 = await a.edit(setText("pt_seed_2", "second"));
+  await a.online();
+  await a.queue.drain();
+  await a.reload();
+  await quiesce([a], server);
+  const ids = [a1, a2];
+  return { a, ids, exp: { good: new Map([["A", ids]]), bad: new Set() } };
+}
+
+test("a row whose reply was lost in an earlier page load may land after the lane "
+  + "of a dead worker", async () => {
+  const { a, ids: [a1, a2], exp } = await lostThenDeadScenario("in the next page load");
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
+  expect(await failures("lost, then dead", checkQuiescent([a], server, exp))).toEqual([]);
+});
+
+test.each(["never", "in the same page load"] as const)(
+  "the same order trips per-client order where the worker dies %s", async (dies) => {
+    const { a, ids: [a1, a2], exp } = await lostThenDeadScenario(dies);
+    const applied = await server.applied();
+    expect(applied.map((r) => r.batch_id)).toEqual([a1, a2]);
+    expect(await failures("swapped", checkQuiescent([a], server, exp, {
+      applied: [...applied].reverse(), only: ["per-client order"] })))
+      .toEqual(["per-client order"]);
+  });
+
 /** A makes an edit that only its device keeps, then one that is stored behind
  * it, and its next page load sends the second without the first. */
 async function sentWithoutScenario(

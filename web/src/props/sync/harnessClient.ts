@@ -138,7 +138,7 @@ export interface Device {
   /** The page loads whose put-back of a batch failed, since one last stored it.
    * A row it had before is not counted. */
   leftOut: Map<BatchId, Set<ClientId>>;
-  /** What was claimed from a page that was alive: its lock had been lost. */
+  /** What was claimed from a page that was alive, by one that had its lock. */
   takenAlive: Set<BatchId>;
   /** Put back with no row or ack before, so stored as they were typed. */
   asMade: Set<BatchId>;
@@ -348,14 +348,14 @@ export interface HarnessClient {
   dieAtDiscovery(armed: boolean): void;
   /** Whether the current life's worker has died. */
   workerDead(): boolean;
-  /** Batches not yet committed when a worker died, across lives: durable
-   * rows that wait for the next life, behind that life's lane. */
-  readonly undeliveredAtDeath: ReadonlySet<BatchId>;
+  /** The lives whose worker died, each with the batches not yet committed
+   * then: durable rows that wait for the next life, behind that life's lane. */
+  readonly workerDeaths: readonly { load: ClientId; undelivered: ReadonlySet<BatchId> }[];
   /** Batches a dead worker's life pushed into the lane, across lives. */
   deathLanePushes(): number;
-  /** Batches whose enqueue reply loseNextReply lost: a lane copy and a
-   * durable row, across lives. */
-  readonly lostReplyBatches: readonly BatchId[];
+  /** Batches whose enqueue reply loseNextReply lost, by the life that made
+   * each: a durable row, and a lane copy for as long as that life. */
+  readonly lostReplyIn: ReadonlyMap<BatchId, ClientId>;
   /** How many batches an earlier life left undelivered the current one's
    * session told subscribeLocal of. */
   leftoversTold(): number;
@@ -533,8 +533,8 @@ export async function startClient(
   let lostReplies = 0;
   const laneBatches: BatchId[] = [];
   const leftoverFindings: string[] = [];
-  const undeliveredAtDeath = new Set<BatchId>();
-  const lostReplyBatches: BatchId[] = [];
+  const workerDeaths: { load: ClientId; undelivered: Set<BatchId> }[] = [];
+  const lostReplyIn = new Map<BatchId, ClientId>();
   let deathLanePushes = 0;
   let snapshotTimeoutArmed = firstStart === "timesOut";
   let markFault: "fails" | "unmatched" | null = null;
@@ -806,7 +806,7 @@ export async function startClient(
         }
         loseArmed = false;
         lostReplies += 1;
-        lostReplyBatches.push(batchId);
+        lostReplyIn.set(batchId, clientId);
         replica.enqueue(ops, batchId, ahead).catch(() => undefined);
         return Promise.reject(new RpcLifecycleError(
           "timeout", "proptest: replica RPC enqueue timed out"));
@@ -920,7 +920,8 @@ export async function startClient(
     const notingClaims = (store: UnstoredStore): UnstoredStore => {
       const note = (claim: Claim): void => {
         for (const { id } of claim.entries) {
-          if ([...device.alive].some((o) => env.storage.getItem(entryKey(o, id)) !== null)) {
+          if ([...device.alive].some((o) => env.held()[lockOf(o)] === clientId &&
+              env.storage.getItem(entryKey(o, id)) !== null)) {
             device.takenAlive.add(id);
           }
         }
@@ -1111,7 +1112,8 @@ export async function startClient(
   const killCurrent = (): void => {
     if (life.state.workerDead) return;
     const committed = transport.committed;
-    for (const id of enqueued) if (!committed.has(id)) undeliveredAtDeath.add(id);
+    workerDeaths.push({ load: life.clientId,
+                        undelivered: new Set(enqueued.filter((id) => !committed.has(id))) });
     life.kill();
   };
   let lastJoin: PullJoin = "alone";
@@ -1338,9 +1340,9 @@ export async function startClient(
     killOnNeedsBootstrap() { killOnNeedsBootstrap = true; },
     dieAtDiscovery(armed) { dieAtDiscovery = armed; },
     workerDead: () => life.state.workerDead,
-    undeliveredAtDeath,
+    workerDeaths,
     deathLanePushes: () => deathLanePushes,
-    lostReplyBatches,
+    lostReplyIn,
     leftoversTold: () => life.state.leftovers.length,
     async leftoverFindings() {
       const found = [...leftoverFindings];

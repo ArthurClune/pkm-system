@@ -36,7 +36,10 @@
 //                        again under its id, which the server may have
 //                        answered (as typed)
 //   risk untold          the queue says that nothing is at risk (asked)
-import { afterAll, beforeAll, vi } from "vitest";
+// Fixed examples show how far the order rule lets a batch with no copy land
+// after one taken from its page, with one more mutant:
+//   first one left       a late claim leaves the page load's first entry
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import type { ReplicaDb } from "../../replica/db";
 import type { BatchId } from "../../api/brands";
 import type { PutBackBatch } from "../../replica/client";
@@ -44,6 +47,7 @@ import { type DraftText, entryKey, parseEntry, serialiseEntry } from "../../sync
 import { batchIdOf } from "../../test-helpers";
 import { expectMutantsCaught } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
+import type { OpDraft } from "./arbitraries";
 import { connectServer } from "./serverControl";
 import { unstoredCommands } from "./unstoredCommands";
 import { shortenClaimLimit, unstoredExamples, type UnstoredExamples } from "./unstoredHarness";
@@ -54,7 +58,8 @@ const mutants = vi.hoisted(() => ({
   armed: null as "atTheEnd" | "replicaUnasked" | "ackedUnheard" | "rowsNotWaitedFor"
     | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
     | "draftTwice" | "refusedUnshown" | "keptNowhere" | "lateUnclaimed" | "lateUnheeding"
-    | "outstays" | "closedReopened" | "riskUntold" | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
+    | "outstays" | "closedReopened" | "riskUntold" | "firstOneLeft"
+    | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
 }));
 
 vi.mock("../../replica/putBackOrder", async (importOriginal) => {
@@ -185,7 +190,12 @@ vi.mock("../../sync/unstoredStore", async (importOriginal) => {
           if (mutants.armed !== "outstays" || own.has(id)) store.remove(id);
         },
         onLaterClaim: (fn) =>
-          mutants.armed === "lateUnclaimed" ? () => undefined : store.onLaterClaim(fn),
+          mutants.armed === "lateUnclaimed" ? () => undefined
+            : mutants.armed !== "firstOneLeft" ? store.onLaterClaim(fn)
+            : store.onLaterClaim((claim) => {
+              claim.leave(claim.entries[0].id);
+              fn({ ...claim, entries: claim.entries.slice(1) });
+            }),
       } satisfies typeof store;
     },
   };
@@ -214,6 +224,40 @@ beforeAll(async () => {
   restoreTimers = shortenClaimLimit();
 });
 afterAll(() => { restoreTimers(); });
+
+/** N makes two edits that do not reach the server, and A takes the later. */
+const takenFromAPage = async (
+  how: { full: boolean; armed: typeof mutants.armed },
+): Promise<{ findings: string[]; leftOut: number }> => {
+  const typing = (target: number): OpDraft => ({
+    kind: "update_text", target, parent: null, page: null, order: 0, text: "typed",
+    collapsed: false });
+  let leftOut = 0;
+  mutants.armed = how.armed;
+  try {
+    const { findings } = await examples.run([
+      { t: "edit", tab: 1, full: how.full, drafts: [typing(0)] },
+      { t: "lockLost", target: 2, text: "", later: "", drafts: [typing(1)], end: "goes on" },
+    ], (key) => { if (key.startsWith("left out of the order rule: a batch")) leftOut += 1; });
+    return { findings, leftOut };
+  } finally {
+    mutants.armed = null;
+  }
+};
+
+test("a batch with no copy may land after one taken from its page", async () => {
+  expect(await takenFromAPage({ full: true, armed: null }))
+    .toEqual({ findings: [], leftOut: 1 });
+});
+
+test.each([
+  ["that has a copy", { full: false, armed: "firstOneLeft" }],
+  ["whose page had its lock then", { full: true, armed: "liveTaken" }],
+] as const)("but not one %s", async (_which, how) => {
+  const { findings, leftOut } = await takenFromAPage(how);
+  expect(findings).toContain("order: batch-N-2 landed before batch-N-1");
+  expect(leftOut).toBe(0);
+});
 
 const mutant = (name: typeof mutants.armed, ...catches: string[]) => ({
   catches,

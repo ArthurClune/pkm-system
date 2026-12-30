@@ -171,7 +171,7 @@ const command: fc.Arbitrary<UnstoredCmd> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ t: fc.constant("pull" as const), tab }) },
   { weight: 1, arbitrary: fc.record({ t: fc.constant("bad" as const), tab }) },
   { weight: 1, arbitrary: fc.constant<UnstoredCmd>({ t: "slowLocks" }) },
-  { weight: 2, arbitrary: fc.constant<UnstoredCmd>({ t: "answerLocks" }) },
+  { weight: 4, arbitrary: fc.constant<UnstoredCmd>({ t: "answerLocks" }) },
   { weight: 2, arbitrary: fc.record({ t: fc.constant("loseLock" as const), tab }) },
   { weight: 2, arbitrary: fc.record({ t: fc.constant("show" as const), tab }) },
   { weight: 3, arbitrary: fc.record({

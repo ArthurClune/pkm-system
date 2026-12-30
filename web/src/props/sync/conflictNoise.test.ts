@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
-import type { BatchId } from "../../api/brands";
+import type { BatchId, ClientId } from "../../api/brands";
 import { conflictLane, conflictNoise, type ConflictNoiseRun, type LaneClient,
          overwrittenTarget, textEditors } from "./conflictNoise";
 import type { DeleteRecord, RenameRecord } from "./serverControl";
-import { batchIdOf, canonicalTitleOf, seqOf, uidOf } from "../../test-helpers";
+import { batchIdOf, canonicalTitleOf, clientIdOf, seqOf, uidOf } from "../../test-helpers";
 
 const id = (s: string): BatchId => batchIdOf(s);
 
@@ -71,22 +71,30 @@ describe("textEditors", () => {
 });
 
 describe("conflictLane", () => {
+  const [FIRST, SECOND] = ["load-1", "load-2"].map(clientIdOf);
   // A enqueued a1, a2, a3; a2's enqueue reply was lost.
   const enqueued = new Map([["A", [id("a1"), id("a2"), id("a3")]]]);
   const client = (over: Partial<LaneClient> = {}): LaneClient => ({
-    name: "A", laneBatches: [], lostReplyBatches: [id("a2")],
-    undeliveredAtDeath: new Set(), ...over,
+    name: "A", laneBatches: [], lostReplyIn: new Map([[id("a2"), FIRST]]),
+    workerDeaths: [], ...over,
   });
+  const died = (load: ClientId, ...ids: string[]): Partial<LaneClient> => ({
+    workerDeaths: [{ load, undelivered: new Set(ids.map(id)) }] });
   const landed = (...ids: string[]): { batch_id: BatchId }[] =>
     ids.map((s) => ({ batch_id: id(s) }));
 
   test("holds a lost reply whose lane copy overtook a batch a death deferred", () => {
-    const c = client({ undeliveredAtDeath: new Set([id("a1"), id("a2")]) });
+    const c = client(died(FIRST, "a1", "a2"));
     expect([...conflictLane([c], landed("a2", "a1", "a3"), enqueued)]).toEqual([id("a2")]);
   });
 
+  test("not one whose lane copy went with an earlier page load", () => {
+    const c = client(died(SECOND, "a1", "a2"));
+    expect([...conflictLane([c], landed("a2", "a1", "a3"), enqueued)]).toEqual([]);
+  });
+
   test("not a lost reply that landed in order", () => {
-    const c = client({ undeliveredAtDeath: new Set([id("a1"), id("a2")]) });
+    const c = client(died(FIRST, "a1", "a2"));
     expect([...conflictLane([c], landed("a1", "a2", "a3"), enqueued)]).toEqual([]);
   });
 
@@ -95,17 +103,17 @@ describe("conflictLane", () => {
   });
 
   test("not a lost reply that landed only ahead of later batches", () => {
-    const c = client({ undeliveredAtDeath: new Set([id("a3")]) });
+    const c = client(died(FIRST, "a3"));
     expect([...conflictLane([c], landed("a1", "a2", "a3"), enqueued)]).toEqual([]);
   });
 
   test("not a lost reply ahead of a deferred batch that was itself a lane batch", () => {
-    const c = client({ laneBatches: [id("a1")], undeliveredAtDeath: new Set([id("a1")]) });
+    const c = client({ laneBatches: [id("a1")], ...died(FIRST, "a1") });
     expect([...conflictLane([c], landed("a2", "a1", "a3"), enqueued)]).toEqual([id("a1")]);
   });
 
   test("holds every lane batch, landed or not", () => {
-    const c = client({ laneBatches: [id("a3")], lostReplyBatches: [] });
+    const c = client({ laneBatches: [id("a3")], lostReplyIn: new Map() });
     expect([...conflictLane([c], landed("a1"), enqueued)]).toEqual([id("a3")]);
   });
 });

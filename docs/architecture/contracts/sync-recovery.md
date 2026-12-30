@@ -105,7 +105,8 @@ A page load's entries are claimed together, with its lock:
 |---|---|
 | gone, its lock granted within `CLAIM_LIMIT_MS` of this one's startup | put back at startup: once the retained poison marks have succeeded or failed, before poison discovery and the first drain, and ahead of every edit made once `SyncSession.startup` has begun |
 | gone, its lock granted later | put back then, behind the edits already made here, and not while `startup`, `poison` or `recovery` is held |
-| alive | untouched |
+| alive, with its lock | untouched |
+| alive, the browser having taken its lock back | claimed as if it were gone. What it keeps once it has the lock again is claimed in its turn when that is free, unless this page load left one of its entries |
 | made any of them with a replica (`EntryBase.replica`), and this one's is `unusable` | all left |
 | the same, and this page load knows that already (`noReplica`) | it neither asks for the lock nor stays in line for it. It asks once none of the entries there is marked as made with a replica |
 | made them all without one, and this one's is `unusable` | put in the lane |
@@ -167,6 +168,7 @@ order they were made, then the drafts in theirs.
 | Case | Outcome |
 |---|---|
 | The page is killed with text that has no entry: the storage was full, the browser has no Web Locks, or the page did not have its own lock | A batch the replica had not stored is lost, unless its draft's entry stands in for it. A draft comes back as its entry last held it, if it had one |
+| A page has an unsent batch with no entry, then one with an entry, and lives on without its lock. Another tab takes the second and sends it before the first goes | The first lands after it. On one line the older text wins, and the newer is in the conflict entry ([write-path](write-path.md#conflicts)) |
 | This page load gets no usable replica | It leaves the entries of one that had a replica, so their text does not show until a page load that has one |
 | The replica's file is damaged and replaced between a batch with no entry being stored behind the lane and the put-back | The rows move to the new file, the `pending_follows` pairs do not. The lane's batches go behind that row, and an older text can win the line |
 | The device or the browser's storage process dies just after a write | The browser may not have put that write on disk |

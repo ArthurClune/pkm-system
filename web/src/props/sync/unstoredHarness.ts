@@ -46,8 +46,9 @@
 //             has no replica
 //   hold      no late put-back goes while a recovery or a poison repair runs
 //   hidden    a window that names a batch the server has takes no text off
-//             the replica that the server has. A block that the window moved
-//             under one a pending edit deletes may go. One whose row has
+//             the replica that the server has. A block may go if the window
+//             moved it, or one that a pending move puts it under, below
+//             one that a pending edit deletes. One whose row has
 //             come, now or before, may show a pending edit of it on top. Both
 //             are counted (harnessClient.ts)
 //   taken     no tab removes an entry of a page that is alive, unless that

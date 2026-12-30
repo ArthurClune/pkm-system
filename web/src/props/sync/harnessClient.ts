@@ -571,7 +571,7 @@ export async function startClient(
   };
 
   type Queue = readonly Pick<PendingBatch, "batch_id" | "ops" | "poisoned">[];
-  type Shown = ReadonlyMap<BlockUid, { text: string; parent: string | null }>;
+  type Shown = ReadonlyMap<BlockUid, { text: string; parent: BlockUid | null }>;
   const shownBlocks = (): Shown => new Map(
     db.select("SELECT uid, text, parent_uid FROM blocks", ["uid", "text", "parent_uid"])
       .map((r) => [r.uid, { text: r.text, parent: r.parent_uid }]));
@@ -586,7 +586,8 @@ export async function startClient(
   };
   /** Texts the server has that a window took off the replica. Two ways are
    * right, and counted: the window gave the block, or one above it, a new
-   * parent, and a delete still pending takes that parent; or the replica has
+   * parent, and a delete still pending takes that parent, where a move still
+   * pending may be what put the block under the one moved; or the replica has
    * the row that the text came with, by this window or one before it, and an
    * edit still pending goes on top of that. */
   const noteHidden = async (
@@ -602,11 +603,30 @@ export async function startClient(
       landed.some((op) => op.op === "update_text" && op.uid === uid && op.text === text);
     const moved = new Set(feed.blocks
       .filter((b) => before.shown.get(b.uid)?.parent !== b.parent_uid).map((b) => b.uid));
+    const rows = new Map(feed.blocks.map((b) => [b.uid, b.parent_uid]));
+    const pending = after.queue.filter((b) => !b.poisoned).flatMap((b) => b.ops);
+    /** `uid` and all that may be above it as the queue is replayed: by the
+     * window, the replica before it, the server, or a move still pending. */
+    const over = (uid: BlockUid): Set<BlockUid> => {
+      const found = new Set<BlockUid>([uid]);
+      for (const at of found) {
+        for (const parent of [rows.get(at), before.shown.get(at)?.parent, above.get(at),
+          ...pending.map((op) => op.op === "move" && op.uid === at ? op.parent_uid : null)]) {
+          if (parent) found.add(parent);
+        }
+      }
+      return found;
+    };
+    const deleted = new Set<BlockUid>(pending.flatMap((op) => op.op === "delete" ? [op.uid] : []));
+    const wentUnder = (uid: BlockUid): boolean => [...over(uid)].some((at) => {
+      const parent = moved.has(at) ? rows.get(at) : null;
+      return !!parent && [...over(parent)].some((one) => deleted.has(one));
+    });
     for (const { uid, text } of blocks) {
       if (before.shown.get(uid)?.text !== text || after.shown.get(uid)?.text === text) continue;
       const line = new Set<BlockUid>();
       for (let at: BlockUid | null = uid; at !== null; at = above.get(at) ?? null) line.add(at);
-      if ([...line].some((at) => moved.has(at))) device.movedAway = true;
+      if (!after.shown.has(uid) && wentUnder(uid)) device.movedAway = true;
       else if (come(uid, text) && queuedOnTop(after.queue, uid, after.shown.get(uid)?.text ?? null, line)) {
         device.editedAway = true;
       } else {

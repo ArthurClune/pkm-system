@@ -143,7 +143,8 @@ order they were made, then the drafts in theirs.
 | has no row | goes before the first row known to come after it, else at the end. The rows behind it get new ids |
 | was acked since the last window (`ackedInLog`) | is not stored again, though a row stored behind it still places those before it |
 | has an op with no base hash | keeps it so |
-| goes ahead of one the server turns out to have | is rewound together with that one, whose pre-images hold its effect (`rewind`, `replica/rewind.ts`). A window short of the head that names the other, whether it has its rows or not (`appliedPendingRows`, `toReplay`), replays it before its own rows and before every batch still pending, then deletes its row (`freezeApplied`). Several such go in queue order |
+| goes ahead of one the server turns out to have | is rewound together with that one, whose pre-images hold its effect (`rewind`, `replica/rewind.ts`). A window short of the head that names the other replays it before its own rows and before every batch still pending, then deletes its row (`freezeApplied`). Several such go in queue order |
+| is named by a window short of the head, with a `seq` at or before the cursor the window starts from | is not replayed (`appliedPendingRows`, `toReplay`): an earlier window brought its rows. One with a later `seq`, or none, is, whether the window has its rows or not |
 | has a row that the drain had read before a late put-back | is posted first, and may be posted once more under its new row id |
 
 | A row known to come after a batch | How |

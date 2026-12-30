@@ -222,7 +222,7 @@ holds.
 |---|---|---|
 | Name | `pendingQuery` (`replicaSync.ts`) | `pending=<batch_id>` for the non-poisoned queue head, at most `PENDING_IDS_CAP` |
 | Answer | `_applied_batches` (`routes_sync.py`) | `applied_batches`: each named id the server has applied, with its stored `seq` and `skipped`. An older server omits it |
-| Drop | `dropAppliedPending` | Deletes the named rows that were in the snapshot, never a poisoned one. In a window short of the head, one behind a batch still pending goes once it is replayed (`freezeApplied`) |
+| Drop | `dropAppliedPending` | Deletes the named rows that were in the snapshot, never a poisoned one. In a window short of the head, one behind a batch still pending goes once it is replayed (`freezeApplied`), unless an earlier window brought its rows |
 | Settle | `settleApplied`, `OpQueue.settleCommitted` | Takes each batch's `skipped`; resolves tickets and lane marks as the ack would, and emits `onSkipped` once if any batch skipped |
 
 **The server reads `applied_batches` inside the read transaction that hydrates
@@ -240,10 +240,12 @@ moved out, and that the server keeps. Its records then lie under those of every
 pending batch, so later rewinds leave it on.
 
 It is replayed even where the window has its rows, since a later named batch may
-build on it. The window's rows land afterwards and win. Named batches keep
-their queue order among themselves, which can differ from the order of their
-`seq`. Where two of them write one line, the replica may then show the wrong
-one's text until the window with that line's row.
+build on it. The window's rows land afterwards and win. One whose rows an
+earlier window brought is not replayed, since they may hold a newer edit
+(`appliedPendingRows`). Named batches keep their queue order among themselves,
+which can differ from the order of their `seq`. Where two of them write one
+line, the replica may then show the wrong one's text until the window with that
+line's row.
 
 A recovery snapshot names nothing; its commit deletes acked rows itself
 ([runRecovery](sync-recovery.md#runrecovery)).

@@ -5,7 +5,6 @@
 // reused for another batch, settles nothing. A sync payload's
 // `applied_batches` settles the rows that carry a named batch id.
 
-import type { SyncSeq } from "../api/brands";
 import type { components } from "../api/types";
 import type { AckedBatch, DroppedBatch, PendingBatch, PendingRowId } from "./client";
 import type { DurablePendingRow } from "./queue";
@@ -34,15 +33,16 @@ export function splitAckedRows(
  * pending when the pull read the ids it sent, so a row queued since can
  * never go, whatever the payload says.
  *
- * `shipsTo` is where a window short of the journal's head ends; a payload
- * that holds everything has none. The rewind of a pending batch takes off
- * every batch behind it. Such a window may lack the rows of one it names, so
- * every named batch behind a pending one is among `toReplay`: the caller puts
- * them back on. One whose rows have come is too, since the next may build on
- * it. */
+ * `since` is the cursor that a window short of the journal's head starts
+ * from; a payload that holds everything has none. The rewind of a pending
+ * batch takes off every batch behind it. Such a window may lack the rows of
+ * one it names, so those behind a pending one are among `toReplay`: the
+ * caller puts them back on. One whose rows this window has is too, since the
+ * next may build on it. One whose rows an earlier window brought is not:
+ * the rewind leaves those, and they may hold a newer edit. */
 export function appliedPendingRows(
   rows: readonly PendingBatch[], applied: readonly AppliedBatch[],
-  droppable?: ReadonlySet<PendingRowId>, shipsTo?: SyncSeq,
+  droppable?: ReadonlySet<PendingRowId>, since?: number,
 ): { dropped: DroppedBatch[]; toReplay: ReadonlySet<PendingRowId> } {
   const toReplay = new Set<PendingRowId>();
   if (applied.length === 0) return { dropped: [], toReplay };
@@ -56,7 +56,9 @@ export function appliedPendingRows(
       behindPending = true;
       continue;
     }
-    if (behindPending && shipsTo !== undefined) toReplay.add(row.id);
+    if (behindPending && since !== undefined && (named.seq === null || named.seq > since)) {
+      toReplay.add(row.id);
+    }
     dropped.push({ id: row.id, batch_id: row.batch_id, seq: named.seq,
                    skipped: named.skipped });
   }

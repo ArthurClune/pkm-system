@@ -41,8 +41,8 @@
 //   first one left       a late claim leaves the page load's first entry
 // One more shows a window that has the rows of one batch it names, and not
 // those of a later one built on it, with its own mutant:
-//   come not replayed    a window puts back only the batches it names whose
-//                        rows are to come (hidden)
+//   only the last        a window puts back only the last batch it names
+//                        (hidden)
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import type { ReplicaDb } from "../../replica/db";
 import type { BatchId } from "../../api/brands";
@@ -63,7 +63,7 @@ const mutants = vi.hoisted(() => ({
     | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
     | "draftTwice" | "refusedUnshown" | "keptNowhere" | "lateUnclaimed" | "lateUnheeding"
     | "outstays" | "closedReopened" | "riskUntold" | "firstOneLeft"
-    | "comeNotReplayed" | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
+    | "onlyTheLast" | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
 }));
 
 vi.mock("../../replica/putBackOrder", async (importOriginal) => {
@@ -91,13 +91,12 @@ vi.mock("../../replica/ackedRows", async (importOriginal) => {
   return {
     ...real,
     appliedPendingRows: (
-      ...[rows, applied, droppable, shipsTo]: Parameters<typeof real.appliedPendingRows>
+      ...[rows, applied, droppable, since]: Parameters<typeof real.appliedPendingRows>
     ) => {
       const { dropped, toReplay } = real.appliedPendingRows(
-        rows, applied, droppable, mutants.armed === "rowsNotWaitedFor" ? undefined : shipsTo);
-      if (mutants.armed !== "comeNotReplayed" || shipsTo === undefined) return { dropped, toReplay };
-      const toCome = dropped.filter((b) => b.seq === null || b.seq > shipsTo).map((b) => b.id);
-      return { dropped, toReplay: new Set(toCome.filter((id) => toReplay.has(id))) };
+        rows, applied, droppable, mutants.armed === "rowsNotWaitedFor" ? undefined : since);
+      return { dropped, toReplay: mutants.armed === "onlyTheLast"
+        ? new Set([...toReplay].slice(-1)) : toReplay };
     },
   };
 });
@@ -289,7 +288,7 @@ const lineUnderALine = async (armed: typeof mutants.armed): Promise<string[]> =>
 test("a window with the rows of one batch it names keeps what a later one built on it",
      async () => {
   expect(await lineUnderALine(null)).toEqual([]);
-  expect(await lineUnderALine("comeNotReplayed")).toEqual([
+  expect(await lineUnderALine("onlyTheLast")).toEqual([
     'hidden: a window took "typed" off pt_N_2, which the server has']);
 });
 

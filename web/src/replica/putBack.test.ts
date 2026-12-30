@@ -504,6 +504,22 @@ test("a window that names two batches behind one still waiting, with the rows of
   expect(queued()).toEqual(["p"]);
 });
 
+test("a named batch whose rows an earlier window brought does not cover the newer text "
+  + "that came with them", () => {
+  store("p", [edit(OTHER, "older")]);
+  const window = (over: Partial<Changes>) =>
+    applyChanges(t.db, headWindow({ latest_seq: seqOf(1500), ...over }), 200);
+  window({ next_since: seqOf(1000), blocks: [{ ...SNAP.blocks[0], text: "newer" }] });
+  putBackBatches(t.db, [back("n", [edit(LINE, "n text")])], NOW);
+  expect(queued()).toEqual(["p", "n"]);
+
+  window({ next_since: seqOf(1200), applied_batches: [
+    { batch_id: batchIdOf("n"), seq: seqOf(1000), skipped: [] }] });
+
+  expect([LINE, OTHER].map(textOf)).toEqual(["newer", "older"]);
+  expect(queued()).toEqual(["p"]);
+});
+
 test("a line that a named batch moved under a block, and the window's row has since "
   + "taken out, outlives the delete of that block put back ahead", () => {
   store("in", [{ op: "move", uid: CHILD, parent_uid: OTHER, order_idx: orderIdxOf(0) }]);

@@ -25,7 +25,7 @@ session-fatal evidence:
 |---|---|
 | the drain | stops calling `nextBatch()` and delivers only the lane |
 | durable rows persisted before the latch | wait for a later session, so they reach the server after newer lane ops |
-| a deferred op | still carries its base hash, so it lands as a conflict or a [missing target](../sync-and-offline.md#missing-and-overtaken-targets) |
+| a deferred op | still carries its base hash, so it lands as a conflict or a [missing target](../sync-and-offline.md#missing-and-overtaken-targets). A newer edit that left the line as the op expects it is the exception in [An older text that lands last](#an-older-text-that-lands-last) |
 
 ## The in-memory fallback lane
 
@@ -179,6 +179,7 @@ Both texts reach the server, and the older one takes the line:
 | The page is killed with text that has no entry: the storage was full, the browser has no Web Locks, or the page did not have its own lock | A batch the replica had not stored is lost, unless its draft's entry stands in for it. A draft comes back as its entry last held it, if it had one |
 | A page has an unsent batch with no entry, whether for want of room or of its lock, then one with an entry. It loses its lock and lives on. Another tab takes the second and sends it before the first goes | [An older text that lands last](#an-older-text-that-lands-last) |
 | A page loses its lock with a draft open and lives on. Another tab puts the draft back, and the page sends the same line itself | Both land, under two ids. If the page's batch is first, [the older text lands last](#an-older-text-that-lands-last) |
+| The same, and the line is then put back to the text the draft started from | The page sends nothing, so the draft's text, undone on the page, ends on the line |
 | This page load gets no usable replica | It leaves the entries of one that had a replica, so their text does not show until a page load that has one |
 | The replica's file is damaged and replaced between a batch with no entry being stored behind the lane and the put-back | The rows move to the new file, the `pending_follows` pairs do not. The lane's batches go behind that row, and an older text can win the line |
 | The device or the browser's storage process dies just after a write | The browser may not have put that write on disk |

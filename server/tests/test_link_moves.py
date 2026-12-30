@@ -8,7 +8,7 @@ from collections.abc import Callable, Sequence
 
 import pytest
 from hostile import count, event, with_floors
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from scaling import loop_steps
 
@@ -27,6 +27,7 @@ from pkm.unlink import unlink_reads, unlink_stale_refs
 
 A, B, C, D, G = (canonical_title_of(t) for t in "ABCDG")
 TWO = canonical_title_of("Two words")
+WORD = canonical_title_of("Two")
 COLON = canonical_title_of("x: y")
 LONG = canonical_title_of("L" * 1000)
 
@@ -136,6 +137,13 @@ def test_an_exposed_link_is_looked_up_as_sent():
     assert _move("##[[A x]]", (gone, None), (A, None)).text == "A x"
     # not among the text's own links, so not lost
     assert _move("##[[A x]]", (gone, None), (A, B)).lost == {gone}
+
+
+def test_an_exposed_link_to_an_unnamed_title_stays():
+    # No page was called `Two` when the text was written, so the tag that
+    # shows is not the page that took the name later, wherever that went.
+    assert _move("##[[Two words]] x", (TWO, None), (B, TWO), (TWO, WORD),
+                 (WORD, TWO)).text == "#Two words x"
 
 
 def test_a_gone_alias_leaves_its_label_whatever_a_tag_in_it_became():
@@ -423,7 +431,7 @@ def test_plain_links_of_every_link():
 # -- against one rewrite per event ----------------------------------------
 
 # `##[[Two words]]` made plain shows a link to `Two`.
-_TITLES = [A, B, C, TWO, canonical_title_of("Two"), COLON,
+_TITLES = [A, B, C, TWO, WORD, COLON,
            canonical_title_of("é/1")]
 _SPELLINGS = ["[[{}]]", "[[ {} ]]", "#[[{}]]", "#{}", "##[[{}]]", "(#{})",
               "[x]([[{}]])", "[[x [[{}]]]]", "[[[[{}]]]]", "`[[{}]]`",
@@ -490,6 +498,7 @@ def _event_by_event(text: str, events: Sequence[PageEvent]
     differ from one pass over the text as sent; and whether an unlink showed
     a link that a later event is about."""
     sent = titles_linked(text, canonical)
+    fate_of = _follow(events)
     apart: set[str] = set()
     followed = False
     for at, change in enumerate(events):
@@ -507,7 +516,11 @@ def _event_by_event(text: str, events: Sequence[PageEvent]
             shown |= titles_linked(once, canonical) & sent & {change.old}
             if any(earlier.old in shown for earlier in events[:at]):
                 apart.add("a link shown after its title's event")
-            followed |= any(later.old in shown for later in events[at + 1:])
+            due = {later.old for later in events[at + 1:]} & shown
+            # one pass leaves such a link as it is, and the event does not
+            if any(fate_of(title).kind == "unnamed" for title in due):
+                apart.add("a link shown to an unnamed title")
+            followed |= bool(due)
         elif len(_ALIASED.findall(after)) < len(_ALIASED.findall(text)):
             apart.add("brackets in an alias's label")
         text = after
@@ -525,6 +538,10 @@ def _event_by_event(text: str, events: Sequence[PageEvent]
               "excluded: the new name was linked already": 0.05}, per="case")
 @settings(max_examples=1500, deadline=None)
 @given(_histories([" ", "\n"]))
+@example(("##[[Two words]] x", [PageEvent(seq_of(1), TWO, None),
+                                PageEvent(seq_of(2), B, TWO),
+                                PageEvent(seq_of(3), TWO, WORD),
+                                PageEvent(seq_of(4), WORD, TWO)]))
 def test_one_pass_is_one_rewrite_per_event(history):
     text, events = history
     count("case")

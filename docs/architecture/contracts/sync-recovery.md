@@ -106,6 +106,7 @@ A page load's entries are claimed together, with its lock:
 | gone, its lock granted later | put back then, behind the edits already made here, and not while `startup`, `poison` or `recovery` is held |
 | alive | untouched |
 | made any of them with a replica (`EntryBase.replica`), and this one's is `unusable` | all left |
+| the same, and this page load knows that already (`noReplica`) | it neither asks for the lock nor stays in line for it. It asks once none of the entries there is marked as made with a replica |
 | made them all without one, and this one's is `unusable` | put in the lane |
 | any, and the replica's `putBack` fails otherwise or times out | all left, for a later page load to try again. Its batches then land behind the rows stored behind them, if those were sent meanwhile, as well as behind the edits made since. Neither text is lost, and the batch ids keep what was stored from being stored twice |
 | any, and the session ends first | all left |
@@ -115,7 +116,8 @@ which re-marks the entries it has. So a page killed while its replica was still
 opening, or one whose replica was only `unreachable`, counts as made with one.
 
 The lock goes back once the last of the entries is removed or left. One in the
-lane, or a refused draft whose notice is up, holds it until then.
+lane, or a refused draft whose notice is up, holds it until then. A claim that
+is all left gives it back at once, whatever holds the queue.
 
 `planPutBack` puts all the claims of one call in one list: the batches in the
 order they were made, then the drafts in theirs.

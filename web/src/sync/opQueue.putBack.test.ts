@@ -11,7 +11,7 @@ import { ReplicaUnusableError, RpcLifecycleError } from "../replica/errors";
 import { batchIdOf, canonicalTitleOf, clientIdOf, defer, fakeUnstoredEnv,
          type FakeUnstoredEnv, pendingRowIdOf, seqOf, uidOf } from "../test-helpers";
 import { memReplica } from "./memReplica";
-import { createOpQueue, type OpQueueDeps } from "./opQueue";
+import { createOpQueue, type OpQueueDeps, type PutBackOutcome } from "./opQueue";
 import { entryKey, parseEntry } from "./unstoredCore";
 import { createUnstoredStore, type Claim, type UnstoredStore }
   from "./unstoredStore";
@@ -344,6 +344,43 @@ describe("a claim that comes later", () => {
     q.resume(owner);
     await expect(back).resolves.toMatchObject({ status: "stored" });
     expect(replica.rows.map((r) => r.batch_id)).toEqual(["own-1", "b1"]);
+  });
+
+  describe("held up, with the replica found to be unusable", () => {
+    /** A late claim waiting for poison, in a page load that then learns. */
+    async function learns(...writes: Write[]) {
+      const page = await after([writes], noReplica());
+      page.q.pause("poison");
+      const [claim] = await page.claims();
+      let outcome: PutBackOutcome | undefined;
+      void page.q.putBackLate(claim).then((o) => { outcome = o; });
+      await turn();
+      expect(outcome).toBeUndefined();
+      await page.q.enqueue([op("own")]).settled;
+      await turn();
+      return { ...page, claim, outcome: () => outcome };
+    }
+
+    test("gives up at once what only a page load with one may take",
+    async () => {
+      const { q, claim, outcome, kept } = await learns(keep("b1"));
+      expect(q.holds("poison")).toBe(true);
+      expect(outcome()).toEqual(
+        { status: "lane", tickets: [], refused: [], left: [claim] });
+      expect(kept()).toEqual(["b1", "own-1"]);
+    });
+
+    test("goes on waiting with what was made without one", async () => {
+      const { q, posts, outcome } = await learns(without, keep("b1"));
+      expect(outcome()).toBeUndefined();
+      q.setOnline(true);
+      await turn();
+      expect(posts).toEqual([]);
+      q.resume("poison");
+      await turn();
+      expect(outcome()).toMatchObject({ status: "lane", left: [] });
+      expect(posts).toEqual(["own-1", "b1"]);
+    });
   });
 
   test("waits for a claim made while it was in line for the replica",

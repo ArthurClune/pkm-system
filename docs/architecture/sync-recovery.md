@@ -83,7 +83,9 @@ writer's own lock is granted.
 
 `createPutBackFlow` (`sync/putBackFlow.ts`) must give back each claim it does
 not finish. A claim it forgot would keep that text from every other page load
-for as long as this page lives.
+for as long as this page lives. For the same reason a page load with no replica
+does not ask for a lock whose entries it could only leave. The tab that was
+reloaded would be refused it, and start without its own text.
 
 A reload asks about a batch only when it has no entry: the storage was full or
 refused, the browser has no Web Locks, or the page's lock was not granted yet.

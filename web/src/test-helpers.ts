@@ -387,6 +387,11 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
                 void run(null);
                 return;
               }
+              const { signal } = options;
+              if (signal?.aborted === true) {
+                reject(signal.reason);
+                return;
+              }
               const ask: LockAsk = {
                 owner,
                 grant: () => queueMicrotask(() => {
@@ -398,6 +403,12 @@ export function fakeUnstoredEnv(): FakeUnstoredEnv {
               lines.set(name, line);
               line.push(ask);
               if (line.length === 1) ask.grant();
+              // As in the browser, one that has the lock already keeps it.
+              signal?.addEventListener("abort", () => {
+                if (line.indexOf(ask) < 1) return;
+                leave(name, ask);
+                reject(signal.reason);
+              });
             };
             if (env.slow) unanswered.push(meet);
             else meet();

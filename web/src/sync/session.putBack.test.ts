@@ -469,6 +469,21 @@ describe.each([
     expect(locksBut("next")).toEqual([]);
   });
 
+  test("what one with a replica leaves goes to its next page load at once, "
+    + "though this one has heard of it and its changes are held", async () => {
+    const tab = await otherPage("tab", keep("b1", typed(LINE, "one more", "one")));
+    const next = await page("next", options);
+    await next.session.startup();
+    await next.session.onSocketStatus(true);
+    next.session.queue.pause("poison");
+    tab.die();
+    const reloaded = await page("reloaded");
+    await reloaded.session.startup();
+    expect(kept()).toEqual([]);
+    await reloaded.session.onSocketStatus(true);
+    expect(posted()).toEqual(["b1"]);
+  });
+
   test("what one without left is posted from the lane, then the views refetch",
   async () => {
     await deadPage("dead", (store) => {

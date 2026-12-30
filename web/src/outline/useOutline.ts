@@ -15,7 +15,7 @@ import { findOpTitleViolation, linkedTitleRefusal,
 import { assetMarkdown, uploadAsset } from "../sync/assets";
 import { useSyncActions, useSyncEditability } from "../sync/SyncProvider";
 import { guardUnload } from "../sync/unloadGuard";
-import { newUid } from "../uid";
+import { newBatchId, newUid } from "../uid";
 import { PAGE_TEMPLATES } from "../templates/load";
 import { firstBlockTexts, NO_TEMPLATES } from "../templates/pageTemplates";
 import { FIRST_ORDER_IDX, orderIdxPlus } from "./orderIdx";
@@ -46,7 +46,8 @@ import { NO_TREE } from "./outlineState";
 import { acquireOutlineSession,
          type OutlineSessionHandle } from "./outlineSessions";
 import { dropDraft, setRefusedDraftPending } from "./droppedDrafts";
-import { openDraft, pendingTextOps, type PendingDraft } from "./draft";
+import { draftSends, openDraft, pendingTextOps,
+         type PendingDraft } from "./draft";
 import { performRedo, performUndo, recordHistory,
          registerOutlineHistory, releaseUnusedAssets } from "./undoManager";
 
@@ -122,6 +123,10 @@ export function useOutline(
   // holds a draft for its block (handlers.pendingDraft), and hears when it
   // ends (handlers.subscribeDraftEnd).
   const pendingRef = useRef<PendingDraft | null>(null);
+  // What the copy of the pending draft on the device holds: older than the
+  // draft when the last write failed.
+  const keptRef = useRef<{ text: string; pageTitle: CanonicalTitle } | null>(
+    null);
   // Where the pending draft's textarea left its selection when it unmounted
   // without a flush; a textarea remounted over the draft restores it. Only
   // meaningful while that draft is pending, so every flush drops it.
@@ -134,6 +139,7 @@ export function useOutline(
   const draftAsksRef = useRef<() => boolean>(() => false);
   const endDraft = useCallback(() => {
     pendingRef.current = null;
+    keptRef.current = null;
     draftSelectionRef.current = null;
     guardUnload(unloadOwner, null);
     for (const listener of [...draftEndListenersRef.current]) listener();
@@ -147,11 +153,11 @@ export function useOutline(
   const draftNoticeRef = useRef<string | null>(null);
   // What an undo or redo last said here.
   const historyNoticeRef = useRef<string | null>(null);
-  // Set each render to releaseUnshownDraft below, for the session
-  // subscription, which is wired once per page.
-  const releaseUnshownRef = useRef(() => {});
+  // Set each render, below: what the pending draft needs once the tree has
+  // changed under it. The session subscription is wired once per page.
+  const treeChangedRef = useRef(() => {});
   /** Tell the unload guard whether the pending draft holds a refused title:
-   * a reload would lose it, since run() will not save it. */
+   * after a reload it could come back only as a notice (droppedDrafts.ts). */
   const markRefusedPending = useCallback(() => {
     const pending = pendingRef.current;
     setRefusedDraftPending(unloadOwner, pending !== null
@@ -175,7 +181,7 @@ export function useOutline(
       setUnread(tree === "unread");
       setReadError(readError);
       blocksRef.current = shared;
-      releaseUnshownRef.current();
+      treeChangedRef.current();
       setBlocks(shared);
       setFocus((current) => validateOutlineFocus(current, shared));
       setSelection((current) => pruneSelection(shared, current));
@@ -230,20 +236,44 @@ export function useOutline(
     return titleRefusalNotice(findOpTitleViolation(ops)?.reason ?? null);
   }, [pageTitle]);
 
+  /** Make the pending draft's copy on the device what a flush would send, or
+   * nothing when it would send nothing. False when it could not be written.
+   * It writes only when the copy is out of date, so that the unload guard and
+   * every change of the tree can ask, and a write that failed is tried
+   * again. */
+  const keepDraftCopy = useCallback((): boolean => {
+    const pending = pendingRef.current;
+    if (!pending) return true;
+    const { id, uid, text, base } = pending;
+    if (!draftSends(pending, blocksRef.current)) {
+      keptRef.current = null;
+      sync.forgetDraft(id);
+      return true;
+    }
+    const kept = keptRef.current;
+    if (kept?.text === text && kept.pageTitle === pageTitle) return true;
+    if (!sync.keepDraft(id, { uid, text, base, pageTitle })) return false;
+    keptRef.current = { text, pageTitle };
+    return true;
+  }, [sync, pageTitle]);
+
   /** Hand a draft run() refuses to the app-level notice (droppedDrafts.ts)
    * and forget it. Called when it can no longer stay on screen to be fixed,
    * so it neither pins the outline nor is replaced unseen. */
   const dropRefusedDraft = useCallback((notice: string) => {
     const pending = pendingRef.current;
     if (!pending) return;
+    keepDraftCopy(); // its last write may have failed, and this is the last
     endDraft();
     stopTimer();
     draftNoticeRef.current = null;
     setNoticeSlots((s) => clearNoticeIf(s, "edit", notice));
     // listed first, so the unload guard is not detached and attached again
-    dropDraft({ pageTitle, text: pending.text, notice });
+    dropDraft({ pageTitle, text: pending.text, notice,
+                forget: () => sync.forgetDraft(pending.id) });
     markRefusedPending();
-  }, [pageTitle, markRefusedPending, endDraft, stopTimer]);
+  }, [pageTitle, sync, markRefusedPending, keepDraftCopy, endDraft,
+      stopTimer]);
 
   /** Drop a refused draft whose block has left the tree or is hidden under
    * a collapsed ancestor: no textarea can show it there. */
@@ -256,7 +286,10 @@ export function useOutline(
     const notice = draftRefusal();
     if (notice !== null) dropRefusedDraft(notice);
   }, [draftRefusal, dropRefusedDraft]);
-  releaseUnshownRef.current = releaseUnshownDraft;
+  treeChangedRef.current = () => {
+    releaseUnshownDraft();
+    keepDraftCopy();
+  };
 
   /** Flush any pending text op, run the command against the flushed tree,
    * apply + enqueue everything in order, then move focus. A draft the
@@ -299,8 +332,11 @@ export function useOutline(
       releaseUnusedAssets(freshAssets);
     }
     const applied = plan.verdict.kind === "applied";
-    if (plan.wireOps.length === 0) return applied;
-    const write = sync.enqueue(plan.wireOps, ["page", pageTitle]);
+    if (plan.wireOps.length === 0) {
+      if (pending) sync.forgetDraft(pending.id);
+      return applied;
+    }
+    const write = sync.enqueue(plan.wireOps, ["page", pageTitle], pending?.id);
     const handle = sessionRef.current;
     if (handle) handle.applyLocal(write, plan.wireOps);
     else {
@@ -353,13 +389,13 @@ export function useOutline(
     },
   }), [pageTitle, flushNow, setNotice]);
 
-  // The page is about to go with a draft pending. Flushed here it is sent to
+  // The page is about to go with a draft pending. One with a copy on the
+  // device is left as it is: the page may stay, and a flush could make a page
+  // from a half-typed title. Without a copy it is flushed, which sends it to
   // the replica before the page goes, unless something is in its way
   // (storesAtOnce); then the browser asks, and the draft is left as it is.
   draftAsksRef.current = () => {
-    const unsaved =
-      pendingTextOps(pendingRef.current, blocksRef.current, pageTitle);
-    if (unsaved.length === 0) return false;
+    if (keepDraftCopy()) return false;
     if (!sync.storesAtOnce()) return true;
     flushNow();
     return false;
@@ -469,7 +505,7 @@ export function useOutline(
     },
     onDraftStart: (uid, shown) => {
       if (!flushOtherDraft(uid)) return false;
-      pendingRef.current = openDraft(uid, shown);
+      pendingRef.current = openDraft(newBatchId(), uid, shown);
       guardUnload(unloadOwner, () => draftAsksRef.current());
       markRefusedPending();
       return true;
@@ -478,6 +514,8 @@ export function useOutline(
       const pending = pendingRef.current;
       if (pending?.uid !== uid) return;
       pendingRef.current = { ...pending, text };
+      // First, and held or not: the page can be killed at any moment.
+      keepDraftCopy();
       markRefusedPending();
       stopTimer();
       // held: the caret is mid [[ref / #tag token — autosaving now
@@ -667,6 +705,7 @@ export function useOutline(
     onCopyNotice: (text) => setNotice(
       "copy", text === null ? null : copyFailedNotice(text)),
   }), [run, edit, flushNow, flushOtherDraft, stopTimer, markRefusedPending,
+      keepDraftCopy,
       unloadOwner, pageTitle, selection, sync, confirm, uploadAndPlace, setNotice]);
 
   const dnd = useMemo<OutlineDndApi>(() => ({

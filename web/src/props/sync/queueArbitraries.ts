@@ -1,11 +1,15 @@
 // pattern: Functional Core
 // The queue property's command alphabet (queueHarness.ts runs it). Edits
 // carry their fate with them: how the worker's write goes, whether the queue
-// or the replica refuses it, and whether the server rejects it. Each other
-// command answers, holds or releases one thing the queue is waiting on.
+// or the replica refuses it, whether the server rejects it, and whether the
+// device's storage has room for its copy. Each other
+// command answers, holds or releases one thing the queue is waiting on. An
+// example may start with what earlier page loads left (queuePast.ts), and
+// then has other tabs and the lock service to answer for too.
 import * as fc from "fast-check";
 import type { QueueCmd, Respond } from "./queueHarness";
-import type { Mark, Persist, Refusal } from "./queueModel";
+import type { Fate, Mark, Persist, Refusal } from "./queueModel";
+import type { EditKind, PastEdit, PastLoadDraw } from "./queuePast";
 
 /** What a failing example throws: the model's findings and the commands. */
 export class QueueReport extends Error {
@@ -29,9 +33,12 @@ const edit: fc.Arbitrary<QueueCmd> = fc.record({
     { weight: 6, arbitrary: fc.constant<Mark>("ok") },
     { weight: 1, arbitrary: fc.constantFrom<Mark>("fails", "unmatched") },
   ),
-}).map(({ persist, refusal, bad, mark }) => ({ t: "edit", persist, refusal, bad, mark }));
+  full: fc.nat({ max: 3 }).map((n) => n === 0),
+}).map((drawn) => ({ t: "edit", ...drawn }));
 
-const simple = (t: Exclude<QueueCmd["t"], "edit" | "respond" | "repair" | "workerDies">) =>
+type Simple = Exclude<QueueCmd["t"],
+  "edit" | "respond" | "repair" | "workerDies" | "past" | "tabEdit" | "tabDies">;
+const simple = (t: Simple) =>
   fc.constant<QueueCmd>({ t } as QueueCmd);
 
 export const queueCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
@@ -58,7 +65,7 @@ export const queueCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
 );
 
 const fixedEdit = (persist: Persist, bad: boolean): fc.Arbitrary<QueueCmd> =>
-  fc.constant<QueueCmd>({ t: "edit", persist, refusal: "none", bad, mark: "ok" });
+  fc.constant<QueueCmd>({ t: "edit", persist, refusal: "none", bad, mark: "ok", full: false });
 
 // A recovery's leased flush meets a rejected lane entry ahead of its row only
 // when the drain never posted that entry: it needs a bad lane-only edit, a
@@ -75,7 +82,8 @@ const recoveryCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
   { weight: 2, arbitrary: fixedEdit("ok", false) },
   { weight: 4, arbitrary: fixedEdit("writeFails", true) },
   { weight: 2, arbitrary: fc.constantFrom<Mark>("ok", "ok", "fails", "unmatched")
-      .map((mark): QueueCmd => ({ t: "edit", persist: "ok", refusal: "none", bad: true, mark })) },
+      .map((mark): QueueCmd =>
+        ({ t: "edit", persist: "ok", refusal: "none", bad: true, mark, full: false })) },
   { weight: 6, arbitrary: fc.constantFrom<Respond>("ack", "ack", "lostAck", "netFail")
       .map((kind): QueueCmd => ({ t: "respond", kind })) },
   { weight: 1, arbitrary: simple("offline") },
@@ -111,13 +119,80 @@ const deathCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
   fc.array(queueCommand, { maxLength: 20 }),
 ).map(([before, persist, between, blocker, after]): QueueCmd[] => [
   { t: "offline" }, ...before,
-  { t: "edit", persist, refusal: "none", bad: false, mark: "ok" },
+  { t: "edit", persist, refusal: "none", bad: false, mark: "ok", full: false },
   { t: "holdGate" }, { t: "online" }, ...between, blocker, { t: "workerDies" }, ...after,
 ]);
+
+// A drain's POST refused while a leased flush has the first of two lane
+// entries out. The flush posts the oldest row first, so the refused one has
+// to be gone by then, dropped by a reset while its POST was out, and the
+// mixes above almost never draw that.
+const drawnEdit = (persist: Persist, bad: boolean): QueueCmd =>
+  ({ t: "edit", persist, refusal: "none", bad, mark: "ok", full: false });
+const refusedUnderFlushCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
+  fc.constantFrom<Persist>("writeFails", "lostReply"),
+  fc.boolean(),
+  fewCommands,
+  fc.constantFrom<Respond>("ack", "ack", "lostAck", "netFail"),
+  fc.array(queueCommand, { maxLength: 20 }),
+).map(([persist, bad, between, kind, after]): QueueCmd[] => [
+  drawnEdit("ok", true), { t: "recoveryStart" }, { t: "resetEnd" },
+  drawnEdit(persist, bad), drawnEdit("writeFails", false), drawnEdit("ok", false),
+  ...between, { t: "recoveryStart" }, { t: "recoveryFlush" },
+  { t: "respond", kind: "ack" }, { t: "respond", kind }, ...after,
+]);
+
+const editKind: fc.Arbitrary<EditKind> = fc.oneof(
+  { weight: 6, arbitrary: fc.constant<EditKind>("batch") },
+  { weight: 3, arbitrary: fc.constantFrom<EditKind>("flushed", "draft") },
+  { weight: 2, arbitrary: fc.constantFrom<EditKind>("refused", "nothing") },
+);
+const fate: fc.Arbitrary<Fate> = fc.oneof(
+  { weight: 4, arbitrary: fc.constant<Fate>("ok") },
+  { weight: 1, arbitrary: fc.constantFrom<Fate>("lostReply", "writeFails") },
+);
+const seldom = fc.nat({ max: 3 }).map((n) => n === 0);
+const pastEdit: fc.Arbitrary<PastEdit> = fc.record({
+  kind: editKind, stored: fc.boolean(), heard: fc.boolean(), bad: seldom,
+});
+const pastLoad: fc.Arbitrary<PastLoadDraw> = fc.record({
+  replica: fc.nat({ max: 3 }).map((n) => n !== 0),
+  sent: fc.oneof({ weight: 3, arbitrary: fc.constant(0) },
+                 { weight: 1, arbitrary: fc.integer({ min: 1, max: 3 }) }),
+  fate,
+  edits: fc.array(pastEdit, { minLength: 1, maxLength: 5 }),
+});
+
+// What earlier page loads left, put back while the rest goes on. Commands
+// that open a hold come nearly as often as those that end one, since a late
+// claim is of interest while something holds the queue.
+const pastCommand: fc.Arbitrary<QueueCmd> = fc.oneof(
+  { weight: 12, arbitrary: queueCommand },
+  { weight: 2, arbitrary: simple("recoveryStart") },
+  { weight: 1, arbitrary: simple("slowLocks") },
+  { weight: 3, arbitrary: simple("answerLocks") },
+  { weight: 2, arbitrary: simple("retryTimer") },
+  { weight: 1, arbitrary: simple("dismiss") },
+  { weight: 5, arbitrary: fc.record({
+      t: fc.constant("tabEdit" as const), tab: fc.nat({ max: 1 }), kind: editKind, bad: seldom }) },
+  { weight: 4, arbitrary: fc.record({
+      t: fc.constant("tabDies" as const), tab: fc.nat({ max: 1 }), fate }) },
+);
+const pastCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
+  fc.record({
+    t: fc.constant("past" as const),
+    loads: fc.array(pastLoad, { maxLength: 3 }),
+    unusable: seldom,
+    slow: fc.boolean(),
+  }),
+  fc.array(pastCommand, { maxLength: 30, size: "max" }),
+).map(([past, cmds]): QueueCmd[] => [past, ...cmds]);
 
 export const queueCommands: fc.Arbitrary<QueueCmd[]> = fc.oneof(
   { weight: 24, arbitrary: fc.array(queueCommand, { minLength: 1, maxLength: 40, size: "max" }) },
   { weight: 4, arbitrary: fc.array(recoveryCommand, { minLength: 1, maxLength: 40, size: "max" })
       .map((cmds): QueueCmd[] => [{ t: "offline" }, ...cmds]) },
   { weight: 1, arbitrary: deathCommands },
+  { weight: 1, arbitrary: refusedUnderFlushCommands },
+  { weight: 10, arbitrary: pastCommands },
 );

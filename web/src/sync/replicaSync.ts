@@ -13,7 +13,7 @@ import type { ApiFetchOptions } from "../api/client";
 import type { BatchId, SyncSeq } from "../api/brands";
 import type { SkippedOp } from "../api/payloads";
 import type { ApplyResult, Changes, Snapshot } from "../replica/apply";
-import type { ReplicaDiagnostics } from "../replica/client";
+import type { ReplicaDiagnostics, SeenAt } from "../replica/client";
 import type {
   AckedBatch, PendingBatch, RecoveryCommit, RecoveryLease, Replica, ReplicaInit,
 } from "../replica/client";
@@ -126,10 +126,12 @@ const POISON_OWNS_RECOVERY = "rejected-batch repair in progress";
 export const WINDOW_STRIKES = STALL_AFTER_FAILURES;
 export const PENDING_CHANGED_CAP = 20;
 /** How many pending batch ids a pull names to the server, from the head of
- * the queue. Delivery is in queue order, so only a head prefix can be
- * committed while still pending: the drain holds at most its head in doubt,
- * and only a recovery flush whose commit never ran (then a reload, which
- * loses its held acks) leaves more. The ids ride the GET's query string.
+ * the queue. Delivery is in queue order, so it is mostly a head prefix that
+ * can be committed while still pending: the drain holds at most its head in
+ * doubt, and only a recovery flush whose commit never ran (then a reload,
+ * which loses its held acks) leaves more. A put-back can place others ahead
+ * of one; past the cap it is posted again, and the server replays its ack. The
+ * ids ride the GET's query string.
  * Measured: 100 web batch ids (16 characters) add about 2.5 KB to the URL,
  * and 7.3 KB even at the 64 characters the server accepts, under the 8 KB
  * request line common proxies allow; uvicorn itself took 87 KB. The server's
@@ -153,6 +155,8 @@ export interface ReplicaSyncDeps {
     path: string, init?: RequestInit, opts?: ApiFetchOptions,
   ) => Promise<unknown>;
   onState: (s: ReplicaState) => void;
+  /** Where the replica is, told as it opens and each time it moves. */
+  notePosition?: (seen: SeenAt) => void;
   /** Delivery is paused while the worker recovery lease owns the database.
    * The recovery flush posts each leased batch through `deliverLeased`, so
    * it goes out after the lane entries it follows, and every POST and
@@ -364,8 +368,12 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   /** Local data now reflects `seq`. A `"snapshot"` always replaced the
    * database; a `"window"` only moved it if the feed had rows to apply, which
    * is exactly when `next_since` advances past the cursor we asked from. */
-  const adoptCursor = (seq: SyncSeq, source: "window" | "snapshot"): void => {
-    if (source === "snapshot" || seq > cursor) appliedVersion += 1;
+  const adoptCursor = (seq: SyncSeq, generation: string,
+                       source: "window" | "snapshot"): void => {
+    if (source === "snapshot" || seq > cursor) {
+      appliedVersion += 1;
+      deps.notePosition?.({ cursor: seq, generation });
+    }
     cursor = seq;
     // Whatever window was failing, it is not the one we will ask for next.
     windowFailure = null;
@@ -422,7 +430,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       const snap = await fetchSnapshot(attempt);
       const res = await replica.applySnapshot(snap, attempt.map((b) => b.id));
       if (res.status === "applied") {
-        adoptCursor(snap.seq, "snapshot");
+        adoptCursor(snap.seq, snap.generation, "snapshot");
         settleApplied(snap.applied_batches ?? []);
         return;
       }
@@ -450,7 +458,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       // them forever would wedge recovery
       if (b.poisoned) continue;
       beforePost();
-      // beforePost runs again inside, after the lane ahead.
+      // beforePost runs again inside, before each POST.
       const reading = await queue.deliverLeased(b, beforePost);
       heldAcks.push({ id: b.id, batch_id: b.batch_id, seq: reading.seq ?? null });
       afterAck();
@@ -548,19 +556,21 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       // A wait at the gate spent part of the lease: renew now if it was long.
       keeper.renewIfDue();
       await flushLease(lease, options.flush, keeper);
-      // Names no pending batch, unlike a pull or a bootstrap: no leased row
-      // can be committed without an ack held in heldAcks, which the commit
-      // deletes before its replay. A flushing rebase holds an ack for every
-      // row it posted. A poison rebase posts nothing; a row behind the
-      // rejected one went out only if a normal flush posted it, and two
-      // guards stop that. rejectDurableBatch claims "poison" synchronously,
-      // before the durable poison mark, so a lease that could see the mark
-      // fails assertNormalRecoveryStillOwnsFlush before its first post, and a
-      // flush already under way stops at its next one, its acks held. A
-      // poisoned row left by an earlier page load is repaired before start()
-      // (clientRuntime's startup), before any normal recovery can lease it.
-      // Weakening either guard would let a flush post past a poisoned row
-      // and this snapshot replay it twice.
+      // Names no pending batch, unlike a pull or a bootstrap: no leased row can
+      // be committed without an ack held in heldAcks, which the commit deletes
+      // before its replay. A flushing rebase holds an ack for every row it
+      // posted. A poison rebase posts nothing. A row behind the rejected one
+      // can be on the server already after a put-back placed the rejected one
+      // ahead of it: this snapshot then replays it over its own echo, until its
+      // ack and a window at the head put that right. Else only a normal flush
+      // could have posted it, and two guards stop that. rejectDurableBatch
+      // claims "poison" synchronously, before the durable poison mark, so a
+      // lease that could see the mark fails assertNormalRecoveryStillOwnsFlush
+      // before its first post, and a flush already under way stops at its next
+      // one, its acks held. A poisoned row left by an earlier page load is
+      // repaired before start() (clientRuntime's startup), before any normal
+      // recovery can lease it. Weakening either guard would let a flush post
+      // past a poisoned row and this snapshot replay it twice.
       // A reset drops the queue and replays nothing.
       let snapshot: Snapshot;
       try {
@@ -588,7 +598,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         throw error;
       }
       token = null; // commit released the worker gate
-      adoptCursor(snapshot.seq, "snapshot");
+      adoptCursor(snapshot.seq, snapshot.generation, "snapshot");
       // The queue knows which of the leased rows the server has.
       if (kind === "reset") queue.settleDiscarded(lease.batches);
       if (options.forceReadyOnSuccess) noteSuccess("started");
@@ -817,7 +827,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
         if (!await recoverInPass(() => recover("rebase"))) break;
         done = feed.latest_seq <= cursor;
       } else {
-        adoptCursor(res.cursor, "window");
+        adoptCursor(res.cursor, feed.generation, "window");
         pendingChangedRetries = 0;
         settleApplied(res.dropped ?? []);
         done = feed.next_since >= feed.latest_seq;
@@ -874,6 +884,9 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     // Not adoptCursor: this reads the cursor the database already holds, so
     // nothing moved and no view has anything new to fetch.
     cursor = init.cursor;
+    if (init.generation !== null) {
+      deps.notePosition?.({ cursor, generation: init.generation });
+    }
     setPlainSpaceTitleCanonicalization(init.plainSpaceTitleCanonicalization);
     if (init.schemaMismatch) {
       // deploy changed the DDL: one coordinator flushes and rebuilds under

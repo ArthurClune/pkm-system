@@ -13,18 +13,23 @@
 // minted. A block record with a NULL pre-image is a row the batch created.
 //
 // A batch moves through four states. The records are what a window rewinds,
-// so a batch keeps them past its ack until the server's rows replace them:
+// so a batch keeps them past its ack until the server's rows replace them, or
+// until a batch that was still pending under it is rewound:
 //
 //   state     pending_ops row       replay_log records   moved there by
-//   pending   present, poisoned 0   present              enqueueBatch
+//   pending   present, poisoned 0   present              enqueueBatch,
+//                                                        putBackBatches
 //   poisoned  present, poisoned 1   present              markPoisoned
 //   frozen    gone                  present              an ack's deleteBatch,
 //                                                        a window's
-//                                                        applied_batches drop
+//                                                        applied_batches drop,
+//                                                        freezeApplied
 //   settled   gone                  gone                 dropWindowRecords on
 //                                                        rows a window ships;
 //                                                        the head window's
-//                                                        rewind of the rest
+//                                                        rewind of the rest;
+//                                                        rewind("pending"),
+//                                                        above a pending one
 //
 // A snapshot clears the log and records the pending batches afresh, so a
 // batch it drops or a rebase settles goes straight to settled. A poisoned
@@ -131,6 +136,16 @@ export function enqueuedAt(db: ReplicaDb, batchId: BatchId): number | null {
   const rows = db.select(
     "SELECT enqueued_ms FROM replay_batches WHERE batch_id = ?", ["enqueued_ms"], [batchId]);
   return rows.length > 0 ? rows[0].enqueued_ms : null;
+}
+
+/** The batches the server has answered since the last head window. A row
+ * leaves pending_ops without its records by an ack or an applied_batches
+ * drop. A refused batch's can remain too, when it was marked after its
+ * repair's snapshot had replayed it. Neither may be stored again. */
+export function ackedInLog(db: ReplicaDb): Set<BatchId> {
+  return new Set(db.select(
+    `SELECT DISTINCT batch_id FROM replay_log WHERE NOT ${PENDING_BATCH}`,
+    ["batch_id"]).map((r) => r.batch_id));
 }
 
 /** Drops the records on rows a window ships or owes a tombstone for: the

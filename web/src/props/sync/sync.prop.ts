@@ -13,7 +13,8 @@
 // reconnect would hide: a first bootstrap that failed with the socket up
 // must be retried without one, and a client whose worker died must be
 // online-only after one pull. It then reloads each such client, as its
-// banner asks; lane batches that reload destroys are expected lost.
+// banner asks, and each whose device still holds text from an earlier page
+// load. No batch is lost to a reload: the next life puts it back.
 //
 // A failure prints the seed, the path, the shrunk command list, what each
 // command did in the failing run, the oracle's findings and a replay line.
@@ -33,7 +34,8 @@ import { REPLAY_PATH } from "./env";
 import { type FirstStart, HARNESS_LEASE_MS, startClient,
          type HarnessClient } from "./harnessClient";
 import { initialModel, type SyncModel } from "./model";
-import { BannerWatch, checkQuiescent, CursorWatch, ModeWatch } from "./oracle";
+import { BannerWatch, checkQuiescent, CursorWatch, landedBehindAPutBack, ModeWatch }
+  from "./oracle";
 import { quiesce, TIMED_OUT, within } from "./quiesce";
 import { connectServer, type ServerControl } from "./serverControl";
 import { settleReplicas } from "./settle";
@@ -143,7 +145,6 @@ const REACH: Reach = {
   //   "examples with an overwritten conflict past the rewrite retention"
   // No floor, under ten in some run, so half of it is noise:
   //   "CrossMidnight fell back to model date"
-  //   "settle: dead worker's reload drops lane batches"
   //   "Edit while a snapshot is paced"
   // No floor, server timing, not a draw, decides when the connect lands:
   //   "Reload connect timed, landed after startup"
@@ -174,6 +175,13 @@ const REACH: Reach = {
   // some run, only at least one event per run.
   // "Reload with batches left undelivered" was floored from one run on
   // 2026-12-24, which reached it in 0.248 of the examples: a quarter of that.
+  // So were the three put-back labels, from one run on 2026-12-29: 0.064,
+  // 0.064 and 0.053 of the examples. That of text put back from the device is
+  // a quarter of the lowest share of eight runs on 2026-12-30.
+  // "Reload, its put-back fails" was floored from four runs on 2026-12-30: a
+  // quarter of the lowest share. "examples with a batch behind a later one,
+  // its put-back failed" came 9 to 17 times a run, so its floor is only at
+  // least one event per run.
   floors: {
     "BadBatch": 0.187,
     "BadBatch skipped: worker dead": 0.012,
@@ -282,7 +290,9 @@ const REACH: Reach = {
     "Reload connect timed, offline": 0.028,
     "Reload connect untimed": 0.203,
     "Reload of a dead worker": 0.028,
-    "Reload skipped: write failure armed or lane unsent": 0.052,
+    "Reload put back text from the device": 0.007,
+    "Reload with a lane to put back": 0.016,
+    "Reload, its put-back fails": 0.005,
     "Reload, worker died at discovery": 0.024,
     "Rename failed offline": 0.033,
     "Rename refused 404": 0.09,
@@ -294,10 +304,12 @@ const REACH: Reach = {
     "WorkerDies skipped: already dead": 0.019,
     "examples with 2 clients": 0.237,
     "examples with 3 clients": 0.237,
+    "examples with a batch behind a later one, its put-back failed": 0.0004,
     "examples with a conflict": 0.31,
     "examples with a leading attribute": 0.191,
     "examples with a rejected batch": 0.15,
     "examples with a stale batch naming a deleted page": 0.039,
+    "examples with an op the replica filled in": 0.4,
     "examples with an overwritten conflict": 0.036,
     "examples with no window limit": 0.324,
     "examples with window limit 1": 0.028,
@@ -307,6 +319,7 @@ const REACH: Reach = {
     "examples with window limit 5": 0.024,
     "settle: Retry of a failed mark": 0.007,
     "settle: dead worker never started": 0.017,
+    "settle: dead worker's reload puts back a lane": 0.013,
     "settle: dead worker online-only after a pull": 0.156,
     "settle: first start owed a retry": 0.064,
     "start connect untimed": 0.608,
@@ -433,7 +446,7 @@ async function runExample(names: readonly string[], cmds: Commands,
                                            : "Online at quiesce, before its return");
     }
     await opts.beforeQuiesce?.(world);
-    const dropped = await settleReplicas(world, model, banners, count);
+    await settleReplicas(world, model, banners, count);
     const fired = Object.entries(firedFaults(all())).filter(([, n]) => n > 0);
     if (fired.length > 0) {
       transcript.push(`faults fired: ${fired.map(([k, n]) => `${k} ${n}`).join(", ")}`);
@@ -448,6 +461,9 @@ async function runExample(names: readonly string[], cmds: Commands,
     if (model.bad.size > 0) count("examples with a rejected batch");
     const applied = await guard.server.applied();
     const committed = new Map(all().flatMap((c) => [...c.transport.committed]));
+    if (all().some((c) => landedBehindAPutBack(c, applied.map((r) => r.batch_id)).length > 0)) {
+      count("examples with a batch behind a later one, its put-back failed");
+    }
     const deletes = await guard.server.deletes();
     if (deletes.length > 0 && staleNamers({ applied, deletes, committed }).length > 0) {
       count("examples with a stale batch naming a deleted page");
@@ -476,12 +492,10 @@ async function runExample(names: readonly string[], cmds: Commands,
       count("examples with a leading attribute");
     }
     transcript.push("check");
-    // A destroyed lane batch that never landed was lost by design.
-    const landed = new Set(applied.map((r) => r.batch_id));
-    const good = new Map([...model.good].map(([name, ids]) =>
-      [name, ids.filter((id) => !dropped.has(id) || landed.has(id))]));
-    await checkQuiescent(all(), guard.server, { good, bad: model.bad },
-                         { applied, conflicts });
+    await checkQuiescent(all(), guard.server, { good: model.good, bad: model.bad },
+                         { applied, conflicts, onFilled: (members) => {
+                           if (members > 0) count("examples with an op the replica filled in");
+                         } });
   };
   let abandon = (): void => undefined;
   const abandoned = new Promise<typeof ABANDONED>((resolve) => {

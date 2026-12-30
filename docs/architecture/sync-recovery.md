@@ -14,7 +14,8 @@ property models encode sits under the same section names in
 | Lane entries and durable rows are both waiting | `headPrecedes` orders them by batch identity | [The in-memory fallback lane](#the-in-memory-fallback-lane) |
 | The OPFS file cannot be opened | Up to the attempt limit, then `unusable` for the session | [When the replica cannot be opened](#when-the-replica-cannot-be-opened) |
 | The worker RPC breaks | `unreachable`: ops kept, barrier held; the next replica call sets mode `no-replica` | [Availability](#availability), [Replica mode](#replica-mode) |
-| The replica opens, then fails every write | The offline banner says unsent changes exist only in memory | [What the UI shows](#what-the-ui-shows) |
+| The replica opens, then fails every write | The offline banner names the unsent changes, and says which a reload would lose | [What the UI shows](#what-the-ui-shows) |
+| The page goes with text the replica has not stored | A later page load puts it back from `localStorage` | [The copy on the device](#the-copy-on-the-device) |
 | A window was read before an ack deleted its row | Refetched; `PullStarvedError` after the cap | [Windows and the pending queue](sync-and-offline.md#windows-and-the-pending-queue) |
 | A pull or a first bootstrap keeps failing | Backoff; `stalled` after `STALL_AFTER_FAILURES` | [A pull that keeps failing](#a-pull-that-keeps-failing) |
 | Two repairs or a recovery overlap | Each holds its own barrier owner and releases only that | [The recovery barrier](#the-recovery-barrier) |
@@ -50,18 +51,57 @@ post a move ahead of the create it depends on.
 reply that times out does not stop the worker storing the row later, and an
 unmarked row would go ahead of the whole lane.
 
-**A reload loses every batch the page has not yet sent to the replica, not
-only the lane.** The queue sends a batch only once the last is stored, and a
-replica that is opening, or held by a recovery, stores nothing.
-`SyncSession.keepsUp` is the one judge of both. `useUnloadGuard` asks before such
-a reload, and stays silent for the moment every ordinary edit takes to be
-stored ([contract](contracts/sync-recovery.md#the-in-memory-fallback-lane)).
+### The copy on the device
 
-That silence is a judgement, not a promise. Chromium's worker stores a batch
-it has been sent even as the page goes. WebKit can end the worker first, and
-a worker blocked for seconds can lose a draft in any browser.
-The header of `sync/unloadGuard.ts` gives the guard's limits, including the
-iOS standalone PWA, where it does not hold.
+A page that goes takes its memory with it: the lane, every batch the replica
+has not stored, and the draft being typed. A batch can wait there for long,
+because the queue sends one only once the last is stored, and a replica that is
+opening, or held by a recovery, stores nothing.
+
+So the page keeps a copy of each in `localStorage`
+(`sync/unstoredStore.ts`) until the replica or the server has it, and a later
+page load puts back what a dead one left
+([contract](contracts/sync-recovery.md#the-copy-on-the-device)). The write is
+made as the text changes, not as the page goes. iOS kills an app it has frozen
+without running any event, and a write to `localStorage` needs no worker.
+
+**Holding a page load's Web Lock is the only licence to touch its entries.**
+Each page load holds a lock named after its `clientId` for its whole life, and
+the browser frees it however the page goes. That is how a dead page's text is
+told from a live tab's. An entry is therefore never written before the
+writer's own lock is granted. The browser can refuse the lock, or take it back,
+and a page without it keeps nothing. It asks again when it is next shown and
+not at once, since a browser that goes on refusing would be asked for ever.
+
+Chromium restored a bare page that held a lock from its back/forward cache, and
+loaded it afresh when another page had asked for the lock meanwhile.
+
+| Rule | Why |
+|---|---|
+| A stored batch behind a lane entry keeps its entry | which of the two goes first is known only from `follows`, which dies with the page |
+| A page load without a replica leaves the entries of one that had it | such a batch can build on rows that wait in that replica, which this page can neither see nor send. The text would reach the server before the line it is in |
+| Entries go back in the order the edits were made, among the rows already stored | a stored batch can follow one that was only in the lane, so `putBackBatches` cannot append |
+| A put-back batch keeps the guards it was made with, and `enqueueBatch` is not used | `enqueueBatch` fills a missing base hash from the replica's text, which can be newer than what the user saw. The server would then overwrite it with no conflict copy |
+| A batch with no position of the replica's own generation goes out without `seen_seq` | a wrong position could make the server drop a good edit. The cost is that such a batch can bring back a page deleted since |
+| Startup's put-back runs after the retained poison marks and before discovery | it gives stored rows new ids, and both name rows by id |
+| Startup waits for the locks no longer than `CLAIM_LIMIT_MS` | every edit of this page load waits behind the put-back |
+
+`createPutBackFlow` (`sync/putBackFlow.ts`) must give back each claim it does
+not finish. A claim it forgot would keep that text from every other page load
+for as long as this page lives. For the same reason a page load with no replica
+does not ask for a lock whose entries it could only leave. The tab that was
+reloaded would be refused it, and start without its own text.
+
+A reload asks about a batch only when it has no entry: the storage was full or
+refused, the browser has no Web Locks, or the page did not have its lock.
+When it asks about a draft, a refused one included, is in
+[contracts/frontend-editor.md § Drafts and commit points](contracts/frontend-editor.md#drafts-and-commit-points).
+For a batch, `useUnloadGuard` asks unless `SyncSession.keepsUp`, which is true
+for the moment every ordinary edit takes to be stored. That silence is a judgement, not a
+promise. Chromium's worker stores a batch it has been sent even as the page
+goes. WebKit can end the worker first, and a worker blocked for seconds can lose
+a draft in any browser. The header of `sync/unloadGuard.ts` gives the guard's
+limits, including the iOS standalone PWA, where it does not hold.
 
 ## When the replica cannot be opened
 
@@ -128,9 +168,11 @@ while its action still works
 ([contract](contracts/sync-recovery.md#what-the-ui-shows)).
 
 `OfflineIndicator.tsx` holds the wording of the `replica-unusable` banner,
-which must stay true of unsent work. `unsentInMemory` counts only the lane:
-durable rows survive a reload, and counting a batch that waits for the
-replica would flash the sentence at every edit.
+which must stay true of unsent work. It tells the lane entries that a reload
+loses (`unsentInMemory`) from those with
+[a copy on the device](#the-copy-on-the-device) (`keptOnDevice`). Neither counts
+a durable row, which survives a reload, nor a batch that waits for the replica,
+which would flash the sentence at every edit.
 
 ## A pull that keeps failing
 
@@ -233,7 +275,7 @@ rebase would replay those rows over their commits:
 |---|---|
 | `claimRejectedBatch` pauses `poison` synchronously, before the durable mark | `opQueue.ts` |
 | A pull or a manual reset starts no recovery while `holds("poison")` | `replicaSync.ts` (`recoverInPass`, `resetLocalData`) |
-| A preemptible flush asks `holds("poison")` before every leased POST, and again after the lane entries ahead of it | `replicaSync.ts` (`flushLease`), `deliverLeased` |
+| A preemptible flush asks `holds("poison")` before every POST it makes: each lane entry ahead of a leased batch, then the batch. The claim can land while any of them is out | `replicaSync.ts` (`flushLease`), `deliverLeased` |
 | Startup repairs poisoned rows left by an earlier page load before `replicaSync.start()` | `clientRuntime.ts` |
 
 `deliverLeased` cannot await the mark of a batch it saw rejected. The mark
@@ -342,7 +384,8 @@ cases.
 
 An edit made during the gate span waits behind it. Its enqueue times out into
 the [in-memory lane](#the-in-memory-fallback-lane), which the `recovery`
-barrier also holds, so the edit exists only in memory until the gate frees.
+barrier also holds, so until the gate frees the page's memory and its
+[copy on the device](#the-copy-on-the-device) are all that hold the edit.
 
 ### Reset, rebase and file replacement
 

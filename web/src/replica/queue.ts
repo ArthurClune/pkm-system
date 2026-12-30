@@ -20,7 +20,7 @@ import type { Columns } from "./columns.gen";
 import type { PendingBatch, PendingRowId, PoisonedBatch } from "./client";
 import type { ReplicaDb } from "./db";
 import { LocalOpError, tryLocalOp } from "./localOps";
-import { getMeta } from "./meta";
+import { getMeta, setMeta } from "./meta";
 import { parsePendingOps } from "./pendingOps";
 import { forgetEnqueue, recordEnqueue } from "./replayLog";
 import { sha256Hex } from "./sha256";
@@ -59,8 +59,34 @@ const currentSubtreePairs = (db: ReplicaDb,
   return rows.length > 0 ? rows.map((r) => [r.uid, r.text]) : null;
 };
 
+/** The sync_client_meta key of the pairs that readFollows gives. */
+const PENDING_FOLLOWS = "pending_follows";
+
+/** For a pending batch, the one its page could not store that it was made
+ * after: a later page load puts that one back ahead of it. A pair holds for
+ * good, since no batch id is used twice, so one whose row or whose other batch
+ * is gone places nothing. Damage reads as none: the order alone rests on it. */
+export function readFollows(db: ReplicaDb): Map<string, string> {
+  try {
+    return new Map(JSON.parse(getMeta(db, PENDING_FOLLOWS) ?? "[]") as
+                   [string, string][]);
+  } catch {
+    return new Map();
+  }
+}
+
+/** Drops the pairs of rows that are gone, so that the record cannot grow. */
+function recordFollows(db: ReplicaDb, batchId: BatchId, ahead: BatchId): void {
+  const pending = new Set<string>(db.select(
+    "SELECT batch_id FROM pending_ops", ["batch_id"]).map((r) => r.batch_id));
+  const pairs = [...readFollows(db)].filter(([row]) => pending.has(row));
+  setMeta(db, PENDING_FOLLOWS, JSON.stringify([...pairs, [batchId, ahead]]));
+}
+
+/** `ahead`: the last batch made before this one that is not stored and that a
+ * later page load could put back. */
 export function enqueueBatch(db: ReplicaDb, sent: BlockOp[], nowMs: number,
-                             batchId: BatchId): {
+                             batchId: BatchId, ahead?: BatchId): {
   pending: number;
   batchId: BatchId;
 } {
@@ -124,6 +150,7 @@ export function enqueueBatch(db: ReplicaDb, sent: BlockOp[], nowMs: number,
       }
       db.exec("INSERT INTO pending_ops(batch_id, ops_json) VALUES (?, ?)",
               [batchId, JSON.stringify(augmented)]);
+      if (ahead !== undefined) recordFollows(db, batchId, ahead);
       // a replica with no generation has no feed position to vouch for
       if (getMeta(db, "generation") !== null) {
         db.exec("INSERT OR REPLACE INTO pending_seen(batch_id, seen_seq)" +

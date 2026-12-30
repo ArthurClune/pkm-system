@@ -795,7 +795,7 @@ const durable = (db: ReplicaDb): DurablePendingRow[] =>
     + " FROM pending_ops ORDER BY id", ["pending_row_id", "batch_id", "ops_json", "poisoned", "pending_error"],
   ).map((r) => ({ id: r.pending_row_id, batch_id: r.batch_id, ops_json: r.ops_json,
                   poisoned: r.poisoned, error: r.pending_error }));
-const pendingRowIds = (db: ReplicaDb): number[] =>
+const pendingRowIds = (db: ReplicaDb): PendingRowId[] =>
   db.select("SELECT id AS pending_row_id FROM pending_ops ORDER BY id", ["pending_row_id"])
     .map((r) => r.pending_row_id);
 const pendingIdBatches = (db: ReplicaDb) =>
@@ -2098,4 +2098,112 @@ test("a read writes nothing while no batch is refused", async () => {
   const transaction = vi.spyOn(t.db, "transaction");
   expect(await readTexts(handlers, "AI")).toEqual(["typed"]);
   expect(transaction).not.toHaveBeenCalled();
+});
+
+const typed = (id: string, text = "typed") => ({
+  batchId: bid(id), seen: null,
+  ops: [{ op: "update_text" as const, uid: uidOf("uid_b1"), text }],
+});
+
+test("a putBack that beats init on a new file keeps the batch", async () => {
+  const t = await openRawTestDb();
+  const handlers = buildHandlers({ openDb: async () => t.db });
+
+  await expect(handlers.putBack({ batches: [typed("a")] })).resolves.toEqual({ pending: 1 });
+
+  await expect(handlers.init(undefined)).resolves.toMatchObject({
+    empty: true, generation: null, schemaMismatch: false,
+    pendingBatches: [{ batch_id: "a", ops: typed("a").ops }],
+  });
+});
+
+test("a putBack on a file of an older schema installs the tables it lacks", async () => {
+  const t = await openRawTestDb();
+  const old = buildHandlers({ openDb: async () => t.db });
+  await old.applySnapshot({ snapshot: SNAP, expectedPendingIds: [] });
+  await old.enqueue(typed("s"));
+  for (const table of ["pending_seen", "replay_log_refs", "replay_log", "replay_batches"]) {
+    t.db.exec(`DROP TABLE ${table}`);
+  }
+  setMeta(t.db, "schema_version", "old");
+  const handlers = buildHandlers({ openDb: async () => t.db });
+
+  await handlers.putBack({
+    batches: [{ ...typed("m"), seen: { cursor: seq(4), generation: "gen-1" } }, typed("s")],
+  });
+
+  await expect(handlers.init(undefined)).resolves.toMatchObject({
+    schemaMismatch: true,
+    pendingBatches: [{ batch_id: "m", seen_seq: 4 }, { batch_id: "s" }],
+  });
+});
+
+test("a putBack on a file whose blocks lack a column keeps the queue's order", async () => {
+  const t = await openRawTestDb();
+  const old = buildHandlers({ openDb: async () => t.db });
+  await old.applySnapshot({ snapshot: SNAP, expectedPendingIds: [] });
+  await old.enqueue(typed("s"));
+  t.db.exec("ALTER TABLE blocks DROP COLUMN view_type");
+  setMeta(t.db, "schema_version", "old");
+  const handlers = buildHandlers({ openDb: async () => t.db });
+
+  await expect(handlers.putBack({ batches: [typed("m"), typed("s")] }))
+    .resolves.toEqual({ pending: 2 });
+
+  const { token, batches } = await handlers.prepareRecovery(undefined);
+  expect(batches.map((b) => b.batch_id)).toEqual(["m", "s"]);
+  await handlers.commitRecovery({ token, input: { kind: "reset", snapshot: SNAP } });
+  await expect(handlers.init(undefined)).resolves.toMatchObject({ schemaMismatch: false });
+});
+
+test("a putBack places its batches among the rows of a leftover carry", async () => {
+  const t = await openTestDb();
+  const carry = createCarryStore(fakeCarryFiles(await openRawTestDb()));
+  carry.write(CARRIED);
+  const handlers = buildHandlers({ openDb: async () => t.db, carry });
+
+  await handlers.putBack({ batches: [typed("m"), typed("valid")] });
+
+  expect(durable(t.db).map((r) => [r.batch_id, r.poisoned])).toEqual([
+    ["rejected", 1], ["m", 0], ["valid", 0]]);
+  expect(carry.exists()).toBe(false);
+});
+
+test("a window read before a putBack is refused, and one read after it lands", async () => {
+  const t = await openRawTestDb();
+  const handlers = buildHandlers({ openDb: async () => t.db });
+  await handlers.applySnapshot({ snapshot: SNAP, expectedPendingIds: [] });
+  await handlers.enqueue(typed("s"));
+  const feed: Changes = {
+    reset: false, generation: "gen-1", plain_space_title_canonicalization: false,
+    next_since: seq(9), latest_seq: seq(9), pages: [], blocks: [], sidebar: [], tombstones: [],
+  };
+  const before = pendingRowIds(t.db);
+
+  await handlers.putBack({ batches: [typed("m"), typed("s")] });
+
+  await expect(handlers.applyChanges({ feed, expectedPendingIds: before }))
+    .resolves.toEqual({ status: "pending-changed" });
+  await expect(handlers.applyChanges({ feed, expectedPendingIds: pendingRowIds(t.db) }))
+    .resolves.toMatchObject({ status: "applied" });
+});
+
+test("an ack or a mark for the id a row had before a putBack leaves the row", async () => {
+  const t = await openRawTestDb();
+  const handlers = buildHandlers({ openDb: async () => t.db });
+  await handlers.applySnapshot({ snapshot: SNAP, expectedPendingIds: [] });
+  await handlers.enqueue(typed("s"));
+  const [id] = pendingRowIds(t.db);
+  await handlers.putBack({ batches: [typed("m"), typed("s")] });
+
+  await expect(handlers.markPoisoned({ id, error: "HTTP 400", batchId: bid("s") }))
+    .resolves.toEqual({ pending: 2, matched: false });
+  await expect(handlers.deleteBatch({ id, batchId: bid("s"), ackedSeq: seq(9) }))
+    .resolves.toEqual({ pending: 2 });
+
+  expect(durable(t.db).map((r) => r.batch_id)).toEqual(["m", "s"]);
+  // The seq was not kept for a row that is still queued.
+  await expect(handlers.applySnapshot({
+    snapshot: SNAP, expectedPendingIds: pendingRowIds(t.db),
+  })).resolves.toEqual({ status: "applied" });
 });

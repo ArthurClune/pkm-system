@@ -7,7 +7,8 @@
 // text outlives the outline that dropped it.
 //
 // While a dropped draft is listed, or an outline holds a pending draft with a
-// refused title, the unload guard asks before a reload or close loses it.
+// refused title, the unload guard asks before a reload or close: even with a
+// copy on the device, the text would come back only as a notice.
 import type { CanonicalTitle } from "../api/brands";
 import { guardUnload } from "../sync/unloadGuard";
 
@@ -17,6 +18,9 @@ export interface DroppedDraft {
   text: string;
   /** Why it could not be saved: the refused title's notice. */
   notice: string;
+  /** Drops the copy kept on the device, which a later page load shows again
+   * until then. */
+  forget?: () => void;
 }
 
 let drafts: readonly DroppedDraft[] = [];
@@ -50,7 +54,9 @@ export function dropDraft(draft: Omit<DroppedDraft, "id">): void {
 }
 
 export function dismissDroppedDraft(id: number): void {
-  publish(drafts.filter((d) => d.id !== id));
+  const dismissed = drafts.find((d) => d.id === id);
+  publish(drafts.filter((d) => d !== dismissed));
+  dismissed?.forget?.();
 }
 
 export function droppedDrafts(): readonly DroppedDraft[] {

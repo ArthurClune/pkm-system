@@ -31,21 +31,38 @@ export function splitAckedRows(
  * the server refused its batch, and the poison repair owns the row. When
  * `droppable` is given, only rows it lists qualify -- the rows that were
  * pending when the pull read the ids it sent, so a row queued since can
- * never go, whatever the payload says. */
+ * never go, whatever the payload says.
+ *
+ * `since` is the cursor that a window short of the journal's head starts
+ * from; a payload that holds everything has none. The rewind of a pending
+ * batch takes off every batch behind it. Such a window may lack the rows of
+ * one it names, so those behind a pending one are among `toReplay`: the
+ * caller puts them back on. One whose rows this window has is too, since the
+ * next may build on it. One with a seq at or before `since` is not: the
+ * rewind leaves the rows of earlier windows, which may hold a newer edit. The
+ * cost is a delete: where the window with its tombstone was short of the head,
+ * and none has reached the head since, its block shows again until the head. */
 export function appliedPendingRows(
   rows: readonly PendingBatch[], applied: readonly AppliedBatch[],
-  droppable?: ReadonlySet<PendingRowId>,
-): DroppedBatch[] {
-  if (applied.length === 0) return [];
+  droppable?: ReadonlySet<PendingRowId>, since?: number,
+): { dropped: DroppedBatch[]; toReplay: ReadonlySet<PendingRowId> } {
+  const toReplay = new Set<PendingRowId>();
+  if (applied.length === 0) return { dropped: [], toReplay };
   const byBatch = new Map(applied.map((a) => [a.batch_id, a]));
-  const out: DroppedBatch[] = [];
+  const dropped: DroppedBatch[] = [];
+  let behindPending = false;
   for (const row of rows) {
-    if (row.poisoned) continue;
-    if (droppable !== undefined && !droppable.has(row.id)) continue;
-    const named = byBatch.get(row.batch_id);
-    if (named === undefined) continue;
-    out.push({ id: row.id, batch_id: row.batch_id, seq: named.seq,
-               skipped: named.skipped });
+    const named = row.poisoned || droppable?.has(row.id) === false
+      ? undefined : byBatch.get(row.batch_id);
+    if (named === undefined) {
+      behindPending = true;
+      continue;
+    }
+    if (behindPending && since !== undefined && (named.seq === null || named.seq > since)) {
+      toReplay.add(row.id);
+    }
+    dropped.push({ id: row.id, batch_id: row.batch_id, seq: named.seq,
+                   skipped: named.skipped });
   }
-  return out;
+  return { dropped, toReplay };
 }

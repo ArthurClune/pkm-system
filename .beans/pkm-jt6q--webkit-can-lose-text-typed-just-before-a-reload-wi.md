@@ -1,11 +1,11 @@
 ---
 # pkm-jt6q
 title: WebKit can lose text typed just before a reload, with no warning
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T18:04:12Z
-updated_at: 2026-12-27T18:04:12Z
+updated_at: 2026-12-29T20:13:09Z
 ---
 
 ## Symptom
@@ -28,12 +28,24 @@ It is not only WebKit. A worker blocked for 2 s loses a pending draft in Chromiu
 ## Options
 
 1. Treat a replica call unanswered for 100 ms as not keeping up, so the browser asks. Tried in WebKit: no silent loss in 12 runs. Four were lost and all four had asked; two more asked though the text was kept. It warns, and does not keep the text.
-2. Option 2 of pkm-rbnt: the page itself writes waiting text to localStorage as it goes, and the next start enqueues it. This should cure this bean too, stall or no stall, because it needs nothing from the worker. To do so it must also run at beforeunload or pagehide, not only when the app is hidden, and must cover a batch that was sent and not answered. The server replays a batch id it has seen, so a batch that was stored after all does no harm. Not tried: whether WebKit keeps a localStorage write made that late.
+2. Option 2 of pkm-rbnt: the page itself writes waiting text to localStorage as it goes, and the next start enqueues it. This cures this bean too, stall or no stall, because it needs nothing from the worker. It covers a batch that was sent and not answered, whose entry stays until the answer. It need not run at beforeunload or pagehide, since the text is written as it changes. The server replays a batch id it has seen, so a batch that was stored after all does no harm. Tried on 29 December: WebKit kept every localStorage write of a page that was reloaded, or whose process was killed, while it was writing every 40 ms.
 
-Design this with pkm-rbnt, as one mechanism.
+Option 2 was built, with pkm-rbnt, as one mechanism.
 
 ## Checklist
 
-- [ ] Try it in shipped Safari on a Mac and an iPad
-- [ ] Find out why the worker stalls after a new line
-- [ ] Choose an option with pkm-rbnt
+- Not done: trying it in shipped Safari. The fix does not depend on it, because the copy is written before the worker is asked for anything.
+- Not done: finding out why the worker stalls after a new line. The fix does not depend on it, because text the worker never ran is put back by the next page load.
+- [x] Choose an option with pkm-rbnt: 2
+
+## Summary of Changes
+
+**Symptom.** In WebKit, a line typed just before a reload was sometimes gone, with no question asked. A replica worker blocked for seconds did the same in Chromium.
+
+**Cause.** The text was sent to the replica's worker, and the browser ended the page before the worker ran it. The page counted a batch it had just sent as good as stored, so it did not ask.
+
+**Fix.** The copy on the device of pkm-rbnt. The entry of a batch stays until the worker says that it has stored it.
+
+**Evidence.** Headless WebKit, the worker kept busy for 2 s and the page reloaded at once: 10 of 10 kept, against 0 of 10 with the copy switched off. The stall this bean describes did not come up again when it was tried, with the copy or without (30 of 30 kept each), so the busy worker stands in for it.
+
+**Rule.** `docs/architecture/sync-recovery.md` § The copy on the device, and the section of that name in `docs/architecture/contracts/sync-recovery.md`.

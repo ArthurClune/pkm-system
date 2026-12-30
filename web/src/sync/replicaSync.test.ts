@@ -60,7 +60,7 @@ function fakeReplica(over: Partial<Replica> = {},
   };
   return {
     calls,
-    init: () => rec<ReplicaInit>("init", { empty: false, cursor: seqOf(5),
+    init: () => rec<ReplicaInit>("init", { empty: false, cursor: seqOf(5), generation: "gen-1",
                                         schemaMismatch: false,
                                         plainSpaceTitleCanonicalization: false,
                                         pendingBatches: [],
@@ -70,6 +70,7 @@ function fakeReplica(over: Partial<Replica> = {},
     applyChanges: (f: Changes) =>
       rec<ApplyResult>("applyChanges", { status: "applied", cursor: f.next_since }),
     enqueue: () => rec("enqueue", { pending: 0, batchId: bid("batch-1") }),
+    putBack: () => rec("putBack", { pending: 0 }),
     nextBatch: () => rec<PendingBatch | null>("nextBatch", null),
     deleteBatch: () => rec("deleteBatch", { pending: 0 }),
     markPoisoned: () => rec("markPoisoned", { pending: 0, matched: true }),
@@ -948,6 +949,29 @@ describe("a recovery flush through the real queue", () => {
     const { trace, held, queue, lease, fetchJson } =
       await laneAndLease("q-1");
     const replica = fakeReplica({}, { schemaMismatch: true, pendingBatches: lease });
+    const sync = createReplicaSync({
+      replica, fetchJson, onState: () => undefined, queue,
+    });
+    const started = sync.start().catch(() => undefined);
+    await vi.waitFor(() => expect(trace).toEqual(["post q-1"]));
+    queue.pause("poison");
+    held.resolve();
+    await started;
+    sync.stop();
+    expect(trace).toEqual(["post q-1"]);
+    expect(replica.calls).toContain("abortRecovery");
+    expect(replica.calls).not.toContain("commitRecovery");
+    queue.dispose();
+  });
+
+  test("a poison claim landing between two lane entries ahead of a batch " +
+       "posts no more of them, and the run aborts", async () => {
+    const { trace, held, queue, lease, fetchJson } =
+      await laneAndLease("q-1");
+    // Leased alone, q-4 follows both lane entries.
+    const replica = fakeReplica({}, {
+      schemaMismatch: true, pendingBatches: lease.slice(1),
+    });
     const sync = createReplicaSync({
       replica, fetchJson, onState: () => undefined, queue,
     });
@@ -3180,7 +3204,7 @@ describe("replica mode exits", () => {
     const started = sync.start();
     sync.noteUnavailable(deadWorker());
     init.resolve({
-      empty: false, cursor: seqOf(5), schemaMismatch: false,
+      empty: false, cursor: seqOf(5), generation: "gen-1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     });
     await started;
@@ -3783,5 +3807,64 @@ describe("the recovery lease's renewals", () => {
     // client that is still running gives the gate back itself.
     expect(SNAPSHOT_STALL_MS + LEASE_RENEW_EVERY_MS)
       .toBeLessThan(RECOVERY_LEASE_MS);
+  });
+});
+
+describe("the position the replica is at", () => {
+  /** What a session tells of, the server's answers given by path. */
+  function noting(over: Partial<Replica>, init: Partial<ReplicaInit>,
+                  answer: (path: string) => unknown) {
+    const noted: unknown[] = [];
+    const sync = createReplicaSync({
+      replica: fakeReplica(over, init), onState: () => undefined,
+      fetchJson: async (path) => answer(path),
+      notePosition: (seen) => { noted.push(seen); },
+    });
+    return { sync, noted };
+  }
+
+  test("is told as it opens and at each window that moves it", async () => {
+    let latest = 5;
+    const { sync, noted } = noting({}, {}, () =>
+      feed({ next_since: seqOf(latest), latest_seq: seqOf(latest) }));
+    await sync.start();
+    expect(noted).toEqual([{ cursor: 5, generation: "gen-1" }]);
+    latest = 8;
+    await sync.start();
+    await sync.start();
+    expect(noted.slice(1)).toEqual([{ cursor: 8, generation: "gen-1" }]);
+  });
+
+  test("is told at the first snapshot, not of an empty replica", async () => {
+    const { sync, noted } = noting(
+      {}, { empty: true, cursor: seqOf(0), generation: null },
+      (path) => path.startsWith("/api/sync/snapshot") ? SNAP : EMPTY_FEED);
+    await sync.start();
+    expect(noted).toEqual([{ cursor: 5, generation: "gen-1" }]);
+  });
+
+  test("is told at a recovery's snapshot, with its generation", async () => {
+    let first = true;
+    const { sync, noted } = noting({
+      applyChanges: async (f) => {
+        if (!first) return { status: "applied", cursor: f.next_since };
+        first = false;
+        return { status: "needs-bootstrap" };
+      },
+    }, { cursor: seqOf(9) }, (path) => path.startsWith("/api/sync/snapshot")
+      ? { ...SNAP, generation: "gen-2" } : feed({ generation: "gen-2" }));
+    await sync.start();
+    // A rebuilt server counts from its own start.
+    expect(noted).toEqual([{ cursor: 9, generation: "gen-1" },
+                           { cursor: 5, generation: "gen-2" }]);
+  });
+
+  test("is not told of a window that was refused", async () => {
+    const { sync, noted } = noting(
+      { applyChanges: async () => { throw new ReplicaError("no"); } }, {},
+      () => feed({ next_since: seqOf(8), latest_seq: seqOf(8) }));
+    await sync.start();
+    expect(noted).toEqual([{ cursor: 5, generation: "gen-1" }]);
+    sync.stop();
   });
 });

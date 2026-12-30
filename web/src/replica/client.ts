@@ -41,6 +41,24 @@ export interface PendingBatch {
   seen_seq?: SyncSeq;
 }
 
+/** A replica's sync cursor, with the generation of the journal it counts
+ * in. A cursor of another generation says nothing about this one. */
+export interface SeenAt {
+  cursor: SyncSeq;
+  generation: string;
+}
+
+/** A batch an earlier page load made and did not get stored, on its way back
+ * into the queue. `seen` is where that page load's replica was, null when it
+ * was not known. `draft` marks one made of a draft, which is last in its list
+ * whenever it was typed. */
+export interface PutBackBatch {
+  batchId: BatchId;
+  ops: BlockOp[];
+  seen: SeenAt | null;
+  draft?: true;
+}
+
 /** Durable rejected-row details used to resume authoritative repair after a
  * reload. The worker reconstructs these from pending_ops, including rows
  * written by the pre-typed poison implementation. Same `id`/`batch_id`
@@ -59,6 +77,8 @@ export interface ReplicaInit {
   /** true => never bootstrapped; fetch a snapshot before serving reads */
   empty: boolean;
   cursor: SyncSeq;
+  /** the journal `cursor` counts in; null when never bootstrapped */
+  generation: string | null;
   /** stored schema_version differs from this build's: recovery required
    * (flush pendingBatches first — docs/architecture/sync-recovery.md
    * § runRecovery) */
@@ -143,9 +163,18 @@ export interface Replica {
    * ALWAYS mints batchId BEFORE this call: if the reply is lost after the row
    * was persisted, the copy the caller retains still shares the row's id, so
    * a duplicate delivery hits the server's replay dedup instead of a
-   * create-collision 400. */
-  enqueue(ops: BlockOp[],
-          batchId: BatchId): Promise<{ pending: number; batchId: BatchId }>;
+   * create-collision 400. `ahead` names the last batch made before this one
+   * that is not stored and has a copy on the device, if there is one: a later
+   * page load's putBack then puts that one ahead of this. */
+  enqueue(ops: BlockOp[], batchId: BatchId,
+          ahead?: BatchId): Promise<{ pending: number; batchId: BatchId }>;
+  /** Store the batches an earlier page load did not get stored, each where
+   * it belongs, exactly as given. `batches` is everything that page load
+   * kept, in the order it was made: one that has a row already is left as
+   * it is and places the others, and one the server has acked since the last
+   * head window is left out. Stored rows behind one of them get new
+   * ids, so an id read before this call may match nothing after it. */
+  putBack(batches: readonly PutBackBatch[]): Promise<{ pending: number }>;
   nextBatch(): Promise<PendingBatch | null>;
   /** All queued batches, oldest first (recovery flush reads). */
   pendingBatches(): Promise<PendingBatch[]>;
@@ -203,8 +232,12 @@ export type ReplicaRpc = {
     result: ApplyResult;
   };
   enqueue: {
-    payload: { ops: BlockOp[]; batchId: BatchId };
+    payload: { ops: BlockOp[]; batchId: BatchId; ahead?: BatchId };
     result: { pending: number; batchId: BatchId };
+  };
+  putBack: {
+    payload: { batches: readonly PutBackBatch[] };
+    result: { pending: number };
   };
   nextBatch: { payload: undefined; result: PendingBatch | null };
   pendingBatches: { payload: undefined; result: PendingBatch[] };
@@ -261,7 +294,9 @@ export function createReplica(port: PortLike, terminate?: () => void,
     applyChanges: (feed, expectedPendingIds = []) => rpc.call("applyChanges", {
       feed, expectedPendingIds,
     }),
-    enqueue: (ops, batchId) => rpc.call("enqueue", { ops, batchId }),
+    enqueue: (ops, batchId, ahead) => rpc.call(
+      "enqueue", { ops, batchId, ...(ahead !== undefined ? { ahead } : {}) }),
+    putBack: (batches) => rpc.call("putBack", { batches }),
     nextBatch: () => rpc.call("nextBatch"),
     pendingBatches: () => rpc.call("pendingBatches"),
     poisonedBatches: () => rpc.call("poisonedBatches"),

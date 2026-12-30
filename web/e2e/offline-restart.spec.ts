@@ -5,51 +5,14 @@
 // the service worker, the session cookie) across a real browser restart.
 import { rmSync } from "node:fs";
 import {
-  type APIRequestContext, type BrowserContext, chromium, type Page,
-  request, type WebSocketRoute,
+  type APIRequestContext, type BrowserContext, chromium, type Page, request,
 } from "@playwright/test";
 import { expect, test, trackResponses } from "./fixtures";
 import { rawTitleOf } from "../src/test-mint";
-import type { RawTitle } from "../src/api/brands";
-import type { PagePayload } from "../src/api/payloads";
-import { serverJson } from "./wireJson";
+import { serverTexts } from "./server-state";
+import { steerSocket } from "./steerSocket";
 
 const PASSWORD = "e2e-pw";
-
-/** Steers the context's app websocket: while `offline` new connections are
- * refused, and `drop()` closes the live ones so the client sees it. */
-async function steerSocket(context: BrowserContext, startOffline: boolean) {
-  const state = { offline: startOffline };
-  const live: WebSocketRoute[] = [];
-  await context.routeWebSocket(/\/api\/ws$/, (ws) => {
-    if (state.offline) {
-      void ws.close();
-      return;
-    }
-    ws.connectToServer();
-    live.push(ws);
-  });
-  return {
-    async goOffline() {
-      state.offline = true;
-      await context.setOffline(true);
-      for (const ws of live.splice(0)) await ws.close();
-    },
-    async goOnline() {
-      state.offline = false;
-      await context.setOffline(false);
-    },
-  };
-}
-
-async function serverTexts(api: APIRequestContext, title: RawTitle): Promise<string[]> {
-  type Node = PagePayload["blocks"][number];
-  const flat = (bs: Node[]): string[] =>
-    bs.flatMap((b) => [b.text, ...flat(b.children)]);
-  const res = await api.get(`/api/page/${encodeURIComponent(title)}`);
-  if (!res.ok()) return [];
-  return flat((await serverJson<PagePayload>(res)).blocks);
-}
 
 test("an edit made offline is delivered after the browser restarts",
 async ({ badResponses }) => {

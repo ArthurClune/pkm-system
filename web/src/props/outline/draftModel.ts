@@ -6,9 +6,19 @@
 // text is its base or the tree already holds it, and otherwise sends
 // update_text hashing the base. While a draft is pending the textarea keeps
 // it; with none the textarea shows the tree. While a composition is in
-// progress the textarea adopts nothing, and catches up when it ends. An
-// unload flushes a draft that would send something, or with storage behind
-// asks and leaves it; it asks nothing about a draft that would send nothing.
+// progress the textarea adopts nothing, and catches up when it ends.
+//
+// And from contracts/frontend-editor.md § Drafts and commit points, its rows
+// for the draft's copy: the device holds a copy of what a flush of the pending
+// draft would send, held or not, and none when it would send nothing. A write
+// that does not fit leaves the copy before it, and is tried again when the
+// draft or the tree next changes and at an unload. A batch has a copy of its
+// own while there is room, which names the draft it takes in, and the draft's
+// copy goes only then. With no room the draft's stands in for the batch's, if
+// it is up to date, until a batch with a copy is typed over its text. An
+// unload leaves a draft with a copy alone and asks nothing. One without is
+// flushed, or with the replica behind is left and asked about; nothing is
+// asked about a draft that would send nothing.
 //
 // And from contracts/frontend-editor.md § Keyboard policy: a keydown the IME
 // owns decides nothing: one sent mid-composition, or the first keydown after
@@ -33,10 +43,12 @@ export const IME_COMMIT_WINDOW_MS = 500;
 const LANDED = ["", "a", "ab", "remote"] as const;
 
 export type DraftCommand =
-  | { k: "type"; ch: "a" | "b" }
+  /** `held`: as with the caret in a half-typed link, no debounce is armed. */
+  | { k: "type"; ch: "a" | "b"; held: boolean }
   | { k: "erase" }
   | { k: "tick"; ms: 200 | 600 }
-  | { k: "remote"; text: string }
+  /** null: what the textarea shows, as when two devices type the same. */
+  | { k: "remote"; text: string | null }
   /** A queued write's text reaching the tree through an authoritative read. */
   | { k: "replay"; text: string }
   /** run() flushing the draft and splicing an attribute into the block in
@@ -47,6 +59,8 @@ export type DraftCommand =
   /** beforeunload, and the page stays; `behind`: a write made now would
    * have to wait for the replica. */
   | { k: "unload"; behind: boolean }
+  /** From now on a copy cannot be written, or can again. */
+  | { k: "storage"; full: boolean }
   | { k: "refocus" }
   | { k: "compose-start" }
   /** With a key: the keydown follows, at once as WebKit sends the one that
@@ -70,7 +84,10 @@ function keyCommandArb(): fc.Arbitrary<KeyCommand> {
 }
 
 export const draftCommandArb: fc.Arbitrary<DraftCommand> = fc.oneof(
-  { weight: 6, arbitrary: fc.constantFrom("a", "b").map((ch) => ({ k: "type", ch }) as const) },
+  { weight: 6, arbitrary: fc.record({
+    k: fc.constant("type" as const), ch: fc.constantFrom("a" as const, "b" as const),
+    held: fc.constantFrom(false, false, true),
+  }) },
   { weight: 3, arbitrary: fc.constant({ k: "erase" } as const) },
   { weight: 3, arbitrary: fc.constantFrom(200, 600).map((ms) => ({ k: "tick", ms }) as const) },
   { weight: 2, arbitrary: fc.constantFrom(...LANDED).map((text) => ({ k: "remote", text }) as const) },
@@ -79,6 +96,7 @@ export const draftCommandArb: fc.Arbitrary<DraftCommand> = fc.oneof(
   { weight: 2, arbitrary: fc.constant({ k: "undo" } as const) },
   { weight: 1, arbitrary: fc.constant({ k: "blur" } as const) },
   { weight: 1, arbitrary: fc.boolean().map((behind) => ({ k: "unload", behind }) as const) },
+  { weight: 1, arbitrary: fc.boolean().map((full) => ({ k: "storage", full }) as const) },
   { weight: 2, arbitrary: fc.constant({ k: "refocus" } as const) },
   { weight: 3, arbitrary: fc.constant({ k: "compose-start" } as const) },
   { weight: 4, arbitrary: fc.record({
@@ -94,14 +112,45 @@ export const draftCommandArb: fc.Arbitrary<DraftCommand> = fc.oneof(
 const undoOverLaterArb: fc.Arbitrary<DraftCommand[]> = fc.record({
   ch: fc.constantFrom("a" as const, "b" as const),
   text: fc.constantFrom(...LANDED),
-}).map(({ ch, text }) => [{ k: "refocus" }, { k: "type", ch },
+}).map(({ ch, text }) => [{ k: "refocus" }, { k: "type", ch, held: false },
   { k: "tick", ms: 600 }, { k: "remote", text }, { k: "undo" }]);
+
+/** An unload with a draft whose last text did not fit, though it would by
+ * then when `freed`, or the one before did not. */
+const unloadWhenFullArb: fc.Arbitrary<DraftCommand[]> = fc.record({
+  ch: fc.constantFrom("a" as const, "b" as const), held: fc.boolean(),
+  full: fc.boolean(), behind: fc.boolean(), freed: fc.boolean(),
+}).map(({ ch, held, full, behind, freed }) => [{ k: "refocus" },
+  { k: "storage", full: !full }, { k: "type", ch, held },
+  { k: "storage", full }, { k: "type", ch, held },
+  { k: "storage", full: full && !freed }, { k: "unload", behind }]);
+
+/** A draft with a copy flushed when its batch has no room for one, then
+ * perhaps an edit typed over it that has. */
+const flushWhenFullArb: fc.Arbitrary<DraftCommand[]> = fc.record({
+  ch: fc.constantFrom("a" as const, "b" as const), held: fc.boolean(),
+  full: fc.boolean(),
+}).map(({ ch, held, full }) => [{ k: "refocus" },
+  { k: "storage", full: false }, { k: "type", ch, held },
+  { k: "storage", full: true }, { k: "blur" }, { k: "storage", full },
+  { k: "refocus" }, { k: "type", ch, held }, { k: "blur" }]);
+
+/** Another device types the draft's text too, and then something else. */
+const sameTextArb: fc.Arbitrary<DraftCommand[]> = fc.record({
+  ch: fc.constantFrom("a" as const, "b" as const),
+  text: fc.constantFrom(...LANDED),
+}).map(({ ch, text }) => [{ k: "refocus" }, { k: "storage", full: false },
+  { k: "type", ch, held: true }, { k: "remote", text: null },
+  { k: "remote", text }]);
 
 export const draftExampleArb = fc.record({
   start: fc.constantFrom<string>("", "ab"),
   commands: fc.array(fc.oneof(
     { weight: 30, arbitrary: draftCommandArb.map((command) => [command]) },
     { weight: 1, arbitrary: undoOverLaterArb },
+    { weight: 1, arbitrary: unloadWhenFullArb },
+    { weight: 1, arbitrary: flushWhenFullArb },
+    { weight: 1, arbitrary: sameTextArb },
   ), { minLength: 1, maxLength: 24 }).map((moves) => moves.flat()),
 });
 export type DraftExample = { start: string; commands: DraftCommand[] };
@@ -116,6 +165,13 @@ export interface DraftModel {
   /** What the server holds for the block. */
   server: string;
   pending: Pending | null;
+  /** What the device holds of the pending draft. */
+  copy: Pending | null;
+  /** No copy can be written. */
+  full: boolean;
+  /** The texts of the drafts whose copies stand in for a batch's own, oldest
+   * first. */
+  standIns: string[];
   /** A remote edit or replay landed while the pending draft was. */
   landedUnderDraft: boolean;
   /** The undoable batches, newest last. */
@@ -130,7 +186,8 @@ export interface DraftModel {
 }
 
 export function initialModel(start: string): DraftModel {
-  return { server: start, pending: null, landedUnderDraft: false, undo: [],
+  return { server: start, pending: null, copy: null, full: false, standIns: [],
+           landedUnderDraft: false, undo: [],
            now: 0, due: null, display: start, composing: false,
            endedAt: null };
 }
@@ -160,26 +217,59 @@ export function flushSend(m: DraftModel): Pending | null {
   return p;
 }
 
+/** The model once the device's copy was brought up to date, if it could be. */
+export function afterCopying(m: DraftModel): DraftModel {
+  const send = flushSend(m);
+  return send !== null && m.full ? m : { ...m, copy: send };
+}
+
+/** Whether the device holds what a flush would send. */
+export function copied(m: DraftModel): boolean {
+  const send = flushSend(m);
+  return m.copy?.text === send?.text && m.copy?.base === send?.base;
+}
+
 /** The model after a flush, before its send reaches the server. */
 export function afterFlush(m: DraftModel): DraftModel {
-  return { ...m, pending: null, landedUnderDraft: false, due: null };
+  return { ...m, pending: null, copy: null, landedUnderDraft: false,
+           due: null };
+}
+
+/** The drafts' copies left standing in once `ops` are handed over, `m` being
+ * the model before that. `flushes`: they begin with the pending draft. No
+ * batch is stored here, so none goes for that. */
+export function standInsAfter(m: DraftModel, ops: readonly BlockOp[],
+                              flushes: boolean): string[] {
+  const send = flushes ? flushSend(m) : null;
+  if (m.full) {
+    return send !== null && copied(m) ? [...m.standIns, send.text] : m.standIns;
+  }
+  return m.standIns.filter((text) => !ops.some((op) =>
+    op.op === "update_text" && op.base_text_hash === sha256Hex(text)));
 }
 
 /** The model after the user's edit made the textarea show `text`. A clean
  * draft's base is what the textarea showed, which is not the server's text
  * when it landed during a composition: that counts as landing under the
  * draft. */
-export function afterEdit(m: DraftModel, text: string): DraftModel {
+export function afterEdit(m: DraftModel, text: string,
+                          held = false): DraftModel {
   const pending = m.pending === null ? { text, base: m.display }
                                      : { ...m.pending, text };
   const stale = m.pending === null && m.display !== m.server;
-  return { ...m, pending, due: m.now + DEBOUNCE_MS, display: text,
-           landedUnderDraft: m.landedUnderDraft || stale };
+  return afterCopying({
+    ...m, pending, due: held ? null : m.now + DEBOUNCE_MS, display: text,
+    landedUnderDraft: m.landedUnderDraft || stale });
 }
 
-export function afterLanded(m: DraftModel, text: string): DraftModel {
-  return { ...m, server: text,
-           landedUnderDraft: m.landedUnderDraft || m.pending !== null };
+/** Text that the tree has already changes nothing there. Whether a copy that
+ * did not fit is then tried again is not said, so `retried` is what was seen
+ * to happen. */
+export function afterLanded(m: DraftModel, text: string,
+                            retried: boolean): DraftModel {
+  const landed = { ...m, server: text,
+                   landedUnderDraft: m.landedUnderDraft || m.pending !== null };
+  return text === m.server && !retried ? landed : afterCopying(landed);
 }
 
 /** What is wrong with `result` as the undo of `made` in a block that read

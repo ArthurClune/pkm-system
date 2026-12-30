@@ -12,6 +12,7 @@ function syncWith(overrides: Partial<Sync>): Sync {
     canEdit: true,
     pending: 0,
     unsentInMemory: 0,
+    keptOnDevice: 0,
     retryProblem: () => Promise.resolve(),
     dismissProblem: () => undefined,
     discardProblem: () => Promise.resolve(),
@@ -21,6 +22,8 @@ function syncWith(overrides: Partial<Sync>): Sync {
       settled: Promise.resolve({ status: "persisted", pending: 0 }),
       delivered: Promise.resolve({ status: "delivered" }),
     }),
+    keepDraft: () => true,
+    forgetDraft: () => undefined,
     attachOutlineReplay: () => undefined,
     subscribe: () => () => undefined,
     subscribeLocal: () => () => undefined,
@@ -99,6 +102,84 @@ it("names memory-only edits in the offline connectivity banner", () => {
   expect(banner).toHaveTextContent(
     "Offline — 3 changes pending. 2 unsent changes exist only in memory here. "
     + "Reloading or closing this tab discards them.");
+});
+
+const KEPT_ONE = "1 unsent change is kept on this device, and is sent when "
+  + "the server can be reached.";
+const KEPT_THREE = "3 unsent changes are kept on this device, and are sent "
+  + "when the server can be reached.";
+
+describe("unsent changes with a copy on the device", () => {
+  it.each([[1, KEPT_ONE], [3, KEPT_THREE]])(
+    "offline, %i kept says that it is safe", (keptOnDevice, sentence) => {
+      renderWith({ status: "reconnecting", pending: 3, keptOnDevice });
+      const banner = screen.getByRole("status");
+      expect(banner).toHaveTextContent(`Offline — 3 changes pending. ${sentence}`);
+      expect(banner).not.toHaveTextContent("only in memory");
+      expect(banner).not.toHaveTextContent("discards");
+    });
+
+  it("come after those only in memory", () => {
+    renderWith({ status: "reconnecting", pending: 5, unsentInMemory: 2,
+                 keptOnDevice: 3 });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Offline — 5 changes pending. 2 unsent changes exist only in memory "
+      + "here. Reloading or closing this tab discards them. " + KEPT_THREE);
+  });
+
+  it("are named while editing is paused", () => {
+    renderWith({ status: "reconnecting", canEdit: false,
+                 readOnlyReason: "offline — not yet available locally",
+                 keptOnDevice: 1 });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Offline — editing paused: offline — not yet available locally. "
+      + KEPT_ONE);
+  });
+
+  it("are not named while connected", () => {
+    const { container } = renderWith({ status: "connected", keptOnDevice: 2 });
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  const unusable = { kind: "replica-unusable", error: "worker died" } as const;
+
+  it("are named by an online-only session that is offline", () => {
+    renderWith({ status: "reconnecting", problem: unusable, pending: 1,
+                 keptOnDevice: 1 });
+    expect(screen.getAllByRole("status")[0]).toHaveTextContent(
+      `You are offline: ${KEPT_ONE}`);
+  });
+
+  it.each([
+    [1, "1 unsent change is kept on this device, and is sent after you reload."],
+    [3, "3 unsent changes are kept on this device, and are sent after you reload."],
+  ])("paused, %i kept waits for the reload, not for the server",
+     (keptOnDevice, sentence) => {
+       renderWith({ problem: { ...unusable, paused: true }, pending: 3,
+                    keptOnDevice });
+       const banner = screen.getByRole("status");
+       expect(banner).toHaveTextContent(
+         `Changes are paused until you reload. ${sentence}`);
+       expect(banner).not.toHaveTextContent("when the server can be reached");
+     });
+
+  it("Reload goes ahead unasked when every change is kept", async () => {
+    const reload = vi.fn();
+    const original = globalThis.location;
+    Object.defineProperty(globalThis, "location", {
+      configurable: true, value: { ...original, reload },
+    });
+    try {
+      renderWith({ problem: unusable, pending: 3, keptOnDevice: 3 });
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      await vi.waitFor(() => { expect(reload).toHaveBeenCalledTimes(1); });
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    } finally {
+      Object.defineProperty(globalThis, "location", {
+        configurable: true, value: original,
+      });
+    }
+  });
 });
 
 it("does not name memory-only edits while connected", () => {
@@ -275,6 +356,34 @@ describe("an online-only session whose delivery is paused", () => {
       unmount();
     }
   });
+});
+
+it.each([true, false])("paused and offline, only the paused banner says when "
+  + "kept changes go out (canEdit %s)", (canEdit) => {
+  renderWith({
+    status: "reconnecting", canEdit,
+    readOnlyReason: canEdit ? undefined : "offline — not yet available locally",
+    problem: { kind: "replica-unusable", error: "worker died", paused: true },
+    pending: 3, unsentInMemory: 2, keptOnDevice: 1,
+  });
+  const [paused, connectivity] = screen.getAllByRole("status");
+  expect(paused).toHaveTextContent("Changes are paused until you reload.");
+  expect(paused).toHaveTextContent(
+    "1 unsent change is kept on this device, and is sent after you reload.");
+  expect(connectivity).toHaveTextContent("Offline — ");
+  expect(connectivity).not.toHaveTextContent("kept on this device");
+  expect(connectivity).toHaveTextContent(
+    "2 unsent changes exist only in memory here.");
+});
+
+it("offline and not paused, the connectivity banner says it too", () => {
+  renderWith({
+    status: "reconnecting", pending: 1, keptOnDevice: 1,
+    problem: { kind: "replica-unusable", error: "worker died" },
+  });
+  expect(screen.getAllByRole("status")[1]).toHaveTextContent(
+    "1 unsent change is kept on this device, and is sent when the server can "
+    + "be reached.");
 });
 
 it("an online-only session that is delivering keeps its reassurance", () => {

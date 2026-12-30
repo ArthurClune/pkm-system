@@ -28,7 +28,7 @@
 // delete only while that record lasts (contracts/write-path.md
 // § Conflicts); past the retention it meets the ordinary conflict path.
 // CrossMidnight can move the clock that far while an edit is on its way.
-import type { BatchId, BlockUid, CanonicalTitle } from "../../api/brands";
+import type { BatchId, BlockUid, CanonicalTitle, ClientId } from "../../api/brands";
 import { extractRefs } from "../../grammar/refs";
 import { uidOf } from "../../test-helpers";
 import { RECORD_RETENTION_MS } from "./deleteWins";
@@ -98,9 +98,24 @@ export interface LaneClient {
   laneBatches: readonly BatchId[];
   /** A lane copy and a durable row each, under one batch id. */
   lostReplyBatches: readonly BatchId[];
-  /** Not yet committed when a worker of this client died. */
-  undeliveredAtDeath: ReadonlySet<BatchId>;
+  /** The page load that made a batch. */
+  madeIn(id: BatchId): ClientId | undefined;
+  /** The page loads whose worker died, with what was not yet committed. */
+  workerDeaths: readonly { load: ClientId; undelivered: ReadonlySet<BatchId> }[];
 }
+
+/** Whether a worker death put lane batch `later` ahead of the row of `earlier`
+ * (contracts/sync-recovery.md § A local write fails). The lane goes with its
+ * page, so a batch is in it only in the page load that made it. After a reload
+ * it is a row like any other: stored though its reply was lost, or put back. */
+export const overtookAtDeath = (
+  c: Pick<LaneClient, "laneBatches" | "lostReplyBatches" | "madeIn" | "workerDeaths">,
+  earlier: BatchId, later: BatchId,
+): boolean => c.workerDeaths.some(({ load, undelivered }) => {
+  const inLane = (id: BatchId): boolean =>
+    c.madeIn(id) === load && (c.laneBatches.includes(id) || c.lostReplyBatches.includes(id));
+  return undelivered.has(earlier) && !inLane(earlier) && inLane(later);
+});
 
 /** The batches the lane exemption covers: every client's lane batches, and
  * each lost reply whose lane copy landed ahead of an earlier batch of its
@@ -115,13 +130,12 @@ export function conflictLane(clients: readonly LaneClient[],
                              enqueued: ReadonlyMap<string, readonly BatchId[]>): Set<BatchId> {
   const at = new Map(applied.map((r, i) => [r.batch_id, i]));
   return new Set(clients.flatMap((c) => {
-    const lane = new Set([...c.laneBatches, ...c.lostReplyBatches]);
     const ids = enqueued.get(c.name) ?? [];
     const overtook = (lost: BatchId): boolean => {
       const landedAt = at.get(lost);
       const rank = ids.indexOf(lost);
       return landedAt !== undefined && rank >= 0 && ids.slice(0, rank).some((id) =>
-        c.undeliveredAtDeath.has(id) && !lane.has(id) && (at.get(id) ?? -1) > landedAt);
+        overtookAtDeath(c, id, lost) && (at.get(id) ?? -1) > landedAt);
     };
     return [...c.laneBatches, ...c.lostReplyBatches.filter(overtook)];
   }));

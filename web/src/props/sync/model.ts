@@ -28,7 +28,7 @@ export interface SyncModel {
   /** Batch ids the server must reject. */
   bad: Set<BatchId>;
   /** A write failure is armed, or the lane entry it caused is unsent: no
-   * BadBatch, Reload or second writeFails until it clears. */
+   * BadBatch or second writeFails until it clears. */
   armedWriteFails: Record<string, boolean>;
   /** The client's replica worker died and no reload has replaced it. */
   dead: Record<string, boolean>;

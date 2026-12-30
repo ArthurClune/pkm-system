@@ -2,7 +2,8 @@
 // mirroring queue.ts semantics, and the queue replicaSync is given when a test
 // is not about one. Not shipped — imported only by tests.
 import type { BatchId } from "../api/brands";
-import type { PendingBatch, Replica } from "../replica/client";
+import type { PendingBatch, PutBackBatch, Replica } from "../replica/client";
+import { queueFromFirstMissing } from "../replica/putBackOrder";
 import { seqOf, pendingRowIdOf } from "../test-helpers";
 import type { ReplicaSyncDeps } from "./replicaSync";
 
@@ -20,6 +21,27 @@ export const idleQueue = (
   ...over,
 });
 
+const GENERATION = "gen-1";
+
+/** Puts `batches` where they belong among `rows`, in place. */
+export function putBackInto(
+  rows: PendingBatch[], batches: readonly PutBackBatch[],
+  follows: ReadonlyMap<BatchId, BatchId>, acked: ReadonlySet<BatchId>,
+  nextId: () => PendingBatch["id"],
+): void {
+  const tail = queueFromFirstMissing(rows, batches, follows, acked);
+  const moved = tail.filter((next) => "row" in next).length;
+  rows.splice(rows.length - moved, moved, ...tail.map((next) => {
+    const { batch_id, ops, poisoned, seen_seq } = "row" in next ? next.row : {
+      batch_id: next.batch.batchId, ops: next.batch.ops, poisoned: false,
+      seen_seq: next.batch.seen?.generation === GENERATION
+        ? next.batch.seen.cursor : undefined,
+    };
+    return { id: nextId(), batch_id, ops, poisoned,
+             ...(seen_seq !== undefined ? { seen_seq } : {}) };
+  }));
+}
+
 /** In-memory replica queue mirroring queue.ts semantics. `enqueued` records
  * batch ids in enqueue order: the ids are caller-minted now, so assertions
  * read them back instead of pinning literals. */
@@ -29,29 +51,47 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
   const rows: PendingBatch[] = [];
   const enqueued: BatchId[] = [];
   let nextId = 1;
+  // What replayLog's ackedInLog finds: a row deleted unpoisoned, until a
+  // window at the journal's head or a snapshot.
+  const acked = new Set<BatchId>();
+  const follows = new Map<BatchId, BatchId>();
   const pending = () => rows.filter((r) => !r.poisoned).length;
   const replica: Replica & { rows: PendingBatch[]; enqueued: BatchId[] } = {
     rows,
     enqueued,
-    init: async () => ({ empty: false, cursor: seqOf(0),
+    init: async () => ({ empty: false, cursor: seqOf(0), generation: GENERATION,
                          schemaMismatch: false, pendingBatches: [],
                          plainSpaceTitleCanonicalization: false }),
-    applySnapshot: async () => ({ status: "applied" }),
-    applyChanges: async () => ({ status: "applied", cursor: seqOf(0) }),
-    enqueue: async (ops, batchId) => {
+    applySnapshot: async () => {
+      acked.clear();
+      return { status: "applied" };
+    },
+    applyChanges: async (feed) => {
+      if (feed.next_since >= feed.latest_seq) acked.clear();
+      return { status: "applied", cursor: seqOf(0) };
+    },
+    enqueue: async (ops, batchId, ahead) => {
       if (ops.length > 0) {
+        if (ahead !== undefined) follows.set(batchId, ahead);
         enqueued.push(batchId);
         rows.push({ id: pendingRowIdOf(nextId), batch_id: batchId, ops, poisoned: false });
         nextId += 1;
       }
       return { pending: pending(), batchId };
     },
+    putBack: async (batches) => {
+      putBackInto(rows, batches, follows, acked, () => pendingRowIdOf(nextId++));
+      return { pending: pending() };
+    },
     nextBatch: async () => rows.find((r) => !r.poisoned) ?? null,
     pendingBatches: async () => [...rows],
     poisonedBatches: async () => [],
     deleteBatch: async (id, batchId) => {
       const index = rows.findIndex((r) => r.id === id && r.batch_id === batchId);
-      if (index !== -1) rows.splice(index, 1);
+      if (index !== -1) {
+        const [gone] = rows.splice(index, 1);
+        if (!gone.poisoned) acked.add(batchId);
+      }
       return { pending: pending() };
     },
     markPoisoned: async (id, _error, batchId) => {
@@ -62,7 +102,7 @@ export function memReplica(over: Partial<Replica> = {}): Replica & {
     pendingCount: async () => pending(),
     localApi: async () => ({ handled: false as const }),
     prepareRecovery: async () => ({ token: "lease-1", batches: [...rows] }),
-    commitRecovery: async () => undefined,
+    commitRecovery: async () => { acked.clear(); },
     renewRecovery: async () => undefined,
     abortRecovery: async () => undefined,
     diagnostics: async () => ({

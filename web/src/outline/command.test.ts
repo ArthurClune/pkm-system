@@ -5,7 +5,7 @@ import { MAX_BLOCK_TEXT_CHARS } from "../grammar/textLimits";
 import { sha256Hex } from "../replica/sha256";
 import { BATCH_TOO_LARGE_NOTICE,
          MAX_OPS_PER_BATCH } from "../sync/batchLimits";
-import { block, canonicalTitleOf, orderIdxOf, shaOf,
+import { batchIdOf, block, canonicalTitleOf, orderIdxOf, shaOf,
          uidOf } from "../test-helpers";
 import { CHANGED_SINCE, planCommand, planReplay } from "./command";
 import { DEPTH_NOTICE, MAX_OUTLINE_DEPTH } from "./depthCap";
@@ -36,7 +36,8 @@ const noop = (b: BlockNode[]): EditResult => ({ blocks: b, ops: [], focus: null 
 const plain = (ops: BlockOp[]) => (b: BlockNode[]): EditResult =>
   ({ blocks: applyOps(b, ops, P), ops, focus: null });
 
-const typed = (uid = A, text = "typed", base = "old") => ({ uid, text, base });
+const typed = (uid = A, text = "typed", base = "old") =>
+  ({ id: batchIdOf("draft"), uid, text, base });
 
 describe("planCommand", () => {
   it("a draft and a command ship as one batch, text ops first, stamped against pre", () => {

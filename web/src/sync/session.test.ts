@@ -7,8 +7,8 @@ import type { PendingBatch, Replica } from "../replica/client";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError }
   from "../replica/errors";
 import { LEASE_EXPIRED } from "../replica/recoveryLease";
-import { batchIdOf, clientIdOf, defer, pendingRowIdOf, rawTitleOf, seqOf,
-         uidOf } from "../test-helpers";
+import { batchIdOf, canonicalTitleOf, clientIdOf, defer, fakeUnstoredEnv, pendingRowIdOf,
+         rawTitleOf, seqOf, uidOf } from "../test-helpers";
 import type { ClientRuntime, ClientRuntimeDeps } from "./clientRuntime";
 import { memReplica } from "./memReplica";
 import type { PoisonEvent } from "./opQueue";
@@ -18,6 +18,8 @@ import { createSyncSession, type LocalBatch, type OutlineHooks,
          type SyncSession, type SyncSessionDeps } from "./session";
 import type { WsBatch } from "./socket";
 import type { SyncEvent, SyncProblem, SyncStatus } from "./syncState";
+import { entryKey, parseEntry } from "./unstoredCore";
+import { createUnstoredStore, type UnstoredStore } from "./unstoredStore";
 
 // One log for the replica's calls, the runtime's and the fakes', so a test
 // can read their relative order.
@@ -96,7 +98,7 @@ function loggingReplica(over: Partial<Replica> = {}) {
 /** A replica no previous session bootstrapped: start() needs the snapshot. */
 const emptyInit: Replica["init"] = async () => {
   trace.log.push("init");
-  return { empty: true, cursor: seqOf(0), schemaMismatch: false,
+  return { empty: true, cursor: seqOf(0), generation: null, schemaMismatch: false,
            pendingBatches: [], plainSpaceTitleCanonicalization: false };
 };
 
@@ -106,7 +108,8 @@ interface Reported {
   problems: (SyncProblem | undefined)[];
   resyncs: number;
   pending: number[];
-  unsent: number[];
+  /** Lane entries without a copy on the device, and with one. */
+  unsent: [lost: number, kept: number][];
   events: SyncEvent[];
 }
 
@@ -119,6 +122,7 @@ interface RigOptions {
   repairSessions?: OutlineHooks["repairSessions"];
   /** The mark intents a previous page load left; none by default. */
   retained?: readonly PoisonEvent[];
+  unstored?: UnstoredStore;
 }
 
 const sessions: SyncSession[] = [];
@@ -150,6 +154,7 @@ function rig(options: RigOptions = {}) {
   const outlines = {
     track: vi.fn<OutlineHooks["track"]>(),
     trackLeftover: vi.fn<OutlineHooks["trackLeftover"]>(),
+    showRefused: vi.fn<OutlineHooks["showRefused"]>(),
     hear: vi.fn<OutlineHooks["hear"]>(),
     forgetLeftovers: vi.fn<OutlineHooks["forgetLeftovers"]>(),
     attachReplay: vi.fn<OutlineHooks["attachReplay"]>(),
@@ -168,6 +173,7 @@ function rig(options: RigOptions = {}) {
       post,
       poisonStore: { read: () => [...(options.retained ?? [])], write: () => undefined },
       newBatchId: () => { minted += 1; return batchIdOf(`batch-${minted}`); },
+      unstored: options.unstored,
     },
     retryBaseMs: options.retryBaseMs,
     outlines,
@@ -178,7 +184,7 @@ function rig(options: RigOptions = {}) {
       problem: (p) => { reported.problems.push(p); },
       resync: () => { reported.resyncs += 1; },
       pending: (n) => { reported.pending.push(n); },
-      unsentInMemory: (n) => { reported.unsent.push(n); },
+      unsentInMemory: (lost, kept) => { reported.unsent.push([lost, kept]); },
       event: (e) => { reported.events.push(e); },
     },
   });
@@ -517,6 +523,56 @@ describe("whether a reload is safe", () => {
     expect(answers(session)).toEqual({ keepsUp: true, storesAtOnce: false });
   });
 
+  test("with a copy of it on the device, though a draft is not stored at once",
+  async () => {
+    const owner = clientIdOf("session-test");
+    const env = fakeUnstoredEnv();
+    const unstored = createUnstoredStore(env.tab(owner));
+    const { session, reported } = rig({
+      unstored,
+      replica: loggingReplica({
+        enqueue: async () => { throw new Error("SQLITE_IOERR"); },
+      }),
+    });
+    await session.startup();
+    session.actions.enqueue([op("aaaaaaaa")], undefined, batchIdOf("draft-1"));
+    expect(parseEntry(env.storage.getItem(
+      entryKey(owner, batchIdOf("batch-1"))))).toMatchObject({
+      takesIn: "draft-1", ops: [op("aaaaaaaa")],
+    });
+    await session.actions.settled();
+    expect(session.queue.atRisk()).toBe(false);
+    expect(session.actions.storesAtOnce()).toBe(false);
+    expect(reported.unsent.at(-1)).toEqual([0, 1]);
+  });
+
+  test("a draft is kept in the store, and forgotten there", async () => {
+    const owner = clientIdOf("session-test");
+    const env = fakeUnstoredEnv();
+    const { session } = rig({ unstored: createUnstoredStore(env.tab(owner)) });
+    await session.startup();
+    const id = batchIdOf("draft-1");
+    const draft = { uid: uidOf("aaaaaaaa"), text: "on", base: "o",
+                    pageTitle: canonicalTitleOf("P") };
+    const kept = () => parseEntry(env.storage.getItem(entryKey(owner, id)));
+    expect(session.actions.keepDraft(id, draft)).toBe(true);
+    expect(kept()).toMatchObject({ kind: "draft", id, ...draft });
+    env.full = true;
+    expect(session.actions.keepDraft(id, { ...draft, text: "one" })).toBe(false);
+    expect(kept()).toMatchObject(draft);
+    session.actions.forgetDraft(id);
+    expect(kept()).toBeNull();
+  });
+
+  test("with no store no draft is kept", () => {
+    const { session } = rig();
+    const id = batchIdOf("draft-1");
+    expect(session.actions.keepDraft(id, {
+      uid: uidOf("aaaaaaaa"), text: "on", base: "o",
+      pageTitle: canonicalTitleOf("P") })).toBe(false);
+    expect(() => session.actions.forgetDraft(id)).not.toThrow();
+  });
+
   test("not while a recovery holds the replica, whose mode stays ready",
   async () => {
     const { session } = await repairing(() => new Promise(() => undefined));
@@ -586,6 +642,33 @@ describe("startup", () => {
     const run = session.startup();
     expect(trace.log).toEqual(["pendingCount", "runtime.startup", "pendingCount"]);
     await run;
+  });
+
+  test("with nothing left by an earlier page load, startup makes the same " +
+       "calls, none later than before", async () => {
+    let turn = 0;
+    const calls: [name: string, turn: number][] = [];
+    const real = memReplica();
+    const names = Object.keys(real) as (keyof typeof real)[];
+    const replica = Object.assign({ ...real }, Object.fromEntries(
+      names.filter((name) => typeof real[name] === "function").map((name) => [
+        name, (...args: unknown[]) => {
+          calls.push([name, turn]);
+          return (real[name] as (...a: unknown[]) => unknown)(...args);
+        },
+      ])));
+    const unstored =
+      createUnstoredStore(fakeUnstoredEnv().tab(clientIdOf("session-test")));
+    const { session } = rig({ replica, unstored });
+    let done = false;
+    void session.startup().then(() => { done = true; });
+    for (; !done; turn += 1) await Promise.resolve();
+    // The second number is how many promise turns went by before the call.
+    expect(calls).toEqual([
+      ["pendingCount", 0], ["pendingBatches", 0], ["pendingCount", 0],
+      ["poisonedBatches", 0], ["init", 1], ["pendingBatches", 2],
+      ["pendingCount", 3], ["applyChanges", 4],
+    ]);
   });
 
   test("a second startup returns the first run and starts nothing", async () => {

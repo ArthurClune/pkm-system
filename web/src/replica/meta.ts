@@ -1,11 +1,13 @@
 // pattern: Imperative Shell
-// sync_client_meta accessors. Keys in use: "cursor" (last applied feed
-// seq), "generation" (server DB generation token),
+// sync_client_meta accessors. Keys in use: "cursor" (last applied feed seq),
+// "generation" (server DB generation token),
 // "plain_space_title_canonicalization" ("0"/"1" server activation),
-// "schema_version" (DDL stamp for mismatch recovery), and
-// "deferred_block_tombstones" (JSON {cursor, uids}: block uids a catch-up
-// has tombstoned short of the journal head, and the cursor stored with
-// them; absent when none, void if the cursor differs, see applyWindow).
+// "schema_version" (DDL stamp for mismatch recovery), "pending_follows" (JSON
+// [batch, ahead] pairs: a pending batch, and the unstored one it was made
+// after, see queue.ts recordFollows), and "deferred_block_tombstones" (JSON
+// {cursor, uids}: block uids a catch-up has tombstoned short of the journal
+// head, and the cursor stored with them; absent when none, void if the cursor
+// differs, see applyWindow).
 
 import type { CanonicalTitle } from "../api/brands";
 import type { ReplicaDb } from "./db";

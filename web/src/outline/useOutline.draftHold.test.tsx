@@ -123,6 +123,33 @@ it("unmounting an untouched outline sends nothing", () => {
   expect(sync.sent).toEqual([]);
 });
 
+function unloadAsks(): boolean {
+  const event = new Event("beforeunload", { cancelable: true });
+  act(() => { window.dispatchEvent(event); });
+  return event.defaultPrevented;
+}
+
+// The page can stay: the user answers another owner's question with Cancel.
+// A half-typed title flushed here would by then have made its page.
+it.each([["held", "[[How LLM]]", true], ["ordinary", "how", false]])(
+  "a reload leaves a %s draft that has a copy as it is", (_, text, held) => {
+    const sync = makeSync();
+    const outline = setup(sync, PAGE, one());
+    act(() => typeInto(outline(), uidOf("tuid-a"), text, held));
+    expect(unloadAsks()).toBe(false);
+    expect(sync.sent).toEqual([]);
+    expect(outline().handlers.pendingDraft(uidOf("tuid-a"))?.text).toBe(text);
+  });
+
+it("a reload flushes a held draft with no copy, if the replica stores at once",
+   () => {
+  const sync = makeSync("connected", { keepDraft: () => false });
+  const outline = setup(sync, PAGE, one());
+  act(() => typeInto(outline(), uidOf("tuid-a"), "[[How LLM]]", true));
+  expect(unloadAsks()).toBe(false);
+  expect(sync.sent).toHaveLength(1);
+});
+
 it("a structural edit still flushes a held draft first", () => {
   const sync = makeSync();
   const outline = setup(sync, PAGE, one());

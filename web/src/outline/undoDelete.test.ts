@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { BlockAuthors } from "../test-authors";
-import { block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf,
+import { batchIdOf, block, canonicalTitleOf, clientIdOf, makeSync, orderIdxOf,
          uidOf, type SyncFake } from "../test-helpers";
 import { nodeSubtreePairs } from "./baseTextHash";
 import { planCommand } from "./command";
@@ -116,7 +116,7 @@ afterEach(() => { leave(); resetHistory(); vi.restoreAllMocks(); });
 function step(fn: (b: BlockNode[]) => EditResult,
               draft: [typeof A, string] | null = null): void {
   const pre = live();
-  const pending = draft && { ...openDraft(draft[0],
+  const pending = draft && { ...openDraft(batchIdOf("draft"), draft[0],
     findNode(pre, draft[0])!.text), text: draft[1] };
   const plan = planCommand(pre, pending, fn, PAGE, null, []);
   handle!.applyLocal(sync.enqueue(plan.wireOps, ["page", PAGE]), plan.wireOps);

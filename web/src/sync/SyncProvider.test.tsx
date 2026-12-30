@@ -179,7 +179,7 @@ function fakeReplicaForProvider(): Replica & { log: string[] } {
     log,
     init: async () => {
       log.push("init");
-      return { empty: true, cursor: seqOf(0), schemaMismatch: false,
+      return { empty: true, cursor: seqOf(0), generation: null, schemaMismatch: false,
                plainSpaceTitleCanonicalization: false, pendingBatches: [] };
     },
     applySnapshot: async () => {
@@ -191,6 +191,7 @@ function fakeReplicaForProvider(): Replica & { log: string[] } {
       return { status: "applied", cursor: f.next_since };
     },
     enqueue: async (_ops, batchId) => ({ pending: 0, batchId }),
+    putBack: async () => ({ pending: 0 }),
     nextBatch: async () => null,
     pendingBatches: async () => [],
     poisonedBatches: async () => [],
@@ -282,7 +283,7 @@ describe("replica bootstrap and nudges", () => {
     } | null = null;
     const replica = fakeReplicaForProvider();
     replica.init = async () => ({
-      empty: false, cursor: localCursor, schemaMismatch: false,
+      empty: false, cursor: localCursor, generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     });
     replica.applyChanges = async (changes) => {
@@ -994,7 +995,7 @@ describe("poison repair and startup marks", () => {
     let nextId = 1;
     const trace: string[] = [];
     replica.init = async () => ({
-      empty: false, cursor: seqOf(5), schemaMismatch: false,
+      empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     });
     replica.enqueue = async (ops) => {
@@ -1080,7 +1081,7 @@ describe("poison repair and startup marks", () => {
                        poisoned: boolean }> = [];
     let nextId = 1;
     replica.init = async () => ({
-      empty: false, cursor: seqOf(5), schemaMismatch: false,
+      empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     });
     replica.enqueue = async (ops) => {
@@ -1161,7 +1162,7 @@ describe("poison repair and startup marks", () => {
                        poisoned: boolean }> = [];
     let nextId = 1;
     replica.init = async () => ({
-      empty: false, cursor: seqOf(5), schemaMismatch: false,
+      empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     });
     replica.enqueue = async (ops) => {
@@ -1239,7 +1240,7 @@ describe("poison repair and startup marks", () => {
     ];
     const replica = fakeReplicaForProvider();
     replica.init = async () => ({
-      empty: false, cursor: seqOf(5), schemaMismatch: false,
+      empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [...rows],
     });
     replica.poisonedBatches = async () => [{
@@ -1315,7 +1316,7 @@ describe("poison repair and startup marks", () => {
     };
     replica.init = async () => {
       initCalls += 1;
-      return { empty: false, cursor: seqOf(5), schemaMismatch: false,
+      return { empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
                plainSpaceTitleCanonicalization: false, pendingBatches: [...rows] };
     };
     replica.prepareRecovery = async () => ({ token: "reload-poison", batches: [...rows] });
@@ -1411,7 +1412,7 @@ describe("poison repair and startup marks", () => {
     replica.nextBatch = async () => rows.find((row) => !row.poisoned) ?? null;
     replica.init = async () => {
       initCalls += 1;
-      return { empty: false, cursor: seqOf(5), schemaMismatch: false,
+      return { empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
                plainSpaceTitleCanonicalization: false, pendingBatches: [...rows] };
     };
     replica.prepareRecovery = async () => ({ token: "returned-mark", batches: [...rows] });
@@ -1444,7 +1445,7 @@ describe("poison repair and startup marks", () => {
     };
     replica.init = async () => {
       initCalls += 1;
-      return { empty: false, cursor: seqOf(5), schemaMismatch: false,
+      return { empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
                plainSpaceTitleCanonicalization: false, pendingBatches: [] };
     };
     let sync!: Sync;
@@ -1743,10 +1744,10 @@ describe("the poison gate and repair problems", () => {
       } catch {
         // Deliberately does NOT reset `state`: the real worker leaves its
         // memoised rejection in place so the database stays latched shut.
-        return { empty: true, cursor: seqOf(0), schemaMismatch: false,
+        return { empty: true, cursor: seqOf(0), generation: null, schemaMismatch: false,
                  plainSpaceTitleCanonicalization: false, pendingBatches: [] };
       }
-      return { empty: false, cursor: seqOf(5), schemaMismatch: false,
+      return { empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
                plainSpaceTitleCanonicalization: false, pendingBatches: [...rows] };
     };
     replica.poisonedBatches = async () => {
@@ -1931,7 +1932,7 @@ describe("the poison gate and repair problems", () => {
                        poisoned: boolean }> = [];
     let nextId = 1;
     replica.init = async () => ({
-      empty: false, cursor: seqOf(5), schemaMismatch: false,
+      empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     });
     replica.enqueue = async (ops) => {
@@ -2027,7 +2028,7 @@ describe("the poison gate and repair problems", () => {
                        poisoned: boolean }> = [];
     let nextId = 1;
     replica.init = async () => ({
-      empty: false, cursor: seqOf(5), schemaMismatch: false,
+      empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
     });
     replica.enqueue = async (ops) => {
@@ -2353,7 +2354,7 @@ describe("offline and cold start", () => {
     // replica was starting must be told to refetch (through the shim)
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
     const replica = fakeReplicaForProvider();
-    replica.init = async () => ({ empty: false, cursor: seqOf(5),
+    replica.init = async () => ({ empty: false, cursor: seqOf(5), generation: "g1",
                                   schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [] });
     function Grab() {
@@ -2369,7 +2370,7 @@ describe("offline and cold start", () => {
   "through the shim", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline"); }));
     const replica = fakeReplicaForProvider();
-    replica.init = async () => ({ empty: false, cursor: seqOf(5),
+    replica.init = async () => ({ empty: false, cursor: seqOf(5), generation: "g1",
                                   schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [] });
     const served: string[] = [];
@@ -2434,7 +2435,7 @@ describe("ownership and StrictMode lifecycle", () => {
         const req = message as { id: number; method: string };
         if (req.method === "close") events.push("close-db");
         const result = req.method === "init"
-          ? { empty: true, cursor: seqOf(0), schemaMismatch: false,
+          ? { empty: true, cursor: seqOf(0), generation: null, schemaMismatch: false,
               plainSpaceTitleCanonicalization: false, pendingBatches: [] }
           : req.method === "pendingCount" ? 0
           : req.method === "pendingBatches" ? [] : null;
@@ -2592,7 +2593,7 @@ describe("reconnect pulls and resync", () => {
       const rows: Array<{ id: PendingRowId; batch_id: BatchId; ops: BlockOp[];
                          poisoned: boolean }> = [];
       replica.init = async () => ({
-        empty: false, cursor: seqOf(5), schemaMismatch: false,
+        empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
         plainSpaceTitleCanonicalization: false, pendingBatches: [],
       });
       replica.enqueue = async (ops) => {
@@ -2661,7 +2662,7 @@ describe("reconnect pulls and resync", () => {
       }));
       const replica = fakeReplicaForProvider();
       replica.init = async () => ({
-        empty: false, cursor: seqOf(5), schemaMismatch: false,
+        empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
         plainSpaceTitleCanonicalization: false, pendingBatches: [],
       });
       let sync!: Sync;
@@ -2721,7 +2722,7 @@ describe("reconnect pulls and resync", () => {
       }));
       const replica = fakeReplicaForProvider();
       replica.init = async () => ({
-        empty: false, cursor: seqOf(5), schemaMismatch: false,
+        empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
       });
       let sync!: Sync;
@@ -2762,7 +2763,7 @@ describe("reconnect pulls and resync", () => {
       }));
       const replica = fakeReplicaForProvider();
       replica.init = async () => ({
-        empty: false, cursor: seqOf(5), schemaMismatch: false,
+        empty: false, cursor: seqOf(5), generation: "g1", schemaMismatch: false,
       plainSpaceTitleCanonicalization: false, pendingBatches: [],
       });
       let sync!: Sync;
@@ -2894,7 +2895,7 @@ describe("the replica-stalled problem", () => {
       return jsonResponse({ ok: true });
     }));
     const replica = fakeReplicaForProvider();
-    replica.init = async () => ({ empty: false, cursor: seqOf(0),
+    replica.init = async () => ({ empty: false, cursor: seqOf(0), generation: "g1",
                                   schemaMismatch: true,
       plainSpaceTitleCanonicalization: false, pendingBatches: [] });
     let sync!: Sync;
@@ -2928,7 +2929,7 @@ describe("the replica-stalled problem", () => {
       return jsonResponse({ ok: true });
     }));
     const replica = fakeReplicaForProvider();
-    replica.init = async () => ({ empty: false, cursor: seqOf(0),
+    replica.init = async () => ({ empty: false, cursor: seqOf(0), generation: "g1",
                                   schemaMismatch: true,
       plainSpaceTitleCanonicalization: false, pendingBatches: [] });
     let sync!: Sync;

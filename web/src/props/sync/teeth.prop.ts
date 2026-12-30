@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { BatchId } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import { FIXTURE_PAGE } from "./arbitraries";
-import { startClient, type HarnessClient,
+import { newDevice, startClient, type HarnessClient,
          type StartOptions } from "./harnessClient";
 import { checkQuiescent, CursorWatch, OracleError, type Expectation,
          type Invariant } from "./oracle";
@@ -15,11 +15,29 @@ import { quiesce, QuiesceError } from "./quiesce";
 import { START_MS } from "./model";
 import { connectServer, type ServerControl } from "./serverControl";
 import { suiteNow } from "./suiteClock";
+import { entryKey } from "../../sync/unstoredCore";
 import type { Broken } from "./transport";
 import { captureFaultWarnings } from "../warningsCapture";
-import { uidOf, orderIdxOf, rawTitleOf, seqOf } from "../../test-helpers";
+import { batchIdOf, clientIdOf, uidOf, orderIdxOf, rawTitleOf, seqOf } from "../../test-helpers";
 
 captureFaultWarnings("sync teeth");
+
+/** Armed, the next page load asks for nothing a dead one left, though nothing
+ * failed. */
+const skipped = vi.hoisted(() => ({ next: false }));
+
+vi.mock("../../sync/putBackFlow", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../sync/putBackFlow")>();
+  return {
+    ...real,
+    createPutBackFlow: (deps: Parameters<typeof real.createPutBackFlow>[0]) => {
+      const flow = real.createPutBackFlow(deps);
+      if (!skipped.next) return flow;
+      skipped.next = false;
+      return { ...flow, begin: () => null };
+    },
+  };
+});
 
 let server: ServerControl;
 let clients: HarnessClient[] = [];
@@ -115,7 +133,7 @@ test("skipWindow trips convergence", async () => {
     .toContain("convergence");
 });
 
-test("a tampered committed body trips serial replay", async () => {
+test("a tampered committed body trips accounting and serial replay", async () => {
   const { a, b, exp } = await scenario();
   const [a1] = exp.good.get("A") ?? [];
   const committed = new Map<BatchId, string>([
@@ -126,7 +144,7 @@ test("a tampered committed body trips serial replay", async () => {
   committed.set(a1, (body ?? "").replace("A one", "tampered"));
   expect(await failures("tampered",
                         checkQuiescent([a, b], server, exp, { committed })))
-    .toContain("serial replay");
+    .toEqual(["accounting", "serial replay"]);
 });
 
 /** A edits and its batch lands; the generation rotates, so A's next pull
@@ -596,6 +614,169 @@ test.each([
   const exp: Expectation = { good: new Map([["A", [left]]]), bad: new Set() };
   expect(await failures(label, checkQuiescent([a], server, exp)))
     .toEqual(caught);
+});
+
+test.each([
+  ["nothing", []],
+  ["an entry", ["device"]],
+  ["a lock", ["device"]],
+] as const)("a lane that a reload put back, with %s of a dead page left", async (left, caught) => {
+  const device = await newDevice();
+  const a = await start("A", undefined, { device });
+  a.offline();
+  a.failNextWrite();
+  const kept = await a.edit(setText("pt_seed_1", "only in the lane"));
+  expect(a.unsentInMemory()).toBe(1);
+  await a.reload();
+  await quiesce([a], server);
+  const gone = clientIdOf("gone");
+  if (left === "an entry") {
+    device.env.storage.setItem(entryKey(gone, batchIdOf("gone-1")), "{}");
+  } else if (left === "a lock") {
+    void device.env.tab(gone).locks.request(`pkm.unstored.${gone}`, {},
+                                            () => new Promise(() => undefined));
+  }
+  const exp: Expectation = { good: new Map([["A", [kept]]]), bad: new Set() };
+  expect(await failures(left, checkQuiescent([a], server, exp))).toEqual(caught);
+  device.raw.close();
+});
+
+/** A makes two edits that only its device keeps, and a third in its next page
+ * load, which puts neither back. The page load after that does. */
+async function leftOutScenario(
+  why: "its put-back fails" | "it does not ask",
+): Promise<{ a: HarnessClient; exp: Expectation; ids: BatchId[] }> {
+  const a = await start("A");
+  a.offline();
+  a.killWorker();
+  const a1 = await a.edit(setText("pt_seed_1", "first"));
+  const a2 = await a.edit(setText("pt_seed_2", "second"));
+  if (why === "its put-back fails") a.failNextWrite();
+  else skipped.next = true;
+  await a.reload();
+  expect(a.putBackFailures()).toBe(why === "its put-back fails" ? 1 : 0);
+  const a3 = await a.edit(setText("pt_seed_3", "third"));
+  await a.reload();
+  await quiesce([a], server);
+  const ids = [a1, a2, a3];
+  return { a, ids, exp: { good: new Map([["A", ids]]), bad: new Set() } };
+}
+
+test("a batch whose put-back failed may land behind the edits made since", async () => {
+  const { a, ids: [a1, a2, a3], exp } = await leftOutScenario("its put-back fails");
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a3, a1, a2]);
+  expect(await failures("left out", checkQuiescent([a], server, exp))).toEqual([]);
+});
+
+test("one that no put-back failed to store trips per-client order there", async () => {
+  const { a, ids: [a1, a2, a3], exp } = await leftOutScenario("it does not ask");
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a3, a1, a2]);
+  expect(await failures("not asked for", checkQuiescent([a], server, exp)))
+    .toEqual(["per-client order"]);
+});
+
+test("two that one put-back failed to store trip it out of their own order", async () => {
+  const { a, ids: [a1, a2, a3], exp } = await leftOutScenario("its put-back fails");
+  const applied = await server.applied();
+  const at = (id: BatchId) => applied.find((r) => r.batch_id === id)!;
+  expect(await failures("swapped", checkQuiescent([a], server, exp, {
+    applied: [at(a3), at(a2), at(a1)], only: ["per-client order"] })))
+    .toEqual(["per-client order"]);
+});
+
+/** A's first edit has a copy in the lane of its page load, and a row by the
+ * next one: stored with its reply lost, or put back since its worker was dead.
+ * Its second goes to the lane of a page load whose worker is dead: the next
+ * one, or the same. */
+async function laneThenDeadScenario(
+  first: "its reply lost" | "its worker dead",
+  dies: "in the next page load" | "in the same page load" | "never" | "before the reload",
+): Promise<{ a: HarnessClient; exp: Expectation; ids: BatchId[] }> {
+  const a = await start("A");
+  a.offline();
+  if (first === "its reply lost") a.loseNextReply();
+  else a.killWorker();
+  const a1 = await a.edit(setText("pt_seed_1", "first"));
+  if (dies === "before the reload") a.killWorker();
+  if (dies !== "in the same page load") await a.reload();
+  if (dies === "in the next page load" || dies === "in the same page load") a.killWorker();
+  const a2 = await a.edit(setText("pt_seed_2", "second"));
+  await a.online();
+  await a.queue.drain();
+  await a.reload();
+  await quiesce([a], server);
+  const ids = [a1, a2];
+  return { a, ids, exp: { good: new Map([["A", ids]]), bad: new Set() } };
+}
+
+const FIRSTS = ["its reply lost", "its worker dead"] as const;
+
+test.each(FIRSTS)("a lane batch of an earlier page load, %s, may land after the lane "
+  + "of a dead worker", async (first) => {
+  const { a, ids: [a1, a2], exp } = await laneThenDeadScenario(first, "in the next page load");
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
+  expect(await failures("lost, then dead", checkQuiescent([a], server, exp))).toEqual([]);
+});
+
+test.each(FIRSTS.flatMap((first) =>
+  (["never", "in the same page load", "before the reload"] as const)
+    .map((dies) => [first, dies] as const)))(
+  "the same order trips per-client order, %s, where the worker then dies %s",
+  async (first, dies) => {
+    const { a, ids: [a1, a2], exp } = await laneThenDeadScenario(first, dies);
+    const applied = await server.applied();
+    expect(applied.map((r) => r.batch_id)).toEqual([a1, a2]);
+    expect(await failures("swapped", checkQuiescent([a], server, exp, {
+      applied: [...applied].reverse(), only: ["per-client order"] })))
+      .toEqual(["per-client order"]);
+  });
+
+/** A makes an edit that only its device keeps, then one that is stored behind
+ * it, and its next page load sends the second without the first. */
+async function sentWithoutScenario(
+  why: "its put-back fails" | "it does not ask" | "the one before failed to, and it does not ask",
+): Promise<{ a: HarnessClient; exp: Expectation; ids: BatchId[] }> {
+  const a = await start("A");
+  a.offline();
+  a.failNextWrite();
+  const a1 = await a.edit(setText("pt_seed_1", "first"));
+  const a2 = await a.edit(setText("pt_seed_2", "second"));
+  if (why === "the one before failed to, and it does not ask") {
+    a.failNextWrite();
+    await a.reload();
+    expect(a.putBackFailures()).toBe(1);
+  }
+  if (why === "its put-back fails") a.failNextWrite();
+  else skipped.next = true;
+  await a.reload();
+  await a.online();
+  await a.queue.drain();
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2]);
+  await a.reload();
+  await quiesce([a], server);
+  const ids = [a1, a2];
+  return { a, ids, exp: { good: new Map([["A", ids]]), bad: new Set() } };
+}
+
+test("a batch whose put-back failed may land behind one stored behind it", async () => {
+  const { a, ids: [a1, a2], exp } = await sentWithoutScenario("its put-back fails");
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
+  expect(await failures("sent without", checkQuiescent([a], server, exp))).toEqual([]);
+});
+
+test("one that no put-back failed to store trips per-client order there too", async () => {
+  const { a, ids: [a1, a2], exp } = await sentWithoutScenario("it does not ask");
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
+  expect(await failures("sent without asking", checkQuiescent([a], server, exp)))
+    .toEqual(["per-client order"]);
+});
+
+test("nor does a failure of the page load before excuse it", async () => {
+  const { a, ids: [a1, a2], exp } =
+    await sentWithoutScenario("the one before failed to, and it does not ask");
+  expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
+  expect(await failures("another's failure", checkQuiescent([a], server, exp)))
+    .toEqual(["per-client order"]);
 });
 
 test("CursorWatch throws on a cursor that goes back", async () => {

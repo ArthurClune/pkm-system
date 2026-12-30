@@ -5,6 +5,8 @@
 // that failed, with the evidence:
 //   convergence       each replica's graph equals the server's snapshot
 //   accounting        applied_batches holds exactly the expected batches,
+//                     each with the ops its client was told to send but for
+//                     what the replica fills in as it stores them (asTyped.ts),
 //                     no rejected batch, every rejected batch was reported
 //                     as poisoned, and no pending or poisoned rows remain
 //   per-client order  each client's batches landed in its enqueue order,
@@ -27,6 +29,8 @@
 //                     which gives the gate back itself before the worker
 //                     would (contracts/sync-recovery.md § The recovery
 //                     lease)
+//   device            a client's device holds no text that an earlier page
+//                     load left there, and no lock but this page load's own
 //   serial replay     replaying the recorded bodies in commit order, each at
 //                     its applied_at, with every page rename and delete put
 //                     back after the batch it followed, at the clock it ran
@@ -43,8 +47,9 @@
 // command and at settle, before a dead worker's reload and after quiesce.
 import type { BatchId, SyncSeq } from "../../api/brands";
 import { computeEditability, type SyncEvent } from "../../sync/syncState";
+import { asTyped } from "./asTyped";
 import { expectedBanner, viewOf } from "./bannerModel";
-import { conflictLane, conflictNoise } from "./conflictNoise";
+import { conflictLane, conflictNoise, overtookAtDeath } from "./conflictNoise";
 import { deleteWins, replaySeenSeq, withSeenSeq } from "./deleteWins";
 import type { HarnessClient } from "./harnessClient";
 import { canonicaliseMintedUids, diffGraphs, fromReplica, fromSnapshot,
@@ -55,7 +60,7 @@ import type { ConflictRecord, DeleteRecord, RenameRecord,
 export type Invariant =
   | "convergence" | "accounting" | "per-client order" | "desync/poison"
   | "delete wins" | "conflict noise" | "lease held"
-  | "leftovers told" | "serial replay";
+  | "leftovers told" | "device" | "serial replay";
 
 export class OracleError extends Error {
   override name = "OracleError";
@@ -85,6 +90,12 @@ export interface CheckOptions {
   applied?: Applied;
   /** The conflict headers the run wrote; by default read from the server. */
   conflicts?: readonly ConflictRecord[];
+  /** The invariants to judge; by default all. The unstored-text property has
+   * its own accounting and order (unstoredHarness.ts). */
+  only?: readonly Invariant[];
+  /** Hears how many members `accounting` left out, since the replica may have
+   * filled them in. */
+  onFilled?: (members: number) => void;
 }
 
 type Applied = { batch_id: BatchId; applied_at: number }[];
@@ -101,8 +112,9 @@ function convergence(clients: HarnessClient[], server: NormalGraph): Findings {
   });
 }
 
-async function accounting(clients: HarnessClient[], applied: Applied,
-                          exp: Expectation): Promise<Findings> {
+async function accounting(clients: HarnessClient[], applied: Applied, exp: Expectation,
+                          committed: ReadonlyMap<BatchId, string>,
+                          onFilled?: (members: number) => void): Promise<Findings> {
   const out: Findings = [];
   const landed = new Set(applied.map((r) => r.batch_id));
   const expected = new Set([...exp.good.values()].flat());
@@ -114,6 +126,18 @@ async function accounting(clients: HarnessClient[], applied: Applied,
   if (rejectedLanded.length > 0) {
     out.push(`expected rejected but applied: ${list(rejectedLanded)}`);
   }
+  let filled = 0;
+  for (const c of clients) {
+    for (const [id, ops] of c.typed) {
+      const body = committed.get(id);
+      if (body === undefined) continue;
+      const sent = JSON.parse(body) as { ops: unknown[] };
+      const read = asTyped(ops, sent.ops, c.mayFill(id));
+      filled += read.filled;
+      if (read.problem !== null) out.push(`${id} landed otherwise: ${read.problem}`);
+    }
+  }
+  onFilled?.(filled);
   for (const id of exp.bad) {
     const owner = clients.find((c) => c.enqueued.includes(id));
     if (!owner) out.push(`expected rejection ${id} was never enqueued by any client`);
@@ -137,28 +161,42 @@ async function accounting(clients: HarnessClient[], applied: Applied,
 }
 
 type OrderClient = Pick<HarnessClient,
-  "name" | "laneBatches" | "lostReplyBatches" | "undeliveredAtDeath">;
+  "name" | "laneBatches" | "lostReplyBatches" | "madeIn" | "workerDeaths" | "mayLandBefore">;
+
+/** Each pair that landed out of its enqueue order because a put-back of the
+ * earlier one had failed (docs/architecture/contracts/sync-recovery.md
+ * § Putting it back): before the later one was first sent, when one page load
+ * made both, else before the later one was made. */
+export function landedBehindAPutBack(
+  client: Pick<OrderClient, "mayLandBefore">, landed: readonly BatchId[],
+): { earlier: BatchId; later: BatchId }[] {
+  return landed.flatMap((later, i) => {
+    const left = client.mayLandBefore(later);
+    return landed.slice(i + 1).filter((id) => left.has(id))
+      .map((earlier) => ({ earlier, later }));
+  });
+}
 
 /** Only the relative order of the batches that did land: a missing batch is
  * accounting's finding. Once a worker dies the drain delivers only the lane,
  * and the durable rows it left wait for the next life, so a durable batch
- * undelivered at a death may land after a later lane batch. */
+ * undelivered at a death may land after a later lane batch. So may a batch
+ * whose put-back failed, after one in landedBehindAPutBack. */
 function perClientOrder(clients: readonly OrderClient[], applied: Applied,
                         exp: Expectation): Findings {
   const landed = applied.map((r) => r.batch_id);
   const landedSet = new Set(landed);
   return [...exp.good].flatMap(([name, ids]) => {
     const c = clients.find((x) => x.name === name);
-    const lane = new Set([...c?.laneBatches ?? [], ...c?.lostReplyBatches ?? []]);
-    const deferred = (id: BatchId): boolean =>
-      (c?.undeliveredAtDeath.has(id) ?? false) && !lane.has(id);
     const mine = new Set(ids);
     const actual = landed.filter((id) => mine.has(id));
     const wanted = ids.filter((id) => landedSet.has(id));
     const rank = new Map(wanted.map((id, i) => [id, i]));
+    const leftOut = c === undefined ? [] : landedBehindAPutBack(c, actual);
     const inverted = actual.some((later, j) => actual.slice(j + 1).some((earlier) =>
       (rank.get(earlier) ?? 0) < (rank.get(later) ?? 0) &&
-      !(deferred(earlier) && lane.has(later))));
+      !(c !== undefined && overtookAtDeath(c, earlier, later)) &&
+      !leftOut.some((p) => p.earlier === earlier && p.later === later)));
     return inverted
       ? [`client ${name} enqueued ${list(wanted)} but they landed as ${list(actual)}`]
       : [];
@@ -257,7 +295,7 @@ async function serialReplay(server: ServerControl, applied: Applied, faulted: Fa
 }
 
 /** Runs one invariant, turning a throw into a finding so the rest still run. */
-async function evaluate(run: () => Findings | Promise<Findings>): Promise<Findings> {
+async function guarded(run: () => Findings | Promise<Findings>): Promise<Findings> {
   try {
     return await run();
   } catch (error: unknown) {
@@ -274,23 +312,28 @@ export async function checkQuiescent(clients: HarnessClient[], server: ServerCon
   const conflicts = opts.conflicts ?? await server.conflicts();
   const committed = opts.committed ?? new Map(
     clients.flatMap((c) => [...c.transport.committed]));
+  const evaluate = async (name: Invariant,
+                          run: () => Findings | Promise<Findings>): Promise<[Invariant, Findings]> =>
+    [name, opts.only?.includes(name) === false ? [] : await guarded(run)];
   const results: [Invariant, Findings][] = [
-    ["convergence", await evaluate(() => convergence(clients, fromSnapshot(faulted)))],
-    ["accounting", await evaluate(() => accounting(clients, applied, exp))],
-    ["per-client order", await evaluate(() => perClientOrder(clients, applied, exp))],
-    ["desync/poison", await evaluate(() => desyncPoison(clients, exp))],
-    ["delete wins", await evaluate(() =>
-      deleteWins({ applied, committed, renames, deletes, snapshot: faulted }))],
-    ["conflict noise", await evaluate(() => conflictNoise({
+    await evaluate("convergence", () => convergence(clients, fromSnapshot(faulted))),
+    await evaluate("accounting", () =>
+      accounting(clients, applied, exp, committed, opts.onFilled)),
+    await evaluate("per-client order", () => perClientOrder(clients, applied, exp)),
+    await evaluate("desync/poison", () => desyncPoison(clients, exp)),
+    await evaluate("delete wins", () =>
+      deleteWins({ applied, committed, renames, deletes, snapshot: faulted })),
+    await evaluate("conflict noise", () => conflictNoise({
       applied, conflicts, renames, deletes,
       committedBy: new Map(clients.map((c) => [c.name, c.transport.committed])),
       lane: conflictLane(clients, applied, exp.good),
-    }))],
-    ["lease held", await evaluate(() => leaseHeld(clients))],
-    ["leftovers told", await evaluate(async () =>
-      (await Promise.all(clients.map((c) => c.leftoverFindings()))).flat())],
-    ["serial replay", await evaluate(() =>
-      serialReplay(server, applied, faulted, committed, renames, deletes))],
+    })),
+    await evaluate("lease held", () => leaseHeld(clients)),
+    await evaluate("leftovers told", async () =>
+      (await Promise.all(clients.map((c) => c.leftoverFindings()))).flat()),
+    await evaluate("device", () => clients.flatMap((c) => c.deviceFindings())),
+    await evaluate("serial replay", () =>
+      serialReplay(server, applied, faulted, committed, renames, deletes)),
   ];
   const failed = results.filter(([, findings]) => findings.length > 0);
   if (failed.length === 0) return;

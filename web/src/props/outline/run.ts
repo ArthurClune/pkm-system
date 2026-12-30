@@ -31,7 +31,9 @@ import { isOutlinePaste, planOutlinePaste,
 import { applyOps, findNode, visibleUids } from "../../outline/tree";
 import { PAGE_TITLE, renderForest, type Command } from "./arbitraries";
 import { readingRows, type Row } from "./reading";
-import { uidOf } from "../../test-helpers";
+import { batchIdOf, uidOf } from "../../test-helpers";
+
+const DRAFT = batchIdOf("draft");
 
 /** The concrete inputs a command resolved to against the tree it ran on. */
 export type Resolved =
@@ -241,7 +243,7 @@ export function runSequence(start: BlockNode[], commands: readonly Command[],
     const base = displayed();
     const before = findNode(base, uid)?.text ?? "";
     // BlockInput opens a draft on the text its textarea shows.
-    const open = draft?.uid === uid ? draft : openDraft(uid, before);
+    const open = draft?.uid === uid ? draft : openDraft(DRAFT, uid, before);
     draft = { ...open, text: command.text };
     const after = displayed();
     const ops: BlockOp[] = before !== command.text

@@ -455,8 +455,8 @@ describe("brands plugin judgement", () => {
       'import type { BlockUid } from "../api/brands";\n' +
       "export const f = (s: string) => s as BlockUid;\n";
     const found = await messagesFor("src/sync/opQueue.ts", text);
-    // BlockUid has seven web mint modules and the remedy names three
-    expect(found[0].message).toContain("and 4 more");
+    // BlockUid has eight web mint modules and the remedy names three
+    expect(found[0].message).toContain("and 5 more");
     expect(found[0].message).not.toContain("...");
   });
 

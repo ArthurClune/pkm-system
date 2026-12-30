@@ -59,6 +59,8 @@ export interface Transport extends TransportLife {
   setOffline(offline: boolean): void;
   arm(fault: Fault): void;
   clearFaults(): void;
+  /** As the option windowLimit, from now on. */
+  limitWindows(limit: number | undefined): void;
   /** Request bodies of every POST /api/ops the server answered 2xx, first
    * time only, keyed by batch id. Recorded on arrival, so a reply then
    * dropped, or discarded because its life ended, is still here. */
@@ -134,6 +136,9 @@ export interface TransportOptions {
   signal?: AbortSignal;
   /** Needed only by the paced faults and starveProgress. */
   pacing?: Pacing;
+  /** `committed`, shared by the tabs of one device: two of them can post one
+   * batch, and the body that counts is the one the server took first. */
+  committed?: Map<BatchId, string>;
 }
 
 /** `path` with `limit=` appended when it is a changes-feed request. */
@@ -145,7 +150,10 @@ export function withWindowLimit(path: string, windowLimit?: number): string {
 }
 
 export function createTransport(server: ServerControl, broken?: Broken,
-                                { windowLimit, signal, pacing }: TransportOptions = {}): Transport {
+                                { windowLimit: firstLimit, signal, pacing,
+                                  committed = new Map() }: TransportOptions = {},
+): Transport {
+  let windowLimit = firstLimit;
   let offline = false;
   let faults: Fault[] = [];
   const firedCounts: Record<Fault, number> = {
@@ -159,7 +167,6 @@ export function createTransport(server: ServerControl, broken?: Broken,
   let lastSeq = seqOf(0);
   let held: string | null = null;
   let stalls: { prefix: string; released: Promise<void> }[] = [];
-  const committed = new Map<BatchId, string>();
   const sent = new Map<BatchId, number>();
   const waitingOn = new Set<{ label: string }>();
 
@@ -385,6 +392,7 @@ export function createTransport(server: ServerControl, broken?: Broken,
     setOffline: (next) => { offline = next; },
     arm: (fault) => { faults = [...faults, fault]; },
     clearFaults: () => { faults = []; },
+    limitWindows: (limit) => { windowLimit = limit; },
     stall: (prefix) => {
       let release = (): void => undefined;
       const stall = {

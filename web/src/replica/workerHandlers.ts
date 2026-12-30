@@ -22,6 +22,7 @@ import { isCorruptionMessage, isUnreadableFileMessage,
 import { getMeta, plainSpaceTitleCanonicalizationActive } from "./meta";
 import { handleLocalApi } from "./localApi/router";
 import { pendingSetStillCovered } from "./pendingGuard";
+import { putBackBatches } from "./putBack";
 import { allBatches, deleteBatch, type DurablePendingRow, enqueueBatch,
          importPendingRows, markPoisoned, nextBatch, pendingCount,
          poisonedBatches, readPendingRows } from "./queue";
@@ -508,8 +509,15 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
   };
 
   return {
-    async enqueue({ ops, batchId }) {
-      return gate.run(() => withQueue((d) => enqueueBatch(d, ops, nowMs(), batchId)));
+    async enqueue({ ops, batchId, ahead }) {
+      return gate.run(() => withQueue((d) =>
+        enqueueBatch(d, ops, nowMs(), batchId, ahead)));
+    },
+    async putBack({ batches }) {
+      return gate.run(() => withQueue((d) => {
+        putBackBatches(d, batches, nowMs());
+        return { pending: pendingCount(d) };
+      }));
     },
     async nextBatch() {
       return gate.run(() => withQueue(nextBatch));
@@ -527,9 +535,11 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
         // for, so it records none and forgets any seq held for the id:
         // forgetting costs at most one refetch, vouching wrongly would let a
         // window apply over a batch it does not carry. Forgetting also drops
-        // that seq as a reason to refuse a window; that is safe because a
-        // delete matches nothing only after a payload that carried the batch
-        // (an applied_batches drop or a rebase settle) removed its row.
+        // that seq as a reason to refuse a window. That is safe in both ways
+        // a delete can match nothing: a payload that carried the batch (an
+        // applied_batches drop or a rebase settle) removed its row, or a late
+        // put-back gave the row a new id. That row is still pending, so a
+        // window replays it, and its second POST brings the seq again.
         const matched = deleteBatch(d, id, batchId);
         noteAck(id, matched ? ackedSeq : undefined);
         return { pending: pendingCount(d) };
@@ -550,6 +560,7 @@ export function buildHandlers(deps: WorkerDeps): RpcHandlers<ReplicaRpc> {
         return {
           empty: getMeta(d, "generation") === null,
           cursor: parseSyncSeq(Number(getMeta(d, "cursor") ?? 0)) ?? INITIAL_SEQ,
+          generation: getMeta(d, "generation"),
           schemaMismatch: getMeta(d, "schema_version") !== SCHEMA_VERSION,
           pendingBatches,
           plainSpaceTitleCanonicalization:

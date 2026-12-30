@@ -32,6 +32,7 @@ time.
 | WS hub | `ws.py`, `notify.py` | Post-commit nudges and op echoes ([write-path.md § Post-commit nudges](write-path.md#post-commit-nudges)) |
 | Replica | `web/src/replica/` | sqlite-wasm in a worker, on the OPFS SAHPool VFS |
 | Op queue | `sync/opQueue.ts`, `replica/queue.ts`, `sync/outbox.ts` | Durable `pending_ops`, optimistic apply, the drain, and every `/api/ops` POST |
+| Copy of unstored text | `sync/unstoredCore.ts`, `unstoredStore.ts`, `putBackFlow.ts`, `replica/putBack.ts` | Keeps in `localStorage` what the replica has not stored, for a later page load to put back ([sync-recovery.md](sync-recovery.md#the-copy-on-the-device)) |
 | Orchestration | `sync/session.ts` (`createSyncSession`), built from `clientRuntime.ts`, `reconnectFlow.ts`, `replicaSync.ts`, `outlineRepair.ts` | The one composition (connect ordering, pull loop, recovery, banner fold), also run by the sync property harness |
 | React shell | `sync/SyncProvider.tsx`, `useSocketLifecycle.ts` | State, contexts, the owned worker and the offline gateway; the socket and the deferred teardown |
 | Offline API shim | `replica/localApi/` | Serves the read API's JSON shapes from the replica |
@@ -116,7 +117,10 @@ row delete, so a pull already in flight can accept its window
 edits that predate a page delete
 ([write-path.md § Stale batches](write-path.md#stale-batches)). `enqueueBatch`
 records it in `pending_seen` only when the replica has a generation. A batch
-with no row, such as a carried one, posts without it and counts as current.
+with no row, such as a carried one, posts without it and counts as current. A
+batch put back from the device posts with the cursor it was made at, never
+today's, or without one
+([contract](contracts/sync-recovery.md#putting-it-back)).
 
 ## The changes feed
 
@@ -164,13 +168,13 @@ rows, and replays each batch as if it were enqueued again.
 | Step | Why it sits there |
 |---|---|
 | 1. `dropAppliedPending` | A batch the payload already holds stops being pending ([below](#a-payload-that-already-holds-a-pending-batch)) |
-| 2. `rewind("pending")` | Pending effects come off, so step 9 is a first apply. Poisoned batches are rewound and not replayed |
+| 2. `rewind("pending")` | Pending effects come off, so step 9 is a first apply. Poisoned batches are rewound and not replayed. An acked batch applied after a pending one comes off with it, since its pre-images hold the other's effect. `freezeApplied` then puts back one that is [named here](#a-payload-that-already-holds-a-pending-batch) |
 | 3. Page and sidebar tombstones | Titles are UNIQUE, so a row that gave a title up goes before the row that took it |
 | 4. Page upserts | `reconcilePage` remaps local page ids, replay-log keys included. `parkTakenTitles` parks a swapped title until its own upsert |
 | 5. Block upserts | Deferred FKs make their order irrelevant |
 | 6. `dropWindowRecords` | The server's row is now the base, so an acked batch's record on it has nothing to restore |
 | 7. Block tombstones, head window only | [Below](#block-tombstones) |
-| 8. `rewind("all")`, head window only | Settles acked batches' records. After 6, or rewinding a block an acked batch created would delete the server children shipped under it |
+| 8. `rewind("all")`, head window only | Settles the acked batches' records that are left. After 6, or rewinding a block an acked batch created would delete the server children shipped under it |
 | 9. Sidebar, cursor, meta, `reconcileActivationPageTitles`, `replayPending` | The queue replays over the window's final rows, each batch at its enqueue time |
 | 10. `dropStrandedLocalPages`, head window only | After 9, since a replay re-makes the local pages it needs |
 
@@ -218,14 +222,36 @@ holds.
 |---|---|---|
 | Name | `pendingQuery` (`replicaSync.ts`) | `pending=<batch_id>` for the non-poisoned queue head, at most `PENDING_IDS_CAP` |
 | Answer | `_applied_batches` (`routes_sync.py`) | `applied_batches`: each named id the server has applied, with its stored `seq` and `skipped`. An older server omits it |
-| Drop | `dropAppliedPending` | Deletes the named rows that were in the snapshot, never a poisoned one |
+| Drop | `dropAppliedPending` | Deletes the named rows that were in the snapshot, never a poisoned one. In a window short of the head, one behind a batch still pending goes once it is replayed (`freezeApplied`), unless the cursor has reached its `seq` |
 | Settle | `settleApplied`, `OpQueue.settleCommitted` | Takes each batch's `skipped`; resolves tickets and lane marks as the ack would, and emits `onSkipped` once if any batch skipped |
 
 **The server reads `applied_batches` inside the read transaction that hydrates
 the payload.** `post_ops` commits a batch's writes and its `applied_batches`
-row together, so a named batch is one the payload shows. Delivery is in queue
-order, so only a head prefix can commit while pending. A recovery snapshot
-names nothing; its commit deletes acked rows itself
+row together, so a named batch is one the payload shows, or, in a window short
+of the head, one that a later window will. Delivery is in queue order, so a
+batch that commits while pending is at the head, unless a put-back has placed
+others ahead of it. Step 2 would then take its effect off with theirs, and its
+text would be missing until its rows came: hence the exception at Drop.
+
+**The server's order is the batches a payload names, then the rest of the
+queue.** So a named batch behind a pending one is replayed before those still
+pending. In queue order, a delete ahead of it could take a block that it had
+moved out, and that the server keeps. Its records then lie under those of every
+pending batch, so later rewinds leave it on.
+
+It is replayed even where the window has its rows, since a later named batch may
+build on it. The window's rows land afterwards and win. One with a `seq`
+that the replica's cursor has reached is not replayed (`appliedPendingRows`):
+earlier windows brought its rows, and they may hold a newer edit. A delete can
+be the exception, since a window short of the head
+[puts its tombstone off](#block-tombstones). If no window has reached the head
+since, the block shows again until one does.
+
+Named batches keep their queue order among themselves, which can differ from the
+order of their `seq`. Where two of them write one line, the replica may then
+show the wrong one's text until the window with that line's row.
+
+A recovery snapshot names nothing; its commit deletes acked rows itself
 ([runRecovery](sync-recovery.md#runrecovery)).
 
 ### The replay log
@@ -325,8 +351,9 @@ sequenceDiagram
 `reconnectFlow.ts` first retries a failed repair (`retryFailedRepair`;
 [sync-recovery.md § A batch the server rejects](sync-recovery.md#a-batch-the-server-rejects)),
 then drains, then pulls, so the pull sees this client's offline edits. A
-socket reconnect and the queue's `onDrain`
-(`reconnect.observeDrain`) share one completion, under the late-caller rule in
+socket reconnect, the queue's `onDrain` (`reconnect.observeDrain`) and the
+delivery of text put back in mid-session (`reconnect.refresh`) share one
+completion, under the late-caller rule in
 [sync-recovery.md § Calls that arrive during a run](sync-recovery.md#calls-that-arrive-during-a-run).
 A connect that joins it gets one more pull before the resync decision, because
 the running one may be past its pull and the server sends no seq frame on
@@ -374,6 +401,8 @@ edits elsewhere on a page survive a bump.
 |---|---|---|
 | A reconnect completes | its catch-up moved data (`replicaSync.appliedVersion()`), no pass served its last pull (`start()` resolved false), or there is no usable replica | `reconnectFlow.ts` |
 | A first connect | `begin({ viewsAreStale: true })`: the queue holds an earlier page load's rows, or `replicaSync.hasStarted()` is false | `session.ts` |
+| Text put back late is in the replica | something was stored, so that it shows offline | `putBackFlow.ts` (`reread`) |
+| Text put back late, or into the lane, is delivered ([sync-recovery.md](sync-recovery.md#the-copy-on-the-device)) | always | `putBackFlow.ts`, through `reconnectFlow.refresh()` |
 | An ack lists skipped ops | always, whatever the replica state | `opQueue.ts` alone, through `readOpsAck` (`onSkipped`, folded as `ops-skipped` by `session.ts`) |
 | A repair or reset succeeds | always | `syncState.ts` |
 | The replica turns ready while disconnected | always, at the mode report, reading the socket status then | `syncState.ts` (`replica-state`) |

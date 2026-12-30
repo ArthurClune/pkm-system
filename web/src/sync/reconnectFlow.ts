@@ -19,11 +19,12 @@
 // views read the server before any of this session's catch-up ran — which is
 // why `begin({ viewsAreStale: true })` exists and skips the comparison.
 //
-// Two entrants share ONE completion (`completion`, a coalesce run):
+// Three entrants share ONE completion (`completion`, a coalesce run):
 //   * `begin()` — a socket (re)connect, which drains first;
 //   * `observeDrain()` — the queue's own drain observer, so a drain that
 //     completes out of band (an automatic retry after a blocked flush) still
-//     finishes the reconnect that is waiting on it.
+//     finishes the reconnect that is waiting on it;
+//   * `refresh()` — text put back in mid-session has been delivered.
 // A reconnect first reruns a repair whose last attempt failed
 // (`retryFailedRepair`): the runtime's poison repair, then the outline
 // repair of a rejected lane batch (outlineRepair.ts). Either holds the
@@ -50,6 +51,11 @@ export interface ReconnectFlow {
    * resyncs — for a caller that already knows the views read the server
    * before this catch-up, which no cursor position can tell it. */
   begin(opts?: { viewsAreStale?: boolean }): Promise<void>;
+  /** Flush, pull and resync as `begin({ viewsAreStale: true })` does, but not
+   * as a connect: it reruns no failed repair. For batches put back in
+   * mid-session, which no view has shown. The pull matters: the replica shows
+   * the text of a batch the server had already until a window corrects it. */
+  refresh(): Promise<void>;
   /** Queue drain observation: completes a reconnect waiting on that drain. */
   observeDrain(outcome: DrainOutcome): void;
 }
@@ -122,14 +128,23 @@ export function createReconnectFlow(deps: {
     return lastCompletion;
   };
 
+  const drainThenFinish = async (): Promise<void> => {
+    const outcome = await deps.queue.drain();
+    if (outcome.status !== "drained" || !deps.isMounted()) return;
+    await finish();
+  };
+
   return {
     begin: async (opts) => {
       intent = true;
       staleViews = staleViews || opts?.viewsAreStale === true;
       if (deps.isMounted()) await deps.retryFailedRepair();
-      const outcome = await deps.queue.drain();
-      if (outcome.status !== "drained" || !deps.isMounted()) return;
-      await finish();
+      await drainThenFinish();
+    },
+    refresh: () => {
+      intent = true;
+      staleViews = true;
+      return drainThenFinish();
     },
     observeDrain: (outcome) => {
       if (outcome.status === "drained") void finish().catch(() => undefined);

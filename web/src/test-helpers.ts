@@ -5,10 +5,12 @@ import { applyOps, findNode } from "./outline/tree";
 import type { Outline } from "./outline/useOutline";
 import type { BlockOp } from "./api/ops";
 import type { Backlinks, BlockNode, PagePayload } from "./api/payloads";
-import type { BatchId, BlockUid, CanonicalTitle, NormalizedTitle } from "./api/brands";
+import type { BatchId, BlockUid, CanonicalTitle, ClientId, NormalizedTitle } from "./api/brands";
 import type { WsBatch } from "./sync/socket";
 import type { LocalBatch, Sync, SyncStatus } from "./sync/SyncProvider";
 import type { WriteTicket } from "./sync/opQueue";
+import type { DraftText } from "./sync/unstoredCore";
+import type { EntryLocks, EntryStorage, UnstoredDeps } from "./sync/unstoredStore";
 import { batchIdOf, normalizedTitleOf, orderIdxOf, pageIdOf, ticketIdOf, uidOf } from "./test-mint";
 
 export * from "./test-mint";
@@ -283,11 +285,169 @@ export class FakeLocalStorage {
   setItem(key: string, value: string): void { this.store.set(key, String(value)); }
   removeItem(key: string): void { this.store.delete(key); }
   clear(): void { this.store.clear(); }
+  key(index: number): string | null { return [...this.store.keys()][index] ?? null; }
+  get length(): number { return this.store.size; }
+}
+
+interface LockAsk { owner: ClientId; grant(): void; reject(error: unknown): void }
+
+/** The localStorage and Web Locks that several page loads share, for
+ * createUnstoredStore. */
+export interface FakeUnstoredEnv {
+  /** The shared storage itself. A write here is heard by no tab. */
+  storage: FakeLocalStorage;
+  /** What the page load `owner` is given: the shared storage, whose changes
+   * the other live tabs hear, and the locks, held in its name. */
+  tab(owner: ClientId): UnstoredDeps & { storage: EntryStorage; locks: EntryLocks };
+  /** The page load goes: its locks and its place in every line are given up,
+   * and nothing it still runs reaches the storage. */
+  kill(owner: ClientId): void;
+  /** While true every setItem throws, as a full storage does. */
+  full: boolean;
+  /** While true no request for a lock is answered, not even with a no: it
+   * waits for `answer`, as with a lock service that is slow or has stopped.
+   * Otherwise the answer comes within microtasks. */
+  slow: boolean;
+  /** Meets the requests that wait, oldest first, as the locks stand now. */
+  answer(): void;
+  /** Who holds each lock, by the lock's name. */
+  held(): Record<string, ClientId>;
+  /** The locks that `owner` holds or is in line for, by name. */
+  asked(owner: ClientId): string[];
+  /** Tells the page load `owner` that its page is shown again. */
+  show(owner: ClientId): void;
+  /** The browser takes the lock `name` back: its holder's request rejects,
+   * and the next in line has it. */
+  takeBack(name: string): void;
+}
+
+export function fakeUnstoredEnv(): FakeUnstoredEnv {
+  const storage = new FakeLocalStorage();
+  const dead = new Set<ClientId>();
+  const hearing = new Map<(key: string | null) => void, ClientId>();
+  const shown = new Map<() => void, ClientId>();
+  // Each lock's holder, then those in line for it.
+  const lines = new Map<string, LockAsk[]>();
+  const unanswered: (() => void)[] = [];
+
+  const changed = (by: ClientId, key: string): void => {
+    for (const [fn, owner] of hearing) {
+      if (owner === by) continue;
+      queueMicrotask(() => {
+        if (!dead.has(owner) && hearing.has(fn)) fn(key);
+      });
+    }
+  };
+  const leave = (name: string, ask: LockAsk): void => {
+    const line = lines.get(name) ?? [];
+    const at = line.indexOf(ask);
+    if (at === -1) return;
+    line.splice(at, 1);
+    if (line.length === 0) lines.delete(name);
+    else if (at === 0) line[0].grant();
+  };
+
+  const env: FakeUnstoredEnv = {
+    storage,
+    full: false,
+    slow: false,
+    answer() { unanswered.splice(0).forEach((meet) => { meet(); }); },
+    held: () => Object.fromEntries(
+      [...lines].map(([name, line]) => [name, line[0].owner])),
+    asked: (owner) => [...lines]
+      .filter(([, line]) => line.some((ask) => ask.owner === owner)).map(([name]) => name),
+    show(owner) {
+      for (const [fn, by] of shown) if (by === owner && !dead.has(by)) fn();
+    },
+    takeBack(name) {
+      const holder = lines.get(name)?.[0];
+      if (holder === undefined) return;
+      leave(name, holder);
+      holder.reject(new DOMException("taken back", "AbortError"));
+    },
+    kill(owner) {
+      dead.add(owner);
+      for (const [name, line] of [...lines]) {
+        // from the back, so none of its own asks is granted on the way
+        for (const ask of line.filter((a) => a.owner === owner).reverse()) {
+          leave(name, ask);
+        }
+      }
+    },
+    tab: (owner) => ({
+      owner,
+      storage: {
+        get length() { return storage.length; },
+        key: (index) => storage.key(index),
+        getItem: (key) => storage.getItem(key),
+        setItem: (key, value) => {
+          if (dead.has(owner)) return;
+          if (env.full) throw new DOMException("full", "QuotaExceededError");
+          if (storage.getItem(key) === value) return;
+          storage.setItem(key, value);
+          changed(owner, key);
+        },
+        removeItem: (key) => {
+          if (dead.has(owner) || storage.getItem(key) === null) return;
+          storage.removeItem(key);
+          changed(owner, key);
+        },
+      },
+      locks: {
+        request: <T>(name: string, options: LockOptions,
+                     callback: LockGrantedCallback<T>): Promise<T> =>
+          new Promise<T>((resolve, reject) => {
+            const run = (lock: Lock | null): Promise<void> =>
+              Promise.resolve().then(() => callback(lock)).then(resolve, reject);
+            const meet = (): void => {
+              if (dead.has(owner)) return;
+              const line = lines.get(name) ?? [];
+              if (options.ifAvailable === true && line.length > 0) {
+                void run(null);
+                return;
+              }
+              const { signal } = options;
+              if (signal?.aborted === true) {
+                reject(signal.reason);
+                return;
+              }
+              const ask: LockAsk = {
+                owner, reject,
+                grant: () => queueMicrotask(() => {
+                  if (dead.has(owner)) return;
+                  void run({ name, mode: "exclusive" })
+                    .then(() => leave(name, ask));
+                }),
+              };
+              lines.set(name, line);
+              line.push(ask);
+              if (line.length === 1) ask.grant();
+              // As in the browser, one that has the lock already keeps it.
+              signal?.addEventListener("abort", () => {
+                if (line.indexOf(ask) < 1) return;
+                leave(name, ask);
+                reject(signal.reason);
+              });
+            };
+            if (env.slow) unanswered.push(meet);
+            else meet();
+          }),
+      },
+      onStorage: (fn) => {
+        hearing.set(fn, owner);
+        return () => { hearing.delete(fn); };
+      },
+      onShown: (fn) => { shown.set(fn, owner); },
+    }),
+  };
+  return env;
 }
 
 export interface SyncFake extends Sync {
   sent: BlockOp[][];
   tickets: WriteTicket[];
+  /** What keepDraft holds, by the draft's id, until a batch takes it in. */
+  drafts: Map<BatchId, DraftText>;
   emit(batch: WsBatch): void;
   /** Tells subscribeLocal's listeners of a batch without sending it, for a
    * test that settles the ticket itself. */
@@ -314,6 +474,7 @@ export function makeSync(status: SyncStatus = "connected",
   const otherWriteSubs = new Set<() => void>();
   const sent: BlockOp[][] = [];
   const tickets: WriteTicket[] = [];
+  const drafts = new Map<BatchId, DraftText>();
   let nextTicket = 1;
   return {
     status,
@@ -322,12 +483,14 @@ export function makeSync(status: SyncStatus = "connected",
     canEdit: status === "connected",
     pending: 0,
     unsentInMemory: 0,
+    keptOnDevice: 0,
     retryProblem: () => Promise.resolve(),
     dismissProblem: () => undefined,
     discardProblem: () => Promise.resolve(),
     resetReplica: () => Promise.resolve(),
-    enqueue: (ops, scope): WriteTicket => {
+    enqueue: (ops, scope, takesIn): WriteTicket => {
       sent.push(ops);
+      if (takesIn !== undefined) drafts.delete(takesIn);
       const write = {
         id: ticketIdOf(`fake-write-${nextTicket++}`),
         scope: scope ?? [],
@@ -338,6 +501,8 @@ export function makeSync(status: SyncStatus = "connected",
       emitLocal({ ticket: write, ops });
       return write;
     },
+    keepDraft: (id, draft) => { drafts.set(id, draft); return true; },
+    forgetDraft: (id) => { drafts.delete(id); },
     attachOutlineReplay: () => undefined,
     subscribe: (fn) => { subs.add(fn); return () => { subs.delete(fn); }; },
     subscribeLocal: (fn) => {
@@ -352,6 +517,7 @@ export function makeSync(status: SyncStatus = "connected",
     storesAtOnce: () => true,
     sent,
     tickets,
+    drafts,
     emit: (batch) => {
       hearOutlineBatch(batch);
       subs.forEach((fn) => fn(batch));

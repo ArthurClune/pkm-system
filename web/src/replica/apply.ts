@@ -96,8 +96,9 @@ const upsertBlock = (db: ReplicaDb, b: SyncBlock): void => {
 
 /** The pending rows a payload names in `applied_batches` (the batch is
  * already in the server's applied_batches as of the read that hydrated the
- * payload), deleted before the rewind and the replay; see appliedPendingRows
- * for which rows qualify.
+ * payload); see appliedPendingRows for which rows qualify. All are deleted
+ * here, before the rewind and the replay, but for those `toReplay` holds,
+ * which freezeApplied deletes.
  *
  * A batch's writes and its applied_batches row commit together, so a named
  * batch is one whose effects the payload's rows already show, however its
@@ -109,13 +110,17 @@ const upsertBlock = (db: ReplicaDb, b: SyncBlock): void => {
 function dropAppliedPending(db: ReplicaDb,
                             applied: readonly AppliedBatch[] | undefined,
                             droppable?: readonly PendingRowId[],
-                            shipsTo?: SyncSeq): DroppedBatch[] {
-  if (applied === undefined || applied.length === 0) return [];
-  const dropped = appliedPendingRows(
+                            shipsTo?: SyncSeq): ReturnType<typeof appliedPendingRows> {
+  if (applied === undefined || applied.length === 0) {
+    return { dropped: [], toReplay: new Set() };
+  }
+  const named = appliedPendingRows(
     allBatches(db), applied,
     droppable === undefined ? undefined : new Set(droppable), shipsTo);
-  for (const row of dropped) deleteBatch(db, row.id, row.batch_id);
-  return dropped;
+  for (const row of named.dropped) {
+    if (!named.toReplay.has(row.id)) deleteBatch(db, row.id, row.batch_id);
+  }
+  return named;
 }
 
 /** Returns the pending rows the snapshot named as applied and deleted. */
@@ -144,7 +149,7 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
     deleteMeta(db, DEFERRED_BLOCK_TOMBSTONES); // the snapshot is the whole state
     setPlainSpaceTitleCanonicalization(
       db, snap.plain_space_title_canonicalization);
-    const dropped = dropAppliedPending(db, snap.applied_batches);
+    const { dropped } = dropAppliedPending(db, snap.applied_batches);
     replayPending(db, nowMs, new Map());
     return dropped;
   });
@@ -172,9 +177,9 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
  * deletes the batches its flush got acks for before the snapshot applies,
  * since what the server saved for them can differ from their wire text, and
  * a payload's applied_batches deletes the batches it already holds
- * (dropAppliedPending). The exception is one that dropAppliedPending keeps,
- * behind a batch still pending, until its rows come. The batches replayed
- * here still flush to the server unchanged.
+ * (dropAppliedPending). The exception is `only`, those that freezeApplied
+ * replays. Every other batch replayed here still flushes to the server
+ * unchanged.
  * An op whose block or parent the feed removed is skipped, as the server
  * skips it, and an op that still throws is rolled back alone (tryLocalOp).
  * An op whose rows dangle counts as no-longer-applicable too: deferred FKs
@@ -189,8 +194,9 @@ export function applySnapshot(db: ReplicaDb, snap: Snapshot,
  * and on the snapshot/reset path the baseline starts empty. Rows are never
  * deleted here -- the queue is the user's intent and still flushes to the
  * server. */
-export function replayPending(db: ReplicaDb, nowMs: number, freed: FreedPages): void {
-  const batches = allBatches(db).filter((b) => !b.poisoned);
+export function replayPending(db: ReplicaDb, nowMs: number, freed: FreedPages,
+                              only?: ReadonlySet<PendingRowId>): void {
+  const batches = allBatches(db).filter((b) => !b.poisoned && only?.has(b.id) !== false);
   if (batches.length === 0) return; // nothing to replay, nothing to check
   for (const b of batches) {
     let stamp = enqueuedAt(db, b.batch_id);
@@ -210,6 +216,22 @@ export function replayPending(db: ReplicaDb, nowMs: number, freed: FreedPages): 
       }
     }
     db.exec("RELEASE replay_batch");
+  }
+}
+
+/** Makes acked batches of `toReplay`, those a window names whose rows are to
+ * come and that lay behind a pending one (appliedPendingRows). Call once the
+ * pending effects are off. The server has these and none of the batches still
+ * pending, so they go on first, whatever their place in the queue. Their
+ * records then lie under those of every pending batch, and no later rewind of
+ * the pending ones takes them off. */
+function freezeApplied(db: ReplicaDb, dropped: readonly DroppedBatch[],
+                       toReplay: ReadonlySet<PendingRowId>, nowMs: number,
+                       freed: FreedPages): void {
+  if (toReplay.size === 0) return;
+  replayPending(db, nowMs, freed, toReplay);
+  for (const row of dropped) {
+    if (toReplay.has(row.id)) deleteBatch(db, row.id, row.batch_id);
   }
 }
 
@@ -518,6 +540,7 @@ function owedBlockTombstones(earlier: readonly BlockUid[],
 
 /** Order inside the window transaction: dropping the pending rows the
  * window names as applied, then the rewind of every batch still pending,
+ * then the replay of the named ones that this took off too (freezeApplied),
  * then page and sidebar tombstones, pages and blocks, then dropping the
  * acked batches' log records on every row the window ships or owes a
  * tombstone, then (at the journal head only, below) block tombstones and
@@ -532,8 +555,8 @@ function owedBlockTombstones(earlier: readonly BlockUid[],
  * override logic; the replay then builds each batch on them exactly as its
  * enqueue built it on the rows it saw. dropAppliedPending precedes it, so a
  * batch this window names is rewound as acked and not replayed over its own
- * echo. One it keeps, since its rows are still to come, is rewound and
- * replayed as pending.
+ * echo. freezeApplied precedes the window's writes, so a row this window
+ * ships wins over the batch, as over any acked one.
  *
  * An acked batch's records are frozen: its pending row is gone, but the
  * window holding its commit's journal rows may not have arrived. Each
@@ -607,9 +630,10 @@ function applyWindow(db: ReplicaDb, feed: Changes, nowMs: number,
       recordedBlockTombstones(recorded, getMeta(db, "cursor")), feed.blocks,
       tombs.flatMap((tm) => tm.kind === "block" ? [tm.id] : []));
     const atHead = feed.next_since >= feed.latest_seq;
-    const dropped = dropAppliedPending(
+    const { dropped, toReplay } = dropAppliedPending(
       db, feed.applied_batches, droppable, atHead ? undefined : feed.next_since);
     const freed = rewind(db, "pending");
+    freezeApplied(db, dropped, toReplay, nowMs, freed);
     for (const tomb of tombs) {
       if (tomb.kind !== "block") applyTombstone(db, tomb);
     }

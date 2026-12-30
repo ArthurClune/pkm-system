@@ -36,29 +36,30 @@ export function splitAckedRows(
  *
  * `shipsTo` is where a window short of the journal's head ends; a payload
  * that holds everything has none. The rows of a batch with a later seq, or
- * with none known, may come in a later window, and what the replica shows of
- * it is taken off here with any batch still pending ahead of it. So behind
- * such a batch, where a put-back can leave it, it stays pending and is
- * replayed until a window has its rows. */
+ * with none known, may come in a later window. Where a put-back has left a
+ * pending batch ahead of such a one, the rewind takes off what the replica
+ * shows of both, so it is among `toReplay`: the caller puts it back on. Any
+ * other row would end the same if it were, for the cost of a replay. */
 export function appliedPendingRows(
   rows: readonly PendingBatch[], applied: readonly AppliedBatch[],
   droppable?: ReadonlySet<PendingRowId>, shipsTo?: SyncSeq,
-): DroppedBatch[] {
-  if (applied.length === 0) return [];
+): { dropped: DroppedBatch[]; toReplay: ReadonlySet<PendingRowId> } {
+  const toReplay = new Set<PendingRowId>();
+  if (applied.length === 0) return { dropped: [], toReplay };
   const byBatch = new Map(applied.map((a) => [a.batch_id, a]));
-  const out: DroppedBatch[] = [];
+  const dropped: DroppedBatch[] = [];
   let behindPending = false;
   for (const row of rows) {
     const named = row.poisoned || droppable?.has(row.id) === false
       ? undefined : byBatch.get(row.batch_id);
-    const toCome = shipsTo !== undefined && named !== undefined
-      && (named.seq === null || named.seq > shipsTo);
-    if (named === undefined || (behindPending && toCome)) {
+    if (named === undefined) {
       behindPending = true;
       continue;
     }
-    out.push({ id: row.id, batch_id: row.batch_id, seq: named.seq,
-               skipped: named.skipped });
+    const toCome = shipsTo !== undefined && (named.seq === null || named.seq > shipsTo);
+    if (behindPending && toCome) toReplay.add(row.id);
+    dropped.push({ id: row.id, batch_id: row.batch_id, seq: named.seq,
+                   skipped: named.skipped });
   }
-  return out;
+  return { dropped, toReplay };
 }

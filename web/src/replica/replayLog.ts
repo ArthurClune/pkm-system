@@ -22,7 +22,8 @@
 //   poisoned  present, poisoned 1   present              markPoisoned
 //   frozen    gone                  present              an ack's deleteBatch,
 //                                                        a window's
-//                                                        applied_batches drop
+//                                                        applied_batches drop,
+//                                                        freezeApplied
 //   settled   gone                  gone                 dropWindowRecords on
 //                                                        rows a window ships;
 //                                                        the head window's

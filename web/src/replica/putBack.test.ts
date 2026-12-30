@@ -446,14 +446,16 @@ describe("a window short of the head that names a batch put back behind one "
   });
 
   test.each([["later", seqOf(1400)], ["nowhere it says", null]])(
-  "leaves it queued, and its text shown, with its rows %s", (_, seq) => {
-    expect(window({ ...short, ...names(seq) })).toEqual({ status: "applied", cursor: 1000 });
-    expect(queued()).toEqual(["a", "b", "d"]);
-    expect(texts()).toEqual(["B text", "D typed on", "A text"]);
-
-    expect(window({ ...head, ...names(seq), blocks: rowsOfB }))
+  "takes it from the queue and leaves its text shown, with its rows %s", (_, seq) => {
+    expect(window({ ...short, ...names(seq) }))
       .toMatchObject({ dropped: [{ batch_id: "b", seq }] });
     expect(queued()).toEqual(["a", "d"]);
+    expect(texts()).toEqual(["B text", "D typed on", "A text"]);
+
+    window({ next_since: seqOf(1200), latest_seq: seqOf(1500) });
+    expect(texts()).toEqual(["B text", "D typed on", "A text"]);
+
+    window({ ...head, blocks: rowsOfB });
     expect(texts()).toEqual(["B text", "D typed on", "A text"]);
   });
 
@@ -463,9 +465,15 @@ describe("a window short of the head that names a batch put back behind one "
     expect(texts()).toEqual(["B text", "D typed on", "A text"]);
   });
 
-  test("and the drain may post it again before the next one", () => {
+  test("shows the newer text of a row it does ship", () => {
+    window({ ...short, ...names(seqOf(1400)),
+             blocks: [{ ...SNAP.blocks[0], order_idx: orderIdxOf(1), text: "newer" }] });
+    expect(texts()).toEqual(["newer", "D typed on", "A text"]);
+  });
+
+  test("and the one ahead may be acked before the next window", () => {
     window({ ...short, ...names(seqOf(1400)) });
-    for (const id of ["a", "b"]) deleteBatch(t.db, rowOf(id).id, batchIdOf(id));
+    deleteBatch(t.db, rowOf("a").id, batchIdOf("a"));
     expect(texts()).toEqual(["B text", "D typed on", "A text"]);
 
     window({ ...head, blocks: [...rowsOfB,
@@ -473,6 +481,67 @@ describe("a window short of the head that names a batch put back behind one "
     expect(texts()).toEqual(["B text", "D typed on", "A text"]);
     expect(t.db.select("SELECT order_idx FROM blocks WHERE uid = ?", ["order_idx"],
                        [LINE])).toEqual([{ order_idx: 1 }]);
+  });
+});
+
+describe("a line that a batch the server has moved out of a block, which one put "
+  + "back ahead of it deletes", () => {
+  const out: BlockOp = { op: "move", uid: CHILD, parent_uid: null, order_idx: orderIdxOf(0) };
+  const names = { applied_batches: [
+    { batch_id: batchIdOf("out"), seq: seqOf(1400), skipped: [] }] };
+  /** Another device put LINE under OTHER, and the rows of `out` are to come. */
+  const window = () => applyChanges(t.db, headWindow({
+    next_since: seqOf(1000), latest_seq: seqOf(1500), ...names,
+    blocks: [{ ...SNAP.blocks[0], parent_uid: OTHER }] }), 200);
+  const shown = () => t.db.select("SELECT uid, parent_uid FROM blocks ORDER BY uid",
+                                  ["uid", "parent_uid"]);
+  const childAlone = [{ uid: CHILD, parent_uid: null }];
+
+  beforeEach(() => {
+    store("out", [out]);
+    putBackBatches(t.db, [back("gone", [{ op: "delete", uid: OTHER }]), back("out", [])], NOW);
+    expect(queued()).toEqual(["gone", "out"]);
+  });
+
+  test("stays, as the server applies the delete last", () => {
+    expect(window()).toMatchObject({ dropped: [{ batch_id: "out", seq: 1400 }] });
+    expect(shown()).toEqual(childAlone);
+    expect(queued()).toEqual(["gone"]);
+
+    applyChanges(t.db, headWindow({
+      next_since: seqOf(1500), latest_seq: seqOf(1500),
+      blocks: [{ ...SNAP.blocks[2], parent_uid: null }] }), 200);
+    expect(shown()).toEqual(childAlone);
+  });
+
+  test("stays through a put-back before the next window, which stores no batch "
+    + "the server has", () => {
+    window();
+    putBackBatches(t.db, [back("typed", [edit(CHILD, "typed")]), back("out", [out])], NOW);
+
+    expect(queued()).toEqual(["gone", "typed"]);
+    expect(shown()).toEqual(childAlone);
+    expect(textOf(CHILD)).toBe("typed");
+  });
+
+  test("stays while a refused batch waits for its repair", () => {
+    store("refused", [edit(CHILD, "refused")]);
+    putBackBatches(t.db, [back("first", [edit(CHILD, "first")]), back("gone", [])], NOW);
+    markPoisoned(t.db, rowOf("first").id, "refused", batchIdOf("first"));
+
+    window();
+
+    expect(queued()).toEqual(["first", "gone", "refused"]);
+    expect(shown()).toEqual(childAlone);
+    expect(textOf(CHILD)).toBe("refused");
+  });
+
+  test("stays queued in a window that is rolled back", () => {
+    const before = everything();
+    const failing = failingOnce(t.db, /^DELETE FROM replay_batches/, "disk full");
+    expect(() => applyChanges(failing, headWindow({
+      next_since: seqOf(1000), latest_seq: seqOf(1500), ...names }), 200)).toThrow("disk full");
+    expect(everything()).toEqual(before);
   });
 });
 

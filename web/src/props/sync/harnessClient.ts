@@ -146,8 +146,8 @@ export interface Device {
   position: SeenAt | null;
   /** Every tab's batches the server took, by the body it took first. */
   committed: Map<BatchId, string>;
-  /** A window short of the head left queued a batch it named. */
-  keptForRows: boolean;
+  /** A window named a batch behind a pending one, and lacked its rows. */
+  namedBeforeRows: boolean;
   /** A window took a text off the replica by moving its block (noteHidden). */
   movedAway: boolean;
   /** One did so with a pending edit on top of a row that had come. */
@@ -158,7 +158,8 @@ export async function newDevice(): Promise<Device> {
   return { raw: await openRawTestDb(), env: fakeUnstoredEnv(), holder: null, opened: new Set(),
            alive: new Set(),
            poisonIntents: [], findings: [], clock: 0, went: new Map(), committed: new Map(),
-           leftOut: new Map(), asMade: new Set(), takenAlive: new Set(), position: null, keptForRows: false,
+           leftOut: new Map(), asMade: new Set(), takenAlive: new Set(), position: null,
+           namedBeforeRows: false,
            movedAway: false, editedAway: false };
 }
 
@@ -587,24 +588,32 @@ export async function startClient(
     return last?.op === "update_text" ? last.text === text : last !== undefined && text === null;
   };
   /** Texts the server has that a window took off the replica. Two ways are
-   * right, and counted: the window gave the block, or one above it, a new
-   * parent, and a delete still pending takes that parent, where a move still
-   * pending may be what put the block under the one moved; or the replica has
-   * the row that the text came with, by this window or one before it, and an
-   * edit still pending goes on top of that. */
+   * right, and counted, since the batches a window names are on the server
+   * and those still pending go on top (contracts/sync-recovery.md § Putting it
+   * back). The window, or a batch it names, gave the block, or one above it, a
+   * new parent, and a delete still pending takes that parent, where a move
+   * still pending may be what put the block under the one moved. Or the
+   * replica has what the text came with, by a row or by a batch that the
+   * window names, and an edit still pending goes on top of that. */
   const noteHidden = async (
     feed: Changes, before: { shown: Shown; queue: Queue }, after: { shown: Shown; queue: Queue },
   ): Promise<void> => {
     const { blocks } = await server.snapshot();
     const above = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
     const brought = new Set(feed.blocks.map((b) => b.uid));
-    /** The batches whose rows had come by the end of this window. */
-    const landed = (feed.applied_batches ?? []).filter((b) => b.seq !== null && b.seq <= feed.next_since)
+    /** The ops of the batches this window names. The server has them and none
+     * of those still queued, which go on top. */
+    const landed = (feed.applied_batches ?? [])
       .flatMap((b) => before.queue.find((q) => q.batch_id === b.batch_id)?.ops ?? []);
     const come = (uid: BlockUid, text: string): boolean => brought.has(uid) ||
       landed.some((op) => op.op === "update_text" && op.uid === uid && op.text === text);
-    const moved = new Set(feed.blocks
-      .filter((b) => before.shown.get(b.uid)?.parent !== b.parent_uid).map((b) => b.uid));
+    /** The blocks given a new parent, each with it: by the window's rows, or
+     * by a batch it names. */
+    const moved = [
+      ...feed.blocks.filter((b) => before.shown.get(b.uid)?.parent !== b.parent_uid)
+        .map((b) => ({ uid: b.uid, to: b.parent_uid })),
+      ...landed.flatMap((op) => op.op === "move" || op.op === "create"
+        ? [{ uid: op.uid, to: op.parent_uid ?? null }] : [])];
     const rows = new Map(feed.blocks.map((b) => [b.uid, b.parent_uid]));
     const pending = after.queue.filter((b) => !b.poisoned).flatMap((b) => b.ops);
     /** `uid` and all that may be above it as the queue is replayed: by the
@@ -620,10 +629,11 @@ export async function startClient(
       return found;
     };
     const deleted = new Set<BlockUid>(pending.flatMap((op) => op.op === "delete" ? [op.uid] : []));
-    const wentUnder = (uid: BlockUid): boolean => [...over(uid)].some((at) => {
-      const parent = moved.has(at) ? rows.get(at) : null;
-      return !!parent && [...over(parent)].some((one) => deleted.has(one));
-    });
+    const wentUnder = (uid: BlockUid): boolean => {
+      const line = over(uid);
+      return moved.some(({ uid: at, to }) =>
+        line.has(at) && to !== null && [...over(to)].some((one) => deleted.has(one)));
+    };
     for (const { uid, text } of blocks) {
       if (before.shown.get(uid)?.text !== text || after.shown.get(uid)?.text === text) continue;
       const line = new Set<BlockUid>();
@@ -862,7 +872,9 @@ export async function startClient(
           nowAt(state, { cursor: feed.next_since, generation: feed.generation });
         }
         if (before !== null && res.status === "applied") {
-          if (storedIds().some((id) => named.has(id))) device.keptForRows = true;
+          const behind = new Set(queued.slice(first));
+          if (feed.applied_batches!.some((b) => behind.has(b.batch_id) &&
+              (b.seq === null || b.seq > feed.next_since))) device.namedBeforeRows = true;
           await noteHidden(feed, before, { shown: shownBlocks(), queue: allBatches(db) });
         }
         if (killOnNeedsBootstrap && res.status === "needs-bootstrap") {

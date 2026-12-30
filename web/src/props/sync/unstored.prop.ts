@@ -36,6 +36,8 @@ const tally: Tally = new Map();
 //   "online"
 //   "put back: its page load dies first, not stored"
 //   "put back: its page load dies first, stored"
+// Nor yet has "a window names a batch behind a pending one, its rows to come",
+// for want of runs.
 // "left, passed over: a put-back failed" has none either: fewer is better.
 // The "skipped" labels have none, since skipping less is no loss of reach.
 const REACH: Reach = {
@@ -51,7 +53,6 @@ const REACH: Reach = {
     "a live page's draft is put back": 0.04,
     "a live page's text is put back by the other tab": 0.072,
     "a refused draft is shown": 0.028,
-    "a window leaves queued a batch whose rows are to come": 0.039,
     "ackedAhead": 0.048,
     "answerLocks": 0.009,
     "as typed: but for what the replica filled in": 0.27,

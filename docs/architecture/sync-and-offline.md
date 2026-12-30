@@ -168,7 +168,7 @@ rows, and replays each batch as if it were enqueued again.
 | Step | Why it sits there |
 |---|---|
 | 1. `dropAppliedPending` | A batch the payload already holds stops being pending ([below](#a-payload-that-already-holds-a-pending-batch)) |
-| 2. `rewind("pending")` | Pending effects come off, so step 9 is a first apply. Poisoned batches are rewound and not replayed. An acked batch applied after a pending one comes off with it, since its pre-images hold the other's effect |
+| 2. `rewind("pending")` | Pending effects come off, so step 9 is a first apply. Poisoned batches are rewound and not replayed. An acked batch applied after a pending one comes off with it, since its pre-images hold the other's effect. `freezeApplied` then puts back one that is [named here](#a-payload-that-already-holds-a-pending-batch) |
 | 3. Page and sidebar tombstones | Titles are UNIQUE, so a row that gave a title up goes before the row that took it |
 | 4. Page upserts | `reconcilePage` remaps local page ids, replay-log keys included. `parkTakenTitles` parks a swapped title until its own upsert |
 | 5. Block upserts | Deferred FKs make their order irrelevant |
@@ -222,7 +222,7 @@ holds.
 |---|---|---|
 | Name | `pendingQuery` (`replicaSync.ts`) | `pending=<batch_id>` for the non-poisoned queue head, at most `PENDING_IDS_CAP` |
 | Answer | `_applied_batches` (`routes_sync.py`) | `applied_batches`: each named id the server has applied, with its stored `seq` and `skipped`. An older server omits it |
-| Drop | `dropAppliedPending` | Deletes the named rows that were in the snapshot, never a poisoned one. In a window short of the head, one behind a batch still pending stays until a window has its rows |
+| Drop | `dropAppliedPending` | Deletes the named rows that were in the snapshot, never a poisoned one. One whose rows are still to come, behind a batch still pending, goes once it is replayed (`freezeApplied`) |
 | Settle | `settleApplied`, `OpQueue.settleCommitted` | Takes each batch's `skipped`; resolves tickets and lane marks as the ack would, and emits `onSkipped` once if any batch skipped |
 
 **The server reads `applied_batches` inside the read transaction that hydrates
@@ -231,9 +231,15 @@ row together, so a named batch is one the payload shows, or, in a window short
 of the head, one that a later window will. Delivery is in queue order, so a
 batch that commits while pending is at the head, unless a put-back has placed
 others ahead of it. Step 2 would then take its effect off with theirs, and its
-text would be missing until its rows came: hence the exception at Drop. A
-recovery snapshot
-names nothing; its commit deletes acked rows itself
+text would be missing until its rows came: hence the exception at Drop.
+
+**The server's order is the batches a payload names, then the rest of the
+queue.** So such a batch is replayed before the others, whatever its place in
+the queue. In queue order, a delete ahead of it could take a block that it had
+moved out, and that the server keeps. Its records then lie under those of every
+pending batch, so later rewinds leave it on.
+
+A recovery snapshot names nothing; its commit deletes acked rows itself
 ([runRecovery](sync-recovery.md#runrecovery)).
 
 ### The replay log

@@ -47,11 +47,11 @@
 //   hold      no late put-back goes while startup, a recovery or a poison
 //             repair holds the queue, judged as each call is made
 //   hidden    a window that names a batch the server has takes no text off
-//             the replica that the server has. A block may go if the window
-//             moved it, or one that a pending move puts it under, below
-//             one that a pending edit deletes. One whose row has
-//             come, now or before, may show a pending edit of it on top. Both
-//             are counted (harnessClient.ts)
+//             the replica that the server has. A block may go if the window,
+//             or a batch it names, moved it, or one that a pending move puts
+//             it under, below one that a pending edit deletes. A text that a
+//             row or a batch it names brought may be under a pending edit.
+//             Both are counted (harnessClient.ts)
 //   taken     no tab removes an entry of a page that is alive, unless that
 //             page has lost its lock and this tab has it (harnessClient.ts)
 //   left      once the locks have answered, what a dead page load kept is put
@@ -1023,7 +1023,7 @@ async function runUnstored(
   if (device.movedAway) count("hidden, passed over: moved under a pending delete");
   if (device.editedAway) count("hidden, passed over: a pending edit goes on top");
   if (leftUnjudged) count("left, passed over: a put-back failed");
-  if (device.keptForRows) count("a window leaves queued a batch whose rows are to come");
+  if (device.namedBeforeRows) count("a window names a batch behind a pending one, its rows to come");
   findings.push(...device.findings, ...tabs[0].deviceFindings().map((f) => `device: ${f}`));
   try {
     await checkQuiescent([tabs[0], other], server, { good: new Map(), bad: new Set() }, {

@@ -1070,15 +1070,22 @@ def text_age(seen: SyncSeq | None, steps: Sequence[NotedStep],
     return TextAge(since, seen, END_OF_JOURNAL)
 
 
+def _window_as_sent(title: CanonicalTitle, age: TextAge,
+                    events: PageEvents) -> Window:
+    """The events that count for a title of the text as sent. One no page
+    had at `since` can have been added after the device saw a page take it,
+    so only those after `seen` do."""
+    window = age.window(age.since)
+    if age.seen is not None and age.since < age.seen \
+            and events.follow(title, window).kind == "unnamed":
+        return age.window(age.seen)
+    return window
+
+
 def _fate_as_sent(title: CanonicalTitle, age: TextAge,
                   events: PageEvents) -> Fate:
-    """What became of a title of the text as sent. One no page had at
-    `since` can have been added after the device saw a page take it."""
-    fate = events.follow(title, age.window(age.since))
-    if fate.kind == "unnamed" and age.seen is not None \
-            and age.since < age.seen:
-        return events.follow(title, age.window(age.seen))
-    return fate
+    """What became of a title of the text as sent."""
+    return events.follow(title, _window_as_sent(title, age, events))
 
 
 def _copy_of(uid: BlockUid, steps: Sequence[NotedStep]) -> StepCopy | None:
@@ -1116,7 +1123,9 @@ _INSIDE: Final = ": "
 
 
 def _ticks_added(before: str, after: str) -> int:
-    """The backticks of the fences a move wrote. No page title holds one."""
+    """The backticks of the fences a move wrote. The names it writes hold
+    none: a rename or merge to such a title is refused, an old page's too
+    (`routes_pages.rename_page`)."""
     return after.count("`") - before.count("`")
 
 
@@ -1255,19 +1264,20 @@ def drops_typed_link(
     not take the link out, so the overwritten text must be kept.
 
     The sign is an event outside every step of the walk: it would have
-    rewritten the block, had the block linked the title then. The walk's
-    own events say which title the block was left with. One that named no
-    page then was not in the block at all."""
+    rewritten the block, had the block linked the title then. With none, the
+    title ends in the block where it ends in the edit. The walk's own events,
+    of those that count for the title, say which title the block was left
+    with. One that a page only took in the walk was that page's."""
     if age is None:
         return False
     walked = _walked(steps)
-    in_walk = age.window(age.since).meet(walked)
     typed: set[CanonicalTitle] = set()
     for title in titles_linked(sent, canonical):
-        fate = _fate_as_sent(title, age, events)
-        if all(walked.holds(seq) for seq in fate.seqs):
+        window = _window_as_sent(title, age, events)
+        fate = events.follow(title, window)
+        if not fate.seqs:
             continue
-        left = events.follow(title, in_walk)
+        left = events.follow(title, window.meet(walked))
         if left.kind in ("same", "moved") and (
                 fate.kind == "gone" or fate.title != left.title):
             typed.add(left.title)
@@ -1295,7 +1305,13 @@ def op_step(sent: str, stored: str, base_seq: SyncSeq, after_seq: SyncSeq,
     each went, and an older server reads the empty ones as no change. They
     hold every copy of `steps`, each with its own position, though `sent`
     has no ref to it: the client's next edit is hashed on `sent`, and can
-    bring one back."""
+    bring one back.
+
+    `after_seq` is how far `sent` was brought: the journal head for an edit
+    with a `seen_seq`, and its age's `until` for one without. The head there
+    would tell the client's next edit that the block had been through events
+    it had not, and a link typed back would be lost with no copy
+    (`drops_typed_link`)."""
     if sent == stored:
         return ()
     base, after = text_hash(sent), text_hash(stored)

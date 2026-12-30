@@ -9,7 +9,7 @@ import pytest
 from scaling import loop_steps
 
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
-                               BlockUid, ClientId, text_hash)
+                               BlockUid, ClientId, SyncSeq, text_hash)
 from pkm.contracts.titles import CanonicalTitle
 from pkm.refs import canonicalize_title
 from pkm.server import replay_core
@@ -22,7 +22,7 @@ from pkm.server.replay_core import (ROW_CHARS, BlockRewrite, Landed,
 from pkm.test_data.ids import (canonical_title_of, client_id_of, seq_of,
                                uid_of)
 
-A, B, C, D, X = (canonical_title_of(t) for t in "ABCDX")
+A, B, C, D, X, Y, Z = (canonical_title_of(t) for t in "ABCDXYZ")
 TWO = canonical_title_of("Two words")
 ME, OTHER = client_id_of("me_client"), client_id_of("other_client")
 U, V, W = uid_of("landing_u"), uid_of("landing_v"), uid_of("landing_w")
@@ -239,6 +239,13 @@ def test_a_ref_in_a_copy_to_a_block_gone_before_it_stays():
                  ).text == f"see (({V})) end"
 
 
+def test_copies_of_one_position_that_hold_each_other_go_in_once():
+    steps = [_step(3, 5, {U: (f"u (({V}))", 5), V: (f"v (({U}))", 5)})]
+    # the allowance ends a loop that would go round for ever
+    landed = _land(f"(({U})) (({V}))", steps=steps, allowance=10_000)
+    assert landed.text == f"u (({V})) v (({U}))"
+
+
 def test_a_copys_link_moves_from_its_own_position():
     # at 5 the copy's B is the page that was A
     events = [_rename(4, A, B), _rename(7, B, C)]
@@ -380,14 +387,31 @@ def test_the_title_is_followed_through_the_walks_own_events():
                       steps=[_step(6, 7)])
 
 
-def test_a_title_that_named_no_page_in_the_walk_is_passed_over():
+def test_a_title_looked_up_again_from_seen_is_followed_from_there():
     events = [_rename(5, X, A), _rename(9, A, B)]
+    # Added after seeing X become A. The rename at 9 would have rewritten
+    # the block's A, so someone typed it since, in the walk or not.
+    for step in (_step(4, 5), _step(2, 3)):
+        assert _land("[[A]]", *events, steps=[step], seen=7).text == "[[B]]"
+        assert _drops("[[A]]", "[[A]]", *events, steps=[step], seen=7)
+        assert not _drops("[[A]]", "[[B]]", *events, steps=[step], seen=7)
+
+
+def test_a_title_that_named_no_page_in_the_walk_is_passed_over():
+    # The sender meant the A that became B. The block's A was its X.
+    events = [_rename(3, A, B), _rename(5, X, A)]
     steps = [_step(4, 5)]
-    # added after seeing X become A; the block's A is the page that was X
-    assert _land("[[A]]", *events, steps=steps, seen=7).text == "[[B]]"
-    assert not _drops("[[A]]", "[[A]]", *events, steps=steps, seen=7)
-    # with that rename outside the walk, someone typed the block's A
-    assert _drops("[[A]]", "[[A]]", *events, steps=[_step(2, 3)], seen=7)
+    assert _land("[[A]]", *events, steps=steps, seen=2).text == "[[B]]"
+    assert not _drops("[[A]]", "[[A]]", *events, steps=steps, seen=2)
+
+
+def test_an_event_in_the_gap_between_two_steps_is_a_sign():
+    events = [_rename(2, X, Y), _delete(4, A), _rename(7, Y, Z)]
+    steps = [_step(1, 2), _step(6, 7)]
+    assert _land("[[A]] [[X]] more", *events, steps=steps, seen=1
+                 ).text == "A [[Z]] more"
+    assert _drops("[[A]] [[X]] more", "[[A]] [[Z]]", *events, steps=steps,
+                  seen=1)
 
 
 def test_the_walk_counts_only_from_the_age():
@@ -658,3 +682,30 @@ def test_an_op_steps_rows_land_again_as_the_text_stored():
         # a line added to the text sent, with a ref to the deleted block
         assert land_text(f"(({V})) [[A]]", again, _age(9, again), events,
                          canonical, None).text == "D end [[C]]"
+
+
+def test_an_op_step_ends_where_its_text_was_brought_to():
+    events = PageEvents([_rename(5, A, B), _rename(8, B, C)])
+    route, head = [_step(3, 5)], seq_of(9)
+
+    def next_edit_drops(seen: int | None, after_seq: SyncSeq | None) -> bool:
+        """Whether a second edit, on the first's text, takes out the link
+        that the first one stored."""
+        age = _age(seen, route)
+        assert age is not None
+        stored = land_text("[[A]] one", route, age, events, canonical,
+                           None).text
+        assert stored == ("[[B]] one" if seen is None else "[[C]] one")
+        first = [_read_back(op_step("[[A]] one", stored, age.since,
+                                    after_seq or age.until, route, ME))]
+        age = _age(4, first)
+        assert land_text("[[A]] two", first, age, events, canonical, None
+                         ).text == "[[C]] two"
+        return drops_typed_link("[[A]] two", stored, first, age, events,
+                                canonical)
+
+    assert next_edit_drops(None, None)
+    # the head would say that the text had been through the rename at 8
+    assert not next_edit_drops(None, head)
+    # as it has been with a `seen_seq`
+    assert not next_edit_drops(4, head)

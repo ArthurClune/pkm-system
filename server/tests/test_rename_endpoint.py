@@ -126,6 +126,19 @@ def test_rename_to_unspellable_title_422(client, title_text):
     assert client.get("/api/page/AI").status_code == 200
 
 
+def test_a_merge_into_an_old_page_with_a_backtick_is_refused(
+        client, seeded_config):
+    con = open_db(seeded_config.db_path)
+    try:
+        con.execute("INSERT INTO pages(title) VALUES ('a`b')")
+        con.commit()
+    finally:
+        con.close()
+    r = _rename(client, "AI", "a`b", allow_merge=True)
+    assert r.status_code == 422
+    assert "unsupported page-title syntax" in r.json()["detail"]
+
+
 def test_rename_follows_a_padded_ref_once_plain_space_titles_are_active(
         client, seeded_config):
     from pkm.server.sync_meta import set_plain_space_title_canonicalization

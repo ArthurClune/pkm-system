@@ -308,6 +308,47 @@ describe("a page load that loses its own lock", () => {
     expect(keys(env)).toEqual([entryKey(A, D2)]);
   });
 
+  // Nothing of it was there for another page load to send.
+  it("keeps a draft whose every write had failed, once there is room and the "
+     + "lock is back", async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    env.full = true;
+    expect(store.putDraft(D1, typed("x"))).toBe(false);
+    env.full = false;
+    env.takeBack(lockOf(A));
+    await settle();
+    expect(store.putDraft(D1, typed("xy"))).toBe(false);
+    await show(env);
+    expect(store.putDraft(D1, typed("xyz"))).toBe(true);
+    expect(entry(env, A, D1)).toMatchObject({ text: "xyz" });
+  });
+
+  it("keeps one again that had been removed before the lock went", async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    store.putDraft(D1, typed("x"));
+    store.remove(D1);
+    env.takeBack(lockOf(A));
+    await settle();
+    await show(env);
+    expect(store.putDraft(D1, typed("xy"))).toBe(true);
+  });
+
+  it("keeps no more of one whose last write alone had failed", async () => {
+    const { env, make } = await losing();
+    const store = await make();
+    store.putDraft(D1, typed("x"));
+    env.full = true;
+    expect(store.putDraft(D1, typed("xy"))).toBe(false);
+    env.full = false;
+    env.takeBack(lockOf(A));
+    await settle();
+    await show(env);
+    expect(store.putDraft(D1, typed("xyz"))).toBe(false);
+    expect(entry(env, A, D1)).toMatchObject({ text: "x" });
+  });
+
   it("with no Web Locks asks for nothing when shown", async () => {
     const env = fakeUnstoredEnv();
     const store = createUnstoredStore({ ...env.tab(A), locks: null });
@@ -661,6 +702,28 @@ describe("a page load that lives on after its entries were claimed", () => {
     expect(claims).toHaveLength(1);
     const next = await open(env, C);
     expect(idsOf(await next.claimEarlier())).toEqual([[D1, B2]]);
+  });
+
+  it("has what it wrote before it heard that its lock had gone claimed too",
+     async () => {
+    const env = fakeUnstoredEnv();
+    const maker = await open(env);
+    maker.putBatch(B1, OPS, null);
+    const store = await open(env, B);
+    const claims: Claim[] = [];
+    let wrote = false;
+    store.onLaterClaim((claim) => {
+      claims.push(claim);
+      if (claims.length === 1) wrote = maker.putBatch(B2, OPS, null);
+    });
+    await settle();
+    env.takeBack(lockOf(A));
+    await settle();
+    expect(wrote).toBe(true);
+    expect(idsOf(claims)).toEqual([[B1]]);
+    store.remove(B1);
+    await settle();
+    expect(idsOf(claims)).toEqual([[B1], [B2]]);
   });
 
   it("has what it keeps later claimed, though its lock was first found with "

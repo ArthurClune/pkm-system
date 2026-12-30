@@ -134,9 +134,11 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
   };
   /** This page load's entries, with the place each keeps when rewritten. */
   const own = new Map<BatchId, number>();
-  /** Those of `own` from before the lock was last lost. Another page load may
-   * have sent one since, and the server answers an id once: a draft's later
-   * text, kept under the same id, would be dropped. */
+  /** Those of `own` that have an entry, whatever became of a later write. */
+  const written = new Set<BatchId>();
+  /** Those that had one when the lock was lost. Another page load may have
+   * sent it since, and the server answers an id once: a draft's later text,
+   * kept under the same id, would be dropped. */
   const closed = new Set<BatchId>();
   /** What removing each claimed entry does. The id alone is the key: an
    * entry is never copied to a new owner, so no two owners hold one id. */
@@ -172,7 +174,7 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
       return new Promise<void>(() => undefined);
     }).catch(() => {
       ownLock = "none";
-      for (const id of own.keys()) closed.add(id);
+      for (const id of written) closed.add(id);
     });
   };
   askForOwn();
@@ -184,8 +186,10 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     const order = own.get(id) ?? nextOrder();
     own.set(id, order);
     const seen = parsePosition(read(POSITION_KEY));
-    return write(entryKey(owner, id),
-                 serialiseEntry(entryOf({ id, order, replica, seen })));
+    const kept = write(entryKey(owner, id),
+                       serialiseEntry(entryOf({ id, order, replica, seen })));
+    if (kept) written.add(id);
+    return kept;
   };
 
   const entriesOf = (from: ClientId): Entry[] =>
@@ -228,7 +232,8 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
 
   /** Gives out the claim on a page load whose lock this one now holds. The
    * result settles when the lock is to go back, with whether the claim left
-   * an entry. */
+   * an entry of its own. The page may have written another meanwhile, before
+   * it heard that its lock had gone. */
   const giveOut = async (
     from: ClientId, give: (claim: Claim | null) => void,
   ): Promise<boolean> => {
@@ -236,7 +241,8 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
     give(taken?.claim ?? null);
     if (taken === undefined) return false;
     await taken.done;
-    return entriesOf(from).length > 0;
+    const claimedIds = new Set(taken.claim.entries.map((e) => e.id));
+    return entriesOf(from).some((e) => claimedIds.has(e.id));
   };
 
   /** `from` may be asked for again, its lock given back. What it kept since
@@ -291,6 +297,7 @@ export function createUnstoredStore(deps: UnstoredDeps): UnstoredStore {
       return entry?.kind === "draft" ? entry : null;
     },
     remove(id) {
+      written.delete(id);
       if (own.delete(id)) erase(entryKey(owner, id));
       claimed.get(id)?.();
     },

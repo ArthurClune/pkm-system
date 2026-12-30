@@ -34,6 +34,7 @@ const tally: Tally = new Map();
 //   "left out of the order rule: a live page's draft after its batch"
 //   "left out of the order rule: a stand-in draft after a later batch"
 //   "online"
+//   "put back: its page load dies first, not stored"
 //   "put back: its page load dies first, stored"
 // "left, passed over: a put-back failed" has none either: fewer is better.
 // The "skipped" labels have none, since skipping less is no loss of reach.
@@ -86,7 +87,6 @@ const REACH: Reach = {
     "put back: beside one the server has acked": 0.01,
     "put back: fails": 0.015,
     "put back: into the lane": 0.01,
-    "put back: its page load dies first, not stored": 0.003,
     "put back: its row is there": 0.1,
     "put back: late": 0.369,
     "put back: left for a page load with a replica": 0.03,

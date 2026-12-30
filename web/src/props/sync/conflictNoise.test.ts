@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { BatchId, ClientId } from "../../api/brands";
 import { conflictLane, conflictNoise, type ConflictNoiseRun, type LaneClient,
-         overwrittenTarget, textEditors } from "./conflictNoise";
+         overtookAtDeath, overwrittenTarget, textEditors } from "./conflictNoise";
 import type { DeleteRecord, RenameRecord } from "./serverControl";
 import { batchIdOf, canonicalTitleOf, clientIdOf, seqOf, uidOf } from "../../test-helpers";
 
@@ -117,6 +117,12 @@ describe("conflictLane", () => {
   test("not a lost reply ahead of a deferred batch that was itself a lane batch", () => {
     const c = client({ laneBatches: [id("a1")], ...died(FIRST, "a1") });
     expect([...conflictLane([c], landed("a2", "a1", "a3"), enqueued)]).toEqual([id("a1")]);
+  });
+
+  test("a lane batch of an earlier page load, a row since, overtakes nothing", () => {
+    const c = client({ lostReplyBatches: [], laneBatches: [id("a2")],
+                       ...died(SECOND, "a1", "a2") });
+    expect(overtookAtDeath(c, id("a1"), id("a2"))).toBe(false);
   });
 
   test("holds every lane batch, landed or not", () => {

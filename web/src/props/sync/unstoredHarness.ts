@@ -409,7 +409,7 @@ async function runUnstored(
       // A repair can end while the other tab dies, and its put-back then goes.
       const waits = holder.putBacks.length === calls;
       const during = c.busy === "recovery" || c.busy === "poison"
-        ? waits && holder.queue.holds(c.busy) : reached;
+        ? waits && holder.queue.holds(c.busy) && holder.leftOnDevice() > 0 : reached;
       if (during) count(`late claim during: ${c.busy}`);
     } finally {
       releases.forEach((release) => { release(); });

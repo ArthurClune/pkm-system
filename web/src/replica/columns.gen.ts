@@ -70,6 +70,10 @@ export interface Columns {
   attribute_title: CanonicalTitle | null;
   next_sidebar_order_idx: SidebarOrderIdx;
   latest_seq: SyncSeq;
+  event_seq: SyncSeq | null;
+  event_from: CanonicalTitle | null;
+  event_to: CanonicalTitle | null;
+  event_merged: number | null;
   applied_rowid: number;
   after_batch_rowid: number;
   log_at: number;
@@ -173,6 +177,10 @@ export const COLUMN_META: { readonly [K in keyof Columns]: ColumnMeta } = {
   attribute_title: { brand: "CanonicalTitle", base: "text", nullable: true, literals: null },
   next_sidebar_order_idx: { brand: "SidebarOrderIdx", base: "int", nullable: false, literals: null },
   latest_seq: { brand: "SyncSeq", base: "int", nullable: false, literals: null },
+  event_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
+  event_from: { brand: "CanonicalTitle", base: "text", nullable: true, literals: null },
+  event_to: { brand: "CanonicalTitle", base: "text", nullable: true, literals: null },
+  event_merged: { brand: null, base: "int", nullable: true, literals: null },
   applied_rowid: { brand: null, base: "int", nullable: false, literals: null },
   after_batch_rowid: { brand: null, base: "int", nullable: false, literals: null },
   log_at: { brand: null, base: "int", nullable: false, literals: null },

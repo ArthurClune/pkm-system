@@ -125,6 +125,12 @@
     "copySeq": [
       "SyncSeq"
     ],
+    "event_seq": [
+      "SyncSeq"
+    ],
+    "eventSeq": [
+      "SyncSeq"
+    ],
     "client_id": [
       "ClientId"
     ],
@@ -417,6 +423,7 @@
     ],
     "SyncSeq": [
       "server/src/pkm/contracts/",
+      "server/src/pkm/server/page_events.py",
       "web/src/ids.ts",
       "web/src/replica/db.ts",
       "web/src/sync/wire.ts"

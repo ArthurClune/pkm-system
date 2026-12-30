@@ -7,11 +7,13 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
+from typing import NamedTuple
 
-from pkm.contracts.ops import BlockUid, Sha256Hex, SyncSeq
+from pkm.contracts.ops import NO_SEQ, BlockUid, Sha256Hex, SyncSeq
 from pkm.database import Db
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
+from pkm.server.page_events import PageEvent
 from pkm.server.replay_core import ROW_CHARS, BlockRewrite
 from pkm.server.sync_meta import latest_seq
 
@@ -149,6 +151,64 @@ def prune_page_deletions(db: Db, now_ms: int) -> None:
     it: deleted_at is unindexed, so a rename must not pay a scan for it."""
     db.execute("DELETE FROM page_deletions WHERE deleted_at < ?",
                (now_ms - BLOCK_REWRITE_RETENTION_MS,))
+
+
+class SeenEvents(NamedTuple):
+    """The events after `since`, in order, and the journal head."""
+    since: SyncSeq
+    head: SyncSeq
+    events: tuple[PageEvent, ...]
+
+
+# The head comes first, on a row of its own with a NULL `event_seq`, so it is
+# read when no event is newer. `since` is a scalar the seek on each `seq`
+# index can use; an OR on the head there would scan both tables.
+_EVENTS_AFTER = """
+    WITH journal AS MATERIALIZED (
+      SELECT head, CASE WHEN :seen_seq > head THEN 0
+                        ELSE :seen_seq END AS since
+        FROM (SELECT COALESCE(MAX(seq), 0) AS head FROM changes))
+    SELECT head AS latest_seq, NULL AS event_seq, NULL AS event_from,
+           NULL AS event_to, NULL AS event_merged
+      FROM journal
+    UNION ALL
+    SELECT head, seq, old_title, new_title, merged
+      FROM journal CROSS JOIN page_renames WHERE seq > since
+    UNION ALL
+    SELECT head, seq, title, NULL, 0
+      FROM journal CROSS JOIN page_deletions WHERE seq > since
+     ORDER BY event_seq"""
+
+_EVENTS_UP_TO = """
+    SELECT seq AS event_seq, old_title AS event_from, new_title AS event_to,
+           merged AS event_merged
+      FROM page_renames WHERE seq <= :up_to
+    UNION ALL
+    SELECT seq, title, NULL, 0 FROM page_deletions WHERE seq <= :up_to
+     ORDER BY event_seq"""
+
+
+def _event_of(row: Row) -> PageEvent:
+    seq, old = row["event_seq"], row["event_from"]
+    assert seq is not None and old is not None  # NULL on the head's row only
+    return PageEvent(seq, old, row["event_to"], bool(row["event_merged"]))
+
+
+def load_events(db: Db, seen_seq: SyncSeq) -> SeenEvents:
+    """The renames, merges and deletes after the journal position a batch was
+    made against. A `seen_seq` beyond the head comes from a replaced
+    database: `since` is then 0, and every event counts."""
+    head_row, *rows = db.select(_EVENTS_AFTER, {"seen_seq": seen_seq})
+    head = head_row["latest_seq"]
+    return SeenEvents(NO_SEQ if seen_seq > head else seen_seq, head,
+                      tuple(_event_of(row) for row in rows))
+
+
+def load_older_events(db: Db, up_to: SyncSeq) -> tuple[PageEvent, ...]:
+    """The rest of the record: with `up_to` a load's `since`, the events that
+    load left out."""
+    return tuple(_event_of(row) for row in
+                 db.select(_EVENTS_UP_TO, {"up_to": up_to}))
 
 
 def stale_titles(db: Db,

@@ -230,7 +230,9 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 -- still arrive.
 -- base_seq and after_seq are the journal positions the titles in the text
 -- before and after are as of: for a route's rows, the journal head before
--- its first write, and its event's seq (page_renames, page_deletions).
+-- its first write, and its event's seq (page_renames, page_deletions). A
+-- route with no event, a daily note's delete or the title migration, gives
+-- the head after its last write.
 -- copy_seq is what an inline row's copied text is as of, and sent_by the
 -- client whose op wrote the row. All four are NULL on a row from before
 -- they existed, and on an op's rows.

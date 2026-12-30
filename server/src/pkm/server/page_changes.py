@@ -14,11 +14,11 @@ from pkm.refs import CanonicalTitle, normalize_title
 from pkm.rename import rewrite_title_refs_map, spelled_or_canonical
 from pkm.server.block_authors import NOBODY
 from pkm.server.replay_core import delete_rows, rename_rows
-from pkm.server.rewrite_log import (journal_head, prune_block_rewrites,
+from pkm.server.rewrite_log import (prune_block_rewrites,
                                     prune_page_deletions, record_deletion,
                                     record_rename, write_steps)
 from pkm.server.store import reindex_refs_for_text, set_block_authors
-from pkm.server.sync_meta import title_reader
+from pkm.server.sync_meta import latest_seq, title_reader
 from pkm.text_limits import (TextLimitViolation, describe_text_limit,
                              rewrite_text_limit_violation)
 from pkm.unlink import (DeleteBlocker, DeletePlan, SourceBlock,
@@ -119,7 +119,7 @@ def rewrite_snapshotted_blocks(
             )
             changed.append((uid, original_text, new_text))
         reindex_refs_for_text(db, uid, new_text, now_ms)
-    after = journal_head(db) if after_seq is None else after_seq
+    after = latest_seq(db) if after_seq is None else after_seq
     write_steps(db, [
         (uid, rename_rows(original_text, new_text, replacements, canonical,
                           base_seq, after))
@@ -230,7 +230,7 @@ def rename_page_rows(db: Db, page_id: PageId,
                      now_ms: int, canonical: Callable[[str], str]) -> None:
     """Rename in place while preserving the public composed behavior."""
     snapshots = _snapshot_referencing_blocks(db, page_id)
-    base_seq = journal_head(db)
+    base_seq = latest_seq(db)
     _retitle_page_row(db, page_id, new_title, now_ms)
     seq = record_rename(db, old_title, new_title, False, now_ms)
     retitle_sidebar_entry(db, old_title, new_title)
@@ -245,7 +245,7 @@ def merge_page_rows(db: Db, source_id: PageId,
     """Merge a page while preserving stable blocks, subtrees, refs and
     sidebar."""
     snapshots = _snapshot_referencing_blocks(db, source_id)
-    base_seq = journal_head(db)
+    base_seq = latest_seq(db)
     _append_page_rows(db, source_id, target_id, now_ms)
     seq = record_rename(db, old_title, new_title, True, now_ms)
     retitle_sidebar_entry(db, old_title, new_title)
@@ -296,7 +296,7 @@ def delete_page_unlinking(db: Db, page_id: PageId,
     plan = plan_delete(db, page_id, title)
     if plan.blockers:
         raise DeleteBlockedError(plan.blockers)
-    base_seq = journal_head(db)
+    base_seq = latest_seq(db)
     originals: dict[BlockUid, str] = {}
     for uid, new_text in plan.rewrites.items():
         current = db.select_one(
@@ -312,7 +312,7 @@ def delete_page_unlinking(db: Db, page_id: PageId,
         reindex_refs_for_text(db, uid, new_text, now_ms)
     delete_page_rows(db, page_id, title)
     after_seq = (record_deletion(db, title, now_ms)
-                 if date_for_title(title) is None else journal_head(db))
+                 if date_for_title(title) is None else latest_seq(db))
     write_steps(db, [
         (uid, delete_rows(originals[uid], new_text, title,
                           uid in plan.unlinked, plan.inlined.get(uid, {}),

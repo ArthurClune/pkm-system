@@ -20,11 +20,6 @@ from pkm.server.sync_meta import latest_seq
 BLOCK_REWRITE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 
 
-def journal_head(db: Db) -> SyncSeq:
-    """The position a record written now is as of."""
-    return latest_seq(db)
-
-
 def write_steps(
     db: Db, steps: Sequence[tuple[BlockUid, Sequence[BlockRewrite]]],
     now_ms: int,
@@ -47,7 +42,7 @@ def record_rename(db: Db, old: CanonicalTitle, new: CanonicalTitle,
     Call it straight after the page row is retitled or removed. A device's
     cursor can stop at any journal row, so a later write under `seq` would
     count the rename as unseen by a device that has it."""
-    seq = journal_head(db)
+    seq = latest_seq(db)
     db.execute(
         "INSERT INTO page_renames(old_title, new_title, merged, seq,"
         " renamed_at) VALUES (?,?,?,?,?)",
@@ -58,8 +53,10 @@ def record_rename(db: Db, old: CanonicalTitle, new: CanonicalTitle,
 
 def record_deletion(db: Db, title: CanonicalTitle, now_ms: int) -> SyncSeq:
     """Records a page delete at the journal head, and returns that head.
-    Call it after the delete, so that the head covers its journal rows."""
-    seq = journal_head(db)
+    Call it after the delete, so that the head covers its journal rows. The
+    caller prunes (`prune_page_deletions`): a daily note's delete records
+    nothing and still prunes."""
+    seq = latest_seq(db)
     db.execute(
         "INSERT INTO page_deletions(title, seq, deleted_at) VALUES (?,?,?)",
         (title, seq, now_ms))

@@ -29,8 +29,8 @@ from pkm.server.page_changes import (
     retitle_sidebar_entry,
     rewrite_snapshotted_blocks,
 )
-from pkm.server.rewrite_log import journal_head
 from pkm.server.sync_meta import (
+    latest_seq,
     plain_space_title_canonicalization_active,
     rotate_database_generation,
     set_plain_space_title_canonicalization,
@@ -214,7 +214,7 @@ def apply_title_migration(
             old: new for old, new in plan.replacements.items()
         }
 
-        base_seq = journal_head(db)
+        base_seq = latest_seq(db)
         pages_retitled = 0
         for group in plan.groups:
             if not group.has_clean_twin:

@@ -910,7 +910,9 @@ def no_link_lost_unseen(edit: Edit, was: str, now: str,
     base did, but for its links and copies.
     Where the sender's own link ends at a page it did not mean (`misread`),
     the other title is that fault, and `PageLinks.judge` says whether it is
-    accepted. That excuses no link that goes plain."""
+    accepted. So it is where the link stays as typed, to a title that a page
+    has had in between (`PageLinks.typed_ahead`). That excuses no link that
+    goes plain."""
     if now == was or was in after:
         return
     fewer = link_counts(was) - link_counts(now)
@@ -983,7 +985,8 @@ def judge_edit(links: PageLinks, edit: Edit, client: ClientId, alone: bool,
     no_link_lost_unseen(edit, was, now, after.values(), [
         name for name, end in link_pairs(edit.sent, now)
         if not device
-        or any(links.meant(name, at) != end for at in {*reads, synced})])
+        or any(links.meant(name, at) != end for at in {*reads, synced})
+        or name == end and links.typed_ahead(name, edit.base, client, synced)])
     if alone:
         names = link_counts(edit.sent)
         own_edits_never_conflict(

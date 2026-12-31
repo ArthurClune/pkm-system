@@ -287,6 +287,22 @@ class PageLinks:
                 and self.moments[found[0]].opens.get(name) is None
                 and self.moments[-1].opens.get(name) != page)
 
+    def typed_ahead(self, name: str, base: str, client: ClientId,
+                    synced: int) -> bool:
+        """The text `base` is one `client` sent before, and no page it had
+        seen had the title `name`. One had been renamed to it when that text
+        arrived, and has left it since."""
+        rewrites = list(self._rewrites(base, len(self.moments)))
+        if not rewrites:
+            return False
+        at, start = rewrites[-1]
+        sent = self.moments[at]
+        page = sent.opens.get(name)
+        return (sent.by == client and page is not None
+                and all(name not in self.moments[i].opens
+                        for i in (start, synced))
+                and self.moments[-1].opens.get(name) != page)
+
     def outlasted(self, base: str, client: ClientId, synced: int
                   ) -> list[int]:
         """An edit `client` sent since its sync had its text `base` changed as

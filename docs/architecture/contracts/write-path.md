@@ -248,8 +248,8 @@ count for a title are those with `since` < `seq` <= `until`:
 
 A link can still end at another page than its writer meant, or go plain, and a
 copy can be kept that nobody needs. Each case below is accepted, and in each
-but the last the words are kept. For a batch with a `seen_seq`, `props/page_links.LIMITS`
-and `own_edits_never_conflict` allow these and no others. Each has a history in
+but the last the words are kept. For a batch with a `seen_seq`, `props/page_links.LIMITS`,
+`own_edits_never_conflict` and `no_link_lost_unseen` allow these and no others. Each has a history in
 `props/test_page_links.LIMITS`, or a test of its own where no allowance is
 needed:
 
@@ -266,6 +266,7 @@ needed:
 | an edit adds a link to a title whose page has left it, and a page the block linked was merged into the next page of that title | a needless copy is kept, whether or not the edit takes another link out | the block's link to the title looks like [one typed since](#a-link-typed-back) |
 | an edit adds a link to a title whose page has left it, and a copy for a deleted block brought a link to the page that has the title since | a needless copy is kept | the copy's step does not cover the page's change, so its link to the title looks like [one typed since](#a-link-typed-back) |
 | a link [formed where a copy joins the text](#links-in-a-stale-batch), its title one that another link of the text ends at | it can open the page that took the title | links are moved by title and not by place. No property draws a `((ref))` inside a link's brackets, so none allows for it |
+| an edit adds a link to a title that no page had at the sync. A page was renamed to it by the time the edit arrived, and has left it since. Then the client's next edit arrives, from the same sync | the link lands as typed, so it makes a new page or opens another one, though the block showed that page's next title. No copy is kept | the title was unnamed when the user typed it, so nothing says which page they meant. The block's link is the server's rewrite of the same words, and nobody else's go |
 | an edit takes a link out past an op's step that is [in doubt](#a-link-typed-back): another client's edit of the same words, or one of its own that the walk does not start with. A tab reloaded is another client, so its queue can meet the step of an edit it sent before the reload | a needless copy is kept | nothing says whose link goes. `own_edits_never_conflict` needs no allowance for it: someone else has typed since, or the queue does not go on from its last edit |
 | an edit takes a link out, and another of its titles was taken by a page between two syncs of the device, each with an edit queued after it, and has moved since | a needless copy is kept | the walk is [in doubt](#a-link-typed-back), so any link that goes is kept |
 | an edit takes a link out. Another user has typed a link in its place since, to a page that now has the title the first one's page had, so the block's text is one the walk goes through | the user's link goes too, with no copy | the text is the same, and no title that the edit still links tells the two pages apart. Its sender did take out what stood there |

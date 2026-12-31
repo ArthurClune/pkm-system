@@ -2,7 +2,7 @@
 page that took the title since. Unmarked: these run in the default suite.
 `typed_back` draws two of the three too rarely to rely on."""
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 
 import pytest
@@ -15,7 +15,7 @@ from pkm.test_data.ids import client_id_of, order_idx_of, raw_title_of, uid_of
 from props.harness import (FreshApp, fresh_app, read_db,
                            template_db_path)
 from props.model import CLIENT, MBlock
-from props.page_links import Draft, PageLinks, link_pairs
+from props.page_links import Draft, Moment, PageLinks, link_pairs
 from props.strategies import PAGES, TITLES
 from props.test_ops_state import (UIDS, Edit, OpsMachine, _head,
                                   _untracked_texts, judge_edit,
@@ -309,6 +309,13 @@ LIMITS = {
         ("send", "d2@2", "k [[Aa]] [[Dd]]", "k [[Aa]] [[Dd]] x",
          "k [[Dd]] x")),
         "k Dd x", ["k [[Bb]] [[Dd]]", "k [[Bb]] Dd x"], "taken_between"),
+    "a link typed to a title no page had": Limit((
+        ("type", "[[Dd]] [[Aa]]"), ("page", "Cc"), ("read", D),
+        ("rename", "Aa", "Bb"),
+        ("send", D, "[[Dd]] [[Aa]]", "[[Dd]] [[Aa]] [[Bb]]"),
+        ("rename", "Bb", "Cc"),
+        ("send", D, "[[Dd]] [[Aa]] [[Bb]]", "[[Dd]] [[Aa]] [[Bb]] x")),
+        "[[Dd]] [[Cc]] [[Bb]] x", [], "typed_ahead"),
     "a link added, a page merged into its title": Limit((
         ("type", "[[Aa]] k"), ("page", "Bb"), ("read", D), ("delete", "Bb"),
         ("page", "Bb"), ("rename", "Aa", "Bb"),
@@ -330,7 +337,8 @@ JUDGED_IN = {"reopened": "own_edits_never_conflict",
              "came_back": "own_edits_never_conflict",
              "merged_into": "own_edits_never_conflict",
              "taken_between": "own_edits_never_conflict",
-             "came_with_a_copy": "own_edits_never_conflict"}
+             "came_with_a_copy": "own_edits_never_conflict",
+             "typed_ahead": "no_link_lost_unseen"}
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -400,6 +408,30 @@ def test_each_limit_is_needed(monkeypatch: pytest.MonkeyPatch, name: str
     monkeypatch.setattr(PageLinks, limit.allowance, lambda *_: False)
     expect_caught(lambda: _play(limit.steps), JUDGED_IN.get(
         limit.allowance, "links_open_their_pages"))
+
+
+@pytest.mark.parametrize("sender,at_sync,between,at_end,allowed", [
+    (D, {}, {"Bb": 7}, {}, True),
+    (D, {}, {"Bb": 7}, {"Bb": 8}, True),        # another page has it since
+    ("d1", {}, {"Bb": 7}, {}, False),           # another client's words
+    (D, {"Bb": 7}, {"Bb": 7}, {}, False),       # the sender saw the page
+    (D, {}, {}, {}, False),                     # no page took the title
+    (D, {}, {"Bb": 7}, {"Bb": 7}, False),       # the page has it still
+])
+def test_what_a_link_typed_ahead_is(sender, at_sync, between, at_end, allowed
+                                    ) -> None:
+    text = "k [[Bb]]"
+    start = Moment("k", at_sync, frozenset(), None, None, (), None, None)
+    app = fresh_app(template_db_path())
+    try:
+        links = PageLinks(app, UIDS[0], [
+            start,
+            replace(start, text="[[Cc]]", opens=between, sent=(text,),
+                    by=client_id_of(sender), asof=0),
+            replace(start, opens=at_end)])
+        assert links.typed_ahead("Bb", text, client_id_of(D), 0) == allowed
+    finally:
+        app.close()
 
 
 def test_the_same_text_read_at_the_sync_needs_no_limit(

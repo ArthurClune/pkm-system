@@ -794,16 +794,14 @@ class OpsMachine(RuleBasedStateMachine):
             assert block_refs.get(uid, set()) == set(parsed.block_refs), uid
 
 
-# Floors: half the lowest share over 36 unseeded merge runs, 2026-12-30. From
-# 36 runs of 2026-12-31, for the labels that turn on which titles a text
-# links: "batch: ...", "kept texts", "skip: text_limit", "text: ...",
-# "update_text: ...", "update_text replay: ..." and
-# "update_text hash: replay". The "seed" ones are from 60 runs, 2026-12-26
-# and 2026-12-28: a seed is drawn before any rule.
+# Floors: well under the lowest share over 52 unseeded merge runs, 2026-12-30
+# and 2026-12-31, and most at half of it. The "seed" ones are from 60 runs,
+# 2026-12-26 and 2026-12-28: a seed is drawn before any rule. The shares of
+# single labels swing: one gate run had "delete page blocker:
+# used_as_attribute" in 22 of 428 examples, and none of the 52 under 83.
 # No floor, under twelve events in some run:
 #   "delete page blocker: limit"
 #   "offline over the cap: first delete refused"
-#   "offline over the cap: one step"
 #   "offline over the cap: second delete refused"
 #   "offline over the cap: two steps"
 #   "offline: a queued edit links a dropped title again"
@@ -828,34 +826,35 @@ class OpsMachine(RuleBasedStateMachine):
     "create: on a page renamed since": 0.036,
     "delete hash: absent": 0.541,
     "delete hash: block gone": 0.804,
-    "delete hash: match": 0.149,
-    "delete hash: stale": 0.153,
-    "delete page blocker: used_as_attribute": 0.063,
+    "delete hash: match": 0.136,
+    "delete hash: stale": 0.126,
+    "delete page blocker: used_as_attribute": 0.049,
     "delete page: 200": 0.67,
     "delete page: 404": 1.086,
     "delete page: 409": 0.116,
-    "delete unless: another's words": 0.111,
-    "delete unless: another's words below": 0.092,
-    "delete unless: own words alone": 0.076,
+    "delete unless: another's words": 0.067,
+    "delete unless: another's words below": 0.055,
+    "delete unless: own words alone": 0.06,
     "kept texts": 1.372,
-    "merge page: 200": 0.386,
+    "merge page: 200": 0.27,
     "merge page: 404": 0.03,
     "move: onto a page renamed since": 0.022,
+    "offline over the cap: one step": 0.012,
     "rename page: 200": 0.251,
     "rename page: 404": 0.081,
     "rename page: 409": 0.043,
     "replay": 0.631,
-    "reuse": 0.912,
+    "reuse": 0.514,
     "seed: dense or empty": 0.026,
     "seed: gapped": 0.367,
     "skip: block_not_found": 7.992,
-    "skip: cycle": 0.137,
+    "skip: cycle": 0.135,
     "skip: page_deleted": 0.016,
     "skip: parent_not_found": 0.246,
     "skip: text_limit": 0.034,
-    "status: 200": 3.576,
+    "status: 200": 3.546,
     "status: 400": 0.349,
-    "text: named no page then": 0.061,
+    "text: named no page then": 0.037,
     "text: past a limit": 0.107,
     "text: sent again, as old as the route's": 0.015,
     "update_text hash: absent": 1.502,
@@ -863,9 +862,9 @@ class OpsMachine(RuleBasedStateMachine):
     "update_text hash: match": 0.483,
     "update_text hash: replay": 0.339,
     "update_text hash: stale": 0.332,
-    "update_text replay: conflict, edit rewritten": 0.114,
+    "update_text replay: conflict, edit rewritten": 0.078,
     "update_text replay: over the length cap, gone titles unlinked": 0.034,
-    "update_text: current text a rewrite starts from": 0.122,
+    "update_text: current text a rewrite starts from": 0.069,
     "update_text: identical, its links moved": 0.049,
 }, "example")
 def test_ops() -> None:
@@ -1272,7 +1271,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
         machine.teardown()
 
 
-# Floors: half the lowest share over 36 unseeded merge runs, 2026-12-31.
+# Floors: half the lowest share over 69 unseeded merge runs, 2026-12-31.
 # No floor, under ten events in some run:
 #   "page links: a later edit of a queue, its text sent again by another client"
 #   "page links: a later edit of a queue, read as of the last sync"
@@ -1297,7 +1296,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
     "page links: opens the page meant": 1.026,
     "rename page: 200": 0.697,
     "status: 200": 1.38,
-    "text: a link added after a rename": 0.01,
+    "text: a link added after a rename": 0.006,
     "text: a link typed back is kept": 0.049,
     "text: a rename after a user typed over the block": 0.047,
     "text: named no page then": 0.057,

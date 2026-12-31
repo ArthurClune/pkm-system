@@ -65,9 +65,13 @@ def _land(text: str, *events: PageEvent, steps: Sequence[RewriteStep] = (),
 
 
 def _drops(sent: str, current: str, *events: PageEvent,
-           steps: Sequence[RewriteStep] = (), seen: int | None = 0) -> bool:
-    return drops_typed_link(sent, current, steps, _age(seen, steps),
-                            PageEvents(events), canonical)
+           steps: Sequence[RewriteStep] = (), seen: int | None = 0,
+           landed: str | None = None) -> bool:
+    text = _land(sent, *events, steps=steps, seen=seen
+                 ).text if landed is None else landed
+    assert text is not None
+    return drops_typed_link(sent, text, current, steps, _age(seen, steps),
+                            PageEvents(events), canonical, ME)
 
 
 def _padded(head: str, length: int = FULL) -> str:
@@ -432,7 +436,78 @@ def test_the_walk_counts_only_from_the_age():
     events = [_rename(3, A, B), _rename(6, A, C), _rename(9, A, D)]
     steps = [_step(1, 5, sent_by=OTHER)]
     assert _drops("[[A]]", "[[A]]", *events, steps=steps, seen=4)
-    assert not _drops("[[A]]", "[[B]]", *events, steps=steps, seen=4)
+    # Counted from the walk's start, B would be a link typed back.
+    assert not _drops("[[A]]", "[[B]]", *events, steps=steps, seen=4,
+                      landed="[[C]] [[B]]")
+    # The other client's A went to B, so an edit that takes B out is kept.
+    assert _drops("[[A]]", "[[B]]", *events, steps=steps, seen=4)
+
+
+# The device's text is from after A became B, the other's from before: its
+# step brought the block a link to B, though A is gone inside that step.
+MIXED = [_rename(3, A, B), _delete(6, A), _rename(8, X, Y)]
+OTHERS_STEPS = [
+    [_step(1, 8, sent_by=OTHER)],
+    # one that took a route's age: the rename at 8 is not that route's
+    [_step(4, 5), _step(5, 8)],
+]
+
+
+@pytest.mark.parametrize("steps", OTHERS_STEPS)
+@pytest.mark.parametrize("current,landed,kept", [
+    ("[[B]]", "A x", True),
+    ("[[B]]", "A x [[B]]", False),
+    ("[[B]] [[B]]", "A x [[B]]", True),
+    ("[[B]] #B", "A [[B]] [[B]]", False),
+    ("[[B]] #C", "A x [[B]]", True),
+    ("no link", "A x", False),
+])
+def test_past_another_clients_step_any_link_that_goes_is_kept(
+        steps, current, landed, kept):
+    assert _drops("[[A]] x", current, *MIXED, steps=steps, seen=4,
+                  landed=landed) == kept
+
+
+def test_a_page_that_took_the_title_inside_anothers_step_is_no_excuse():
+    events = [_delete(3, A), _rename(6, X, A)]
+    walk = [_step(4, 8, sent_by=OTHER)]
+    assert _drops("[[A]] x", "[[A]]", *events, steps=walk, seen=1,
+                  landed="A x")
+    assert not _drops("[[A]] x", "[[A]]", *events, steps=[_step(4, 6)],
+                      seen=1, landed="A x")
+
+
+@pytest.mark.parametrize("steps,sent", [
+    # the block's own rewrite, or the device's own edit
+    ([_step(5, 6)], "[[A]] x"),
+    ([_step(4, 8, sent_by=ME)], "[[A]] x"),
+    # the edit's text has its age from the step
+    ([_step(5, 8)], "[[A]] x"),
+    # no link of this text moves
+    *((steps, "[[C]] x") for steps in OTHERS_STEPS),
+])
+def test_a_link_the_sender_took_out_is_no_sign_in_any_other_case(steps, sent):
+    assert not _drops(sent, "[[B]]", *MIXED, steps=steps, seen=4,
+                      landed="A x")
+
+
+def test_an_own_step_is_no_excuse_for_a_title_looked_up_again():
+    # The device sent the text before it saw X become A, and again after.
+    events = [_rename(3, X, A), _delete(6, A)]
+    walk = [_step(1, 8, sent_by=ME)]
+    assert _land("[[A]]", *events, steps=walk, seen=4).text == "A"
+    assert _drops("[[A]]", "[[A]]", *events, steps=walk, seen=4)
+    # as old as the step, the title stays as sent; as new, no step says it
+    assert not _drops("[[A]]", "[[A]]", *events, steps=walk, seen=1)
+
+
+def test_a_link_that_stays_as_sent_is_no_sign_past_another_clients_step():
+    # A took its name after the device synced, and moved on. To the other's
+    # text, from in between, it was the page that B is now.
+    events = [_rename(3, X, A), _rename(6, A, B)]
+    steps = [_step(4, 8, sent_by=OTHER)]
+    assert _land("[[A]] x", *events, steps=steps, seen=2).text == "[[A]] x"
+    assert not _drops("[[A]] x", "[[B]]", *events, steps=steps, seen=2)
 
 
 def test_without_an_age_no_link_was_typed_back():
@@ -713,8 +788,8 @@ def test_an_op_step_ends_where_its_text_was_brought_to():
         age = _age(4, first)
         assert land_text("[[A]] two", first, age, events, canonical, None
                          ).text == "[[C]] two"
-        return drops_typed_link("[[A]] two", stored, first, age, events,
-                                canonical)
+        return drops_typed_link("[[A]] two", "[[C]] two", stored, first, age,
+                                events, canonical, ME)
 
     assert next_edit_drops(None, None)
     # the head would say that the text had been through the rename at 8

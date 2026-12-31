@@ -866,7 +866,7 @@ class OpsMachine(RuleBasedStateMachine):
     "update_text replay: conflict, edit rewritten": 0.114,
     "update_text replay: over the length cap, gone titles unlinked": 0.034,
     "update_text: current text a rewrite starts from": 0.122,
-    "update_text: identical after stale unlink": 0.049,
+    "update_text: identical, its links moved": 0.049,
 }, "example")
 def test_ops() -> None:
     run_state_machine_as_test(OpsMachine, settings=settings(
@@ -1216,7 +1216,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
 #   "update_text replay: clean"
 #   "update_text replay: conflict"
 #   "update_text replay: identical"
-#   "update_text: identical after stale unlink"
+#   "update_text: identical, its links moved"
 @merge_floors({
     "batch: records a rewrite": 0.385,
     "batch: stale": 0.405,

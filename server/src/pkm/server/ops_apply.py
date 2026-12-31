@@ -572,7 +572,7 @@ def _hashed_edit_context(
         db, age.since, min((step.oldest_copy for step in walk.steps
                             if step.oldest_copy is not None), default=None)))
     outcome = classify_text_edit(op.text, walk, age, events, held.text,
-                                 canonical, replay.allowance)
+                                 canonical, client_id, replay.allowance)
     if outcome.kind in ("identical", "clean"):
         return TextEditContext(block, held, outcome)
     # only an edit that lands an entry pays for today's daily page and its

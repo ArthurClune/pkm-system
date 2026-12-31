@@ -926,3 +926,84 @@ def test_a_devices_own_queue_keeps_the_age_of_its_text(
     _send(post, _queue("other", SEE_A, SEE_A + " x"), False, seen)
     assert _note_text(client) == f"see [[{C}]] x"
     assert _copies(client) == []
+
+
+def test_a_link_another_device_sent_in_the_same_words_is_kept(
+        client, post, typed):
+    """Two devices sent one text, each meaning another page by it. The
+    second one's is deleted, so its edit takes out the first one's link."""
+    before = typed(SEE_A)
+    _rename(client, A, B)
+    seen = typed(SEE_A + " k")
+    _delete(client, A)
+    post(_edit(SEE_A, SEE_A + " k"), seen_seq=before, device="one")
+    assert _note_text(client) == f"see [[{B}]] k"
+    kept = _copies(client)
+    assert post(_edit(SEE_A + " k", SEE_A + " k x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see {A} k x"
+    assert _copies(client) == [*kept, f"see [[{B}]] k"]
+
+
+def test_a_link_typed_back_is_kept_past_another_devices_edit(
+        client, post, typed, seeded_config):
+    """The block ends at the text a delete left, through a merge undone by
+    the other device's edit. That edit's step takes the delete's age, and so
+    covers the merge, which never moved the link the block has now."""
+    base = f"see [[{A}]] [[{B}]]"
+    seen = typed(base)
+    _rename(client, B, C)
+    before = _head(seeded_config)
+    _delete(client, A)
+    typed(f"see [[{A}]] [[{C}]]")
+    _rename(client, A, B)
+    _delete(client, C)
+    typed(f"see [[{B}]] [[{C}]]")
+    _rename(client, B, C, merge=True)
+    again = f"see [[{B}]] [[{C}]]"
+    post(_edit(again, again), seen_seq=before, device="one")
+    now, kept = f"see [[{B}]] {C}", _copies(client)
+    assert _note_text(client) == now
+    assert post(_edit(base, base + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see {A} {C} x"
+    assert _copies(client) == [*kept, now]
+
+
+def test_a_link_an_own_earlier_edit_left_is_kept(
+        client, post, typed, seeded_config):
+    """The device queues two edits, and syncs between them. To the first a
+    title names a page to be made, to the second the one that took it."""
+    late = "Cognitive Science"
+    typed(f"[[{C}]] first")
+    typed("start")
+    before = _head(seeded_config)
+    _rename(client, A, B)
+    _rename(client, C, late)
+    middle = _head(seeded_config)
+    _delete(client, late)
+    first = f"start [[{A}]] [[{late}]]"
+    assert post(_edit("start", first), seen_seq=before) == []
+    now = f"start [[{B}]] [[{late}]]"
+    assert _note_text(client) == now
+    assert post(_edit(first, first + " x"), seen_seq=middle) == []
+    assert _note_text(client) == f"start [[{B}]] {late} x"
+    assert _copies(client) == [now]
+
+
+def test_a_link_typed_back_is_kept_past_the_devices_own_edit(
+        client, post, typed, seeded_config):
+    """As above, but the link that goes is one another user typed back."""
+    late = "Cognitive Science"
+    text = f"start [[{late}]]"
+    typed(f"[[{A}]] [[{C}]] first")
+    before = _head(seeded_config)
+    _rename(client, C, late)
+    middle = _head(seeded_config)
+    _delete(client, late)
+    _delete(client, A)
+    typed(text)
+    first = f"{text} [[{A}]]"
+    assert post(_edit(text, first), seen_seq=before) == []
+    assert _note_text(client) == f"{text} {A}"
+    assert post(_edit(first, first + " x"), seen_seq=middle) == []
+    assert _note_text(client) == f"start {late} {A} x"
+    assert _copies(client) == [f"{text} {A}"]

@@ -70,7 +70,7 @@ makes, checking in this order:
 | Bringing it up to date stopped [at a limit or the budget](#work-bounds-under-the-write-lock) | `over_limit`, with the links that would have moved made plain |
 | The walk ends at the block's current text, bringing the edit's up to date was charged, and the budget cannot pay to read the block's for a link typed back | the same |
 | The walk ends at another text than the block's | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
-| It ends at the block's, and the edit would take out [a link typed back](#a-link-typed-back) | Incoming wins; the overwritten text lands under a conflict header, however many links to the title the edit adds |
+| It ends at the block's, and the edit would take out [a link typed back](#a-link-typed-back), or another that may be one | Incoming wins; the overwritten text lands under a conflict header, however many links to the title the edit adds |
 | It ends at the block's, otherwise | Clean apply |
 
 | Edit | Outcome |
@@ -120,6 +120,23 @@ The events that count are the ones that moved the edit's link. So a title
 inside the walk too, and is not passed over as `unnamed`. The walk itself can
 have brought that title into the block, and a link typed back to it would
 otherwise be lost with no copy.
+
+A step [that an op left](#the-step-an-op-leaves) shows what the events did to
+the text its sender sent. The links of that text can have been to other pages
+than the block's, so past one the table can be wrong:
+
+| Step of the walk | What it says of the block's links | Reason |
+|---|---|---|
+| a route's | holds | it moved them |
+| of the client whose edit it is | holds, but for a title looked up again from `seen_seq` | the edit's text is as old as that one. But a queue's edits each name the sync they were made after, and the device can have seen a page take the title in between |
+| of another client | is in doubt | |
+| the first, naming no client | holds, however many events it covers | the edit's text takes its age from this step |
+| a later one that names no client and covers more than one event | is in doubt | a route's covers its own event alone, so [an op took this one's age](#the-step-an-op-leaves) |
+
+Such a step counts only when a title of the text sent is `moved` or `gone` by
+all the events that count. The edit then also conflicts if the text it would
+land as has fewer links to any title than the block's text. This only adds
+copies. One is needless where the sender took that link out.
 
 ### The step an op leaves
 

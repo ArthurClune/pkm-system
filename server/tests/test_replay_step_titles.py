@@ -664,7 +664,7 @@ def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     assert walk.blind
     outcome = replay_core.classify_text_edit(
         "[[z]] [[y]] #w", walk, None, PageEvents(()), "current",
-        lambda raw: canonical_title_of(raw))
+        lambda raw: canonical_title_of(raw), client_id_of("me_client"))
     assert (outcome.kind, outcome.text) == ("over_limit", "z y w")
 
 

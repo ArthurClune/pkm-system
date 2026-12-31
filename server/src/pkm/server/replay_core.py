@@ -7,6 +7,7 @@ charged to the work a batch may spend. Pure: the shell (`ops_apply`) reads
 the rows and the events and passes them in."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
@@ -26,7 +27,7 @@ from pkm.server.page_events import (END_OF_JOURNAL, Fate, PageEvents,
 from pkm.spans import splice, spliced_length
 from pkm.text_limits import (MAX_UNLINK_WORK, rewrite_nesting_violation,
                              unlink_refused)
-from pkm.unlink import block_ref_spans
+from pkm.unlink import block_ref_spans, linked_titles
 
 # Most steps an edit's walk takes. Each is one recorded rewrite of the same
 # block, so the bound only matters for a block renamed through a long chain
@@ -579,9 +580,26 @@ def _walked(steps: Sequence[RewriteStep]) -> Window:
     return Window(tuple(spans))
 
 
+def _has_anothers_step(steps: Sequence[RewriteStep], events: PageEvents,
+                       client_id: ClientId) -> bool:
+    """Whether one of `steps` moved the links of a text another client sent,
+    and not the block's own. One that kept a route's age (`in_place_of`)
+    names nobody, but covers more than the one event that a route's does. As
+    the walk's first it gave the edit's text its age, so the two agree."""
+    def is_anothers(at: int, step: RewriteStep) -> bool:
+        if step.sent_by is not None:
+            return step.sent_by != client_id
+        first = events.next_after(step.base_seq) if at > 0 else None
+        second = events.next_after(first) if first is not None else None
+        return second is not None and second <= step.after_seq
+
+    return any(is_anothers(at, step) for at, step in enumerate(steps))
+
+
 def drops_typed_link(
-    sent: str, current_text: str, steps: Sequence[RewriteStep],
+    sent: str, landed: str, current_text: str, steps: Sequence[RewriteStep],
     age: TextAge | None, events: PageEvents, canonical: Canonical,
+    client_id: ClientId,
 ) -> bool:
     """Whether a clean apply would take out a link someone typed into the
     block after the event that moves it in `sent`. Whoever sent that did
@@ -591,22 +609,41 @@ def drops_typed_link(
     rewritten the block, had the block linked the title then. With none, the
     title ends in the block where it ends in the edit. The walk's own events,
     of those that count for the title, say which title the block was left
-    with. One that a page only took in the walk was that page's."""
+    with. One that a page only took in the walk was that page's.
+
+    A step of another client's says that of the text it sent, whose links can
+    be to other pages than the block's were. Past one, any link of the block
+    that `landed` has fewer of is kept too: an extra copy where the sender
+    took it out costs less than a link lost unseen. So too past the client's
+    own step, for a title looked up again from `seen`: it can have synced
+    since it sent that one."""
     if age is None:
         return False
     walked = _walked(steps)
     typed: set[CanonicalTitle] = set()
+    moves = looked_up_again = False
     for title in titles_linked(sent, canonical):
         window = _window_as_sent(title, age, events)
         fate = events.follow(title, window)
         if not fate.seqs:
             continue
+        moves = True
+        looked_up_again |= window != age.window(age.since)
         left = events.follow(title, window.meet(walked))
         if left.kind in ("same", "moved") and (
                 fate.kind == "gone" or fate.title != left.title):
             typed.add(left.title)
-    return bool(typed) and not typed.isdisjoint(
-        titles_linked(current_text, canonical))
+    in_doubt = moves and _has_anothers_step(steps, events, client_id) or (
+        looked_up_again and steps[0].sent_by == client_id)
+    if not typed and not in_doubt:
+        return False
+    had = Counter(map(canonical, linked_titles(current_text)))
+    if not typed.isdisjoint(had):
+        return True
+    if not in_doubt:
+        return False
+    has = Counter(map(canonical, linked_titles(landed)))
+    return any(has[title] < links for title, links in had.items())
 
 
 def _op_step_chars(steps: Sequence[RewriteStep]) -> int:
@@ -697,7 +734,7 @@ class TextEditOutcome:
 
 def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
                        events: PageEvents, current_text: str,
-                       canonical: Canonical,
+                       canonical: Canonical, client_id: ClientId,
                        allowance: int | None = None) -> TextEditOutcome:
     """Where the edit `sent` lands (`TextEditOutcome`). `allowance` is what is
     left of the batch's budget; None, no budget, is for tests alone, since a
@@ -726,6 +763,7 @@ def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
         return outcome("over_limit",
                        plain_links(sent, landed.lost, canonical))
     if not walk.reached or landed.reads and drops_typed_link(
-            sent, current_text, walk.steps, age, events, canonical):
+            sent, landed.text, current_text, walk.steps, age, events,
+            canonical, client_id):
         return outcome("conflict", landed.text)
     return outcome("clean", landed.text)

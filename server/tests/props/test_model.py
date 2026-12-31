@@ -609,7 +609,7 @@ def test_outcome_names_the_rewrite_paths_its_edits_took():
     m = deleted(blk(B, page="Beta", text="Alpha w"))
     out = m.apply([{"op": "update_text", "uid": B, "text": "[[Alpha]] w",
                     "base_text_hash": text_hash("[[Alpha]] w")}], seen_seq=seq_of(8))
-    assert out.paths == ("update_text: identical after stale unlink",)
+    assert out.paths == ("update_text: identical, its links moved",)
     assert B in m.rewrites
     m = deleted(blk(B, page="Beta", text="see [[Alpha]]"))
     m.apply([{"op": "update_text", "uid": B, "text": "online"}])
@@ -834,6 +834,24 @@ def test_a_merge_leaves_one_row_and_a_link_typed_back_is_kept():
     assert m.blocks[B].text == "see Alpha [[Alpha]] [[Alpha]]"
     assert out.kept_texts == ("see [[Alpha]] [[Alpha]]",)
     assert "text: a link typed back is kept" in out.paths
+
+
+@pytest.mark.parametrize("other,kept", [
+    (client_id_of("another"), ("see [[Delta]] k",)), (CLIENT, ())])
+def test_a_link_another_client_sent_is_kept(other, kept):
+    """Both sent one text. The first read it before Alpha became Delta, the
+    second once there was a new Alpha, deleted since."""
+    text = "see [[Alpha]] k"
+    m = model(blk(B, page="Beta", text="see [[Alpha]]"))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    m.apply([{"op": "update_text", "uid": B, "text": text}])
+    assert m.delete_page(raw_title_of("Alpha"), {}, seq_of(6)).status == 200
+    m.apply([_edit(text, "nothing held")], seq_of(0), other)
+    assert m.blocks[B].text == "see [[Delta]] k"
+    out = m.apply([_edit(text + " x", text)], seen_seq=seq_of(4))
+    assert out.kept_texts == kept
+    assert ("text: a link that may be typed back is kept" in out.paths
+            ) == bool(kept)
 
 
 def test_a_draft_is_as_old_as_the_step_that_takes_it_on():

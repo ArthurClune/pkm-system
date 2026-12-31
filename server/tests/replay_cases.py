@@ -85,7 +85,7 @@ def classify(text: str, base_hash: Sha256Hex, current_text: str,
     walk = RewriteHistory(placed).walk_to(base_hash, text_hash(current_text))
     return classify_text_edit(
         text, walk, text_age(seen, walk.steps, ME), events, current_text,
-        lambda raw: canonical_title_of(canonical(raw)), allowance)
+        lambda raw: canonical_title_of(canonical(raw)), ME, allowance)
 
 
 def store_rewrites(config: Config, rows: Sequence[tuple[BlockUid, BlockRewrite]],

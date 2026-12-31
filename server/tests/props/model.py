@@ -594,11 +594,21 @@ class Model:
             return None
         return move_links(joined, formed)
 
-    def _drops_typed_link(self, sent: str, current: str, age: Age | None,
-                          steps: Sequence[Rewrite]) -> bool:
+    def _in_doubt(self, steps: Sequence[Rewrite]) -> bool:
+        """Whether a step of the walk shows what became of another client's
+        text, not of the block's own links."""
+        return any(step.sent_by not in (None, self._client)
+                   for step in steps) or any(
+            step.sent_by is None
+            and sum(step.covers(e) for e in self.events) > 1
+            for step in steps[1:])
+
+    def _drops_typed_link(self, sent: str, landed: str, current: str,
+                          age: Age | None, steps: Sequence[Rewrite]) -> bool:
         """contracts/write-path.md § Conflicts, A link typed back."""
         if age is None:
             return False
+        maybe = again = False
         for name in titles_in(sent):
             went = self._went(name, age)
             left = follow(name, [e for e in self._count_for(name, age)
@@ -607,7 +617,17 @@ class Model:
                     and (went.kind == "gone" or went.name != left.name)
                     and left.name in titles_in(current)):
                 return True
-        return False
+            maybe = maybe or bool(went.by)
+            again = again or (bool(went.by) and self._count_for(name, age)
+                              != self._counted(age.since, age))
+        # a counter that loses nothing is all inside the other
+        lost = link_counts(current) - link_counts(landed)
+        doubt = maybe and self._in_doubt(steps) or (
+            again and steps[0].sent_by == self._client)
+        if not (doubt and lost):
+            return False
+        self._paths.append("text: a link that may be typed back is kept")
+        return True
 
     def rewrite_rows(self) -> list[RewriteRow]:
         """Every `block_rewrites` row the model expects for its uids."""
@@ -955,7 +975,7 @@ class Model:
             kept.append(landed)
             return
         typed_back = reached == current and self._drops_typed_link(
-            sent, block.text, age, walked)
+            sent, text, block.text, age, walked)
         kind = ("identical" if text == block.text else
                 "clean" if reached == current and not typed_back else
                 "conflict")
@@ -971,7 +991,7 @@ class Model:
             self._paths.append(f"update_text replay: {kind}"
                                + (", edit rewritten" if text != sent else ""))
         elif kind == "identical" and text != sent:
-            self._paths.append("update_text: identical after stale unlink")
+            self._paths.append("update_text: identical, its links moved")
         if kind == "conflict":
             kept.append(block.text)
         if kind != "identical":

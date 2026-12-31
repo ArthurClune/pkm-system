@@ -146,7 +146,12 @@ class RewriteStep:
     def oldest_copy(self) -> SyncSeq | None:
         """The earliest position a copy is as of. A step can hold thousands,
         and every op whose walk takes it asks."""
-        return min((copy.seq for copy in self.copies.values()), default=None)
+        return min(self.copied_at, default=None)
+
+    @cached_property
+    def copied_at(self) -> frozenset[SyncSeq]:
+        """The positions its copies are as of."""
+        return frozenset(copy.seq for copy in self.copies.values())
 
 
 def _step_of(rows: Sequence[BlockRewrite]) -> RewriteStep:
@@ -581,10 +586,9 @@ def _walked(steps: Sequence[RewriteStep],
     walk, but one that did not must not refuse a push (`Window`), so the
     spans are put in order and joined here."""
     def start(step: RewriteStep) -> SyncSeq:
-        if copied is not None and any(
-                copy.seq == copied for copy in step.copies.values()):
-            return min(step.base_seq, copied)
-        return step.base_seq
+        return (min(step.base_seq, copied)
+                if copied is not None and copied in step.copied_at
+                else step.base_seq)
 
     spans: list[tuple[SyncSeq, SyncSeq]] = []
     for low, high in sorted((start(step), step.after_seq) for step in steps):

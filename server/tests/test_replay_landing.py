@@ -12,11 +12,11 @@ from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
                                BlockUid, ClientId, SyncSeq, text_hash)
 from pkm.contracts.titles import CanonicalTitle
 from pkm.refs import canonicalize_title
-from pkm.server import replay_core
+from pkm.server import page_events, replay_core
 from pkm.server.page_events import (END_OF_JOURNAL, PageEvent, PageEvents,
                                     Window)
 from pkm.server.replay_core import (ROW_CHARS, BlockRewrite, Landed,
-                                    RewriteStep, StepCopy, TextAge,
+                                    RewriteStep, StepCopy, TextAge, Walk,
                                     drops_typed_link, land_text, op_step,
                                     text_age)
 from pkm.test_data.ids import (canonical_title_of, client_id_of, seq_of,
@@ -752,6 +752,49 @@ def test_a_step_of_many_copies_costs_the_refs_a_text_has():
             f"x (({W}))", _rename(7, A, B), steps=steps))
 
     assert work(5_000) == work(5)
+
+
+def _classified(steps: Sequence[RewriteStep], sent: str,
+                *events: PageEvent) -> tuple[int, int]:
+    """The loop steps an edit takes, and what it is charged."""
+    outcome: list[replay_core.TextEditOutcome] = []
+    current = text_hash("current")
+    walk = Walk(tuple(steps), current, current, False)
+    age, known = _age(1, steps), PageEvents(events)
+    work = loop_steps([replay_core, page_events], lambda: outcome.append(
+        replay_core.classify_text_edit(
+            sent, walk, age, known, "current", canonical, ME)))
+    return work, outcome[0].reads
+
+
+def test_the_work_of_an_edit_with_many_copies_grows_as_its_charge():
+    def edit(titles: int, held: int) -> tuple[int, int]:
+        """One copy goes in, with a link to each of `titles` renamed since.
+        The step before it holds `held` that no ref asks for."""
+        names = [canonical_title_of(f"T{n}") for n in range(titles)]
+        steps = [_step(1, 10, {uid_of(f"held_{n:06d}"): ("c", 10)
+                               for n in range(held)}),
+                 _step(11, 20, {U: (" ".join(f"[[{t}]]" for t in names), 20)})]
+        return _classified(steps, f"(({U})) x", *(
+            _rename(30 + n, t, canonical_title_of(f"N{n}"))
+            for n, t in enumerate(names)))
+
+    (work, charge), (more, charged) = edit(50, 2_000), edit(100, 4_000)
+    assert 1.8 < charged / charge < 2.2
+    assert more / work < 2.2
+
+
+def test_copies_no_ref_asks_for_are_gone_through_once():
+    def edit(held: int) -> int:
+        """Twenty copies go in, each from a position of its own."""
+        refs = {uid_of(f"used_{n:06d}"): (f"[[A]] {n}", 2 + n)
+                for n in range(20)}
+        spare = {uid_of(f"held_{n:06d}"): ("c", 30) for n in range(held)}
+        return _classified([_step(1, 40, {**spare, **refs}, sent_by=ME)],
+                           " ".join(f"(({u}))" for u in refs),
+                           _rename(50, A, B))[0]
+
+    assert edit(4_000) - edit(2_000) < 2_000 * 10
 
 
 # -- the step an op records -----------------------------------------------

@@ -762,6 +762,54 @@ def test_a_copys_link_follows_a_later_rename(client, post, typed, one_batch):
     assert _copies(client) == [] and _outline(client, A) is None
 
 
+@pytest.mark.parametrize("moves,lands", [
+    (lambda client: _rename(client, A, B), f"see [[{B}]] x"),
+    (lambda client: _delete(client, A), f"see {A} x"),
+], ids=["renamed", "deleted"])
+@pytest.mark.parametrize("typed_back", [True, False])
+def test_a_link_typed_back_where_a_copy_had_one_is_kept(
+        client, post, typed, moves, lands, typed_back):
+    seen = _with_a_copy(client, post, typed)
+    moves(client)
+    if typed_back:
+        typed(SEE_A)
+    ref = f"(({COPIED}))"
+    assert post(_edit(ref, ref + " x"), seen_seq=seen) == []
+    assert _note_text(client) == lands
+    assert _copies(client) == ([SEE_A] if typed_back else [])
+
+
+def test_a_queue_adds_a_link_that_its_copy_lost(
+        client, post, typed, seeded_config):
+    """The queue's step begins at its sync, but the copy in it is older, and
+    so is the delete that made the copy's link plain."""
+    seen = _with_a_copy(client, post, typed)
+    _delete(client, A)
+    text = f"(({COPIED})) x"
+    assert post(_edit(f"(({COPIED}))", text), seen_seq=seen,
+                device="third") == []
+    seen = _head(seeded_config)
+    for op in _queue(text, f"{text} [[{A}]]", f"{text} [[{A}]] y"):
+        assert post(op, seen_seq=seen) == []
+    assert _note_text(client) == f"see {A} x [[{A}]] y"
+    assert _copies(client) == []
+
+
+def test_a_link_typed_back_where_a_copy_formed_one_is_kept(
+        client, post, typed):
+    """The text sent has the brackets and the copy has the name."""
+    post(_create(COPIED, A, "Source"), seen_seq=None)
+    ref = f"[[(({COPIED}))]]"
+    seen = typed(ref)
+    _delete(client, "Source")
+    assert _note_text(client) == f"[[{A}]]"
+    _rename(client, A, B)
+    typed(f"[[{A}]]")
+    assert post(_edit(ref, ref + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"[[{B}]] x"
+    assert _copies(client) == [f"[[{A}]]"]
+
+
 def test_a_copy_from_another_devices_step_is_as_old_as_it_was(
         client, post, typed, seeded_config):
     """That step does not age this device's text, but the copy in it is

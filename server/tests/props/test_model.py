@@ -854,6 +854,24 @@ def test_a_link_another_client_sent_is_kept(other, kept):
             ) == bool(kept)
 
 
+@pytest.mark.parametrize("typed_back", [True, False])
+def test_a_link_typed_back_where_a_copy_had_one_is_kept(typed_back):
+    text = "see [[Alpha]]"
+    m = model(blk(B, page="Beta", text=text))
+    m.rewrites[B] = [Rewrite(
+        text_hash(f"(({C}))"), text_hash(text), seq_of(1), seq_of(2), None,
+        (Copy(C, text, seq_of(2)),))]
+    m.head = seq_of(2)
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    if typed_back:
+        m.apply([{"op": "update_text", "uid": B, "text": text}])
+    out = m.apply([_edit(f"(({C})) x", f"(({C}))")], seen_seq=seq_of(1))
+    assert m.blocks[B].text == "see [[Delta]] x"
+    assert out.kept_texts == ((text,) if typed_back else ())
+    assert ("text: a link typed back where a copy had one is kept" in out.paths
+            ) == typed_back
+
+
 def test_a_draft_is_as_old_as_the_step_that_takes_it_on():
     text = "see [[Alpha]]"
     m = model(blk(B, page="Beta", text=text))

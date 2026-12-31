@@ -352,7 +352,7 @@ def test_typed_back_makes_no_copy_for_a_moved_link(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """Every edit with a link that moved conflicts, though nobody typed in
     the block and nothing is lost."""
-    def any_moved(sent: str, _landed: str, _current: str,
+    def any_moved(sent: str, _landed: replay_core.Landed, _current: str,
                   _steps: Sequence[RewriteStep], age: TextAge | None,
                   events: PageEvents, canonical: replay_core.Canonical,
                   _client: ClientId) -> bool:

@@ -105,7 +105,12 @@ An event inside a step of the walk (`base_seq` < `seq` <= `after_seq`) rewrote
 the block if the block had the link. One outside every step did not, so the
 block had no link to the title then, and one it has now was typed since. The
 sender never saw that link go in, so a clean apply must not take it out in
-silence. `replay_core.drops_typed_link` asks of each title in the text sent:
+silence. `replay_core.drops_typed_link` asks of each title that the text sent
+links, and of each that a [copy](#links-in-a-stale-batch) put in for one of its
+`((ref))`s brings, by the events after that copy's position. A copy brings the
+titles it links, and those of the links that form where it joins the text. For
+these a step that holds the copy begins at the copy's position, if that is
+before its `base_seq`: the op that left the step brought the copy up from there.
 
 | By all the events that count for it, the title | By those of them inside the walk | Typed back, if the block now links | Reason |
 |---|---|---|---|
@@ -133,8 +138,8 @@ than the block's, so past one the table can be wrong:
 | the first, naming no client | holds, however many events it covers | the edit's text takes its age from this step |
 | a later one that names no client and covers more than one event | is in doubt | a route's covers its own event alone, so [an op took this one's age](#the-step-an-op-leaves) |
 
-Such a step counts only when a title of the text sent is `moved` or `gone` by
-all the events that count. The edit then also conflicts if the text it would
+Such a step counts only when one of the titles asked about is `moved` or `gone`
+by all the events that count. The edit then also conflicts if the text it would
 land as has fewer links to any title than the block's text. This only adds
 copies. One is needless where the sender took that link out.
 

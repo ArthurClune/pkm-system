@@ -487,6 +487,8 @@ class Model:
         # filled per batch for Outcome.paths, with the texts sent and stored
         # that an edit's hash can be of
         self._paths: list[str] = []
+        # titles the text's copies brought, with each copy's position
+        self._brought: list[tuple[str, SyncSeq]] = []
         self._texts: dict[Sha256Hex, str] = {}
         self._client = CLIENT
         self._seen: SyncSeq | None = None
@@ -549,6 +551,7 @@ class Model:
         put in; None past the length cap. Every drawn text closes the runs it
         opens, so copies cannot join into a deeper link and no other limit
         can be reached."""
+        self._brought = []
         if age is None:
             return text
         sent, text = text, move_links(text, lambda name: self._went(name, age))
@@ -574,6 +577,7 @@ class Model:
         events = self._counted(seq, age)
 
         def went(name: str) -> Went:
+            self._brought.append((name, seq))
             return follow(name, events)
 
         ready = {one.uid: move_links(one.text, went, attribute=False)
@@ -608,18 +612,31 @@ class Model:
         """contracts/write-path.md § Conflicts, A link typed back."""
         if age is None:
             return False
-        maybe = again = False
-        for name in titles_in(sent):
-            went = self._went(name, age)
-            left = follow(name, [e for e in self._count_for(name, age)
-                                 if any(s.covers(e) for s in steps)])
+        maybe = False
+
+        def inside(event: Event, copied: SyncSeq | None) -> bool:
+            return any(step.covers(event) or event.seq <= step.after_seq
+                       and copied in [one.seq for one in step.copies]
+                       for step in steps)
+
+        own = [(name, self._count_for(name, age)) for name in titles_in(sent)]
+        for name, events, copied in [
+                *((name, events, None) for name, events in own),
+                *((name, self._counted(seq, age), seq)
+                  for name, seq in self._brought)]:
+            went = follow(name, events)
+            left = follow(name, [e for e in events if inside(e, copied)])
             if (went.by and left.kind in ("same", "moved")
                     and (went.kind == "gone" or went.name != left.name)
                     and left.name in titles_in(current)):
+                if copied is not None:
+                    self._paths.append(
+                        "text: a link typed back where a copy had one is kept")
                 return True
             maybe = maybe or bool(went.by)
-            again = again or (bool(went.by) and self._count_for(name, age)
-                              != self._counted(age.since, age))
+        again = any(follow(name, events).by
+                    and events != self._counted(age.since, age)
+                    for name, events in own)
         # a counter that loses nothing is all inside the other
         lost = link_counts(current) - link_counts(landed)
         doubt = maybe and self._in_doubt(steps) or (

@@ -67,10 +67,10 @@ def _land(text: str, *events: PageEvent, steps: Sequence[RewriteStep] = (),
 def _drops(sent: str, current: str, *events: PageEvent,
            steps: Sequence[RewriteStep] = (), seen: int | None = 0,
            landed: str | None = None) -> bool:
-    text = _land(sent, *events, steps=steps, seen=seen
-                 ).text if landed is None else landed
-    assert text is not None
-    return drops_typed_link(sent, text, current, steps, _age(seen, steps),
+    lands = _land(sent, *events, steps=steps, seen=seen)
+    if landed is not None:
+        lands = lands._replace(text=landed)
+    return drops_typed_link(sent, lands, current, steps, _age(seen, steps),
                             PageEvents(events), canonical, ME)
 
 
@@ -510,6 +510,40 @@ def test_a_link_that_stays_as_sent_is_no_sign_past_another_clients_step():
     assert not _drops("[[A]] x", "[[B]]", *events, steps=steps, seen=2)
 
 
+@pytest.mark.parametrize("sent,copy", [
+    ("((ref_0001))", "see [[A]]"),
+    # a link that the copy has only the name of
+    ("[[((ref_0001))]]", "A"),
+])
+@pytest.mark.parametrize("event,outside,inside", [
+    (_rename(6, A, B), "[[A]]", "[[B]]"), (_delete(6, A), "[[A]]", "A")])
+def test_a_copys_link_is_asked_about_from_the_copy_on(
+        sent, copy, event, outside, inside):
+    ref = uid_of("ref_0001")
+    # A is another page before the copy than after it
+    events = [_rename(2, A, C), _rename(3, X, A), event]
+    step = _step(1, 4, {ref: (copy, 4)})
+    assert _drops(sent, outside, *events, steps=[step], seen=1)
+    assert not _drops(sent, "[[C]]", *events, steps=[step], seen=1)
+    # the event is in the walk: the block's own link moved with it
+    assert not _drops(sent, inside, *events, steps=[step, _step(4, 6)],
+                      seen=1)
+    # nothing is typed back where the copy does not go in
+    assert not _drops("no ref", outside, *events, steps=[step], seen=1)
+
+
+def test_a_step_covers_its_copies_from_where_they_are_as_of():
+    # The delete is before the op's step begins, and after the copy it holds.
+    ref = "((ref_0001))"
+    events = [_delete(6, A), _delete(12, A)]
+    step = _step(8, 10, {uid_of("ref_0001"): ("see [[A]]", 4)}, sent_by=ME)
+    bare = _step(8, 10, sent_by=ME)
+    held = _step(3, 4, {uid_of("ref_0001"): ("see [[A]]", 4)})
+    assert not _drops(ref, "see A [[A]]", *events, steps=[step], seen=8)
+    # a step that does not hold the copy says nothing of the delete at 6
+    assert _drops(ref, "see [[A]]", *events, steps=[held, bare], seen=8)
+
+
 def test_without_an_age_no_link_was_typed_back():
     assert not _drops("[[A]]", "[[A]]", _delete(5, A), seen=None)
 
@@ -786,9 +820,9 @@ def test_an_op_step_ends_where_its_text_was_brought_to():
         first = [_read_back(op_step("[[A]] one", stored, age.since,
                                     after_seq or age.until, route, ME))]
         age = _age(4, first)
-        assert land_text("[[A]] two", first, age, events, canonical, None
-                         ).text == "[[C]] two"
-        return drops_typed_link("[[A]] two", "[[C]] two", stored, first, age,
+        landed = land_text("[[A]] two", first, age, events, canonical, None)
+        assert landed.text == "[[C]] two"
+        return drops_typed_link("[[A]] two", landed, stored, first, age,
                                 events, canonical, ME)
 
     assert next_edit_drops(None, None)

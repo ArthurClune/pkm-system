@@ -509,10 +509,13 @@ def _fill_refs(
 class Landed(NamedTuple):
     """How a text lands. `text` is None past a limit or the allowance.
     `lost` are the titles of the text as sent whose links went elsewhere or
-    plain, whether or not there is a text. `reads` is what it is charged."""
+    plain, whether or not there is a text. `reads` is what it is charged.
+    `brought` are the titles the copies linked, or a link formed round one,
+    each with the position its copy is as of."""
     text: str | None
     lost: frozenset[CanonicalTitle]
     reads: int
+    brought: frozenset[tuple[CanonicalTitle, SyncSeq]] = frozenset()
 
 
 def land_text(text: str, steps: Sequence[RewriteStep], age: TextAge | None,
@@ -540,6 +543,12 @@ def land_text(text: str, steps: Sequence[RewriteStep], age: TextAge | None,
         return Landed(None, moved.lost, budget.spent)
     landed = moved.text
     ticks = _ticks_added(text, landed)
+    brought: set[tuple[CanonicalTitle, SyncSeq]] = set()
+
+    def follow_from(seq: SyncSeq, title: CanonicalTitle) -> Fate:
+        brought.add((title, seq))
+        return events.follow(title, age.window(seq))
+
     last: SyncSeq | None = None
     while "((" in landed and any(step.copies for step in steps):
         due = {uid: copy for uid in extract(landed).block_refs
@@ -552,8 +561,7 @@ def land_text(text: str, steps: Sequence[RewriteStep], age: TextAge | None,
             landed, ticks,
             {uid: copy.text for uid, copy in due.items() if copy.seq == last},
             events.deleted_at(last),
-            partial(events.follow, window=age.window(last)), canonical,
-            budget)
+            partial(follow_from, last), canonical, budget)
         if filled is None:
             return Landed(None, moved.lost, budget.spent)
         landed = filled
@@ -562,16 +570,24 @@ def land_text(text: str, steps: Sequence[RewriteStep], age: TextAge | None,
         return Landed(None, moved.lost, budget.spent)
     if landed != text and not budget.pays(_op_step_chars(steps)):
         return Landed(None, moved.lost, budget.spent)
-    return Landed(landed, moved.lost, budget.spent)
+    return Landed(landed, moved.lost, budget.spent, frozenset(brought))
 
 
-def _walked(steps: Sequence[RewriteStep]) -> Window:
-    """The positions any of `steps` covers. They come in order from a walk,
-    but one that did not must not refuse a push (`Window`), so the spans
-    are put in order and joined here."""
+def _walked(steps: Sequence[RewriteStep],
+            copied: SyncSeq | None = None) -> Window:
+    """The positions any of `steps` covers, for the links of a text or of the
+    copies as of `copied`. An op's step brought each copy it holds up from
+    there, which can be before the step's start. Steps come in order from a
+    walk, but one that did not must not refuse a push (`Window`), so the
+    spans are put in order and joined here."""
+    def start(step: RewriteStep) -> SyncSeq:
+        if copied is not None and any(
+                copy.seq == copied for copy in step.copies.values()):
+            return min(step.base_seq, copied)
+        return step.base_seq
+
     spans: list[tuple[SyncSeq, SyncSeq]] = []
-    for low, high in sorted((step.base_seq, step.after_seq)
-                            for step in steps):
+    for low, high in sorted((start(step), step.after_seq) for step in steps):
         if spans and low <= spans[-1][1]:
             low, before = spans.pop()
             high = max(before, high)
@@ -597,13 +613,14 @@ def _has_anothers_step(steps: Sequence[RewriteStep], events: PageEvents,
 
 
 def drops_typed_link(
-    sent: str, landed: str, current_text: str, steps: Sequence[RewriteStep],
+    sent: str, landed: Landed, current_text: str, steps: Sequence[RewriteStep],
     age: TextAge | None, events: PageEvents, canonical: Canonical,
     client_id: ClientId,
 ) -> bool:
     """Whether a clean apply would take out a link someone typed into the
-    block after the event that moves it in `sent`. Whoever sent that did
-    not take the link out, so the overwritten text must be kept.
+    block after the event that moves it in `sent`, or in a copy that goes in
+    for a ref of `sent`. Whoever sent that did not take the link out, so the
+    overwritten text must be kept.
 
     The sign is an event outside every step of the walk: it would have
     rewritten the block, had the block linked the title then. With none, the
@@ -617,19 +634,21 @@ def drops_typed_link(
     took it out costs less than a link lost unseen. So too past the client's
     own step, for a title looked up again from `seen`: it can have synced
     since it sent that one."""
-    if age is None:
+    if age is None or landed.text is None:
         return False
-    walked = _walked(steps)
     typed: set[CanonicalTitle] = set()
     moves = looked_up_again = False
-    for title in titles_linked(sent, canonical):
-        window = _window_as_sent(title, age, events)
+    as_of_age = age.window(age.since)
+    asked = [(title, _window_as_sent(title, age, events), None)
+             for title in titles_linked(sent, canonical)]
+    asked += [(title, age.window(seq), seq) for title, seq in landed.brought]
+    for title, window, copied in asked:
         fate = events.follow(title, window)
         if not fate.seqs:
             continue
         moves = True
-        looked_up_again |= window != age.window(age.since)
-        left = events.follow(title, window.meet(walked))
+        looked_up_again |= copied is None and window != as_of_age
+        left = events.follow(title, window.meet(_walked(steps, copied)))
         if left.kind in ("same", "moved") and (
                 fate.kind == "gone" or fate.title != left.title):
             typed.add(left.title)
@@ -642,7 +661,7 @@ def drops_typed_link(
         return True
     if not in_doubt:
         return False
-    has = Counter(map(canonical, linked_titles(landed)))
+    has = Counter(map(canonical, linked_titles(landed.text)))
     return any(has[title] < links for title, links in had.items())
 
 
@@ -763,7 +782,7 @@ def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
         return outcome("over_limit",
                        plain_links(sent, landed.lost, canonical))
     if not walk.reached or landed.reads and drops_typed_link(
-            sent, landed.text, current_text, walk.steps, age, events,
+            sent, landed, current_text, walk.steps, age, events,
             canonical, client_id):
         return outcome("conflict", landed.text)
     return outcome("clean", landed.text)

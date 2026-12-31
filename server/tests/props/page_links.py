@@ -312,6 +312,22 @@ class PageLinks:
                         for i in (start, synced))
                 and self.moments[-1].opens.get(name) != page)
 
+    def taken_as_newer(self, name: str, base: str, client: ClientId) -> bool:
+        """`client` sent the text `base` before, as of an earlier moment than
+        the last rename or delete that made the block's text the same change.
+        An edit on it that does not say when its device synced is taken to be
+        from that one. By then `name` was the title of a page deleted since,
+        and at the earlier moment of one that lives."""
+        rewrites = list(self._rewrites(base, len(self.moments)))
+        if not rewrites or self.moments[rewrites[-1][0]].by != client:
+            return False
+        at, start = rewrites[-1]
+        routes = [s for i, s in rewrites if not self.moments[i].sent
+                  and self.moments[i].text == self._left(base, at)]
+        return (bool(routes) and start < routes[-1]
+                and self.meant(name, routes[-1]) is None
+                and self.meant(name, start) is not None)
+
     def outlasted(self, base: str, client: ClientId, synced: int
                   ) -> list[int]:
         """An edit `client` sent since its sync had its text `base` changed as

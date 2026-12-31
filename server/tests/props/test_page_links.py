@@ -188,7 +188,7 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False,
                     after, now_reads = _untracked_texts(app, ML), _ml_texts(
                         client)[0]
                     judge_edit(links, _edit(bases[-1], text), sender,
-                               alone or n > 1, [read], synced, before, after, was, now_reads)
+                               alone or n > 1, [read], synced, before, after, was, now_reads, dated)
                     links.saw(sent=(text,), by=sender, asof=asof)
                     draft = Draft(sender, bases, read, synced, until,
                                   dated=dated)
@@ -217,6 +217,8 @@ class Limit:
     allowance: str
     # whether what lands is wrong for a draft read at its device's last sync
     kept_draft: bool = False
+    # whether its edits say when their device synced
+    dated: bool = True
 
 
 # contracts/write-path.md § How old a text is has a row for each. The gate's
@@ -321,6 +323,12 @@ LIMITS = {
         ("rename", "Aa", "Bb"), ("send", D, "k", "k [[Bb]]"),
         ("rename", "Bb", "Cc"), ("send", D, "k [[Bb]]", "k [[Bb]] x")),
         "k [[Bb]] x", [], "typed_ahead"),
+    "a device that cannot say when it synced": Limit((
+        ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Cc"),
+        ("page", "Aa"), ("type", "[[Aa]]"), ("rename", "Aa", "Bb"),
+        ("delete", "Bb"), ("type", "[[Cc]] k"), ("rename", "Cc", "Bb"),
+        ("send", D, "[[Aa]] k", "[[Aa]]", "[[Aa]] x")),
+        "Bb x", [], "taken_as_newer", dated=False),
     "a link added, a page merged into its title": Limit((
         ("type", "[[Aa]] k"), ("page", "Bb"), ("read", D), ("delete", "Bb"),
         ("page", "Bb"), ("rename", "Aa", "Bb"),
@@ -343,12 +351,13 @@ JUDGED_IN = {"reopened": "own_edits_never_conflict",
              "merged_into": "own_edits_never_conflict",
              "taken_between": "own_edits_never_conflict",
              "came_with_a_copy": "own_edits_never_conflict",
-             "typed_ahead": "no_link_lost_unseen"}
+             "typed_ahead": "no_link_lost_unseen",
+             "taken_as_newer": "no_link_lost_unseen"}
 
 
 @pytest.mark.parametrize("name", LIMITS)
 def test_each_limit_ends_as_the_contract_says(name: str) -> None:
-    text, copies = _play(LIMITS[name].steps)
+    text, copies = _play(LIMITS[name].steps, dated=LIMITS[name].dated)
     assert text == LIMITS[name].now
     assert sorted(copies) == sorted(LIMITS[name].copies)
 
@@ -373,6 +382,21 @@ def test_an_edit_on_the_devices_own_older_text_follows_its_link(
     assert _play(steps) == (now, [])
 
 
+def test_a_dated_link_that_goes_plain_with_a_later_page_is_caught(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """`taken_as_newer` allows it only of an edit that does not say when its
+    device synced."""
+    limit = LIMITS["a device that cannot say when it synced"]
+    *before, (_, _, first, second, third) = limit.steps
+    steps = [*before[:2], ("read", "d2@2"), *before[2:5], ("sync", "d2@2"),
+             *before[5:], ("send", D, first, second),
+             ("send", "d2@2", second, third)]
+    assert _play(steps) == ("[[Bb]] x", [])
+    monkeypatch.setattr(replay_core.RewriteStep, "age_for",
+                        lambda step, _: step.base_seq)
+    expect_caught(lambda: _play(steps), "no_link_lost_unseen")
+
+
 def test_an_undated_queue_is_as_old_as_each_edits_own_text() -> None:
     """The first edit sends a text that the block held after its base, and
     the page linked there has been renamed since."""
@@ -389,7 +413,8 @@ def test_an_undated_queue_is_as_old_as_each_edits_own_text() -> None:
 def test_each_limit_holds_for_the_queues_next_edit(name: str) -> None:
     """The next edit is judged as well, and goes on from the same reading."""
     *before, queue = LIMITS[name].steps
-    text, copies = _play([*before, (*queue, f"{queue[-1]} z")])
+    text, copies = _play([*before, (*queue, f"{queue[-1]} z")],
+                         dated=LIMITS[name].dated)
     assert text == f"{LIMITS[name].now} z"
     assert sorted(copies) == sorted(LIMITS[name].copies)
 
@@ -411,7 +436,7 @@ def test_each_limit_is_needed(monkeypatch: pytest.MonkeyPatch, name: str
                               ) -> None:
     limit = LIMITS[name]
     monkeypatch.setattr(PageLinks, limit.allowance, lambda *_: False)
-    expect_caught(lambda: _play(limit.steps), JUDGED_IN.get(
+    expect_caught(lambda: _play(limit.steps, dated=limit.dated), JUDGED_IN.get(
         limit.allowance, "links_open_their_pages"))
 
 

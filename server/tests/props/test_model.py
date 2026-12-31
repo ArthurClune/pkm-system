@@ -3,6 +3,7 @@ these run in the default suite on every commit, guarding the oracle the
 property tests trust. One test per doc table row the model encodes."""
 import ast
 import copy
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
@@ -1067,6 +1068,21 @@ def test_the_check_on_a_link_lost_unseen(sent, was, now, misread, passes):
     else:
         with pytest.raises(AssertionError):
             no_link_lost_unseen(edit, was, now, [], misread)
+
+
+def test_a_link_goes_plain_unseen_only_where_its_text_is_taken_as_newer():
+    edit, was = Edit("[[Alpha]] k", "[[Alpha]] k x", None), "[[Beta]] k"
+    for now, newer, passes in (("Beta k x", ["Alpha"], True),
+                               ("Beta k x", ["Beta"], False),
+                               ("[[Gamma]] k x", ["Alpha"], False)):
+        with nullcontext() if passes else pytest.raises(AssertionError):
+            no_link_lost_unseen(edit, was, now, [], plain=newer)
+    own_edits_never_conflict({}, {}, edit, was, "Beta k x",
+                             taken_as_newer=["Alpha"])
+    for newer in ([], ["Beta"]):
+        with pytest.raises(AssertionError):
+            own_edits_never_conflict({}, {}, edit, was, "Beta k x",
+                                     taken_as_newer=newer)
 
 
 @pytest.mark.parametrize("edit,was,now", [

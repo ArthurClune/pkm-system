@@ -1374,3 +1374,22 @@ def test_a_link_stays_after_an_own_step_with_a_later_deletes_age(
     assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=synced) == []
     assert _note_text(client) == f"[[{B}]] x"
     assert _copies(client) == []
+
+
+def test_with_no_seen_seq_an_own_link_goes_with_a_page_deleted_later(
+        client, post, typed):
+    """The history before, from a device that cannot say when it synced. Its
+    second edit is read as of the delete, not as of its own first text."""
+    typed(f"[[{A}]] k")
+    _rename(client, A, C)
+    post(_make(A), seen_seq=None)
+    typed(f"[[{A}]]")
+    _rename(client, A, B)
+    _delete(client, B)
+    typed(f"[[{C}]] k")
+    _rename(client, C, B)
+    assert post(_edit(f"[[{A}]] k", f"[[{A}]]"), seen_seq=None) == []
+    assert _note_text(client) == f"[[{B}]]"
+    assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=None) == []
+    assert _note_text(client) == f"{B} x"
+    assert _copies(client) == []

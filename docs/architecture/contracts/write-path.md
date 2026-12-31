@@ -68,7 +68,7 @@ makes, checking in this order:
 | The walk reached rows too costly to read (`Walk.blind`) | `over_limit`: the block keeps its text; the edit lands under a conflict header [with every link made plain](#work-bounds-under-the-write-lock), and the ack lists the op as skipped (`text_limit`) |
 | The text brought up to date equals the block's | No-op, even with a stale hash |
 | Bringing it up to date stopped [at a limit or the budget](#work-bounds-under-the-write-lock) | `over_limit`, with the links that would have moved made plain |
-| The walk ends at the block's current text, bringing the edit's up to date was charged, and the budget cannot pay to read the block's for a link typed back | the same |
+| The walk ends at the block's current text, it took a step or bringing the edit's up to date was charged, and the budget cannot pay to read the block's for a link typed back | the same |
 | The walk ends at another text than the block's | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
 | It ends at the block's, and the edit would take out [a link typed back](#a-link-typed-back), or another that may be one | Incoming wins; the overwritten text lands under a conflict header, however many links to the title the edit adds |
 | It ends at the block's, otherwise | Clean apply |
@@ -158,7 +158,7 @@ one to the other (`replay_core.op_step`, written by `ops_core.rewrite_effects`):
 | its copies | every copy the walk's steps hold, though the text sent has no `((ref))` to it, each with the position it had | the next edit can bring the `((ref))` back |
 | its positions and sender | as [backend.md § Database](backend.md#database) has them | |
 | a step of the block between the same two texts | goes, and the new one is the newest from its hash | the same edit sent again adds no rows, and the client's next edit must follow this one |
-| the same, that step a route's or one with `routes_age`, and the op's text from before it ended | the new step keeps that step's `base_seq`, says so in `routes_age`, and ends at the later of the two (`replay_core.in_place_of`). It names its own sender | the block itself held the text at that `base_seq`, so a draft on it can be that old on any device |
+| the same, that step a route's or one with an `own_base_seq`, and the op's text from before it ended | the new step keeps that step's `base_seq`, has the op's own in `own_base_seq`, and ends at the later of the two (`replay_core.in_place_of`). It names its own sender | the block itself held the text at that `base_seq`, so a draft on it can be that old on any device. The next edit of the op's client is as old as the op's text |
 | the same, the op's text from that step's end or later | the new step keeps its own positions and sender | its titles can mean later pages |
 | the rows from the sent text's hash too costly to read | written beside any older step, whose age it cannot keep | a step the client's next edit needs must never be dropped |
 
@@ -234,10 +234,11 @@ count for a title are those with `since` < `seq` <= `until`:
 | Batch | Walk's first step | `since` | `until` | Reason |
 |---|---|---|---|---|
 | has a `seen_seq` | none: no hash, a text not walked, or an edit of the current text | `seen_seq` | the journal head | |
-| has a `seen_seq` | a route's, an op's that took a route's age, or an op's of the same client | its `base_seq`, or `seen_seq` if that is lower | the journal head | the edit was made on a text the server has rewritten since |
+| has a `seen_seq` | an op's of the same client, with an `own_base_seq` | the lowest of its `base_seq`, that and `seen_seq` | the journal head | the edit was made on the text that op sent, which can be from before the block last held it |
+| has a `seen_seq` | a route's, any other with an `own_base_seq`, or any other op's of the same client | its `base_seq`, or `seen_seq` if that is lower | the journal head | the edit was made on a text the server has rewritten since |
 | has a `seen_seq` | an op's of another client, its `base_seq` below the `after_seq` of a route's step from the text the walk starts at (the newest such step, `RewriteHistory.newest_route`) | that step's `base_seq`, or `seen_seq` if that is lower | the journal head | the block held the text at that `base_seq`, so a draft on it can be that old, whatever another client has sent since |
 | has a `seen_seq` | any other op's of another client | `seen_seq` | the journal head | this device can have had the same text from the block itself |
-| has none | any, whoever sent it | its `base_seq` | the `after_seq` of the walk's last step | nothing else says how old the text is |
+| has none | any, whoever sent it | its `base_seq`, whatever its `own_base_seq` | the `after_seq` of the walk's last step | nothing else says how old the text is. From the older one, a title that no page had then could not be looked up again |
 | has none | none | no event counts, and the text lands as sent | | |
 
 | Title of the text sent | The events that count | Reason |

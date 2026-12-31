@@ -63,8 +63,8 @@ class BlockRewrite:
     older server reads. `base_seq` and `after_seq` are the journal positions
     the titles in the text before and after are as of, and `copy_seq` an
     `inline` row's copied text. `sent_by` is the client whose op wrote the
-    row, None for a route, and `routes_age` says that the op took a route's
-    `base_seq` (`in_place_of`)."""
+    row, None for a route. `own_base_seq` is how old that op's text was,
+    where the row has a route's `base_seq` instead (`in_place_of`)."""
     base_hash: Sha256Hex
     after_hash: Sha256Hex
     old_text: str
@@ -74,7 +74,7 @@ class BlockRewrite:
     after_seq: SyncSeq | None = None
     copy_seq: SyncSeq | None = None
     sent_by: ClientId | None = None
-    routes_age: bool = False
+    own_base_seq: SyncSeq | None = None
 
 
 def rename_rows(
@@ -136,21 +136,30 @@ class RewriteStep:
     """One time the server turned a text of a block into another. The titles
     in the text before are as of `base_seq`, and those after as of
     `after_seq`. `sent_by` is the client whose op did it, None for a route.
-    `routes_age`: the op's step replaced a route's and kept its `base_seq`.
-    `copies` go in for the refs to the blocks deleted by then."""
+    `own_base_seq`: the op's step replaced a route's and kept its `base_seq`,
+    and this is how old the op's own text was. `copies` go in for the refs to
+    the blocks deleted by then."""
     base_hash: Sha256Hex
     after_hash: Sha256Hex
     base_seq: SyncSeq
     after_seq: SyncSeq
     sent_by: ClientId | None
     copies: Mapping[BlockUid, StepCopy]
-    routes_age: bool = False
+    own_base_seq: SyncSeq | None = None
 
     @property
     def block_held_it(self) -> bool:
         """Whether the block itself had the text before at `base_seq`, so
         that a draft on it can be that old on any device."""
-        return self.sent_by is None or self.routes_age
+        return self.sent_by is None or self.own_base_seq is not None
+
+    def age_for(self, client_id: ClientId) -> SyncSeq:
+        """How old the text before can be in a dated edit of `client_id`,
+        which may have sent that text itself. With no `seen_seq` a title that
+        no page had then could not be looked up again (`_window_as_sent`)."""
+        if self.sent_by != client_id or self.own_base_seq is None:
+            return self.base_seq
+        return min(self.base_seq, self.own_base_seq)
 
     @cached_property
     def oldest_copy(self) -> SyncSeq | None:
@@ -177,11 +186,11 @@ def _step_of(rows: Sequence[BlockRewrite]) -> RewriteStep:
         if uid is not None and row.copy_seq is not None \
                 and (row.base_seq, row.after_seq, row.sent_by) == (
                     newest.base_seq, newest.after_seq, newest.sent_by) \
-                and row.routes_age == newest.routes_age:
+                and row.own_base_seq == newest.own_base_seq:
             copies.setdefault(uid, StepCopy(row.new_text, row.copy_seq))
     return RewriteStep(newest.base_hash, newest.after_hash, newest.base_seq,
                        newest.after_seq, newest.sent_by, copies,
-                       newest.routes_age)
+                       newest.own_base_seq)
 
 
 def _rewrite_steps(rows: Sequence[BlockRewrite]) -> list[RewriteStep]:
@@ -399,7 +408,7 @@ def text_age(seen: SyncSeq | None, steps: Sequence[RewriteStep],
             if steps else None
     since = seen
     if steps and (steps[0].block_held_it or steps[0].sent_by == client_id):
-        since = min(seen, steps[0].base_seq)
+        since = min(seen, steps[0].age_for(client_id))
     elif steps and route is not None \
             and steps[0].base_seq < route.after_seq:
         since = min(seen, route.base_seq)
@@ -739,12 +748,13 @@ def in_place_of(older: RewriteStep, rows: Sequence[BlockRewrite]
     between the same two texts. They keep its age where the block itself held
     the text then. Not where the op's text is from after that step: its
     titles can then mean later pages, and the client's next edit would follow
-    the wrong ones."""
+    the wrong ones. The op's own age is kept beside: that edit is on the text
+    this client sent, not on the block's."""
     [(base_seq, after_seq)] = {(row.base_seq, row.after_seq) for row in rows}
     assert base_seq is not None and after_seq is not None  # op_step sets both
     if not older.block_held_it or base_seq >= older.after_seq:
         return tuple(rows)
-    return tuple(replace(row, base_seq=older.base_seq, routes_age=True,
+    return tuple(replace(row, base_seq=older.base_seq, own_base_seq=base_seq,
                          after_seq=max(after_seq, older.after_seq))
                  for row in rows)
 
@@ -787,9 +797,9 @@ def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
     A blind walk does not know how old the text is, so any of its links could
     be to a page gone since, and all of them are made plain.
 
-    The block's text is charged when it is read for a link typed back. Only a
-    title that moved can be one, and moving it was charged, so an edit
-    charged nothing is not asked."""
+    The block's text is charged when it is read for a link typed back. With
+    no step in the walk and nothing moved it is not: the text lands on the
+    one it was made from."""
     budget = _Budget(allowance)
 
     def outcome(kind: TextEditKind, text: str) -> TextEditOutcome:
@@ -801,13 +811,11 @@ def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
     budget.pays(landed.reads)
     if landed.text == current_text:
         return outcome("identical", landed.text)
+    asks = walk.reached and bool(landed.reads or walk.steps)
     if landed.text is None or (
-            walk.reached and landed.reads
-            and not budget.pays(len(current_text))):
+            asks and not budget.pays(len(current_text))):
         return outcome("over_limit",
                        plain_links(sent, landed.lost, canonical))
-    # with no step and nothing moved, the text lands on the one it is from
-    asks = bool(landed.reads or walk.steps)
     if not walk.reached or asks and drops_typed_link(
             sent, landed, current_text, walk.steps, age, events,
             canonical, client_id):

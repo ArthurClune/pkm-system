@@ -340,6 +340,26 @@ def test_each_limit_ends_as_the_contract_says(name: str) -> None:
     assert sorted(copies) == sorted(LIMITS[name].copies)
 
 
+@pytest.mark.parametrize("steps,now", [
+    ([("type", "[[Aa]] k"), ("read", D), ("read", "d2@2"),
+      ("rename", "Aa", "Cc"), ("sync", "d2@2"), ("rename", "Cc", "Aa"),
+      ("rename", "Aa", "Dd"),
+      ("send", D, "[[Aa]] k", "[[Aa]] k x", "[[Aa]] k"),
+      ("send", "d2@2", "[[Aa]] k", "[[Aa]] k z")], "[[Dd]] k z"),
+    ([("type", "[[Aa]] k"), ("read", D), ("read", "d2@2"),
+      ("rename", "Aa", "Cc"), ("page", "Aa"), ("type", "[[Aa]]"),
+      ("sync", "d2@2"),
+      ("rename", "Aa", "Bb"), ("delete", "Bb"), ("type", "[[Cc]] k"),
+      ("rename", "Cc", "Bb"), ("send", D, "[[Aa]] k", "[[Aa]]"),
+      ("send", "d2@2", "[[Aa]]", "[[Aa]] x")], "[[Bb]] x"),
+])
+def test_an_edit_on_the_devices_own_older_text_follows_its_link(
+        steps, now) -> None:
+    """The device sends words that the block held for a later rename, from
+    before it. After a sync it goes on from those words."""
+    assert _play(steps) == (now, [])
+
+
 def test_an_undated_queue_is_as_old_as_each_edits_own_text() -> None:
     """The first edit sends a text that the block held after its base, and
     the page linked there has been renamed since."""

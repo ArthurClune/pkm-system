@@ -275,8 +275,9 @@ def test_a_block_read_for_a_link_typed_back_is_charged_its_length():
     landing = len("[[A]] y") + len("[[Bb]] y") + ROW_CHARS
     assert _pays("[[A]] y", rows, landing + len(current), current) \
         == "[[Bb]] y"
-    # no title of the edit moved, or nothing to lose: it is not read
-    assert _charged("y", rows, 0, current) == ("clean", "y", 0)
+    # and so it is with a step in the walk and no title of the edit moved
+    assert _pays("y", rows, len(current), current) == "y"
+    # past a walk that ends elsewhere, or with nothing to lose, it is not
     assert _charged("[[A]] y", rows, landing)[0] == "conflict"
     assert _charged("[[A]] " + "x" * 5_000, rows, None, current) == (
         "identical", current, len(current) * 2 - 1 + ROW_CHARS)

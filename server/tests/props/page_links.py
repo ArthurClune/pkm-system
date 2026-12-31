@@ -188,13 +188,16 @@ class PageLinks:
         at, start = rewrites[-1]
         # The block itself held the text before a rename or delete. An edit
         # from before that one hides it from nobody where both ended at one
-        # text, and elsewhere from its own client alone.
+        # text, and elsewhere from its own client alone. That client's text
+        # can be from before the block last held it.
         routes = [(i, s) for i, s in rewrites if not self.moments[i].sent]
         same = [(i, s) for i, s in routes
                 if self.moments[i].text == self._left(base, at)]
         if draft.dated and self.moments[at].by != draft.client:
             same = same or routes
-        if same and start < same[-1][0]:
+        if same and start < same[-1][0] and (
+                self.moments[at].by != draft.client or not draft.dated
+                or same[-1][1] <= start):
             return same[-1][1], None
         return start, self.moments[at].by
 

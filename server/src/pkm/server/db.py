@@ -43,7 +43,7 @@ def _ensure_schema_migrations(con: Db) -> None:
             " DEFAULT 'retitle' CHECK(kind IN ('retitle','unlink','inline'))")
     for col, decl in (("base_seq", "INTEGER"), ("after_seq", "INTEGER"),
                       ("copy_seq", "INTEGER"), ("sent_by", "TEXT"),
-                      ("routes_age", "INTEGER")):
+                      ("own_base_seq", "INTEGER")):
         if col not in rewrite_columns:
             con.execute(f"ALTER TABLE block_rewrites ADD COLUMN {col} {decl}")
     _ensure_changes_page_id(con)

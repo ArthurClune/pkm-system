@@ -1313,3 +1313,64 @@ def test_a_link_typed_where_the_senders_was_goes_with_it(
     assert post(_edit(f"[[{A}]] [[{C}]]", f"[[{A}]]"), seen_seq=seen) == []
     assert _note_text(client) == A
     assert _copies(client) == []
+
+
+@pytest.mark.parametrize("dated", [True, False])
+def test_an_edit_after_an_undo_is_as_old_as_the_undo(
+        client, post, typed, seeded_config, dated):
+    """One device, nobody else typing. Its undo sends the words the block
+    held until the last rename, so the undo's step has that rename's age. The
+    device's next edit still means the page that it read."""
+    before = typed(SEE_A)
+    _rename(client, A, B)
+    synced = _head(seeded_config)
+    _rename(client, B, A)
+    _rename(client, A, C)
+    for op in _queue(SEE_A, SEE_A + " x", SEE_A):
+        assert post(op, seen_seq=before) == []
+    assert post(_edit(SEE_A, SEE_A + " z"),
+                seen_seq=synced if dated else None) == []
+    assert _note_text(client) == f"see [[{C}]] z"
+    assert _copies(client) == [] and _outline(client, A) is None
+
+
+@pytest.mark.parametrize("again,copies", [
+    ("the device", []),
+    # another's step says nothing of this device's text, so its link means
+    # what it did at the sync, and the one it takes out is kept
+    ("another", [f"see [[{C}]]"]),
+])
+def test_an_undo_sent_a_second_time_is_as_old_as_its_senders_text(
+        client, post, typed, seeded_config, again, copies):
+    before = typed(SEE_A)
+    _rename(client, A, B)
+    synced = _head(seeded_config)
+    _rename(client, B, A)
+    _rename(client, A, C)
+    for device in ("the device", again):
+        for op in _queue(SEE_A, SEE_A + " x", SEE_A):
+            assert post(op, seen_seq=before, device=device) == []
+    assert _note_text(client) == f"see [[{C}]]" and _copies(client) == []
+    post(_edit(SEE_A, SEE_A + " z"), seen_seq=synced, device="the device")
+    assert _note_text(client) == f"see [[{A if copies else C}]] z"
+    assert _copies(client) == copies
+
+
+def test_a_link_stays_after_an_own_step_with_a_later_deletes_age(
+        client, post, typed, seeded_config):
+    """The device's first edit means the first page, though by then its words
+    are those the block held for a page made later and deleted."""
+    before = typed(f"[[{A}]] k")
+    _rename(client, A, C)
+    post(_make(A), seen_seq=None)
+    typed(f"[[{A}]]")
+    synced = _head(seeded_config)
+    _rename(client, A, B)
+    _delete(client, B)
+    typed(f"[[{C}]] k")
+    _rename(client, C, B)
+    assert post(_edit(f"[[{A}]] k", f"[[{A}]]"), seen_seq=before) == []
+    assert _note_text(client) == f"[[{B}]]"
+    assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=synced) == []
+    assert _note_text(client) == f"[[{B}]] x"
+    assert _copies(client) == []

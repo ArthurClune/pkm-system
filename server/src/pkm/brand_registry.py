@@ -43,6 +43,7 @@ NAMES: dict[str, tuple[str, ...]] = {
     "base_seq": ("SyncSeq",),
     "after_seq": ("SyncSeq",),
     "copy_seq": ("SyncSeq",),
+    "own_base_seq": ("SyncSeq",),
     "event_seq": ("SyncSeq",),
     "client_id": ("ClientId",),
     "sent_by": ("ClientId",),

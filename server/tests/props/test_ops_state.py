@@ -165,7 +165,7 @@ def _snapshot(app: FreshApp) -> tuple[Any, ...]:
                 "SELECT uid, base_hash, after_hash, old_title AS rewrite_old_text,"
                 " new_title AS rewrite_new_text,"
                 " created_at AS rewrite_created_at, kind AS rewrite_kind,"
-                " base_seq, after_seq, copy_seq, sent_by, routes_age"
+                " base_seq, after_seq, copy_seq, sent_by, own_base_seq"
                 " FROM block_rewrites ORDER BY rowid",
                 "SELECT * FROM page_deletions ORDER BY rowid",
                 "SELECT * FROM page_renames ORDER BY rowid",
@@ -701,11 +701,11 @@ class OpsMachine(RuleBasedStateMachine):
             rows = [(r["uid"], r["base_hash"], r["after_hash"],
                      r["rewrite_kind"], r["rewrite_old_text"],
                      r["rewrite_new_text"], r["base_seq"], r["after_seq"],
-                     r["copy_seq"], r["sent_by"], bool(r["routes_age"]))
+                     r["copy_seq"], r["sent_by"], r["own_base_seq"])
                     for r in con.select(
                 "SELECT uid, base_hash, after_hash, kind AS rewrite_kind,"
                 " old_title AS rewrite_old_text, new_title AS rewrite_new_text,"
-                " base_seq, after_seq, copy_seq, sent_by, routes_age"
+                " base_seq, after_seq, copy_seq, sent_by, own_base_seq"
                 " FROM block_rewrites"
                 f" WHERE uid IN ({','.join('?' * len(UIDS))})", UIDS)]
             events = [Event(r["seq"], r["title"], None) for r in con.select(

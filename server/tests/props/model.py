@@ -67,9 +67,9 @@ SkipFn = Callable[[str], None]
 
 
 # `(uid, base_hash, after_hash, kind, old_title, new_title, base_seq,
-# after_seq, copy_seq, sent_by, routes_age)`.
+# after_seq, copy_seq, sent_by, own_base_seq)`.
 RewriteRow = tuple[BlockUid, Sha256Hex, Sha256Hex, str, str, str, SyncSeq,
-                   SyncSeq, SyncSeq | None, ClientId | None, bool]
+                   SyncSeq, SyncSeq | None, ClientId | None, SyncSeq | None]
 
 
 @dataclass(frozen=True)
@@ -308,11 +308,12 @@ class Rewrite:
     `block_rewrites` rows sharing a before/after hash pair hold it
     (contracts/backend.md § Database). The titles in the text before are as of
     `base_seq`, those after as of `after_seq`; `sent_by` is the client whose
-    op it was, None for a route, and `routes_age` whether that op took a
-    route's `base_seq`. `names` is what each row but a copy's says:
-    `(kind, old title, new title)`, which nothing reads back. `before` is the
-    text `base_hash` hashes: what a device that missed the rewrite still
-    holds, which strategies re-send. It is not part of the rows."""
+    op it was, None for a route, and `own_base_seq` how old that op's text
+    was where it took a route's `base_seq`. `names` is what each row but a
+    copy's says: `(kind, old title, new title)`, which nothing reads back.
+    `before` is the text `base_hash` hashes: what a device that missed the
+    rewrite still holds, which strategies re-send. It is not part of the
+    rows."""
     base_hash: Sha256Hex
     after_hash: Sha256Hex
     base_seq: SyncSeq
@@ -321,12 +322,12 @@ class Rewrite:
     copies: tuple[Copy, ...] = ()
     names: tuple[tuple[str, str, str], ...] = ()
     before: str = field(default="", compare=False)
-    routes_age: bool = False
+    own_base_seq: SyncSeq | None = None
 
     @property
     def as_a_routes(self) -> bool:
         """The block had the text at `base_seq`, whoever sends it now."""
-        return self.sent_by is None or self.routes_age
+        return self.sent_by is None or self.own_base_seq is not None
 
     def covers(self, event: Event) -> bool:
         return self.base_seq < event.seq <= self.after_seq
@@ -336,7 +337,7 @@ class Rewrite:
         texts += [("inline", c.uid, c.text, c.seq) for c in self.copies]
         return [(uid, self.base_hash, self.after_hash, kind, old, new,
                  self.base_seq, self.after_seq, copy_seq, self.sent_by,
-                 self.routes_age)
+                 self.own_base_seq)
                 for kind, old, new, copy_seq in texts]
 
 
@@ -468,6 +469,9 @@ def age_of(seen: SyncSeq | None, steps: Sequence[Rewrite],
     since = seen
     if steps and (steps[0].as_a_routes or steps[0].sent_by == client):
         since = min(seen, steps[0].base_seq)
+        own = steps[0].own_base_seq
+        if own is not None and steps[0].sent_by == client:
+            since = min(since, own)
     elif steps and routes and steps[0].base_seq < routes[0].after_seq:
         since = min(seen, routes[0].base_seq)
     return Age(since, seen, None)
@@ -798,7 +802,8 @@ class Model:
         if old is not None and old.as_a_routes:
             if new.base_seq < old.after_seq:
                 self._paths.append("text: sent again, as old as the route's")
-                new = replace(new, base_seq=old.base_seq, routes_age=True,
+                new = replace(new, base_seq=old.base_seq,
+                              own_base_seq=new.base_seq,
                               after_seq=max(new.after_seq, old.after_seq))
             else:
                 self._paths.append("text: sent again, from later")

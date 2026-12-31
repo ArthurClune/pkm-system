@@ -450,8 +450,8 @@ MIXED = [_rename(3, A, B), _delete(6, A), _rename(8, X, Y)]
 OTHERS_STEPS = [
     [_step(1, 8, sent_by=OTHER)],
     # one that took a route's age is its sender's all the same
-    [_step(4, 5), replace(_step(5, 8, sent_by=OTHER), routes_age=True)],
-    [replace(_step(1, 8, sent_by=OTHER), routes_age=True)],
+    [_step(4, 5), replace(_step(5, 8, sent_by=OTHER), own_base_seq=seq_of(1))],
+    [replace(_step(1, 8, sent_by=OTHER), own_base_seq=seq_of(1))],
 ]
 
 
@@ -503,7 +503,7 @@ def test_an_own_step_is_no_excuse_for_a_title_looked_up_again():
 
 def test_a_step_that_took_a_routes_age_is_still_its_senders():
     # The sender's own: the walk is not in doubt, however much it covers.
-    steps = [replace(_step(1, 8, sent_by=ME), routes_age=True)]
+    steps = [replace(_step(1, 8, sent_by=ME), own_base_seq=seq_of(1))]
     assert not _drops("[[A]] x", "[[B]] #C", *MIXED, steps=steps, seen=1,
                       landed="A x [[B]]")
 
@@ -791,6 +791,14 @@ def test_the_work_of_an_edit_with_many_copies_grows_as_its_charge():
     (work, charge), (more, charged) = edit(50, 2_000), edit(100, 4_000)
     assert 1.8 < charged / charge < 2.2
     assert more / work < 2.2
+
+
+@pytest.mark.parametrize("steps,charge", [
+    ([], 0),                                # nothing to look for
+    ([_step(3, 5)], len("current")),        # a step, though nothing moved
+])
+def test_reading_the_blocks_text_for_a_typed_link_is_charged(steps, charge):
+    assert _classified(steps, "[[A]] x")[1] == charge
 
 
 def test_copies_no_ref_asks_for_are_gone_through_once():

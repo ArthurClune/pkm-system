@@ -684,19 +684,20 @@ def test_a_step_is_its_pairs_newest_rows():
 
 
 @pytest.mark.parametrize("sender,aged,low,high,want", [
-    (None, False, 5, 9, (4, 9, True)),     # a route's: its age, for everyone
-    (None, False, 5, 7, (4, 8, True)),     # and as far as either was brought
-    (None, False, 8, 9, (8, 9, False)),    # the op's text is from after it
-    ("other", False, 5, 9, (5, 9, False)),
-    ("other", True, 5, 9, (4, 9, True)),   # an op's that took a route's age
+    (None, False, 5, 9, (4, 9, 5)),        # a route's: its age, for everyone
+    (None, False, 5, 7, (4, 8, 5)),     # and as far as either was brought
+    (None, False, 8, 9, (8, 9, None)),    # the op's text is from after it
+    ("other", False, 5, 9, (5, 9, None)),
+    ("other", True, 5, 9, (4, 9, 5)),      # an op's that took a route's age
+    ("me", True, 1, 9, (4, 9, 1)),         # its sender's, sent again
 ])
 def test_an_ops_step_takes_the_age_of_the_route_step_it_replaces(
         sender, aged, low, high, want):
     h0, h1 = text_hash("w0"), text_hash("w1")
     me = client_id_of("me_client")
     older = replace(
-        _hop(h0, h1, 4, 8, sender and client_id_of("other_client")),
-        routes_age=aged)
+        _hop(h0, h1, 4, 8, sender and client_id_of(f"{sender}_client")),
+        own_base_seq=seq_of(2) if aged else None)
     history = replay_core.RewriteHistory([older])
     held = history.step_to(h0, h1)
     assert held is not None and history.step_to(h1, h0) is None
@@ -704,7 +705,7 @@ def test_an_ops_step_takes_the_age_of_the_route_step_it_replaces(
                    copy_seq=seq_of(2), sent_by=me)
     rows = replay_core.in_place_of(held, [_hop(h0, h1, low, high, me), copy])
     assert {r.sent_by for r in rows} == {me}
-    assert [(r.base_seq, r.after_seq, r.routes_age) for r in rows] == [
+    assert [(r.base_seq, r.after_seq, r.own_base_seq) for r in rows] == [
         want] * 2
     assert [r.copy_seq for r in rows] == [None, 2]
 
@@ -728,6 +729,25 @@ def test_another_clients_step_hides_no_age_the_block_gave_the_text(
     assert [step.after_hash for step in walk.steps] == [h2]
     age = replay_core.text_age(None if seen is None else seq_of(seen),
                                walk.steps, me, history.newest_route(h0))
+    assert age is not None and age.since == want
+
+
+@pytest.mark.parametrize("sender,own,seen,want", [
+    ("me", 1, 9, 1),        # the text this client sent is from before
+    ("me", 1, 0, 0),
+    ("me", 6, 9, 4),        # or from after the block last held it
+    ("other", 1, 9, 4),     # another's says nothing of this client's
+    ("me", 1, None, 4),     # nor to an edit with no position
+])
+def test_an_edit_is_as_old_as_the_text_its_client_sent(
+        sender, own, seen, want):
+    h0, h1 = text_hash("w0"), text_hash("w1")
+    step = replace(_hop(h0, h1, 4, 8, client_id_of(f"{sender}_client")),
+                   own_base_seq=seq_of(own))
+    history = replay_core.RewriteHistory([step])
+    age = replay_core.text_age(
+        None if seen is None else seq_of(seen), history.walk_to(h0, h1).steps,
+        client_id_of("me_client"), history.newest_route(h0))
     assert age is not None and age.since == want
 
 

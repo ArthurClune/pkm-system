@@ -125,6 +125,12 @@
     "copySeq": [
       "SyncSeq"
     ],
+    "own_base_seq": [
+      "SyncSeq"
+    ],
+    "ownBaseSeq": [
+      "SyncSeq"
+    ],
     "event_seq": [
       "SyncSeq"
     ],

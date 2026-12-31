@@ -33,10 +33,19 @@ export function pageEvents(renames: readonly RenameRecord[],
   ].sort((a, b) => a.ord - b.ord);
 }
 
-/** The journal seqs of both logs, in commit order. */
-export const eventSeqs = (renames: readonly RenameRecord[],
-                          deletes: readonly DeleteRecord[]): SyncSeq[] =>
-  pageEvents(renames, deletes).map((e) => e.seq);
+/** The places in the journal that the server compares a seen_seq with, in
+ * commit order: each event's seq, and the head each batch began at, which is
+ * the place of what its stale edits left (contracts/write-path.md § The
+ * walk). */
+export function journalMarks(applied: readonly { batch_id: BatchId; head: SyncSeq }[],
+                             renames: readonly RenameRecord[],
+                             deletes: readonly DeleteRecord[]): SyncSeq[] {
+  const events = pageEvents(renames, deletes);
+  const seqsAfter = (batch: BatchId | null): SyncSeq[] =>
+    events.filter((e) => e.after_batch_id === batch).map((e) => e.seq);
+  return [...seqsAfter(null),
+          ...applied.flatMap((b) => [b.head, ...seqsAfter(b.batch_id)])];
+}
 
 export const eventsAfter = (events: readonly PageEvent[], seen: number): PageEvent[] =>
   events.filter((e) => e.seq > seen);

@@ -36,6 +36,13 @@ export interface DeleteRecord {
   uids: BlockUid[];
 }
 
+/** One applied batch: `head` is the journal's latest seq as it began. */
+export interface AppliedRecord {
+  batch_id: BatchId;
+  applied_at: number;
+  head: SyncSeq;
+}
+
 /** One daily-note conflict header the run wrote, in commit order: its uid,
  * its text as written (before any later rewrite of it), and the batch that
  * wrote it (null when no applied batch followed the write, which only a
@@ -52,7 +59,7 @@ export interface ServerControl {
   setClock(ms: number): Promise<void>;
   rotateGeneration(): Promise<void>;
   /** applied_batches in commit order. */
-  applied(): Promise<{ batch_id: BatchId; applied_at: number }[]>;
+  applied(): Promise<AppliedRecord[]>;
   /** Every page rename, in commit order. */
   renames(): Promise<RenameRecord[]>;
   /** Every recorded page delete, in commit order. */

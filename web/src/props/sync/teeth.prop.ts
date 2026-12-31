@@ -244,8 +244,8 @@ test("a replay that ignores the rename record's seqs trips serial replay", async
     .toContain("serial replay");
 });
 
-/** One device's batches posted as its page loads would send them, for a
- * history whose order no timing may change. */
+/** Batches posted as page loads would send them, for a history whose order no
+ * timing may change. `findings` takes them as one device's. */
 class Posted {
   readonly committed = new Map<BatchId, string>();
 
@@ -335,6 +335,30 @@ test.each(Object.entries(OWN_COPIES))("%s leaves a copy that is no noise", async
   expect(edited?.text).toBe(ends);
   expect((await server.conflicts()).map((c) => c.batch_id)).toEqual(["batch_posted_1"]);
   expect(await device.findings()).toEqual([]);
+});
+
+test("a batch that had seen another device's write, but no later rename, replays clean", async () => {
+  // The third load sends again the text the first's stale edit left, so the
+  // first's own next edit is followed through both, and the server compares
+  // the third's seen_seq with the place of that stale edit. The create had
+  // seen the rename, so its Second is a new page.
+  const devices = new Posted();
+  await devices.edit("load-1", await server.latestSeq(), "fixture 1", "[[Second]] a");
+  const beforeRename = await server.latestSeq();
+  const renamed = await renamePage("Second", "Third");
+  await devices.post("load-2", renamed, {
+    op: "create", uid: uidOf("pt_B_1"), page_title: rawTitleOf("Second"), parent_uid: null,
+    order_idx: orderIdxOf(0), text: "on a new Second" });
+  await devices.edit("load-1", beforeRename, "[[Second]] a", "[[Second]] x");
+  const seen = await server.latestSeq();
+  await devices.edit("load-2", seen, "[[Third]] x", "over");
+  await renamePage("Third", "Fourth");
+  await devices.edit("load-3", seen, "over", "[[Third]] x");
+  await devices.edit("load-1", beforeRename, "[[Second]] x", "[[Second]] y");
+  const edited = (await server.snapshot()).blocks.find((blk) => blk.uid === "pt_seed_6");
+  expect(edited?.text).toBe("[[Fourth]] y");
+  expect(await server.conflicts()).toEqual([]);
+  expect(await devices.findings()).toEqual([]);
 });
 
 /** B deletes Second while A, offline, has two batches made before it: a

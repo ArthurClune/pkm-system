@@ -45,15 +45,15 @@ from pkm.contracts.strict import StrictModel
 from pkm.database import Db
 from pkm.contracts.titles import RawTitle
 from pkm.refs import link_nesting_depth
-from pkm.server import ops_apply, ops_core, sync_meta
+from pkm.server import ops_apply, ops_core, routes_ops, sync_meta
 from pkm.server.app import create_app
 from pkm.server.auth import require_auth
 from pkm.server.auth_core import hash_password
 from pkm.server.config import Config
 from pkm.server.db import init_db, open_db
 from pkm.server.notify import Frame, OpsFrame
-from pkm.server.ops_apply import apply_batch
-from pkm.server.ops_core import (Effect, OpTextLimitViolation,
+from pkm.server.ops_apply import BatchEffects, apply_batch
+from pkm.server.ops_core import (Effect, JudgedBatch, OpTextLimitViolation,
                                  find_op_text_limit_violation, judge_batch,
                                  rewrite_effects)
 from pkm.server.replay_core import RewriteStep
@@ -164,6 +164,12 @@ WHEN NEW.parent_uid IS NULL AND NEW.text LIKE '[[conflict]] %' BEGIN
           (SELECT COALESCE(MAX(rowid), 0) FROM applied_batches));
 END;
 """
+
+# Harness-only: the journal's latest seq as each applied batch began, one row
+# a batch, in commit order. The server gives a stale edit's rewrite of its
+# block this place, and compares a later batch's seen_seq with it, so a
+# replay needs it to send that seen_seq as of the same place.
+HEAD_LOG_DDL = "CREATE TABLE proptest_heads(latest_seq INTEGER NOT NULL);"
 START_MS = int(datetime(2026, 3, 1, 12, 0, 0, tzinfo=ZoneInfo("Europe/London")).timestamp() * 1000)
 
 logger = logging.getLogger("pkm.proptest_server")
@@ -188,9 +194,10 @@ def build_template(path: Path) -> None:
     """A fresh DB holding page "Proptest" with five top-level blocks, page
     "Second" with three and page "Fixture" with one, written through the real
     op pipeline so the change journal and refs are as a client's creates would
-    leave them, plus the rename, delete and conflict logs (RENAME_LOG_DDL,
-    DELETE_LOG_DDL, CONFLICT_LOG_DDL). The app's schema setup is all IF NOT
-    EXISTS and leaves a table and trigger it does not know alone."""
+    leave them, plus the rename, delete, conflict and head logs
+    (RENAME_LOG_DDL, DELETE_LOG_DDL, CONFLICT_LOG_DDL, HEAD_LOG_DDL). The
+    app's schema setup is all IF NOT EXISTS and leaves a table and trigger it
+    does not know alone."""
     init_db(path)
     con = open_db(path)
     try:
@@ -206,9 +213,21 @@ def build_template(path: Path) -> None:
         con.execute("BEGIN IMMEDIATE")
         apply_batch(con, judge_batch(batch), START_MS)
         con.commit()
-        con.executescript(RENAME_LOG_DDL + DELETE_LOG_DDL + CONFLICT_LOG_DDL)
+        con.executescript(RENAME_LOG_DDL + DELETE_LOG_DDL + CONFLICT_LOG_DDL + HEAD_LOG_DDL)
     finally:
         con.close()
+
+
+def _apply_batch_logging_head(db: Db, judged: JudgedBatch, now_ms: int) -> BatchEffects:
+    """apply_batch for POST /api/ops, which runs it once for each batch it
+    applies, inside the batch's transaction: a refused batch's row goes with
+    the rest of it. build_app points the route's module global here, for the
+    life of the process, so in a test run it also meets the product's own
+    databases, which have no such log."""
+    [logs] = db.select("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'proptest_heads'")
+    if logs["n"] > 0:
+        db.execute("INSERT INTO proptest_heads VALUES (?)", (sync_meta.latest_seq(db),))
+    return apply_batch(db, judged, now_ms)
 
 
 # Harness-only teeth for the sync oracle's "delete wins": while armed, no
@@ -364,6 +383,7 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         await broadcast(message)
 
     app.state.hub.broadcast = recording_broadcast
+    routes_ops.apply_batch = _apply_batch_logging_head
     ops_apply.load_events = _load_events_with_teeth
     _stale_teeth["empty"] = False
     ops_apply.rewrite_effects = _rewrite_effects_with_teeth
@@ -411,9 +431,11 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         try:
             rows = con.select(
                 "SELECT batch_id, applied_at FROM applied_batches ORDER BY rowid")
+            heads = con.select("SELECT latest_seq FROM proptest_heads ORDER BY rowid")
         finally:
             con.close()
-        return [{"batch_id": r["batch_id"], "applied_at": r["applied_at"]} for r in rows]
+        return [{"batch_id": r["batch_id"], "applied_at": r["applied_at"], "head": h["latest_seq"]}
+                for r, h in zip(rows, heads, strict=True)]
 
     @app.get("/__proptest/renames", dependencies=[Depends(require_auth)])
     def renames(request: Request) -> list[dict]:

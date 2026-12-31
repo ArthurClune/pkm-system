@@ -75,8 +75,8 @@ def test_seed_is_ordered_and_has_refs_consistent_with_the_journal(client: TestCl
 def test_clock_sets_applied_at(client: TestClient) -> None:
     assert client.post("/__proptest/clock", json={"ms": START_MS + 5000}).json() == {"ms": START_MS + 5000}
     _post(client, uid_of("pt_extra_1"), batch_id_of("batch_extra_01"))
-    assert client.get("/__proptest/applied").json() == [
-        {"batch_id": "batch_extra_01", "applied_at": START_MS + 5000}]
+    [row] = client.get("/__proptest/applied").json()
+    assert (row["batch_id"], row["applied_at"]) == ("batch_extra_01", START_MS + 5000)
 
 
 def test_reset_restores_the_start_clock(client: TestClient) -> None:
@@ -99,6 +99,28 @@ def test_applied_is_in_commit_order(client: TestClient) -> None:
     for i, bid in enumerate(ids):
         _post(client, uid_of(f"pt_extra_{i}"), batch_id_of(bid))
     assert [a["batch_id"] for a in client.get("/__proptest/applied").json()] == ids
+
+
+def test_applied_has_the_journal_head_each_batch_began_at(client: TestClient) -> None:
+    def head() -> int:
+        return client.get("/api/sync/changes?since=0").json()["latest_seq"]
+
+    first = _create(uid_of("pt_extra_1"), batch_id_of("batch_extra_01"))
+    heads = [head()]
+    assert client.post("/api/ops", json=first).status_code == 200
+    # past the rename's own seq: its other rows come after that one
+    assert client.post("/api/page/Second/rename",
+                       json={"new_title": "Third", "allow_merge": False}).status_code == 200
+    # neither a batch refused nor one sent again counts
+    refused = {**first, "batch_id": "batch_extra_02"}
+    assert client.post("/api/ops", json=refused).status_code == 400
+    assert client.post("/api/ops", json=first).status_code == 200
+    heads.append(head())
+    dated = {**_create(uid_of("pt_extra_3"), batch_id_of("batch_extra_03")), "seen_seq": 0}
+    assert client.post("/api/ops", json=dated).status_code == 200
+    assert heads[0] < client.get("/__proptest/renames").json()[0]["seq"] <= heads[1] < head()
+    assert [(a["batch_id"], a["head"]) for a in client.get("/__proptest/applied").json()] == [
+        ("batch_extra_01", heads[0]), ("batch_extra_03", heads[1])]
 
 
 def test_session_survives_reset_and_clock_moves(client: TestClient) -> None:

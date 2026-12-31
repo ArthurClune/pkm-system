@@ -5,8 +5,8 @@
 // again. Two things follow here:
 //   - the seen_seq a recorded body is replayed with: the replay's journal
 //     need not number its rows as the faulted run's did, so a seen_seq is
-//     moved to the same place among the renames and deletes, and the replay
-//     follows the batch's titles by the same ones as the faulted run did;
+//     moved to the same place among the renames, deletes and batches, and the
+//     replay reads the batch against the same ones as the faulted run did;
 //   - the "delete wins" invariant over the faulted run's final state.
 import type { BatchId, BlockUid, CanonicalTitle, PageId } from "../../api/brands";
 import { extractRefs } from "../../grammar/refs";
@@ -19,24 +19,20 @@ import { record } from "./wire";
  * as coming from a replaced database, stale for every recorded title. */
 export const BEYOND_ANY_SEQ = Number.MAX_SAFE_INTEGER;
 
-/** The seen_seq to replay `seen` with. `faulted` and `replayed` are the
- * journal seqs of the same renames and deletes, in commit order, in the
- * faulted run and so far in the replay. It maps to the replay's seq of the
- * last one whose faulted seq `seen` had reached (0 before any), so exactly
- * those after it are newer than it in both runs. Null when the replay has not
- * made that one.
- *
- * Its place among the batches since that one is lost. The server compares it
- * with a batch's place only where a device sends, letter for letter, a text
- * that a stale edit of another left (contracts/write-path.md § The walk, the
- * step that starts no earlier than the one before ended). */
+/** The seen_seq to replay `seen` with. `faulted` and `replayed` are the same
+ * journal marks (journalMarks) in the faulted run and so far in the replay.
+ * It maps to the replay's mark for the last one `seen` had reached (0 before
+ * any), so exactly those after it are newer than it in both runs. Null when
+ * the replay has not made that one; of several at one seq the first counts,
+ * since a batch that wrote no row leaves its head to batches still to come. */
 export function replaySeenSeq(seen: number, faulted: readonly number[],
                               replayed: readonly number[],
                               faultedLatest: number): number | null {
   if (seen > faultedLatest) return BEYOND_ANY_SEQ;
-  const passed = faulted.filter((at) => at <= seen).length;
-  if (passed === 0) return 0;
-  return replayed[passed - 1] ?? null;
+  const next = faulted.findIndex((at) => at > seen);
+  const reached = next === -1 ? faulted : faulted.slice(0, next);
+  const last = reached.at(-1);
+  return last === undefined ? 0 : replayed[reached.indexOf(last)] ?? null;
 }
 
 /** `body` with its seen_seq put through `map`: the same string when it

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parseChanges, parseEcho, parseOpsAck, parseRenames, parseSnapshot,
+import { parseAppliedLog, parseChanges, parseEcho, parseOpsAck, parseRenames, parseSnapshot,
          readBatchHead } from "./wire";
 
 const rawBlock = {
@@ -93,6 +93,15 @@ describe("parseEcho", () => {
     expect(parseEcho({ ops: null })).toBeNull();
     const ops = [{ op: "delete", uid: "pt_seed_1" }];
     expect(parseEcho({ ops })).toEqual(ops);
+  });
+});
+
+describe("parseAppliedLog", () => {
+  test("reads each batch with the journal head it began at", () => {
+    const raw = { batch_id: "b-1", applied_at: 5, head: 12 };
+    expect(parseAppliedLog([raw])).toEqual([raw]);
+    expect(() => parseAppliedLog([{ ...raw, head: null }]))
+      .toThrow(/applied\[0\]\.head is not an integer/);
   });
 });
 

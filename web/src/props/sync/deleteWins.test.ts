@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { BatchId, SyncSeq } from "../../api/brands";
 import { BEYOND_ANY_SEQ, deleteWins, type DeleteWinsRun, lentNamers, replaySeenSeq,
          staleNamers, withSeenSeq } from "./deleteWins";
-import { eventSeqs } from "./pageEvents";
+import { journalMarks } from "./pageEvents";
 import type { DeleteRecord, RenameRecord } from "./serverControl";
 import { batchIdOf, canonicalTitleOf, pageIdOf, seqOf, uidOf } from "../../test-helpers";
 
@@ -30,6 +30,15 @@ describe("replaySeenSeq", () => {
 
   test("beyond the faulted journal maps beyond the replay's", () => {
     expect(replaySeenSeq(41, faulted, replayed, 40)).toBe(BEYOND_ANY_SEQ);
+  });
+
+  test("a mark out of order stops it, so a wrong seq is never passed over", () => {
+    expect(replaySeenSeq(40, [20, 1030, 30], [18, 27, 28], 40)).toBe(18);
+  });
+
+  test("a later batch that begins at the same head need not be made yet", () => {
+    // The batch at the first 30 wrote no row, so the next began at 30 too.
+    expect(replaySeenSeq(30, [20, 30, 30], [18, 27], 40)).toBe(27);
   });
 
   test("null when the replay has not made a delete the batch had passed", () => {
@@ -93,26 +102,44 @@ const run = (b2: string, over: Partial<DeleteWinsRun> = {}): DeleteWinsRun => ({
   ...over,
 });
 
-describe("eventSeqs", () => {
-  // Second goes at 20, Third becomes Fourth at 25 and Fourth goes at 30. The
-  // replay's journal has fewer rows before each.
-  const events = (seqs: [number, number, number]): SyncSeq[] => eventSeqs(
-    [rename({ seq: seqOf(seqs[1]), ord: 2, new_title: canonicalTitleOf("Fourth") })],
-    [del({ seq: seqOf(seqs[0]), ord: 1 }),
-     del({ seq: seqOf(seqs[2]), ord: 3, title: canonicalTitleOf("Fourth") })]);
-  const [faulted, replayed] = [events([20, 25, 30]), events([18, 22, 27])];
+describe("journalMarks", () => {
+  /** b1, a rename, b2, b3, a rename and b4, as one device's edits and
+   * another's made them, with each row's seq `less` that. */
+  const marks = (less: number): number[] => {
+    const at = (n: number): SyncSeq => seqOf(n - less);
+    return journalMarks(
+      [["b1", 21], ["b2", 25], ["b3", 27], ["b4", 30]].map(([batch, head]) =>
+        ({ batch_id: id(String(batch)), head: at(Number(head)) })),
+      [rename({ seq: at(30), ord: 2, after_batch_id: id("b3") })],
+      [del({ seq: at(24), ord: 1, after_batch_id: id("b1") })]);
+  };
+  const [faulted, replayed] = [marks(0), marks(10)];
 
-  test("renames and deletes come in commit order", () => {
-    expect(faulted).toEqual([20, 25, 30]);
+  test("a batch's head comes before the events that followed it", () => {
+    expect(faulted).toEqual([21, 24, 25, 27, 30, 30]);
   });
 
-  test("a rename between two deletes keeps a batch on its side of each", () => {
+  test("events before the first batch, or none, come first", () => {
+    expect(journalMarks([{ batch_id: id("b1"), head: seqOf(9) }],
+                        [rename({ seq: seqOf(7), after_batch_id: null })], []))
+      .toEqual([7, 9]);
+    expect(journalMarks([], [rename({ seq: seqOf(7), after_batch_id: null })], []))
+      .toEqual([7]);
+  });
+
+  test("a seen_seq keeps its side of each batch and each event", () => {
     const passed = (seen: number, seqs: readonly number[]): boolean[] =>
       seqs.map((at) => at <= seen);
-    for (const seen of [19, 20, 24, 25, 29, 30, 40]) {
-      const inReplay = replaySeenSeq(seen, faulted, replayed, 40);
+    for (let seen = 0; seen <= 34; seen += 1) {
+      const inReplay = replaySeenSeq(seen, faulted, replayed, 34);
       expect(passed(inReplay ?? NaN, replayed)).toEqual(passed(seen, faulted));
     }
+  });
+
+  test("one that had seen b2 write is not sent as if it had not", () => {
+    // Else b4, which writes again the text b2 left, reads as older than b2,
+    // and b2's device conflicts with it.
+    expect(replaySeenSeq(27, faulted, replayed, 34)).toBe(17);
   });
 });
 

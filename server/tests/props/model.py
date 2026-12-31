@@ -67,9 +67,9 @@ SkipFn = Callable[[str], None]
 
 
 # `(uid, base_hash, after_hash, kind, old_title, new_title, base_seq,
-# after_seq, copy_seq, sent_by)`.
+# after_seq, copy_seq, sent_by, routes_age)`.
 RewriteRow = tuple[BlockUid, Sha256Hex, Sha256Hex, str, str, str, SyncSeq,
-                   SyncSeq, SyncSeq | None, ClientId | None]
+                   SyncSeq, SyncSeq | None, ClientId | None, bool]
 
 
 @dataclass(frozen=True)
@@ -308,7 +308,8 @@ class Rewrite:
     `block_rewrites` rows sharing a before/after hash pair hold it
     (contracts/backend.md § Database). The titles in the text before are as of
     `base_seq`, those after as of `after_seq`; `sent_by` is the client whose
-    op it was, None for a route. `names` is what each row but a copy's says:
+    op it was, None for a route, and `routes_age` whether that op took a
+    route's `base_seq`. `names` is what each row but a copy's says:
     `(kind, old title, new title)`, which nothing reads back. `before` is the
     text `base_hash` hashes: what a device that missed the rewrite still
     holds, which strategies re-send. It is not part of the rows."""
@@ -320,6 +321,12 @@ class Rewrite:
     copies: tuple[Copy, ...] = ()
     names: tuple[tuple[str, str, str], ...] = ()
     before: str = field(default="", compare=False)
+    routes_age: bool = False
+
+    @property
+    def as_a_routes(self) -> bool:
+        """The block had the text at `base_seq`, whoever sends it now."""
+        return self.sent_by is None or self.routes_age
 
     def covers(self, event: Event) -> bool:
         return self.base_seq < event.seq <= self.after_seq
@@ -328,7 +335,8 @@ class Rewrite:
         texts = [(kind, old, new, None) for kind, old, new in self.names]
         texts += [("inline", c.uid, c.text, c.seq) for c in self.copies]
         return [(uid, self.base_hash, self.after_hash, kind, old, new,
-                 self.base_seq, self.after_seq, copy_seq, self.sent_by)
+                 self.base_seq, self.after_seq, copy_seq, self.sent_by,
+                 self.routes_age)
                 for kind, old, new, copy_seq in texts]
 
 
@@ -458,7 +466,7 @@ def age_of(seen: SyncSeq | None, steps: Sequence[Rewrite],
         return (Age(steps[0].base_seq, None, steps[-1].after_seq) if steps
                 else None)
     since = seen
-    if steps and steps[0].sent_by in (None, client):
+    if steps and (steps[0].as_a_routes or steps[0].sent_by == client):
         since = min(seen, steps[0].base_seq)
     elif steps and routes and steps[0].base_seq < routes[0].after_seq:
         since = min(seen, routes[0].base_seq)
@@ -599,13 +607,12 @@ class Model:
         return move_links(joined, formed)
 
     def _in_doubt(self, steps: Sequence[Rewrite]) -> bool:
-        """Whether a step of the walk shows what became of another client's
-        text, not of the block's own links."""
-        return any(step.sent_by not in (None, self._client)
-                   for step in steps) or any(
-            step.sent_by is None
-            and sum(step.covers(e) for e in self.events) > 1
-            for step in steps[1:])
+        """Whether a step of the walk shows what became of a text that some
+        op sent, not of the block's own links. Only the first can be of a
+        text as old as the edit's, and only if this client sent it."""
+        return any(
+            step.sent_by not in ((None, self._client) if first else (None,))
+            for first, step in zip([True, *[False] * len(steps)], steps))
 
     def _drops_typed_link(self, sent: str, landed: str, current: str,
                           age: Age | None, steps: Sequence[Rewrite]) -> bool:
@@ -788,10 +795,10 @@ class Model:
         old = next((s for s in self.rewrites.get(uid, ())
                     if (s.base_hash, s.after_hash)
                     == (new.base_hash, new.after_hash)), None)
-        if old is not None and old.sent_by is None:
+        if old is not None and old.as_a_routes:
             if new.base_seq < old.after_seq:
                 self._paths.append("text: sent again, as old as the route's")
-                new = replace(new, base_seq=old.base_seq, sent_by=None,
+                new = replace(new, base_seq=old.base_seq, routes_age=True,
                               after_seq=max(new.after_seq, old.after_seq))
             else:
                 self._paths.append("text: sent again, from later")
@@ -977,7 +984,7 @@ class Model:
         steps = self.rewrites.get(block.uid, ())
         walked, reached = walk(steps, base, current)
         age = age_of(self._seen, walked, self._client, [
-            s for s in steps if s.base_hash == base and s.sent_by is None])
+            s for s in steps if s.base_hash == base and s.as_a_routes])
         text = self._up_to_date(sent, age, walked)
         self._label_titles(sent, age)
         self._label_events(sent, base, age, walked)

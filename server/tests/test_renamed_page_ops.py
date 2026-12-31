@@ -1164,3 +1164,111 @@ def test_a_link_another_device_sent_is_not_turned_unseen(
     assert _note_text(client) == SEE_A + " x"
     assert _copies(client) == [f"see [[{B}]]"]
 
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["renamed", "deleted"])
+def test_a_link_past_a_first_step_that_took_a_routes_age_is_kept(
+        client, post, typed, seeded_config, gone):
+    """The first device's op took over the step of the rename the second one's
+    text is from, though its own text was from before that. The two devices'
+    links are to two pages, and the walk's first step names nobody."""
+    before = typed(SEE_A)
+    _rename(client, A, B)
+    _rename(client, B, C)
+    typed(SEE_A)
+    seen = _head(seeded_config)
+    _rename(client, A, B)
+    if gone:
+        _delete(client, B)
+    else:
+        _rename(client, B, "Meta")
+    _rename(client, C, B)
+    assert post(_edit(SEE_A, SEE_A), seen_seq=before, device="one") == []
+    landed = _note_text(client)
+    assert landed == f"see [[{B}]]"
+    kept = _copies(client)
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == (f"see {B} x" if gone else "see [[Meta]] x")
+    assert sorted(_copies(client)) == sorted([*kept, landed])
+
+
+def test_a_link_put_back_offline_is_not_turned_to_a_new_page_unseen(
+        client, post, typed, seeded_config):
+    """One device clears the text, and offline puts it back. The other syncs
+    after the rename but keeps its draft, whose link names no page by then."""
+    before = typed(SEE_A)
+    assert post(_edit(SEE_A, ""), seen_seq=before, device="one") == []
+    _rename(client, A, B)
+    assert post(_edit("", SEE_A), seen_seq=before, device="one") == []
+    assert _note_text(client) == f"see [[{B}]]"
+    assert post(_edit(SEE_A, SEE_A + " x"),
+                seen_seq=_head(seeded_config)) == []
+    assert _note_text(client) == SEE_A + " x"
+    assert _copies(client) == [f"see [[{B}]]"]
+
+
+KEEP_BOTH = f"see [[{A}]] [[{AI}]]"
+
+
+@pytest.mark.parametrize("texts", [
+    (KEEP_BOTH,), (KEEP_BOTH + " t", KEEP_BOTH)],
+    ids=["sent again", "typed and undone"])
+@pytest.mark.parametrize("other", ["none", "before", "between"])
+def test_a_devices_own_queue_takes_a_link_out_with_no_copy(
+        client, post, typed, texts, other):
+    """One device, offline while a page it links is renamed, and another page
+    too. Its first edits change nothing, so the step they leave has the age
+    of the rename's own and covers both renames."""
+    post(_make(C), seen_seq=None)
+    seen = typed(KEEP_BOTH)
+    _rename(client, A, B)
+    if other == "before":
+        _rename(client, C, "Meta")
+    _send(post, _queue(KEEP_BOTH, *texts), False, seen)
+    if other == "between":
+        _rename(client, C, "Meta")
+    assert post(_edit(KEEP_BOTH, SEE_A), seen_seq=seen) == []
+    assert _note_text(client) == f"see [[{B}]]"
+    assert _copies(client) == []
+
+
+@pytest.mark.parametrize("device", ["offline", "another"])
+@pytest.mark.parametrize("dated", [True, False])
+def test_a_link_past_an_ops_step_that_is_not_the_first_is_kept(
+        client, post, typed, device, dated):
+    """The second edit is on an older text than the first, which the same
+    client sent. That text followed its links another way, so its step does
+    not say what became of the block's."""
+    seen = typed(f"[[{A}]] [[{C}]]")
+    _rename(client, A, B)
+    _delete(client, C)
+    _delete(client, B)
+    now = f"[[{B}]] {C}"
+    typed(now)
+    again = f"[[{B}]] [[{C}]]"
+    assert post(_edit(again, again), seen_seq=seen) == []
+    assert _note_text(client) == now
+    first = f"[[{A}]] [[{C}]]"
+    assert post(_edit(first, first), seen_seq=seen if dated else None,
+                device=device) == []
+    assert _note_text(client) == f"{B} {C}"
+    assert _copies(client) == [now]
+
+
+@pytest.mark.parametrize("first,second,kept", [
+    ("reloaded", "reloaded", False), ("before", "reloaded", True)],
+    ids=["the whole queue", "one edit landed before"])
+def test_a_tab_reloaded_is_another_client(
+        client, post, typed, first, second, kept):
+    """A queue goes out under the id of the page load that sends it. A copy
+    nobody needs is kept only where a reload comes between two of its edits,
+    the first landed and the rename not pulled."""
+    seen = typed(KEEP_BOTH)
+    _rename(client, A, B)
+    text = KEEP_BOTH + " t"
+    assert post(_edit(KEEP_BOTH, text), seen_seq=seen, device=first) == []
+    landed = _note_text(client)
+    assert post(_edit(text, SEE_A + " t"), seen_seq=seen,
+                device=second) == []
+    assert _note_text(client) == f"see [[{B}]] t"
+    assert _copies(client) == ([landed] if kept else [])

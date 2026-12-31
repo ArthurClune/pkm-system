@@ -48,9 +48,10 @@ def write_steps(
     db.executemany(
         "INSERT INTO block_rewrites(uid, base_hash, after_hash, old_title,"
         " new_title, created_at, kind, base_seq, after_seq, copy_seq,"
-        " sent_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        " sent_by, routes_age) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
         [(uid, r.base_hash, r.after_hash, r.old_text, r.new_text, now_ms,
-          r.kind, r.base_seq, r.after_seq, r.copy_seq, r.sent_by)
+          r.kind, r.base_seq, r.after_seq, r.copy_seq, r.sent_by,
+          1 if r.routes_age else None)
          for uid, rows in steps for r in rows])
 
 
@@ -86,7 +87,7 @@ def _rewrites_of(rows: Sequence[Row]) -> tuple[BlockRewrite, ...]:
                               row["rewrite_old_text"], row["rewrite_new_text"],
                               row["rewrite_kind"], row["base_seq"],
                               row["after_seq"], row["copy_seq"],
-                              row["sent_by"])
+                              row["sent_by"], bool(row["routes_age"]))
                  for row in rows)
 
 
@@ -112,7 +113,7 @@ _CHARGED_REWRITES = """
            COALESCE(r.old_title, '') AS rewrite_old_text,
            COALESCE(r.new_title, '') AS rewrite_new_text,
            r.base_seq, r.after_seq, r.copy_seq, r.sent_by,
-           spent.n
+           r.routes_age, spent.n
       FROM (SELECT COALESCE(SUM(size), 0) AS n
               FROM (SELECT :row_chars + CASE WHEN base_seq IS NULL THEN 0
                              ELSE octet_length(old_title)

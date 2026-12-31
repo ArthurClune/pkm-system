@@ -650,7 +650,8 @@ def test_rename_page_retitles_every_form_and_records_it():
     assert m.pages == {"Delta", "Beta", "Gamma"}
     assert m.rewrite_rows() == [
         (B, text_hash("Alpha:: [[Alpha]] #Alpha Alpha"), text_hash(text),
-         "retitle", "Alpha", "Delta", seq_of(4), seq_of(7), None, None)]
+         "retitle", "Alpha", "Delta", seq_of(4), seq_of(7), None, None,
+         False)]
 
 
 def test_rename_page_refuses_a_missing_page_and_a_taken_title():
@@ -921,7 +922,8 @@ def test_a_text_sent_again_stays_as_old_as_the_blocks_was():
     out = m.apply([_edit("[[Alpha]]", "[[Alpha]]")], seen_seq=seq_of(1))
     assert "text: sent again, as old as the route's" in out.paths
     [step] = m.rewrites[B]
-    assert (step.base_seq, step.after_seq, step.sent_by) == (0, 8, None)
+    assert (step.base_seq, step.after_seq, step.sent_by, step.routes_age) == (
+        0, 8, CLIENT, True)
 
 
 def test_the_walk_never_goes_back_in_time():

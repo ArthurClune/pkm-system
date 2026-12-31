@@ -251,11 +251,11 @@ def test_an_old_database_gains_page_renames_and_the_journal_positions(
     assert con.select(
         "SELECT uid, base_hash, after_hash, old_title AS rewrite_old_text,"
         " new_title AS rewrite_new_text, base_seq, after_seq, copy_seq,"
-        " sent_by FROM block_rewrites") == [{
+        " sent_by, routes_age FROM block_rewrites") == [{
             "uid": "uid_old1", "base_hash": before, "after_hash": after,
             "rewrite_old_text": "Old", "rewrite_new_text": "New",
             "base_seq": None, "after_seq": None, "copy_seq": None,
-            "sent_by": None}]
+            "sent_by": None, "routes_age": None}]
     assert con.select("SELECT * FROM page_renames") == []
     con.close()
 

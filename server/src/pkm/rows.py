@@ -85,6 +85,7 @@ class Row(TypedDict, total=False):
     after_seq: SyncSeq | None
     copy_seq: SyncSeq | None
     sent_by: ClientId | None
+    routes_age: int | None
     # conflict_headers
     target_uid: BlockUid
     day: str

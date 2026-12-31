@@ -49,6 +49,7 @@ export interface Columns {
   after_seq: SyncSeq | null;
   copy_seq: SyncSeq | null;
   sent_by: ClientId | null;
+  routes_age: number | null;
   target_uid: BlockUid;
   day: string;
   header_uid: BlockUid;
@@ -156,6 +157,7 @@ export const COLUMN_META: { readonly [K in keyof Columns]: ColumnMeta } = {
   after_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
   copy_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
   sent_by: { brand: "ClientId", base: "text", nullable: true, literals: null },
+  routes_age: { brand: null, base: "int", nullable: true, literals: null },
   target_uid: { brand: "BlockUid", base: "text", nullable: false, literals: null },
   day: { brand: null, base: "text", nullable: false, literals: null },
   header_uid: { brand: "BlockUid", base: "text", nullable: false, literals: null },

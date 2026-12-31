@@ -63,7 +63,8 @@ class BlockRewrite:
     older server reads. `base_seq` and `after_seq` are the journal positions
     the titles in the text before and after are as of, and `copy_seq` an
     `inline` row's copied text. `sent_by` is the client whose op wrote the
-    row."""
+    row, None for a route, and `routes_age` says that the op took a route's
+    `base_seq` (`in_place_of`)."""
     base_hash: Sha256Hex
     after_hash: Sha256Hex
     old_text: str
@@ -73,6 +74,7 @@ class BlockRewrite:
     after_seq: SyncSeq | None = None
     copy_seq: SyncSeq | None = None
     sent_by: ClientId | None = None
+    routes_age: bool = False
 
 
 def rename_rows(
@@ -134,6 +136,7 @@ class RewriteStep:
     """One time the server turned a text of a block into another. The titles
     in the text before are as of `base_seq`, and those after as of
     `after_seq`. `sent_by` is the client whose op did it, None for a route.
+    `routes_age`: the op's step replaced a route's and kept its `base_seq`.
     `copies` go in for the refs to the blocks deleted by then."""
     base_hash: Sha256Hex
     after_hash: Sha256Hex
@@ -141,6 +144,13 @@ class RewriteStep:
     after_seq: SyncSeq
     sent_by: ClientId | None
     copies: Mapping[BlockUid, StepCopy]
+    routes_age: bool = False
+
+    @property
+    def block_held_it(self) -> bool:
+        """Whether the block itself had the text before at `base_seq`, so
+        that a draft on it can be that old on any device."""
+        return self.sent_by is None or self.routes_age
 
     @cached_property
     def oldest_copy(self) -> SyncSeq | None:
@@ -166,10 +176,12 @@ def _step_of(rows: Sequence[BlockRewrite]) -> RewriteStep:
         uid = parse_block_uid(row.old_text) if row.kind == "inline" else None
         if uid is not None and row.copy_seq is not None \
                 and (row.base_seq, row.after_seq, row.sent_by) == (
-                    newest.base_seq, newest.after_seq, newest.sent_by):
+                    newest.base_seq, newest.after_seq, newest.sent_by) \
+                and row.routes_age == newest.routes_age:
             copies.setdefault(uid, StepCopy(row.new_text, row.copy_seq))
     return RewriteStep(newest.base_hash, newest.after_hash, newest.base_seq,
-                       newest.after_seq, newest.sent_by, copies)
+                       newest.after_seq, newest.sent_by, copies,
+                       newest.routes_age)
 
 
 def _rewrite_steps(rows: Sequence[BlockRewrite]) -> list[RewriteStep]:
@@ -319,11 +331,12 @@ class RewriteHistory:
         return None
 
     def newest_route(self, base_hash: Sha256Hex) -> RewriteStep | None:
-        """The newest step from `base_hash` that a rename or delete made;
-        None from a hash not read, or too costly to read."""
+        """The newest step from `base_hash`, a text the block itself held
+        until a rename or delete; None from a hash not read, or too costly to
+        read."""
         steps = self._from.get(base_hash)
         return next((step for step in reversed(steps.values())
-                     if step.sent_by is None), None) \
+                     if step.block_held_it), None) \
             if isinstance(steps, dict) else None
 
     def step_to(self, base_hash: Sha256Hex,
@@ -385,7 +398,7 @@ def text_age(seen: SyncSeq | None, steps: Sequence[RewriteStep],
         return TextAge(steps[0].base_seq, None, steps[-1].after_seq) \
             if steps else None
     since = seen
-    if steps and steps[0].sent_by in (None, client_id):
+    if steps and (steps[0].block_held_it or steps[0].sent_by == client_id):
         since = min(seen, steps[0].base_seq)
     elif steps and route is not None \
             and steps[0].base_seq < route.after_seq:
@@ -600,20 +613,6 @@ def _walked(steps: Sequence[RewriteStep],
     return Window(tuple(spans))
 
 
-def _is_anothers(at: int, step: RewriteStep, events: PageEvents,
-                 client_id: ClientId) -> bool:
-    """Whether the walk's step number `at` moved the links of a text another
-    client sent, and not the block's own. One that kept a route's age
-    (`in_place_of`) names nobody, but covers more than the one event that a
-    route's does. As the walk's first it gave the edit's text its age, so
-    the two agree."""
-    if step.sent_by is not None:
-        return step.sent_by != client_id
-    first = events.next_after(step.base_seq) if at > 0 else None
-    second = events.next_after(first) if first is not None else None
-    return second is not None and second <= step.after_seq
-
-
 class _Asked(NamedTuple):
     """A title that the text to land links, and the events that count for
     it. `copied` is the position of the copy that brought it, None for one
@@ -634,15 +633,16 @@ def _titles_asked(sent: str, landed: Landed, age: TextAge, events: PageEvents,
 
 
 def _in_doubt(asked: Sequence[_Asked], steps: Sequence[RewriteStep],
-              age: TextAge, events: PageEvents, client_id: ClientId) -> bool:
+              age: TextAge, client_id: ClientId) -> bool:
     """Whether the walk's events may not be what the block's links went
     through (`drops_typed_link`)."""
-    if any(_is_anothers(at, step, events, client_id)
-           for at, step in enumerate(steps)):
+    if any(step.sent_by is not None for step in steps[1:]):
         return True
+    if not steps or steps[0].sent_by is None:
+        return False
     as_of_age = age.window(age.since)
-    return any(one.copied is None and one.window != as_of_age
-               for one in asked) and steps[0].sent_by == client_id
+    return steps[0].sent_by != client_id or any(
+        one.copied is None and one.window != as_of_age for one in asked)
 
 
 def drops_typed_link(
@@ -661,14 +661,14 @@ def drops_typed_link(
     of those that count for the title, say which title the block was left
     with. One that a page only took in the walk was that page's.
 
-    That can be trusted where the walk's steps moved the block's own links:
-    a rename's or delete's did, and so did those of this client's edits. It
-    cannot past another client's step, which moved the links of the text that
-    one sent, and they can be to other pages. Nor past this client's own, for
-    a title looked up again from `seen`: it can have synced since it sent
-    that one. There any link of the block that `landed` has fewer of is kept
-    too. A needless copy, where the sender took it out, costs less than a
-    link lost unseen."""
+    That can be trusted where the walk's steps moved the block's own links,
+    as a rename's or delete's did. An op's step moved the links of the text it
+    sent, and they can be to other pages. Only the walk's first can be
+    trusted, and only if it is this client's: `sent` is as old as that text,
+    but for a title looked up again from `seen`, since the client can have
+    synced in between. In any other walk any link of the block that
+    `landed` has fewer of is kept too. A needless copy, where the sender took
+    it out, costs less than a link lost unseen."""
     if age is None or landed.text is None:
         return False
     asked = _titles_asked(sent, landed, age, events, canonical)
@@ -681,7 +681,7 @@ def drops_typed_link(
         if left.kind in ("same", "moved") and (
                 fate.kind == "gone" or fate.title != left.title):
             typed.add(left.title)
-    doubt = _in_doubt(asked, steps, age, events, client_id)
+    doubt = _in_doubt(asked, steps, age, client_id)
     if not typed and not doubt:
         return False
     had = Counter(map(canonical, linked_titles(current_text)))
@@ -736,16 +736,15 @@ def op_step(sent: str, stored: str, base_seq: SyncSeq, after_seq: SyncSeq,
 def in_place_of(older: RewriteStep, rows: Sequence[BlockRewrite]
                 ) -> tuple[BlockRewrite, ...]:
     """An op's step `rows` (`op_step`), as they replace `older`, the step
-    between the same two texts. Where a route made that one they keep its age
-    and are nobody's: the block itself held the text at `older.base_seq`, so
-    a draft on it can be that old on any device. Not where the op's text is
-    from after that step: its titles can then mean later pages, and the
-    client's next edit would follow the wrong ones."""
+    between the same two texts. They keep its age where the block itself held
+    the text then. Not where the op's text is from after that step: its
+    titles can then mean later pages, and the client's next edit would follow
+    the wrong ones."""
     [(base_seq, after_seq)] = {(row.base_seq, row.after_seq) for row in rows}
     assert base_seq is not None and after_seq is not None  # op_step sets both
-    if older.sent_by is not None or base_seq >= older.after_seq:
+    if not older.block_held_it or base_seq >= older.after_seq:
         return tuple(rows)
-    return tuple(replace(row, base_seq=older.base_seq, sent_by=None,
+    return tuple(replace(row, base_seq=older.base_seq, routes_age=True,
                          after_seq=max(after_seq, older.after_seq))
                  for row in rows)
 

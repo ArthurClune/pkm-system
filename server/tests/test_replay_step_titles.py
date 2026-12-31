@@ -683,26 +683,29 @@ def test_a_step_is_its_pairs_newest_rows():
     assert set(step.copies) == {_CITED}
 
 
-@pytest.mark.parametrize("sender,low,high,want", [
-    (None, 5, 9, (4, 9, None)),    # a route's: its age, for everyone
-    (None, 5, 7, (4, 8, None)),    # and as far as either was brought
-    (None, 8, 9, (8, 9, "me")),    # the op's text is from after it
-    ("other", 5, 9, (5, 9, "me")),
+@pytest.mark.parametrize("sender,aged,low,high,want", [
+    (None, False, 5, 9, (4, 9, True)),     # a route's: its age, for everyone
+    (None, False, 5, 7, (4, 8, True)),     # and as far as either was brought
+    (None, False, 8, 9, (8, 9, False)),    # the op's text is from after it
+    ("other", False, 5, 9, (5, 9, False)),
+    ("other", True, 5, 9, (4, 9, True)),   # an op's that took a route's age
 ])
 def test_an_ops_step_takes_the_age_of_the_route_step_it_replaces(
-        sender, low, high, want):
+        sender, aged, low, high, want):
     h0, h1 = text_hash("w0"), text_hash("w1")
     me = client_id_of("me_client")
-    older = _hop(h0, h1, 4, 8, sender and client_id_of("other_client"))
+    older = replace(
+        _hop(h0, h1, 4, 8, sender and client_id_of("other_client")),
+        routes_age=aged)
     history = replay_core.RewriteHistory([older])
     held = history.step_to(h0, h1)
     assert held is not None and history.step_to(h1, h0) is None
     copy = replace(step_row(h0, h1, low, high, GONE, "copy", "inline"),
                    copy_seq=seq_of(2), sent_by=me)
     rows = replay_core.in_place_of(held, [_hop(h0, h1, low, high, me), copy])
-    sent_by = me if want[2] else None
-    assert [(r.base_seq, r.after_seq, r.sent_by) for r in rows] == [
-        (*want[:2], sent_by)] * 2
+    assert {r.sent_by for r in rows} == {me}
+    assert [(r.base_seq, r.after_seq, r.routes_age) for r in rows] == [
+        want] * 2
     assert [r.copy_seq for r in rows] == [None, 2]
 
 

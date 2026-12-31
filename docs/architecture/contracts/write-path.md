@@ -133,10 +133,9 @@ than the block's, so past one the table can be wrong:
 | Step of the walk | What it says of the block's links | Reason |
 |---|---|---|
 | a route's | holds | it moved them |
-| of the client whose edit it is | holds, but for a title looked up again from `seen_seq` | the edit's text is as old as that one. But a queue's edits each name the sync they were made after, and the device can have seen a page take the title in between |
-| of another client | is in doubt | |
-| the first, naming no client | holds, however many events it covers | the edit's text takes its age from this step |
-| a later one that names no client and covers more than one event | is in doubt | a route's covers its own event alone, so [an op took this one's age](#the-step-an-op-leaves) |
+| the first, of the client whose edit it is | holds, but for a title looked up again from `seen_seq` | the edit's text is as old as that one. But a queue's edits each name the sync they were made after, and the device can have seen a page take the title in between |
+| the first, of another client | is in doubt | the edit takes no age from it, or [a route's](#the-step-an-op-leaves), which the text that client sent can be from before |
+| any other op's, the same client's too | is in doubt | nothing says that the text it sent is as old as the edit |
 
 With such a step in the walk, the edit also conflicts if the text it would land
 as has fewer links to any title than the block's text. That does not wait for a
@@ -159,7 +158,7 @@ one to the other (`replay_core.op_step`, written by `ops_core.rewrite_effects`):
 | its copies | every copy the walk's steps hold, though the text sent has no `((ref))` to it, each with the position it had | the next edit can bring the `((ref))` back |
 | its positions and sender | as [backend.md § Database](backend.md#database) has them | |
 | a step of the block between the same two texts | goes, and the new one is the newest from its hash | the same edit sent again adds no rows, and the client's next edit must follow this one |
-| the same, that step a route's, and the op's text from before it ended | the new step keeps that step's `base_seq`, names no sender and ends at the later of the two (`replay_core.in_place_of`) | the block itself held the text at that `base_seq`, so a draft on it can be that old on any device |
+| the same, that step a route's or one with `routes_age`, and the op's text from before it ended | the new step keeps that step's `base_seq`, says so in `routes_age`, and ends at the later of the two (`replay_core.in_place_of`). It names its own sender | the block itself held the text at that `base_seq`, so a draft on it can be that old on any device |
 | the same, the op's text from that step's end or later | the new step keeps its own positions and sender | its titles can mean later pages |
 | the rows from the sent text's hash too costly to read | written beside any older step, whose age it cannot keep | a step the client's next edit needs must never be dropped |
 

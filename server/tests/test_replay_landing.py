@@ -4,6 +4,7 @@ events are written by hand."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 
 import pytest
 from scaling import loop_steps
@@ -448,8 +449,9 @@ def test_the_walk_counts_only_from_the_age():
 MIXED = [_rename(3, A, B), _delete(6, A), _rename(8, X, Y)]
 OTHERS_STEPS = [
     [_step(1, 8, sent_by=OTHER)],
-    # one that took a route's age: the rename at 8 is not that route's
-    [_step(4, 5), _step(5, 8)],
+    # one that took a route's age is its sender's all the same
+    [_step(4, 5), replace(_step(5, 8, sent_by=OTHER), routes_age=True)],
+    [replace(_step(1, 8, sent_by=OTHER), routes_age=True)],
 ]
 
 
@@ -497,6 +499,13 @@ def test_an_own_step_is_no_excuse_for_a_title_looked_up_again():
     assert _drops("[[A]]", "[[A]]", *events, steps=walk, seen=4)
     # as old as the step, the title stays as sent; as new, no step says it
     assert not _drops("[[A]]", "[[A]]", *events, steps=walk, seen=1)
+
+
+def test_a_step_that_took_a_routes_age_is_still_its_senders():
+    # The sender's own: the walk is not in doubt, however much it covers.
+    steps = [replace(_step(1, 8, sent_by=ME), routes_age=True)]
+    assert not _drops("[[A]] x", "[[B]] #C", *MIXED, steps=steps, seen=1,
+                      landed="A x [[B]]")
 
 
 def test_past_another_clients_step_a_link_that_stays_as_sent_is_a_sign_too():

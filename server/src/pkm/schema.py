@@ -236,11 +236,11 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 -- the head after its last write. For an op's, how old the text sent was, and
 -- how far it was brought (replay_core.op_step).
 -- copy_seq is what an inline row's copied text is as of, NULL on the others,
--- and sent_by the client whose op wrote the row. It is NULL on a route's, and
--- on those of an op that replaced a route's step and kept its age
--- (replay_core.in_place_of): a draft on that text can be that old on any
--- device. A row with no base_seq is from before the four existed, and is not
--- read.
+-- and sent_by the client whose op wrote the row, NULL on a route's.
+-- routes_age is 1 on those of an op that replaced a route's step and kept its
+-- base_seq (replay_core.in_place_of), else NULL: a draft on that text can be
+-- that old on any device. A row with no base_seq is from before the five
+-- existed, and is not read.
 CREATE TABLE IF NOT EXISTS block_rewrites(
   uid        TEXT NOT NULL,
   base_hash  TEXT NOT NULL,
@@ -253,7 +253,8 @@ CREATE TABLE IF NOT EXISTS block_rewrites(
   base_seq   INTEGER,
   after_seq  INTEGER,
   copy_seq   INTEGER,
-  sent_by    TEXT
+  sent_by    TEXT,
+  routes_age INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_block_rewrites_uid
   ON block_rewrites(uid, base_hash);

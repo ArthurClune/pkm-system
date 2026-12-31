@@ -51,13 +51,15 @@ text after it, and `copy_seq` those in an `inline` row's copied text.
 | a page delete | the journal head before its first write | its `page_deletions` row's `seq` | `after_seq` on an `inline` row, else NULL |
 | a daily note's delete | the same | the journal head after the delete's own journal rows | the same |
 | the title migration | the journal head before its first write | the journal head after its last | NULL |
-| an op, in a batch with a `seen_seq` | how old its text was: that `seen_seq`, or the `base_seq` of its walk's first step where that is lower and a route or the same client wrote it (`replay_core.text_age`) | the journal head as the batch began | on an `inline` row, what the copy had |
+| an op, in a batch with a `seen_seq` | how old its text was: that `seen_seq`, or the `base_seq` of its walk's first step where that is lower and a route or the same client wrote it, or it has `routes_age` (`replay_core.text_age`) | the journal head as the batch began | on an `inline` row, what the copy had |
 | a hashed edit, in a batch with no `seen_seq` | the `base_seq` of its walk's first step | the `after_seq` of its last | the same |
 | an op that replaces a route's step, its own `base_seq` below that step's `after_seq` (`replay_core.in_place_of`) | that step's | the later of that step's and its own | the same |
 | a server from before the columns | NULL | NULL | NULL |
 
 `sent_by` is the batch's `client_id` on an op's rows, and NULL on a route's.
-It is NULL too on an op's that took a route's `base_seq`, and a later op that
-replaces those treats them as a route's: the block itself held that text at
-that position, so a draft on it can be that old on any device.
+`routes_age` is 1 on an op's that took a route's `base_seq`, else NULL. A later op
+that replaces those takes the `base_seq` on, as it would a route's: the block
+itself held that text at that position, so a draft on it can be that old on any
+device. Whose step it is stays in `sent_by`, since the text that client sent can
+be from before that position.
 A walk passes over a row with no `base_seq`.

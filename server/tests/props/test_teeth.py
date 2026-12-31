@@ -9,7 +9,8 @@ replay into the clean suite's key, and it reports one bug and skips the
 shrink, which only costs time here."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import (Callable, Iterator, Mapping, Sequence,
+                             Set as AbstractSet)
 from dataclasses import replace
 from datetime import date
 
@@ -19,17 +20,20 @@ from hypothesis.stateful import run_state_machine_as_test
 
 from pkm import batch, planning, unlink
 from pkm.assistant.claude_engine import ClaudeConversation
-from pkm.contracts.ops import (BlockOp, BlockUid, MoveOp, Sha256Hex,
-                               UpdateTextOp, text_hash)
+from pkm.contracts.ops import (BlockOp, BlockUid, ClientId, MoveOp, Sha256Hex,
+                               SyncSeq, UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.database import Db
-from pkm.server import ops_apply, ops_core
-from pkm.server.ops_core import OpContext
+from pkm.server import ops_apply, ops_core, replay_core
+from pkm.server.ops_core import Effect, OpContext
 from pkm.server.page_events import Fate, PageEvents, Window
-from pkm.server.replay_core import RewriteHistory
+from pkm.server.replay_core import (NO_SEQ, RewriteHistory, RewriteStep,
+                                    StepCopy, TextAge)
+from pkm.server.rewrite_log import SeenEvents
+from pkm.test_data.ids import seq_of
 from pkm.todo import Due, TodoState, Topic
-from props import test_planner_props
+from props import test_ops_state, test_planner_props
 from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import TURNS, OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
@@ -57,6 +61,12 @@ def expect_caught(run: Callable[[], None], *invariants: str) -> None:
             f"caught outside {invariants}: {error!r} in {innermost}")
         return
     pytest.fail("mutant survived")
+
+
+def _typed_back(count: int, kinds: Sequence[str] = TURNS,
+                first_turns: Sequence[str] = ()) -> Callable[[], None]:
+    return settings(TEETH, max_examples=count)(
+        given(st.data(), st.just(kinds), st.just(first_turns))(typed_back))
 
 
 def test_ops_refuses_text_past_a_limit(monkeypatch: pytest.MonkeyPatch
@@ -117,7 +127,8 @@ def test_ops_follows_a_renamed_page(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(PageEvents, "follow", deletes_only)
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=200, stateful_step_count=30))),
-        "model_agrees", "deletes_agree", "skips_match_model")
+        "model_agrees", "deletes_agree", "skips_match_model",
+        "authors_agree", "no_text_lost")
 
 
 def _walk_ends_at(monkeypatch: pytest.MonkeyPatch,
@@ -151,8 +162,7 @@ def test_typed_back_echoes_the_text_stored(monkeypatch: pytest.MonkeyPatch
                 if isinstance(op, UpdateTextOp) else echoed)
 
     monkeypatch.setattr(ops_apply, "_broadcast_op", as_sent)
-    expect_caught(settings(TEETH, max_examples=200)(
-        given(st.data(), st.just(TURNS))(typed_back)),
+    expect_caught(_typed_back(200),
         "echo_has_the_text_stored")
 
 
@@ -162,9 +172,196 @@ def test_typed_back_ends_a_walk_part_way(monkeypatch: pytest.MonkeyPatch
     edit from before it replays on, past it."""
     _walk_ends_at(monkeypatch,
                   lambda base, current: current if base == current else None)
-    expect_caught(settings(TEETH, max_examples=600)(
-        given(st.data(), st.just(TURNS))(typed_back)),
+    expect_caught(_typed_back(600),
         "no_spurious_copy", "model_agrees", "deletes_agree")
+
+
+# The checks that compare the server with the model.
+WITH_THE_MODEL = ("model_agrees", "deletes_agree", "authors_agree",
+                  "no_text_lost", "no_spurious_copy")
+
+
+class _Drifted(Exception):
+    """The server is no longer where the model is."""
+
+
+def _alone(monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str]
+           ) -> Callable[[], None]:
+    """`typed_back` with only the checks that know no model. They have
+    judged an edit before the model is compared, so an example then ends in
+    silence where the model sees the mutant: it could not follow the rest."""
+    def ends_the_example(check: Callable[[OpsMachine], None]
+                         ) -> Callable[[OpsMachine], None]:
+        def compare(self: OpsMachine) -> None:
+            try:
+                check(self)
+            except AssertionError as error:
+                raise _Drifted from error
+        return compare
+
+    def until_it_drifts(data: st.DataObject, kinds: Sequence[str]) -> None:
+        try:
+            typed_back(data, kinds, ())
+        except _Drifted:
+            pass
+
+    monkeypatch.setattr(test_ops_state, "no_spurious_copy", lambda *_: None)
+    for name in WITH_THE_MODEL[:-1]:
+        monkeypatch.setattr(OpsMachine, name,
+                            ends_the_example(getattr(OpsMachine, name)))
+    return settings(TEETH, max_examples=count)(
+        given(st.data(), st.just(kinds))(until_it_drifts))
+
+
+def _caught_with_and_without_the_model(
+        monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
+        *alone: str) -> None:
+    """The patched mutant is caught, and again with the model off, by a
+    check that knows only pages, or only who typed what."""
+    expect_caught(_typed_back(count, kinds), *WITH_THE_MODEL, *alone)
+    expect_caught(_alone(monkeypatch, count, kinds), *alone)
+
+
+def test_typed_back_reads_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No rename or delete is read, so every link stays as sent."""
+    real = ops_apply.load_events
+    monkeypatch.setattr(
+        ops_apply, "load_events", lambda db, seen_seq: SeenEvents(
+            real(db, seen_seq).since, real(db, seen_seq).head, ()))
+    monkeypatch.setattr(ops_apply, "load_older_events", lambda db, up_to: ())
+    _caught_with_and_without_the_model(
+        monkeypatch, 400, TURNS, "links_open_their_pages",
+        "own_edits_never_conflict")
+
+
+def test_typed_back_walks_forward_in_time(monkeypatch: pytest.MonkeyPatch
+                                          ) -> None:
+    """A walk may take a step from before the last it took, so it reaches the
+    block's text by a rename from before the edit's, and an edit due a
+    conflict applies clean."""
+    real = RewriteHistory.newest
+
+    def any_time(self: RewriteHistory, base_hash: Sha256Hex,
+                 taken: AbstractSet[int], at: SyncSeq) -> RewriteStep | None:
+        return real(self, base_hash, taken, NO_SEQ)
+
+    monkeypatch.setattr(RewriteHistory, "newest", any_time)
+    expect_caught(_typed_back(1500, ("type",), ("rename",) * 4),
+                  "no_spurious_copy", "model_agrees", "deletes_agree",
+                  "no_text_lost", "links_open_their_pages")
+
+
+def test_typed_back_leaves_a_step_as_old_as_its_text(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An op's step starts at the journal head, so the device's next queued
+    edit, on the text it sent, is read as new and follows nothing."""
+    real = ops_apply.rewrite_effects
+
+    def from_the_head(uid: BlockUid, sent: str, written: str,
+                      base_seq: SyncSeq, after_seq: SyncSeq,
+                      steps: Sequence[RewriteStep], client_id: ClientId
+                      ) -> tuple[Effect, ...]:
+        return real(uid, sent, written, after_seq, after_seq, steps, client_id)
+
+    monkeypatch.setattr(ops_apply, "rewrite_effects", from_the_head)
+    _caught_with_and_without_the_model(
+        monkeypatch, 1500, TURNS, "links_open_their_pages",
+        "own_edits_never_conflict")
+
+
+def test_typed_back_ages_a_text_by_its_own_clients_step(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another client's step makes a text as old as its own does."""
+    real = ops_apply.text_age
+
+    def by_any(seen: SyncSeq | None, steps: Sequence[RewriteStep],
+               client_id: ClientId, route: RewriteStep | None = None
+               ) -> TextAge | None:
+        return real(seen, [replace(step, sent_by=None) for step in steps],
+                    client_id, route)
+
+    monkeypatch.setattr(ops_apply, "text_age", by_any)
+    expect_caught(_typed_back(800, ("edit",), ("delete",)), "model_agrees",
+                  "deletes_agree", "links_open_their_pages")
+
+
+def test_typed_back_sees_the_blocks_step_past_another_clients(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another client sends the text from before two deletes again, and its
+    step hides the first delete's from a draft on that text."""
+    monkeypatch.setattr(RewriteHistory, "newest_route", lambda *_: None)
+    expect_caught(_typed_back(800, ("edit",), ("delete",) * 2),
+                  *WITH_THE_MODEL, "links_open_their_pages")
+
+
+def test_typed_back_puts_the_oldest_copy_in_first(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Copies go in newest first, so one that an older copy has the
+    `((ref))` for never goes in. Each copy's links are still as old as it."""
+    real_copy, real_window = replay_core._copy_of, TextAge.window
+    real_deleted_at = PageEvents.deleted_at
+    last = 2 ** 40
+
+    def turned(seq: SyncSeq) -> SyncSeq:
+        return seq_of(last - seq) if seq > last // 2 else seq
+
+    def copy_of(uid: BlockUid, steps: Sequence[RewriteStep]
+                ) -> StepCopy | None:
+        copy = real_copy(uid, steps)
+        return copy and StepCopy(copy.text, seq_of(last - copy.seq))
+
+    monkeypatch.setattr(replay_core, "_copy_of", copy_of)
+    monkeypatch.setattr(TextAge, "window", lambda self, low: real_window(
+        self, turned(low)))
+    monkeypatch.setattr(PageEvents, "deleted_at", lambda self, seq:
+                        real_deleted_at(self, turned(seq)))
+    expect_caught(_typed_back(1500, ("delete", "edit")), "model_agrees",
+                  "deletes_agree", "own_edits_never_conflict")
+
+
+def test_typed_back_leaves_a_title_that_named_no_page(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A link to a title no page had goes on with the page that took it."""
+    real = PageEvents.follow
+
+    def borrowed(self: PageEvents, title: CanonicalTitle, window: Window
+                 ) -> Fate:
+        fate = real(self, title, window)
+        while fate.kind == "unnamed":
+            taken = next(seq for seq in self._taken[title]
+                         if window.holds(seq))
+            window = window.meet(Window(((taken, window.spans[-1][1]),)))
+            fate = real(self, title, window)
+        return fate
+
+    monkeypatch.setattr(PageEvents, "follow", borrowed)
+    _caught_with_and_without_the_model(
+        monkeypatch, 1500, TURNS, "links_open_their_pages",
+        "own_edits_never_conflict")
+
+
+def test_typed_back_keeps_a_link_typed_back(monkeypatch: pytest.MonkeyPatch
+                                            ) -> None:
+    """An edit from before a rename or delete takes out a link typed back
+    since, and the text that held it is kept nowhere."""
+    monkeypatch.setattr(replay_core, "drops_typed_link", lambda *_: False)
+    expect_caught(_typed_back(600), "no_text_lost")
+
+
+def test_typed_back_makes_no_copy_for_a_moved_link(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every edit with a link that moved conflicts, though nobody typed in
+    the block and nothing is lost."""
+    def any_moved(sent: str, _current: str, _steps: Sequence[RewriteStep],
+                  age: TextAge | None, events: PageEvents,
+                  canonical: replay_core.Canonical) -> bool:
+        return age is not None and any(
+            replay_core._fate_as_sent(title, age, events).seqs
+            for title in replay_core.titles_linked(sent, canonical))
+
+    monkeypatch.setattr(replay_core, "drops_typed_link", any_moved)
+    _caught_with_and_without_the_model(
+        monkeypatch, 600, TURNS, "own_edits_never_conflict")
 
 
 def test_planner_places_each_index(monkeypatch: pytest.MonkeyPatch) -> None:

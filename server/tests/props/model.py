@@ -8,21 +8,23 @@ construction.
 
 The rules come from contracts/write-path.md, contracts/backend.md and
 contracts/cli-and-mcp.md, whose case tables exist for this model. Each rule
-below names the row it encodes. One rule still follows the code and says so
-(`Model._record`); any other case a contract lacks is sorted as checks.md
-§ Property gate says.
+below names the row it encodes. A case a contract lacks is sorted as
+checks.md § Property gate says.
 
 Ops are plain dicts in the wire shape of `pkm.contracts.ops`. The model
 tracks only the blocks the ops address; the conflict headers and copies
 the server writes on today's daily page are represented by
 `Outcome.kept_texts`, not as blocks.
 
-Text rewriting (a page delete's unlink and inline, a stale batch's unlink
-and fenced attribute, and their replay onto a later edit) is modelled over
-the strategies' vocabulary only: words, `[[Title]]`, `#Title`, `((uid))`
-and a leading `Title::` or `[[Title]]::`, never aliases, nesting, embeds
-or a link inside code. The attribute grammar itself comes from `pkm.refs`,
-which the derived-refs invariant already trusts."""
+Text rewriting (a page delete's unlink and copies, a rename, and what brings
+a stale text up to date) is modelled over the strategies' vocabulary only:
+words, `[[Title]]`, `#Title`, `((uid))` and a leading `Title::` or
+`[[Title]]::`, never aliases, nesting, embeds or a link inside code, and
+titles of one word, which every form can spell. The attribute grammar itself
+comes from `pkm.refs`, which the derived-refs invariant already trusts.
+
+A batch's budget (contracts/write-path.md § Work bounds under the write lock)
+is not modelled: no drawn batch comes near it."""
 from __future__ import annotations
 
 from collections import Counter
@@ -30,7 +32,7 @@ from collections.abc import (Callable, Collection, Iterable, Iterator, Mapping,
                              Sequence)
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any
+from typing import Any, Literal
 
 from pkm.contracts.ops import (UID_RE, BlockUid, ClientId, OrderIdx, Sha256Hex, SyncSeq,
                                subtree_hash, text_hash)
@@ -46,9 +48,9 @@ from props.limit_texts import (LIMIT_TEXTS, NESTING_CAP, PAST_LIMIT_TEXTS,
 # (contracts/write-path.md § Ops, blank `page_title` row).
 UNTITLED = "Untitled"
 
-# A replayed edit follows at most this many recorded rewrites
-# (contracts/write-path.md § Conflicts, the `RewriteHistory.walk` table).
-MAX_REPLAY_STEPS = 10
+# An edit's walk takes at most this many steps (contracts/write-path.md
+# § Conflicts, The walk).
+MAX_WALK_STEPS = 10
 
 # The client of a batch that names none.
 CLIENT = client_id_of("proptest")
@@ -64,8 +66,10 @@ SkipEntry = tuple[int, str, str, str]
 SkipFn = Callable[[str], None]
 
 
-# `(uid, base_hash, after_hash, kind, old_title, new_title)`.
-RewriteRow = tuple[BlockUid, Sha256Hex, Sha256Hex, str, str, str]
+# `(uid, base_hash, after_hash, kind, old_title, new_title, base_seq,
+# after_seq, copy_seq, sent_by)`.
+RewriteRow = tuple[BlockUid, Sha256Hex, Sha256Hex, str, str, str, SyncSeq,
+                   SyncSeq, SyncSeq | None, ClientId | None]
 
 
 @dataclass(frozen=True)
@@ -205,10 +209,52 @@ def fence_attribute(text: str, titles: Collection[str]) -> str:
             + text[name_end:])
 
 
-def unlink_stale(text: str, titles: Collection[str]) -> str:
-    """What a stale batch writes for a text: links unlinked, then a leading
-    attribute naming a deleted title fenced."""
+def plain_links(text: str, titles: Collection[str]) -> str:
+    """contracts/write-path.md § Work bounds under the write lock, A text past
+    a limit or the budget: links to `titles` plain as sent, and a leading
+    attribute naming one fenced."""
     return fence_attribute(unlink_titles(text, titles), titles)
+
+
+def titles_in(text: str, attribute: bool = True) -> frozenset[str]:
+    """The titles of the links and tags of `text` and of its leading
+    attribute, which text inside another has none of."""
+    name = attribute_name(text) if attribute else None
+    return frozenset([*_LINK.findall(text), *_TAG.findall(text),
+                      *([] if name is None else [name])])
+
+
+def move_links(text: str, went: Callable[[str], Went],
+               attribute: bool = True) -> str:
+    """contracts/write-path.md § Stale batches, Links in a stale batch: every
+    link moved in one pass by where its title `went`. `[[Title]]::` whose page
+    is gone leaves an attribute, the one link a drawn text can hide. It is
+    looked up as a title of the text sent, or, being a name this pass wrote
+    that the text did not link, is plain."""
+    named = titles_in(text, attribute)
+
+    def moved(m: re.Match[str]) -> str:
+        now = went(m.group(1))
+        return (now.name if now.kind == "gone"
+                else m.group(0).replace(m.group(1), now.name))
+
+    def attribute_moved(text: str, fate: Callable[[str], Went]) -> str:
+        span = attribute_title_span(strip_code(text), text)
+        if span is None:
+            return text
+        now = fate(span.raw_title)
+        name = f"`{now.name}`" if now.kind == "gone" else now.name
+        return (text[:span.start] + name
+                + text[span.start + len(span.raw_title):])
+
+    sent_one = attribute and attribute_name(text) is not None
+    if sent_one:
+        text = attribute_moved(text, went)
+    text = _TAG.sub(moved, _LINK.sub(moved, text))
+    if attribute and not sent_one:
+        text = attribute_moved(text, lambda name: (
+            went(name) if name in named else Went("gone", name)))
+    return text
 
 
 def inline_refs(text: str, copies: Mapping[BlockUid, str]) -> str:
@@ -248,49 +294,42 @@ def page_copies(title: RawTitle, page_texts: Mapping[BlockUid, str]) -> dict[Blo
 
 
 @dataclass(frozen=True)
+class Copy:
+    """What a page delete put in place of a `((uid))`, its links as of the
+    journal position `seq`."""
+    uid: BlockUid
+    text: str
+    seq: SyncSeq
+
+
+@dataclass(frozen=True)
 class Rewrite:
-    """One recorded rewrite of a block's text: the `block_rewrites` rows
-    sharing a before/after hash pair (contracts/backend.md § Database).
-    `unlinked` are deleted titles, `inlines` the
-    `(uid, copied text)` pairs a page delete put in place of `((uid))`, and
-    `retitled` the `(old, new)` titles of a rename or merge, with
-    `(new, new)` when the text linked the merge's target already.
-    A hashed edit whose base hash is `base_hash` has this replayed onto
-    its text first. `before` is the
+    """One time the server turned a text of a block into another, as the
+    `block_rewrites` rows sharing a before/after hash pair hold it
+    (contracts/backend.md § Database). The titles in the text before are as of
+    `base_seq`, those after as of `after_seq`; `sent_by` is the client whose
+    op it was, None for a route. `names` is what each row but a copy's says:
+    `(kind, old title, new title)`, which nothing reads back. `before` is the
     text `base_hash` hashes: what a device that missed the rewrite still
     holds, which strategies re-send. It is not part of the rows."""
     base_hash: Sha256Hex
     after_hash: Sha256Hex
-    unlinked: frozenset[str] = frozenset()
-    inlines: tuple[tuple[BlockUid, str], ...] = ()
+    base_seq: SyncSeq
+    after_seq: SyncSeq
+    sent_by: ClientId | None = None
+    copies: tuple[Copy, ...] = ()
+    names: tuple[tuple[str, str, str], ...] = ()
     before: str = field(default="", compare=False)
-    retitled: tuple[tuple[str, str], ...] = ()
 
-    @property
-    def gone(self) -> frozenset[str]:
-        """The titles this rewrite deleted or renamed away."""
-        return self.unlinked | {old for old, new in self.retitled
-                                if old != new}
+    def covers(self, event: Event) -> bool:
+        return self.base_seq < event.seq <= self.after_seq
 
-    @property
-    def linked(self) -> frozenset[str]:
-        """The titles the text is known to have linked before this."""
-        return self.unlinked | {old for old, _ in self.retitled}
-
-    def replay(self, text: str) -> str:
-        text = retitle(text, dict(self.retitled))
-        text = unlink_titles(inline_refs(text, dict(self.inlines)),
-                             self.unlinked)
-        return fence_attribute(text, self.unlinked)
-
-    def rows(self, uid: BlockUid) -> set[RewriteRow]:
-        """As `(uid, base_hash, after_hash, kind, old_title, new_title)`."""
-        return ({(uid, self.base_hash, self.after_hash, "unlink", t, "")
-                 for t in self.unlinked}
-                | {(uid, self.base_hash, self.after_hash, "inline", u, c)
-                   for u, c in self.inlines}
-                | {(uid, self.base_hash, self.after_hash, "retitle", o, n)
-                   for o, n in self.retitled})
+    def rows(self, uid: BlockUid) -> list[RewriteRow]:
+        texts = [(kind, old, new, None) for kind, old, new in self.names]
+        texts += [("inline", c.uid, c.text, c.seq) for c in self.copies]
+        return [(uid, self.base_hash, self.after_hash, kind, old, new,
+                 self.base_seq, self.after_seq, copy_seq, self.sent_by)
+                for kind, old, new, copy_seq in texts]
 
 
 @dataclass(frozen=True)
@@ -359,74 +398,71 @@ def link_counts(text: str) -> Counter[str]:
                     *([] if name is None else [name])])
 
 
-def replay_peak(steps: Sequence[Rewrite], text: str, base: str,
-                current: str | None = None) -> int:
-    """The longest text `replay_chain` makes on its way: each step's
-    inlined copies, before its unlink shortens them, and each step's
-    result. 0 when no step replays: the sent text is judged on arrival."""
-    peak = 0
-    for step in replay_chain(steps, text, base, current)[2]:
-        peak = max(peak, len(inline_refs(text, dict(step.inlines))))
-        text = step.replay(text)
-        peak = max(peak, len(text))
-    return peak
+@dataclass(frozen=True)
+class Went:
+    """What became of a title: where it is now, or the last name it had, and
+    the events that moved it or took it."""
+    kind: Literal["same", "moved", "gone", "unnamed"]
+    name: str
+    by: tuple[Event, ...] = ()
 
 
-def replay_chain(steps: Sequence[Rewrite], text: str, base: str,
-                 current: str | None = None,
-                 ) -> tuple[str, str, list[Rewrite]]:
-    """Replay `steps` (newest first) onto an edit's `text`, following the
-    chain from its `base` hash: at most `MAX_REPLAY_STEPS` steps, the
-    newest from each hash, each used once, and none from `current`, the
-    hash of the text the block holds (contracts/write-path.md § Conflicts,
-    the `RewriteHistory.walk` table). Returns the text, the hash the edit
-    now counts as based on, and the steps used, in order."""
-    left = list(steps)
-    used: list[Rewrite] = []
-    for _ in range(MAX_REPLAY_STEPS):
-        if base == current:
+def follow(name: str, events: Iterable[Event]) -> Went:
+    """contracts/write-path.md § Stale batches, Where a title went: `name`
+    through the events that count for it, oldest first."""
+    at = name
+    by: list[Event] = []
+    for e in events:
+        if e.old == at:
+            by.append(e)
+            if e.new is None:
+                return Went("gone", at, tuple(by))
+            at = e.new
+        elif e.new == at and not e.merged and not by:
+            return Went("unnamed", name)
+    return Went("moved" if by else "same", at, tuple(by))
+
+
+def walk(steps: Sequence[Rewrite], base: Sha256Hex, current: Sha256Hex
+         ) -> tuple[list[Rewrite], Sha256Hex]:
+    """contracts/write-path.md § Conflicts, The walk: the steps, of a block's
+    `steps` newest first, that an edit made on the text of hash `base` missed,
+    and the hash they lead to. `current` is the hash of the block's text."""
+    taken: list[Rewrite] = []
+    while base != current and len(taken) < MAX_WALK_STEPS:
+        ended = taken[-1].after_seq if taken else 0
+        step = next((s for s in steps if s.base_hash == base
+                     and s not in taken and s.base_seq >= ended), None)
+        if step is None:
             break
-        match = next((s for s in left if s.base_hash == base), None)
-        if match is None:
-            break
-        left.remove(match)
-        used.append(match)
-        text, base = match.replay(text), match.after_hash
-    return text, base, used
+        taken.append(step)
+        base = step.after_hash
+    return taken, base
 
 
-def owned_by_the_unlink(titles: Collection[str], steps: Sequence[Rewrite],
-                        held: Collection[str],
-                        pages: Collection[str]) -> frozenset[str]:
-    """contracts/write-path.md § Conflicts, the table of what owns a deleted
-    title an edit links: the ones the stale unlink makes plain. `held` are
-    the titles the block links now whose page is older than the delete, and
-    `pages` every title a page holds."""
-    def unlinked(name: str) -> bool:
-        if not in_the_base(name, steps):
-            return True
-        ends = link_counts(replay_all(steps, f"[[{name}]]"))
-        return bool(ends) and not (name in held if name in ends
-                                   else ends.keys() <= set(pages))
-    return frozenset(filter(unlinked, titles))
+@dataclass(frozen=True)
+class Age:
+    """contracts/write-path.md § Stale batches, How old a text is: the events
+    after `since` count, up to `until`, or to the journal's end for None.
+    `seen` is the batch's `seen_seq`."""
+    since: SyncSeq
+    seen: SyncSeq | None
+    until: SyncSeq | None
 
 
-def in_the_base(name: str, steps: Sequence[Rewrite]) -> bool:
-    """Whether an edit's base may have linked `name`: no step names it, or
-    the first to do so found a link to it, rather than made one."""
-    for step in steps:
-        if name in step.linked:
-            return True
-        if name in {new for _, new in step.retitled}:
-            return False
-    return True
-
-
-def replay_all(steps: Sequence[Rewrite], text: str) -> str:
-    """`text` after each of `steps`, in order."""
-    for step in steps:
-        text = step.replay(text)
-    return text
+def age_of(seen: SyncSeq | None, steps: Sequence[Rewrite],
+           client: ClientId, routes: Sequence[Rewrite] = ()) -> Age | None:
+    """`steps` are the walk's, `routes` those a rename or delete left from the
+    text it starts at, newest first."""
+    if seen is None:
+        return (Age(steps[0].base_seq, None, steps[-1].after_seq) if steps
+                else None)
+    since = seen
+    if steps and steps[0].sent_by in (None, client):
+        since = min(seen, steps[0].base_seq)
+    elif steps and routes and steps[0].base_seq < routes[0].after_seq:
+        since = min(seen, routes[0].base_seq)
+    return Age(since, seen, None)
 
 
 class Model:
@@ -434,10 +470,11 @@ class Model:
     uid an op or a page delete removed and nothing has re-created since;
     strategies draw "deleted" targets from it. `pages` is every page that
     exists, `rewrites` each uid's recorded rewrites, newest first, and
-    `events` each page rename, merge and delete, oldest first.
-    `made` is the turn each page was made at, which a rename keeps, and
-    `died` the turn a title's page was last deleted at. `authors` has whose
-    words each uid's block holds, and outlives the block."""
+    `events` each page rename, merge and delete, oldest first. `authors` has
+    whose words each uid's block holds, and outlives the block.
+
+    `head` is the journal's head. Only the journal says how far a batch takes
+    it, so whoever drives the model sets it before the next request."""
 
     def __init__(self) -> None:
         self.blocks: dict[BlockUid, MBlock] = {}
@@ -445,12 +482,12 @@ class Model:
         self.deleted: set[BlockUid] = set()
         self.rewrites: dict[BlockUid, list[Rewrite]] = {}
         self.events: list[Event] = []
-        self.turn = 0
-        self.made: dict[str, int] = {}
-        self.died: dict[str, int] = {}
+        self.head = seq_of(0)
         self.authors: dict[BlockUid, Authors] = {}
-        # filled per batch for Outcome.paths
+        # filled per batch for Outcome.paths, with the texts sent and stored
+        # that an edit's hash can be of
         self._paths: list[str] = []
+        self._texts: dict[Sha256Hex, str] = {}
         self._client = CLIENT
         self._seen: SyncSeq | None = None
 
@@ -462,53 +499,120 @@ class Model:
             m.blocks[row.uid] = row
             m.pages.add(row.page)
             m.authors[row.uid] = (CLIENT, CLIENT)
-            m._touch(row.text)
-        m._end_turn()
+            m._holds(row.text)
         return m
-
-    def _end_turn(self) -> None:
-        """Date the pages the turn made, and forget those it removed."""
-        self.made = {t: self.made.get(t, self.turn) for t in self.pages}
-        self.turn += 1
-
-    def older_pages(self) -> frozenset[str]:
-        """The titles whose page was made before the title's last delete."""
-        return frozenset(t for t, died in self.died.items()
-                         if self.made.get(t, died) < died)
 
     def snapshot(self) -> dict[BlockUid, MBlock]:
         return dict(self.blocks)
 
-    def stale_titles(self, seen_seq: SyncSeq | None) -> frozenset[str]:
-        """contracts/write-path.md § Stale batches, Links in a stale batch:
-        the titles deleted after `seen_seq`."""
-        return frozenset(e.old for e in self.since(seen_seq)
-                         if e.new is None)
-
     def since(self, seen_seq: SyncSeq | None) -> list[Event]:
-        """contracts/write-path.md § Stale batches, the events that count;
-        none without a `seen_seq`. One past the journal head is not
-        modelled: the state machine never draws one."""
+        """contracts/write-path.md § Stale batches, the events that count for
+        a batch's `page_title`s; none without a `seen_seq`. One past the
+        journal head is not modelled: the state machine never draws one."""
         return [] if seen_seq is None else [
             e for e in self.events if e.seq > seen_seq]
 
     def where(self, name: str, seen_seq: SyncSeq | None) -> tuple[str, str]:
-        """contracts/write-path.md § Stale batches, Where a title went: what
-        became of the title `name` since `seen_seq`, and the one to use."""
-        fate, at = "same", name
-        for e in self.since(seen_seq):
-            if e.old == at and e.new is None:
-                return "gone", at
-            if e.old == at and e.new is not None:
-                fate, at = "moved", e.new
-            elif e.new == at and not e.merged and fate == "same":
-                return "unnamed", name
-        return fate, at
+        """What became of the page the title `name` named at `seen_seq`, and
+        the title to use."""
+        went = follow(name, self.since(seen_seq))
+        return went.kind, went.name
 
-    def rewrite_rows(self) -> set[RewriteRow]:
+    def _counted(self, since: SyncSeq, age: Age) -> list[Event]:
+        return [e for e in self.events if e.seq > since
+                and (age.until is None or e.seq <= age.until)]
+
+    def _count_for(self, name: str, age: Age) -> list[Event]:
+        """contracts/write-path.md § Stale batches, How old a text is: the
+        events that count for a title of the text sent."""
+        events = self._counted(age.since, age)
+        if (age.seen is not None and age.since < age.seen
+                and follow(name, events).kind == "unnamed"):
+            return self._counted(age.seen, age)
+        return events
+
+    def _went(self, name: str, age: Age) -> Went:
+        return follow(name, self._count_for(name, age))
+
+    def _lost(self, text: str, age: Age | None) -> set[str]:
+        """§ Work bounds under the write lock, A text past a limit or the
+        budget: the titles of the links that would have moved."""
+        return set() if age is None else {
+            name for name in titles_in(text)
+            if (went := self._went(name, age)).kind == "gone"
+            or went.name != name}
+
+    def _up_to_date(self, text: str, age: Age | None,
+                    steps: Sequence[Rewrite] = ()) -> str | None:
+        """contracts/write-path.md § Stale batches, Links in a stale batch:
+        `text` with its links moved, then the copies of the walk's `steps`
+        put in; None past the length cap. Every drawn text closes the runs it
+        opens, so copies cannot join into a deeper link and no other limit
+        can be reached."""
+        if age is None:
+            return text
+        sent, text = text, move_links(text, lambda name: self._went(name, age))
+        fenced = text.count("`") - sent.count("`")
+        first_met: dict[BlockUid, Copy] = {}
+        for step in steps:
+            for one in step.copies:
+                first_met.setdefault(one.uid, one)
+        for seq in sorted({one.seq for one in first_met.values()}):
+            into = [one for one in first_met.values()
+                    if one.seq == seq and one.uid in extract(text).block_refs]
+            joined = self._with_copies(text, into, seq, age, fenced)
+            if joined is None:
+                return None
+            text = joined
+        return text
+
+    def _with_copies(self, text: str, copies: Sequence[Copy], seq: SyncSeq,
+                     age: Age, fenced: int) -> str | None:
+        """The same section's copies table: `text` with the `copies` of one
+        delete, at `seq`, in place of their refs. `fenced` backticks are not
+        counted against the cap."""
+        events = self._counted(seq, age)
+
+        def went(name: str) -> Went:
+            return follow(name, events)
+
+        ready = {one.uid: move_links(one.text, went, attribute=False)
+                 for one in copies}
+        known = titles_in(text).union(
+            *(titles_in(copy, attribute=False) for copy in ready.values()))
+        plain = {e.old for e in self.events if e.seq == seq and e.new is None}
+        plain |= {now.name for one in copies
+                  for now in map(went, titles_in(one.text, attribute=False))
+                  if now.kind == "gone"}
+
+        def formed(name: str) -> Went:
+            return (Went("same", name) if name in known else
+                    Went("gone", name) if name in plain else went(name))
+
+        joined = inline_refs(text, ready)
+        if len(joined) - fenced > TEXT_CAP and len(joined) > len(text):
+            return None
+        return move_links(joined, formed)
+
+    def _drops_typed_link(self, sent: str, current: str, age: Age | None,
+                          steps: Sequence[Rewrite]) -> bool:
+        """contracts/write-path.md § Conflicts, A link typed back."""
+        if age is None:
+            return False
+        for name in titles_in(sent):
+            went = self._went(name, age)
+            left = follow(name, [e for e in self._count_for(name, age)
+                                 if any(s.covers(e) for s in steps)])
+            if (went.by and left.kind in ("same", "moved")
+                    and (went.kind == "gone" or went.name != left.name)
+                    and left.name in titles_in(current)):
+                return True
+        return False
+
+    def rewrite_rows(self) -> list[RewriteRow]:
         """Every `block_rewrites` row the model expects for its uids."""
-        return {row for uid, steps in self.rewrites.items()
-                for step in steps for row in step.rows(uid)}
+        return [row for uid, steps in self.rewrites.items()
+                for step in steps for row in step.rows(uid)]
 
     def apply(self, ops: Sequence[Op], seen_seq: SyncSeq | None = None,
               client_id: ClientId = CLIENT) -> Outcome:
@@ -519,7 +623,6 @@ class Model:
                  dict(self.authors))
         self._client = client_id
         self._seen = seen_seq
-        stale = self.stale_titles(seen_seq)
         skipped: list[SkipEntry] = []
         kept: list[str] = []
         self._paths = []
@@ -527,14 +630,13 @@ class Model:
             if _limit_violation(ops) or _title_violation(ops):
                 raise _Rejected
             for index, op in enumerate(ops):
-                self._apply_op(index, op, skipped, kept, stale)
+                self._apply_op(index, op, skipped, kept)
         except _Rejected:
             (self.blocks, self.pages, self.deleted, self.rewrites,
              self.authors) = saved
             return Outcome(400)
         for text in kept:
-            self._touch(text)
-        self._end_turn()
+            self._holds(text)
         return Outcome(200, tuple(skipped), tuple(kept), tuple(self._paths))
 
     def delete_page(self, title: RawTitle, others: Mapping[BlockUid, str],
@@ -544,7 +646,7 @@ class Model:
         model does not track that is off the page (conflict entries, seed
         rows), since they can refuse the delete too. A 200 removes the page
         and its blocks, rewrites each referencing pool block and records its
-        rewrite, and records the deletion at journal head `seq`."""
+        rewrite, and records the deletion at `seq`, the journal head after."""
         if title not in self.pages:
             return PageDelete(404)
         on_page = {u: b.text for u, b in self.blocks.items()
@@ -562,18 +664,20 @@ class Model:
             new, unlinked, applied = plan.rewrite(block.text)
             if new != block.text:
                 self.blocks[uid] = replace(block, text=new)
+                self._holds(new)
                 self._record(uid, Rewrite(
-                    text_hash(block.text), text_hash(new),
-                    frozenset({title} if unlinked else ()),
-                    tuple(sorted(applied.items())), block.text))
+                    text_hash(block.text), text_hash(new), self.head, seq,
+                    copies=tuple(Copy(u, c, seq)
+                                 for u, c in sorted(applied.items())),
+                    names=((("unlink", title, ""),) if unlinked else ()),
+                    before=block.text))
             if applied:
                 # contracts/write-path.md § Block authors, the row of a page
                 # delete that copies text in
                 self.authors[uid] = SHARED
         self.pages.discard(title)
         self.events.append(Event(seq, title, None))
-        self.died[title] = self.turn
-        self._end_turn()
+        self.head = seq
         return plan
 
     def rename_page(self, old: RawTitle, new: RawTitle,
@@ -603,91 +707,60 @@ class Model:
                 block, text=text, page=new if block.page == old else block.page,
                 order_idx=moved.get(uid, block.order_idx))
             if text != block.text:
-                # contracts/backend.md § Database: a merge's target the
-                # block linked already is recorded too
-                own = ((new, new),) if link_counts(block.text)[new] else ()
+                self._holds(text)
                 self._record(uid, Rewrite(
-                    text_hash(block.text), text_hash(text),
-                    before=block.text, retitled=((old, new), *own)))
+                    text_hash(block.text), text_hash(text), self.head, seq,
+                    names=(("retitle", old, new),), before=block.text))
         self.events.append(Event(seq, old, new, merging))
+        self.head = seq
         self.pages.remove(old)
         self.pages.add(new)
-        if not merging:
-            self.made[new] = self.made.pop(old)
-        self._end_turn()
         return 200
 
     # --- rewrites -----------------------------------------------------------
 
-    def _touch(self, text: str) -> None:
-        """A written text's refs create the pages they name
+    def _holds(self, text: str) -> None:
+        """A block now holds `text`. Its refs create the pages they name
         (contracts/write-path.md § Ops, the stored text row)."""
+        self._texts[text_hash(text)] = text
         self.pages.update(r.title for r in extract(text).refs
                           if not is_blank_title(r.title))
 
     def _record(self, uid: BlockUid, step: Rewrite) -> None:
-        """Record a rewrite as the newest. Rows sharing its hash pair with
-        an older rewrite of the block replay as one step with it
-        (contracts/write-path.md § Conflicts, the `RewriteHistory.walk`
-        table). Where both hold a copy of one uid, the older row's copy
-        wins (code: replay_core._rewrite_steps)."""
+        """Record a rewrite as the newest, in place of the block's older one
+        between the same two texts (contracts/backend.md § Database)."""
         steps = self.rewrites.setdefault(uid, [])
-        old = next((s for s in steps if (s.base_hash, s.after_hash)
-                    == (step.base_hash, step.after_hash)), None)
-        if old is not None:
-            steps.remove(old)
-            step = replace(step, unlinked=step.unlinked | old.unlinked,
-                           retitled=tuple(sorted(
-                               {**dict(step.retitled),
-                                **dict(old.retitled)}.items())),
-                           inlines=tuple(sorted(
-                               {**dict(step.inlines),
-                                **dict(old.inlines)}.items())))
-        steps.insert(0, step)
+        steps[:] = [step, *(s for s in steps if (s.base_hash, s.after_hash)
+                            != (step.base_hash, step.after_hash))]
 
-    def _record_written(self, uid: BlockUid, sent: str, written: str,
-                        stale: Collection[str],
-                        replayed: Sequence[Rewrite]) -> None:
-        """contracts/write-path.md § Conflicts: text written to `uid` that
-        differs from the text the client sent, because of a stale unlink or a
-        replay, records how the one became the other, so the client's next
-        hashed edit replays onto the written text. One rewrite per pass
-        that changed the text, chained by hash: the unlink of the stale
-        titles that changed it, then each replayed step. A chain that does
-        not reproduce the written text is not recorded (the
-        `rewrite_effects` table)."""
-        titles = frozenset(t for t in stale if unlink_stale(sent, {t}) != sent)
-        if written == sent or not (titles or replayed):
+    def _record_op(self, uid: BlockUid, sent: str, stored: str,
+                   age: Age | None, steps: Sequence[Rewrite] = ()) -> None:
+        """contracts/write-path.md § Conflicts, The step an op leaves, with
+        contracts/backend.md § Database's positions for it."""
+        self._texts[text_hash(sent)] = sent
+        if sent == stored:
             return
-        chain: list[Rewrite] = []
-        text = sent
-        placeholder = text_hash("")   # both hashes are replaced below
-        passes = [(lambda t: unlink_stale(t, titles),
-                   Rewrite(placeholder, placeholder, titles))
-                  ] if titles else []
-        passes += [(step.replay, step) for step in replayed]
-        for rewrite, step in passes:
-            after = rewrite(text)
-            if after != text:
-                base = chain[-1].after_hash if chain else text_hash(sent)
-                own = link_counts(text)
-                chain.append(replace(
-                    step, base_hash=base, after_hash=text_hash(after),
-                    before=text, retitled=tuple(
-                        (old, new) for old, new in step.retitled
-                        if old != new or own[old])))
-            text = after
-        if (not chain or text != written
-                or replay_chain(chain[::-1], sent, text_hash(sent),
-                                text_hash(written))[0] != written):
-            return
-        for step in chain:
-            same_base = [s.after_hash for s in self.rewrites.get(uid, ())
-                         if s.base_hash == step.base_hash]
-            if step.after_hash in same_base[1:]:
-                self._paths.append(
-                    "update_text: records a rewrite a newer one hides")
-            self._record(uid, step)
+        assert age is not None, "only an event changes a text sent"
+        copies: dict[BlockUid, Copy] = {}
+        for step in steps:
+            for one in step.copies:
+                copies.setdefault(one.uid, one)
+        new = Rewrite(
+            text_hash(sent), text_hash(stored), age.since,
+            self.head if age.until is None else age.until, self._client,
+            tuple(copies[u] for u in sorted(copies)),
+            (("retitle", "", ""),), sent)
+        old = next((s for s in self.rewrites.get(uid, ())
+                    if (s.base_hash, s.after_hash)
+                    == (new.base_hash, new.after_hash)), None)
+        if old is not None and old.sent_by is None:
+            if new.base_seq < old.after_seq:
+                self._paths.append("text: sent again, as old as the route's")
+                new = replace(new, base_seq=old.base_seq, sent_by=None,
+                              after_seq=max(new.after_seq, old.after_seq))
+            else:
+                self._paths.append("text: sent again, from later")
+        self._record(uid, new)
 
     # --- tree helpers -------------------------------------------------------
 
@@ -726,7 +799,7 @@ class Model:
     # --- ops ----------------------------------------------------------------
 
     def _apply_op(self, index: int, op: Op, skipped: list[SkipEntry],
-                  kept: list[str], stale: frozenset[str]) -> None:
+                  kept: list[str]) -> None:
         kind = op["op"]
         if kind == "create_page":
             fate, title = self.where(_page_name(op["page_title"]), self._seen)
@@ -743,14 +816,8 @@ class Model:
         def skip(reason: str) -> None:
             skipped.append((index, kind, uid, reason))
 
-        # § Stale batches: a stale batch's create / update_text text has its
-        # links to deleted titles unlinked and a leading attribute naming
-        # one fenced, before anything else reads it.
-        text = (unlink_stale(op["text"], stale)
-                if kind in ("create", "update_text") and stale else
-                op.get("text", ""))
         if kind == "create":
-            self._create(op, uid, text, skip, kept, stale)
+            self._create(op, uid, skip, kept)
             return
         block = self.blocks.get(uid)
         if block is None:
@@ -767,11 +834,11 @@ class Model:
             skip("block_not_found")
             # § Missing targets, row `update_text`, block gone, hashed or
             # not: the text lands; a blank text lands nothing.
-            if kind == "update_text" and text.strip():
-                kept.append(text)
+            if kind == "update_text":
+                self._park(op["text"], kept)
             return
         if kind == "update_text":
-            self._update_text(op, block, text, skip, kept, stale)
+            self._update_text(op, block, skip, kept)
         elif kind == "move":
             self._move(op, block, skip)
         elif kind == "delete":
@@ -785,8 +852,24 @@ class Model:
         else:
             raise AssertionError(f"unknown op kind: {kind}")
 
-    def _create(self, op: Op, uid: BlockUid, text: str, skip: SkipFn,
-                kept: list[str], stale: frozenset[str]) -> None:
+    def _unwalked(self, sent: str) -> tuple[str, Age | None]:
+        """§ Stale batches, Links in a stale batch: the text of a create, a
+        hashless edit or an op that is parked, and its age."""
+        age = age_of(self._seen, (), self._client)
+        text = self._up_to_date(sent, age)
+        assert text is not None, "a text with no copies stays within limits"
+        self._label_titles(sent, age)
+        return text, age
+
+    def _park(self, sent: str, kept: list[str]) -> None:
+        """§ Missing targets: a text whose target is gone lands under a
+        header, and a blank one lands nothing."""
+        text, _ = self._unwalked(sent)
+        if text.strip():
+            kept.append(text)
+
+    def _create(self, op: Op, uid: BlockUid, skip: SkipFn,
+                kept: list[str]) -> None:
         # contracts/write-path.md § Missing targets: an invalid uid is a
         # 400 -- for a create, checked before anything else.
         if not _valid_uid(uid):
@@ -800,8 +883,7 @@ class Model:
             if not _valid_uid(parent):
                 raise _Rejected
             skip("parent_not_found")
-            if text.strip():
-                kept.append(text)
+            self._park(op["text"], kept)
             return
         # § Missing targets: "uid already exists" is a 400.
         if exists:
@@ -821,8 +903,7 @@ class Model:
                 # deleted since `seen_seq`: not created; its text lands, a
                 # blank text lands nothing.
                 skip("page_deleted")
-                if text.strip():
-                    kept.append(text)
+                self._park(op["text"], kept)
                 return
             if page != sent:
                 self._paths.append("create: on a page renamed since")
@@ -832,6 +913,7 @@ class Model:
         # § Block authors, the two rows of a create.
         made = self.authors.get(uid, (self._client, None))[0]
         self.authors[uid] = (self._mine(made), self._client)
+        text, age = self._unwalked(op["text"])
         # § Ops, row `create`, any: a create keeps its heading and
         # view_type, and starts uncollapsed.
         self.blocks[uid] = MBlock(
@@ -839,134 +921,89 @@ class Model:
             parent=parent, order_idx=key, text=text,
             heading=op.get("heading"), collapsed=False,
             view_type=op.get("view_type"))
-        self._touch(text)
-        self._record_written(uid, op["text"], text, stale, ())
+        self._holds(text)
+        self._record_op(uid, op["text"], text, age)
         self.deleted.discard(uid)
 
-    def _update_text(self, op: Op, block: MBlock, text: str, skip: SkipFn,
-                     kept: list[str], stale: frozenset[str]) -> None:
+    def _update_text(self, op: Op, block: MBlock, skip: SkipFn,
+                     kept: list[str]) -> None:
         sent = op["text"]
         base = op.get("base_text_hash")
         if base is None:
             # contracts/write-path.md § Conflicts: a hashless edit to a live
             # block is unconditional last-write-wins.
+            text, age = self._unwalked(sent)
             self._write(block, text)
-            self._record_written(block.uid, sent, text, stale, ())
+            self._record_op(block.uid, sent, text, age)
             return
-        steps = self.rewrites.get(block.uid, ())
+        # The rest is contracts/write-path.md § Conflicts, the
+        # `classify_text_edit` table, in its order.
         current = text_hash(block.text)
-        _, reached, walked = replay_chain(steps, sent, base, current)
-        plain, base_sent = text, base
-        linked = {t for t in stale if unlink_stale(sent, {t}) != sent}
-        # Short of the current text, the walk does not say which page has a
-        # title deleted since, or one the block no longer links.
-        links_now = link_counts(block.text).keys()
-        stale = owned_by_the_unlink(
-            linked, walked, self.older_pages() & links_now, self.pages,
-        ) if reached == current else owned_by_the_unlink(
-            linked, walked, (), (self.pages & links_now) - stale)
-        text = unreplayed = unlink_stale(sent, stale)
-        self._paths.extend(self._owners(linked - stale, walked))
-        if replay_peak(steps, unreplayed, base, current) > TEXT_CAP:
-            # contracts/write-path.md § Conflicts: a replay may not store
-            # text past a limit. The edit lands, the block keeps its text. Every
-            # drawn text closes the runs it opens, so its copies cannot
-            # join into a deeper link and only the length cap can be
-            # reached (§ Work bounds under the write lock: the
-            # `_replay_step` table judges each step's splice on both, and
-            # on the depth times the length). That section's row
-            # "an `over_limit` edit": the landing has every title the chain
-            # deleted or renamed away made plain, the steps past the one
-            # over the cap included. No property draws a rename with a
-            # text long enough to get here.
-            # The retitle half is pinned in test_text_limits_ops.py by
-            # test_an_over_limit_replay_after_a_rename_does_not_recreate_the_old_title  # noqa: E501
-            # and test_an_over_limit_replay_unlinks_a_padded_renamed_away_title.
-            gone = frozenset().union(
-                *(step.gone for step in replay_chain(
-                    steps, unreplayed, base, current)[2]))
-            landed = unlink_stale(plain, gone)
+        steps = self.rewrites.get(block.uid, ())
+        walked, reached = walk(steps, base, current)
+        age = age_of(self._seen, walked, self._client, [
+            s for s in steps if s.base_hash == base and s.sent_by is None])
+        text = self._up_to_date(sent, age, walked)
+        self._label_titles(sent, age)
+        self._label_events(sent, base, age, walked)
+        if text is None:
+            landed = plain_links(sent, self._lost(sent, age))
             self._paths.append(
                 "update_text replay: over the length cap"
-                + (", gone titles unlinked" if landed != unreplayed else ""))
+                + (", gone titles unlinked" if landed != sent else ""))
             skip("text_limit")
             kept.append(landed)
             return
-        text, base, replayed = replay_chain(steps, text, base, current)
-        # Rows "The same, but the batch's stale unlink costs the block a
-        # link". Of a title the base linked, the block had a link of its
-        # own if it links the title now. Of another, the edit replayed as sent
-        # has the link, so the unlink took it and no replayed delete did,
-        # and the current text has more of them than the edit as it lands.
-        links = link_counts(text)
-        retyped = bool(
-            {t for t in stale if in_the_base(t, walked)}
-            & link_counts(block.text).keys()
-            or (link_counts(replay_chain(steps, sent, base_sent, current)[0])
-                - links).keys() & (link_counts(block.text) - links).keys())
+        typed_back = reached == current and self._drops_typed_link(
+            sent, block.text, age, walked)
         kind = ("identical" if text == block.text else
-                "clean" if current == base and not retyped else "conflict")
-        if current == base and any(s.base_hash == base for s in steps):
+                "clean" if reached == current and not typed_back else
+                "conflict")
+        if kind == "conflict" and typed_back:
+            self._paths.append("text: a link typed back is kept")
+        if reached == current and any(s.base_hash == current for s in steps):
             # the walk ended here though a rewrite starts from this text
             self._paths.append(
                 "update_text replay: ends part-way, at the current text"
-                if replayed else
+                if walked else
                 "update_text: current text a rewrite starts from")
-        if retyped and any((t, t) in step.retitled
-                           for t in stale for step in walked):
-            self._paths.append(
-                "update_text: a merge hides a link typed back")
-        if current == base and kind == "conflict":
-            self._paths.append(
-                "update_text: a stale unlink drops a link typed back")
-        made_plain = link_counts(sent) - link_counts(unreplayed)
-        if (current == base and not retyped
-                and made_plain.keys() & link_counts(block.text).keys()):
-            self._paths.append(
-                "update_text: a page has a deleted one's name")
-        if replayed:
+        if walked:
             self._paths.append(f"update_text replay: {kind}"
-                               + (", edit rewritten" if text != unreplayed
-                                  else ""))
+                               + (", edit rewritten" if text != sent else ""))
         elif kind == "identical" and text != sent:
             self._paths.append("update_text: identical after stale unlink")
-        if text == block.text:
-            # Row "Incoming text, replayed if any step was taken, equals
-            # current": no-op, even with a stale hash, so an identical edit
-            # with a stale hash keeps nothing (the `classify_text_edit`
-            # table, in check order). The length check above comes first
-            # here only because no stored text is over a limit, so an
-            # identical replay never is.
-            self._record_written(block.uid, sent, text, stale, replayed)
-            return
         if kind == "conflict":
-            # contracts/write-path.md § Conflicts, rows "`hash(current)`
-            # differs from the hash the replay reached" and "Block exists,
-            # hash mismatch": incoming wins, the overwritten text is kept.
             kept.append(block.text)
-        # Row "`hash(current)` equals the hash the replay reached": clean
-        # apply.
-        self._write(block, text)
-        if any(step.inlines for step in replayed):
-            # § Block authors, the row of an edit that copies text in
-            self.authors[block.uid] = SHARED
-        self._record_written(block.uid, sent, text, stale, replayed)
+        if kind != "identical":
+            self._write(block, text)
+            if any(step.copies for step in walked):
+                # § Block authors, the row of an edit that copies text in
+                self.authors[block.uid] = SHARED
+        self._record_op(block.uid, sent, text, age, walked)
 
-    def _owners(self, titles: Collection[str],
-                steps: Sequence[Rewrite]) -> set[str]:
-        """The label for each deleted title an edit keeps a link to: what
-        says it is not the page deleted."""
-        def owner(name: str) -> str:
-            ends = link_counts(replay_all(steps, f"[[{name}]]"))
-            return ("a delete" if not ends else
-                    "a page back under its name" if name in ends else
-                    "a rename")
-        return {f"update_text: {owner(t)} owns a deleted title"
-                for t in titles}
+    def _label_titles(self, sent: str, age: Age | None) -> None:
+        if age is not None and any(self._went(name, age).kind == "unnamed"
+                                   for name in titles_in(sent)):
+            self._paths.append("text: named no page then")
+
+    def _label_events(self, sent: str, base: Sha256Hex, age: Age | None,
+                      walked: Sequence[Rewrite]) -> None:
+        """Labels a rename that moves a link of the edit and that the block,
+        not holding the link then, has no step for."""
+        held = self._texts.get(base)
+        if age is None or held is None:
+            return
+        for name in titles_in(sent):
+            if any(e.new is not None and not any(s.covers(e) for s in walked)
+                   for e in self._went(name, age).by):
+                self._paths.append(
+                    "text: a rename after a user typed over the block"
+                    if name in titles_in(held) else
+                    "text: a link added after a rename")
 
     def _write(self, block: MBlock, text: str) -> None:
         self.blocks[block.uid] = replace(block, text=text)
-        self._touch(text)
+        self._holds(text)
         if text != block.text:
             # § Block authors, the row of an `update_text`
             made, placed = self.authors.get(block.uid, SHARED)

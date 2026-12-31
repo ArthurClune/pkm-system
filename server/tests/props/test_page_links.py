@@ -7,7 +7,8 @@ from pkm.contracts.titles import CanonicalTitle
 from pkm.server.page_events import Fate, PageEvents, Window
 from pkm.test_data.ids import uid_of
 from props.harness import fresh_app, template_db_path
-from props.page_links import PageLinks, link_pairs
+from props.model import CLIENT
+from props.page_links import Draft, PageLinks, link_pairs
 from props.test_teeth import expect_caught
 from test_ops_endpoint import (_chained_push, _latest_seq, _ml_texts, _rename,
                                _type)
@@ -45,11 +46,11 @@ def test_a_stale_link_opens_no_page_that_took_its_title(
             _type(client, BASE)
             seen = _latest_seq(client)
             links = PageLinks(app, uid_of("uid_b1"))
-            links.saw(sent=BASE)
+            links.saw(sent=(BASE,))
             for step, *names in steps:
                 if step == "type":
                     _type(client, names[0])
-                    links.saw(sent=names[0])
+                    links.saw(sent=(names[0],))
                 elif step == "rename":
                     _rename(client, *names)
                     links.saw(moved=(names[0], names[1]))
@@ -59,9 +60,10 @@ def test_a_stale_link_opens_no_page_that_took_its_title(
                     links.saw(died=names[0])
             until = len(links.moments)
             _chained_push(client, BASE, BASE + " x", seen_seq=seen)
-            links.saw(sent=BASE + " x")
+            links.saw(sent=(BASE + " x",))
             for name, now in link_pairs(BASE + " x", _ml_texts(client)[0]):
-                links.judge(name, now, [BASE], 0, until)
+                links.judge(name, now, Draft(CLIENT, (BASE,), 0, 0, until,
+                                             dated=True))
         finally:
             app.close()
 

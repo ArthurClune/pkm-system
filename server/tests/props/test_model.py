@@ -16,8 +16,9 @@ from props.harness import DAILY_TITLE
 from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
                                LONG_WITHIN_CAP, NEST_IN_CODE, PAST_LIMIT_TEXTS,
                                TEXT_CAP)
-from props.model import (CLIENT, Event, MBlock, Model, Outcome, Rewrite, link_counts, positions_after,
-                         replay_chain, unlink_stale)
+from props.model import (CLIENT, Copy, Event, MBlock, Model, Outcome, Rewrite,
+                         link_counts, plain_links, positions_after)
+from props.page_links import COPIED
 from props.strategies import (PAGES, batch_for, cli_batch, op_for, seed_tree,
                               texts, uid_pool)
 from props.test_ops_state import Edit, own_edits_never_conflict
@@ -68,8 +69,8 @@ def test_written_out_limits_match_the_server():
     from pkm.contracts.titles import UNTITLED_PAGE_TITLE
     from pkm.server.replay_core import MAX_REPLAYED_REWRITES
     from props.limit_texts import NESTING_CAP
-    from props.model import MAX_REPLAY_STEPS, UNTITLED
-    assert MAX_REPLAY_STEPS == MAX_REPLAYED_REWRITES
+    from props.model import MAX_WALK_STEPS, UNTITLED
+    assert MAX_WALK_STEPS == MAX_REPLAYED_REWRITES
     assert UNTITLED == UNTITLED_PAGE_TITLE
     assert TEXT_CAP == MAX_BLOCK_TEXT_CHARS
     assert NESTING_CAP == MAX_LINK_NESTING
@@ -383,7 +384,9 @@ def test_delete_page_removes_its_blocks_and_rewrites_references():
     assert m.rewrites == {B: [Rewrite(
         text_hash(f"see [[Alpha]] (({P})) #Beta"),
         text_hash("see Alpha copy Alpha inner  #Beta"),
-        frozenset({"Alpha"}), ((P, "copy Alpha inner "),))]}
+        seq_of(0), seq_of(9),
+        copies=(Copy(P, "copy Alpha inner ", seq_of(9)),),
+        names=(("unlink", "Alpha", ""),))]}
 
 
 def test_delete_page_folds_a_copy_s_newlines():
@@ -447,19 +450,16 @@ def deleted(*rows, title_text="Alpha", seq: SyncSeq = seq_of(9)):
     return m
 
 
-def test_stale_titles_follow_seen_seq():
-    m = deleted()
-    assert m.stale_titles(None) == frozenset()
-    assert m.stale_titles(seq_of(9)) == frozenset()
-    assert m.stale_titles(seq_of(8)) == {"Alpha"}
-
-
-def test_unlink_stale_fences_a_leading_attribute():
-    assert unlink_stale("Alpha:: v [[Alpha]]", {"Alpha"}) == "`Alpha`:: v Alpha"
-    assert unlink_stale("[[Alpha]]:: v", {"Alpha"}) == "`Alpha`:: v"
-    assert unlink_stale("Beta:: #Beta [[Alpha]]", {"Alpha"}) == \
+def test_plain_links_fence_a_leading_attribute():
+    assert plain_links("Alpha:: v [[Alpha]]", {"Alpha"}) == "`Alpha`:: v Alpha"
+    assert plain_links("[[Alpha]]:: v", {"Alpha"}) == "`Alpha`:: v"
+    assert plain_links("Beta:: #Beta [[Alpha]]", {"Alpha"}) == \
         "Beta:: #Beta Alpha"
-    assert unlink_stale("a`b:: v", {"a`b"}) == "a`b:: v"
+    assert plain_links("a`b:: v", {"a`b"}) == "a`b:: v"
+
+
+# The one row an op's step has beside its copies'.
+OP = (("retitle", "", ""),)
 
 
 def test_stale_create_page_is_dropped():
@@ -504,7 +504,7 @@ def test_stale_text_is_unlinked_and_records_its_rewrite():
     assert "Alpha" not in m.pages
     assert m.rewrites[X] == [Rewrite(text_hash("[[Alpha]]:: v"),
                                      text_hash("`Alpha`:: v"),
-                                     frozenset({"Alpha"}))]
+                                     seq_of(8), seq_of(9), CLIENT, names=OP)]
 
 
 def test_unstale_text_recreates_the_page():
@@ -525,10 +525,10 @@ def test_chained_edit_after_a_stale_fence_replays_clean():
                     "base_text_hash": text_hash("Alpha:: v")}])
     assert out == Outcome(200, (), ())
     assert m.blocks[B].text == "`Alpha`:: v2" and "Alpha" not in m.pages
-    # and that replay is itself recorded for the edit after it
+    # and leaves a step as old as its own for the edit after it
     assert m.rewrites[B][0] == Rewrite(text_hash("Alpha:: v2"),
                                        text_hash("`Alpha`:: v2"),
-                                       frozenset({"Alpha"}))
+                                       seq_of(8), seq_of(9), CLIENT, names=OP)
 
 
 def test_edit_based_on_a_page_deletes_rewrite_replays_its_inline():
@@ -640,14 +640,16 @@ def _edit(text: str, base: str) -> dict:
 def test_rename_page_retitles_every_form_and_records_it():
     m = model(blk(A), blk(B, page="Beta",
                           text="Alpha:: [[Alpha]] #Alpha Alpha"))
-    assert m.rename_page(raw_title_of("Alpha"), raw_title_of("Delta")) == 200
+    m.head = seq_of(4)
+    assert m.rename_page(raw_title_of("Alpha"), raw_title_of("Delta"),
+                         seq=seq_of(7)) == 200
     assert m.blocks[A].page == "Delta"
     text = "Delta:: [[Delta]] #Delta Alpha"
     assert m.blocks[B].text == text
     assert m.pages == {"Delta", "Beta", "Gamma"}
-    assert m.rewrite_rows() == {
+    assert m.rewrite_rows() == [
         (B, text_hash("Alpha:: [[Alpha]] #Alpha Alpha"), text_hash(text),
-         "retitle", "Alpha", "Delta")}
+         "retitle", "Alpha", "Delta", seq_of(4), seq_of(7), None, None)]
 
 
 def test_rename_page_refuses_a_missing_page_and_a_taken_title():
@@ -742,8 +744,8 @@ def test_ops_on_a_page_renamed_then_deleted_are_skipped():
 
 def test_a_replay_ends_part_way_at_the_current_text():
     m = model(blk(A), blk(B, page="Beta", text="[[Alpha]]"))
-    for old, new in (("Alpha", "Delta"), ("Delta", "Alpha")):
-        m.rename_page(raw_title_of(old), raw_title_of(new))
+    for seq, old, new in ((3, "Alpha", "Delta"), (5, "Delta", "Alpha")):
+        m.rename_page(raw_title_of(old), raw_title_of(new), seq=seq_of(seq))
     out = m.apply([_edit("[[Delta]] x", "[[Delta]]")])
     assert m.blocks[B].text == "[[Alpha]] x"
     assert out.kept_texts == () and "Delta" not in m.pages
@@ -768,70 +770,208 @@ def test_a_stale_unlink_of_a_link_typed_back_keeps_the_overwritten_text():
 def test_a_page_with_a_deleted_ones_name_is_no_link_typed_back():
     before = "see [[Gamma]]"
     m = deleted(blk(B, page="Beta", text=before))
-    assert m.rename_page(raw_title_of("Gamma"), raw_title_of("Alpha")) == 200
+    assert _rename(m, "Gamma", "Alpha", 12) == 200
     out = m.apply([_edit(before + " [[Alpha]]", before)], seen_seq=seq_of(0))
     assert m.blocks[B].text == "see [[Alpha]] Alpha"
     assert out.kept_texts == ()
-    assert "update_text: a page has a deleted one's name" in out.paths
 
+
+# --- contracts/write-path.md § Stale batches, How old a text is and Links ---
 
 SEE = "see [[Alpha]] [[Gamma]]"
 
 
+def _rename(m: Model, old: str, new: str, at: int, merge=False) -> int:
+    return m.rename_page(raw_title_of(old), raw_title_of(new), merge,
+                         seq_of(at))
+
+
 def _alpha_deleted_after(*moves, text=SEE):
-    """Block B of `text`, each of `moves` a `(old, new)` rename, then a
-    delete of whichever page is Alpha by then."""
+    """Block B of `text`, each of `moves` a `(old, new)` rename, at positions
+    1 and on, then a delete at 9 of whichever page is Alpha by then."""
     m = model(blk(B, page="Beta", text=text))
-    m._touch("[[Gamma]]")
-    m._end_turn()
-    for old, new in moves:
-        assert m.rename_page(raw_title_of(old), raw_title_of(new)) == 200
+    for seq, (old, new) in enumerate(moves, start=1):
+        assert _rename(m, old, new, seq) == 200
     assert m.delete_page(raw_title_of("Alpha"), {}, seq_of(9)).status == 200
     return m
 
 
-def test_a_deleted_title_whose_page_was_renamed_first_follows_the_rename():
+def test_a_link_follows_its_page_and_not_the_next_of_its_title():
     m = _alpha_deleted_after(("Alpha", "Delta"), ("Gamma", "Alpha"))
     out = m.apply([_edit(SEE + " [[Delta]]", SEE)], seen_seq=seq_of(0))
+    # no page was Delta when the text was read, nor at the last sync
     assert m.blocks[B].text == "see [[Delta]] Alpha [[Delta]]"
     assert out.kept_texts == ()
-    assert "update_text: a rename owns a deleted title" in out.paths
+    assert "text: named no page then" in out.paths
 
 
-def test_a_deleted_title_whose_page_was_deleted_first_goes_plain_once():
+def test_a_link_to_a_page_deleted_first_goes_plain_once():
     m = _alpha_deleted_after()
-    assert m.rename_page(raw_title_of("Gamma"), raw_title_of("Alpha")) == 200
+    assert _rename(m, "Gamma", "Alpha", 12) == 200
     out = m.apply([_edit(SEE + " x", SEE)], seen_seq=seq_of(0))
     assert m.blocks[B].text == "see Alpha [[Alpha]] x"
     assert out.kept_texts == ()
-    assert "update_text: a delete owns a deleted title" in out.paths
 
 
-def test_a_page_back_under_its_name_is_not_the_one_deleted_since():
-    m = _alpha_deleted_after(("Alpha", "Delta"), ("Gamma", "Alpha"),
-                             text="see [[Alpha]]")
-    assert m.rename_page(raw_title_of("Delta"), raw_title_of("Alpha")) == 200
-    out = m.apply([_edit("see [[Alpha]] x", "see [[Alpha]]")],
-                  seen_seq=seq_of(0))
-    assert m.blocks[B].text == "see [[Alpha]] x"
-    assert out.paths == (
-        "update_text: a page back under its name owns a deleted title",
-        "update_text: current text a rewrite starts from")
+def test_a_link_goes_plain_under_its_pages_last_name():
+    m = model(blk(B, page="Beta", text="Alpha:: [[Alpha]] #Alpha"))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    m.apply([{"op": "update_text", "uid": B, "text": "typed over"}])
+    assert m.delete_page(raw_title_of("Delta"), {}, seq_of(5)).status == 200
+    m.apply([{"op": "update_text", "uid": B,
+              "text": "Alpha:: [[Alpha]] #Alpha"}], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "`Delta`:: Delta Delta"
 
 
-def test_a_merge_into_a_title_the_block_links_records_both():
+def test_a_merge_leaves_one_row_and_a_link_typed_back_is_kept():
     m = _alpha_deleted_after()
     m.apply([{"op": "update_text", "uid": B, "text": SEE}])
-    gamma, alpha = raw_title_of("Gamma"), raw_title_of("Alpha")
-    assert m.rename_page(gamma, alpha) == 409
-    assert m.rename_page(gamma, alpha, merge=True) == 200
+    assert _rename(m, "Gamma", "Alpha", 12) == 409
+    assert _rename(m, "Gamma", "Alpha", 12, merge=True) == 200
     assert m.blocks[B].text == "see [[Alpha]] [[Alpha]]"
-    assert m.rewrites[B][0].retitled == (("Gamma", "Alpha"),
-                                         ("Alpha", "Alpha"))
+    assert m.rewrites[B][0].names == (("retitle", "Gamma", "Alpha"),)
     out = m.apply([_edit(SEE + " [[Gamma]]", SEE)], seen_seq=seq_of(0))
     assert m.blocks[B].text == "see Alpha [[Alpha]] [[Alpha]]"
     assert out.kept_texts == ("see [[Alpha]] [[Alpha]]",)
-    assert "update_text: a merge hides a link typed back" in out.paths
+    assert "text: a link typed back is kept" in out.paths
+
+
+def test_a_draft_is_as_old_as_the_step_that_takes_it_on():
+    text = "see [[Alpha]]"
+    m = model(blk(B, page="Beta", text=text))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    # synced since the rename, a link read before it and one added after to
+    # a title that named no page when the text was read
+    out = m.apply([_edit(text + " x [[Delta]]", text)], seen_seq=seq_of(3))
+    assert out == Outcome(200, (), (), out.paths)
+    assert m.blocks[B].text == "see [[Delta]] x [[Delta]]"
+    assert m.rewrites[B][0].base_seq == seq_of(0)
+
+
+@pytest.mark.parametrize("by, now", [
+    (CLIENT, "[[Delta]] x"), (client_id_of("another"), "[[Alpha]] x")])
+def test_an_ops_step_ages_the_text_of_its_own_client_alone(by, now):
+    m = model(blk(B, page="Beta", text="old"))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    m.apply([_edit("[[Alpha]]", "old")], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "[[Delta]]"
+    assert m.rewrites[B] == [Rewrite(
+        text_hash("[[Alpha]]"), text_hash("[[Delta]]"), seq_of(0), seq_of(3),
+        CLIENT, names=OP)]
+    m.apply([_edit("[[Alpha]] x", "[[Alpha]]")], seen_seq=seq_of(3),
+            client_id=by)
+    assert m.blocks[B].text == now
+
+
+@pytest.mark.parametrize("sent_again", [True, False])
+def test_another_clients_step_hides_no_age_the_block_gave_a_text(sent_again):
+    text = "[[Alpha]]"
+    m = model(blk(B, page="Beta", text=text))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    assert _rename(m, "Delta", "Echo", 5) == 200
+    if sent_again:
+        m.apply([_edit(text, text)], seen_seq=seq_of(0),
+                client_id=client_id_of("another"))
+        assert m.rewrites[B][0].sent_by == "another"
+    m.apply([_edit(text + " x", text)], seen_seq=seq_of(5))
+    assert m.blocks[B].text == "[[Echo]] x"
+
+
+def test_a_text_sent_again_stays_as_old_as_the_blocks_was():
+    m = model(blk(B, page="Beta", text="[[Alpha]]"))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    m.head = seq_of(8)
+    out = m.apply([_edit("[[Alpha]]", "[[Alpha]]")], seen_seq=seq_of(1))
+    assert "text: sent again, as old as the route's" in out.paths
+    [step] = m.rewrites[B]
+    assert (step.base_seq, step.after_seq, step.sent_by) == (0, 8, None)
+
+
+def test_the_walk_never_goes_back_in_time():
+    """Alpha to Delta, back, then to Delta again, with the block typed over
+    in between: the first rename's step ends after the second's began."""
+    m = model(blk(B, page="Beta", text="[[Alpha]]"))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    m.apply([{"op": "update_text", "uid": B, "text": "[[Delta]] y"}])
+    assert _rename(m, "Delta", "Alpha", 5) == 200
+    m.apply([{"op": "update_text", "uid": B, "text": "[[Delta]]"}])
+    m.head = seq_of(6)
+    assert _rename(m, "Delta", "Echo", 7) == 200
+    m.apply([{"op": "update_text", "uid": B, "text": "[[Alpha]] y"}])
+    # from `[[Delta]] y`, Delta to Alpha is the way to the block's text
+    out = m.apply([_edit("[[Delta]] y z", "[[Delta]] y")], seen_seq=seq_of(3))
+    assert m.blocks[B].text == "[[Alpha]] y z" and out.kept_texts == ()
+    # from `[[Alpha]]` the way was to `[[Delta]]`, then to `[[Echo]]`
+    out = m.apply([_edit("[[Alpha]]", "[[Alpha]]")], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "[[Alpha]]"
+    assert out.kept_texts == ("[[Alpha]] y z",)
+
+
+def test_copies_go_in_oldest_first():
+    m = model(blk(P, page="Alpha", text=f"one (({A}))"),
+              blk(A, page="Gamma", text="two"),
+              blk(B, page="Beta", text=f"(({P}))"))
+    assert m.delete_page(raw_title_of("Alpha"), {}, seq_of(3)).status == 200
+    assert m.delete_page(raw_title_of("Gamma"), {}, seq_of(5)).status == 200
+    assert m.blocks[B].text == "one two"
+    out = m.apply([_edit(f"(({P})) x", f"(({P}))")], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "one two x" and out.kept_texts == ()
+    # the edit's own step has both, each with its own position
+    assert m.rewrites[B][0].copies == (
+        Copy(A, "two", seq_of(5)), Copy(P, f"one (({A}))", seq_of(3)))
+
+
+def test_a_copys_links_are_as_old_as_the_copy():
+    m = model(blk(P, page="Alpha", text="[[Gamma]]"),
+              blk(B, page="Beta", text=f"(({P}))"))
+    assert m.delete_page(raw_title_of("Alpha"), {}, seq_of(3)).status == 200
+    m.apply([{"op": "update_text", "uid": B, "text": "typed"}])
+    assert _rename(m, "Gamma", "Delta", 5) == 200
+    out = m.apply([_edit(f"(({P})) x", f"(({P}))")], seen_seq=seq_of(3))
+    assert m.blocks[B].text == "[[Delta]] x"
+    assert out.kept_texts == ("typed",)
+
+
+def test_a_link_a_splice_forms_to_the_deleted_page_is_plain():
+    m = model(blk(P, page="Alpha", text="Alpha"),
+              blk(B, page="Beta", text=f"(({P}))"))
+    assert m.delete_page(raw_title_of("Alpha"), {}, seq_of(3)).status == 200
+    m.apply([_edit(f"#(({P}))", f"(({P}))")], seen_seq=seq_of(0))
+    assert m.blocks[B].text == "Alpha" and "Alpha" not in m.pages
+
+
+def test_a_create_and_a_parked_text_follow_a_rename():
+    m = model(blk(B, page="Beta"))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    out = m.apply([create(X, 0, text="[[Alpha]]", page="Beta"),
+                   {"op": "update_text", "uid": A, "text": "#Alpha",
+                    "base_text_hash": text_hash("gone")}], seen_seq=seq_of(0))
+    assert m.blocks[X].text == "[[Delta]]" and "Alpha" not in m.pages
+    assert out.kept_texts == ("#Delta",)
+
+
+def test_an_edit_with_no_seen_seq_goes_by_the_blocks_steps_alone():
+    text = "[[Alpha]]"
+    m = model(blk(B, page="Beta", text=text))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    m.apply([{"op": "update_text", "uid": B, "text": "typed over"}])
+    assert _rename(m, "Delta", "Echo", 5) == 200
+    m.apply([_edit(text + " x [[Gamma]]", text)])
+    assert m.blocks[B].text == "[[Delta]] x [[Gamma]]"
+    assert m.rewrites[B][0].after_seq == seq_of(3)
+
+
+@pytest.mark.parametrize("added, typed, label", [
+    ("[[Alpha]]", None, "text: a link added after a rename"),
+    ("", "typed", "text: a rename after a user typed over the block")])
+def test_outcome_names_a_rename_no_step_of_the_block_has(added, typed, label):
+    text = "see" if added else "see [[Alpha]]"
+    m = model(blk(B, page="Beta", text=text))
+    if typed:
+        m.apply([{"op": "update_text", "uid": B, "text": typed}])
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    out = m.apply([_edit(f"{text} {added}", text)], seen_seq=seq_of(0))
+    assert "[[Delta]]" in m.blocks[B].text and label in out.paths
 
 
 def test_a_merge_puts_the_pages_blocks_after_the_targets():
@@ -861,7 +1001,7 @@ def test_the_check_on_own_edits_allows_a_copy_of_a_swapped_link():
     # though the sender took a link out too
     (Edit("[[Beta]] [[Delta]]", "[[Beta]]", 1), "[[Gamma]] Beta", "Beta"),
     # after a copied block, whose words shift what follows
-    (Edit("((ref_1a)) [[Beta]]", "((ref_1a)) [[Beta]] x", None),
+    (Edit(f"(({COPIED})) [[Beta]]", f"(({COPIED})) [[Beta]] x", None),
      "copied words [[Gamma]]", "copied words Beta x"),
     # though the edit adds a link to the same page
     (Edit("[[Beta]]", "[[Beta]] [[Gamma]]", None), "[[Gamma]]",
@@ -896,16 +1036,13 @@ def test_stale_conflicting_edit_keeps_the_current_text():
 H0, H1, H2 = (text_hash(h) for h in ("h0", "h1", "h2"))
 
 
-def test_recorded_rewrites_sharing_hashes_replay_as_one():
+def test_a_rewrite_between_the_same_texts_takes_the_older_ones_place():
+    def step(base, after, at: int) -> Rewrite:
+        return Rewrite(base, after, seq_of(at), seq_of(at + 1))
     m = model()
-    m._record(A, Rewrite(H1, H2, frozenset({"Alpha"})))
-    m._record(A, Rewrite(H0, H1, frozenset({"Beta"})))
-    m._record(A, Rewrite(H1, H2, frozenset({"Gamma"}), ((B, "c"),)))
-    assert m.rewrites[A] == [
-        Rewrite(H1, H2, frozenset({"Alpha", "Gamma"}), ((B, "c"),)),
-        Rewrite(H0, H1, frozenset({"Beta"}))]
-    assert replay_chain(m.rewrites[A], f"#Beta (({B}))", H0) == (
-        "Beta c", H2, [m.rewrites[A][1], m.rewrites[A][0]])
+    for one in (step(H1, H2, 1), step(H0, H1, 3), step(H1, H2, 5)):
+        m._record(A, one)
+    assert m.rewrites[A] == [step(H1, H2, 5), step(H0, H1, 3)]
 
 
 @settings(max_examples=50)
@@ -919,7 +1056,7 @@ def test_text_model_matches_the_unlinker_on_generated_texts(data):
     pool = uid_pool(6)
     title = data.draw(st.sampled_from(PAGES))
     text = data.draw(texts(pool, (title,)))
-    assert unlink_stale(text, {title}) == unlink_stale_refs(
+    assert plain_links(text, {title}) == unlink_stale_refs(
         text, lambda raw: normalize_title(raw) == title)
     page = {uid_of(u): t for u, t in zip(pool[:3], data.draw(st.lists(
         texts(pool), min_size=3, max_size=3)))}

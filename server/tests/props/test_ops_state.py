@@ -363,7 +363,7 @@ class OpsMachine(RuleBasedStateMachine):
         device that missed something arrives:
 
         - "conflict": the edit is of the text the block held before a
-          recorded rewrite (a page delete's or a stale unlink's), hashed on
+          recorded rewrite (a page delete's or an earlier edit's), hashed on
           it. The replay rewrites the edit, which then conflicts with the
           online write, and the replayed steps are recorded.
           Then a user types that old text back, and the same edit arrives
@@ -889,48 +889,99 @@ class Edit:
     dropped: int | None
 
 
+def kept_links(edit: Edit, was: str, now: str
+               ) -> list[tuple[str, str, str]]:
+    """For each token of the base its sender kept: as sent, and what it reads
+    as in the block before the edit and after."""
+    kept, old = edit.base.split(" "), carried(edit.base, was)
+    if edit.dropped is not None:
+        del kept[edit.dropped], old[edit.dropped]
+    return list(zip(kept, old, carried(edit.sent, now)))
+
+
+def no_link_lost_unseen(edit: Edit, was: str, now: str,
+                        after: Collection[str]) -> None:
+    """`edit` takes a block from `was` to `now`. A link the block had, which
+    the sender did not take out, goes plain only where `was` is kept whole:
+    someone else can have typed it. Or the block has as many links to its
+    title as before, the sender's own in place of it. `after` has every text
+    kept. With no copy the block read as the edit's base did, but for its
+    links and copies."""
+    if now == was or was in after:
+        return
+    fewer = link_counts(was) - link_counts(now)
+    for _, a, b in kept_links(edit, was, now):
+        assert link_counts(b) or not link_counts(a).keys() & fewer, (
+            edit, was, now)
+
+
 def own_edits_never_conflict(before: dict[BlockUid, str],
                              after: dict[BlockUid, str],
                              edit: Edit, was: str, now: str,
                              reopened: Collection[str] = (),
-                             came_back: Collection[str] = ()) -> None:
+                             came_back: Collection[str] = (),
+                             merged_into: Collection[str] = (),
+                             taken_between: Collection[str] = ()) -> None:
     """`edit` takes a block from `was` to `now`. If nobody typed in it since
     the edit's device last held its text or sent an edit, it leaves no
-    conflict copy, under a new header or an old one, but for one case: its
-    sender took out a link and put in one that went plain. The server
-    cannot tell that from the loss of a link typed back to a page another
-    was merged into. A link the block held and the sender kept never goes
-    plain, copy or no copy.
+    conflict copy, under a new header or an old one, but for three cases, and a
+    link the block held and the sender kept goes plain in one alone. A copy
+    is always of `was`.
     Renames and page deletes since then are no conflict. Stated without the
     model's rules, which could repeat a mistake in the server's, and by the
     links' places, since a count cannot tell a link the sender took out from
     one the edit cost the block.
+    A link the edit adds, to a title whose page has left it, can leave a
+    needless copy when a page the block linked was merged into the next page
+    of that title (`merged_into`). The server cannot tell the block's link
+    from one typed since.
     A draft can be older than the sync its batch names. A title it links that
     opened another page by then, or none (`reopened`), can leave a needless
-    copy. One whose page has it again (`came_back`) can go plain, where a
-    page made under it in between was deleted: then the text it was in is
-    kept."""
-    old, new = carried(edit.base, was), carried(edit.sent, now)
-    taken = [] if edit.dropped is None else [old.pop(edit.dropped)]
-    kept = edit.base.split(" ")
-    if edit.dropped is not None:
-        kept.pop(edit.dropped)
+    copy. One whose page has it again (`came_back`) can go plain.
+    An edit that takes a link out can leave a needless copy, where a page took
+    a title it links between two syncs of the device, each with an edit after
+    it (`taken_between`): the server cannot tell whose link goes."""
     copies = [text for uid, text in after.items() if uid not in before]
-    for sent, a, b in zip(kept, old, new):
+    kept = kept_links(edit, was, now)
+    for sent, a, b in kept:
         if link_counts(a) and not link_counts(b):
             assert link_counts(sent).keys() & came_back and was in copies, (
                 edit, was, now, copies)
             event("own edit: a link kept goes plain, its title back")
-    if after.keys() <= before.keys():
+    if not copies:
         return
-    added = list(zip(edit.sent.split(" "), new))[len(old):]
-    swapped = any(map(link_counts, taken)) and any(
-        link_counts(a) and not link_counts(b) for a, b in added)
-    if swapped:
-        event("own edit: a copy, a link swapped for one that went plain")
-    else:
-        assert link_counts(edit.sent).keys() & reopened, (edit, was, now)
-        event("own edit: a needless copy, a title moved on by the last sync")
+    added = " ".join(edit.sent.split(" ")[len(kept):])
+    links = link_counts(edit.sent).keys()
+    took_out = "" if edit.dropped is None else edit.base.split(" ")[
+        edit.dropped]
+    why = ("a link added by the title of a page merged into"
+           if link_counts(added).keys() & merged_into else
+           "a title moved on by the last sync" if links & reopened else
+           "a link taken out, a title taken between two syncs"
+           if link_counts(took_out) and links & taken_between else None)
+    assert was in copies and why is not None, (edit, was, now)
+    event(f"own edit: a needless copy, {why}")
+
+
+def judge_edit(links: PageLinks, edit: Edit, client: ClientId, alone: bool,
+               reads: Collection[int], synced: int,
+               before: dict[BlockUid, str], after: dict[BlockUid, str],
+               was: str, now: str) -> None:
+    """One edit by a device that read its base at one of the moments `reads`
+    of `links`, and last synced at `synced`. `alone`: nobody typed in the
+    block since. Call it before `links` has seen the edit."""
+    no_link_lost_unseen(edit, was, now, after.values())
+    if alone:
+        names = link_counts(edit.sent)
+        own_edits_never_conflict(
+            before, after, edit, was, now,
+            [n for n in names
+             if any(links.reopened(n, read, synced) for read in reads)],
+            [n for n in names
+             if any(links.came_back(n, read, synced) for read in reads)],
+            [n for n in names if links.merged_into(n, synced)],
+            [n for n in names
+             if links.taken_between(n, edit.base, client, synced)])
 
 
 # What `typed_back` draws its turns from.
@@ -1021,7 +1072,8 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
             return row["text"]
 
         def push(ops: list[dict], seen_seq: SyncSeq | None,
-                 own: Edit | None = None,
+                 edit: Edit | None = None,
+                 alone: bool = False,
                  client: ClientId = CLIENT,
                  asof: int | None = None,
                  reads: Collection[int] = (),
@@ -1032,13 +1084,9 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
                       dated=seen_seq is not None))
             outcome = machine._send(ops, seen_seq, client)
             after = _untracked_texts(app, "")
-            if own is not None:
-                reopened, came_back = (
-                    [n for n in names if asof is not None
-                     and any(f(n, read, asof) for read in reads)]
-                    for f in (links.reopened, links.came_back))
-                own_edits_never_conflict(before, after, own, was,
-                                         stored_text(), reopened, came_back)
+            if edit is not None and asof is not None:
+                judge_edit(links, edit, client, alone, reads, asof, before, after,
+                           was, stored_text())
             no_spurious_copy(before, after, outcome)
             links.saw(sent=tuple(op["text"] for op in ops), by=client,
                       asof=taken)
@@ -1051,8 +1099,9 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
             if since is not None:
                 draft = Draft(client, tuple(e.base for e in edits), since,
                               synced, until, dated)
+                copies = _untracked_texts(app, "").values()
                 for name, now in link_pairs(edits[-1].sent, stored_text()):
-                    links.judge(name, now, draft)
+                    links.judge(name, now, draft, copies)
 
         turns = data.draw(st.lists(
             st.sampled_from(kinds), min_size=3, max_size=7), label="turns")
@@ -1187,7 +1236,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
                 else:
                     for i, op in enumerate(ops):
                         push([op], seen,
-                             own=edits[i] if current or i > 0 else None,
+                             edit=edits[i], alone=current or i > 0,
                              client=client, asof=asof, reads=reads,
                              base=edits[i].base)
                         judge(edits[:i + 1], client, seen is not None, since,
@@ -1207,11 +1256,15 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
 
 # Floors: half the lowest share over 36 unseeded merge runs, 2026-12-31.
 # No floor, under ten events in some run:
+#   "page links: a later edit of a queue, its text sent again by another client"
+#   "page links: a later edit of a queue, read as of the last sync"
 #   "page links: added to a title that had moved on, follows the old page"
 #   "page links: follows the page of the same text before"
 #   "page links: follows the page of the same text since"
 #   "page links: moved as far as the block's rewrites say"
 #   "page links: stays as of the last sync, the block typed over"
+#   "text: a link that may be typed back is kept"
+#   "text: a link typed back where a copy had one is kept"
 #   "text: sent again, from later"
 #   "update_text replay: clean"
 #   "update_text replay: conflict"

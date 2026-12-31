@@ -16,10 +16,10 @@ before and after the rewrite: one pair for all the rows one rewrite writes.
 
 | Rewrite of a block | Rows | Reason |
 |---|---|---|
-| a rename that changed the block's text | one `retitle` row: `old_title` and `new_title` the page's titles | a stale edit replays it, so it cannot re-create the old page |
+| a rename that changed the block's text | one `retitle` row: `old_title` and `new_title` the page's titles | the step says how old a stale edit's text is. Nothing reads its titles: [the events](write-path.md#where-a-title-went) say where the link went |
 | a merge that changed the block's text | the same row, `new_title` the target's title | |
 | the same, the block linking the target's title already | the same one row | |
-| a page delete whose unlink changed the block's text, after its copies were inlined | one `unlink` row: `old_title` the page's stored title, `new_title` `''` | a stale edit replays it, so it cannot re-create the page |
+| a page delete whose unlink changed the block's text, after its copies were inlined | one `unlink` row: `old_title` the page's stored title, `new_title` `''` | the same |
 | a page delete, the block holding a `((uid))` to a page block | one `inline` row per uid: `old_title` the uid, `new_title` the copied text | a stale edit's `((uid))` to the gone block gets the same copy |
 | a page delete, the block doing both | both, under one hash pair | |
 | an op whose text the server changed as it wrote it to the op's own block | one `retitle` row with both titles `''`, and one `inline` row per copy the walk's steps hold, whether or not the text has a `((uid))` to it (`replay_core.op_step`) | the renames and deletes say where a title went, and an older server reads empty titles as no change. The client's next edit can bring a `((uid))` back |

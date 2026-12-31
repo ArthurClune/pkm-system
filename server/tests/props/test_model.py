@@ -1027,9 +1027,20 @@ def test_link_counts_counts_each_link_and_the_leading_attribute():
 NEW_COPY = {uid_of("copy_1"): "[[Alpha]]"}
 
 
-def test_the_check_on_own_edits_allows_a_copy_of_a_swapped_link():
-    own_edits_never_conflict(
-        {}, NEW_COPY, Edit("[[Gamma]]", "[[Beta]]", 0), "[[Beta]]", "Beta")
+@pytest.mark.parametrize("edit,now", [
+    (Edit("[[Gamma]]", "[[Beta]]", 0), "Beta"),
+    (Edit("[[Gamma]]", "[[Gamma]] [[Beta]]", None), "[[Beta]] Beta"),
+], ids=["in place of the link", "beside it"])
+def test_the_check_on_own_edits_allows_a_copy_of_a_block_merged_into_beta(
+        edit, now):
+    copy = {uid_of("copy_1"): "[[Beta]]"}
+    own_edits_never_conflict({}, copy, edit, "[[Beta]]", now,
+                             merged_into=["Beta"])
+    # the page was not merged into, or the copy is of another text
+    for after, merged in ((copy, ()), (NEW_COPY, ["Beta"])):
+        with pytest.raises(AssertionError):
+            own_edits_never_conflict({}, after, edit, "[[Beta]]", now,
+                                     merged_into=merged)
 
 
 @pytest.mark.parametrize("after", [{}, NEW_COPY])
@@ -1057,7 +1068,7 @@ def test_the_check_on_own_edits_refuses_a_kept_link_gone_plain(
 def test_the_check_on_own_edits_refuses_any_other_copy(edit, was, now):
     own_edits_never_conflict({}, {}, edit, was, now)
     with pytest.raises(AssertionError):
-        own_edits_never_conflict({}, NEW_COPY, edit, was, now)
+        own_edits_never_conflict({}, {uid_of("copy_1"): was}, edit, was, now)
 
 
 def test_stale_conflicting_edit_keeps_the_current_text():

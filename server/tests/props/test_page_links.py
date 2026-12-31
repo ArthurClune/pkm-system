@@ -1,17 +1,25 @@
 """`PageLinks.judge` on histories where a stale edit's link could open a
 page that took the title since. Unmarked: these run in the default suite.
 `typed_back` draws two of the three too rarely to rely on."""
+from collections.abc import Sequence
+from dataclasses import dataclass
+from itertools import pairwise
+
 import pytest
 
+from pkm.contracts.ops import BlockUid, SyncSeq, text_hash
 from pkm.contracts.titles import CanonicalTitle
+from pkm.server import replay_core
 from pkm.server.page_events import Fate, PageEvents, Window
-from pkm.test_data.ids import order_idx_of, seq_of, uid_of
-from props.harness import fresh_app, template_db_path
+from pkm.test_data.ids import client_id_of, order_idx_of, raw_title_of, uid_of
+from props.harness import (FreshApp, fresh_app, read_db,
+                           template_db_path)
 from props.model import CLIENT, MBlock
 from props.page_links import Draft, PageLinks, link_pairs
-from props.strategies import PAGES
-from props.test_ops_state import (UIDS, Edit, OpsMachine, _untracked_texts,
-                                  own_edits_never_conflict)
+from props.strategies import PAGES, TITLES
+from props.test_ops_state import (UIDS, Edit, OpsMachine, _head,
+                                  _untracked_texts, judge_edit,
+                                  no_link_lost_unseen)
 from props.test_teeth import expect_caught
 from test_ops_endpoint import (_chained_push, _latest_seq, _ml_texts, _rename,
                                _type)
@@ -77,86 +85,262 @@ def test_a_stale_link_opens_no_page_that_took_its_title(
     expect_caught(judge, "links_open_their_pages")
 
 
-# A draft of "[[Aa]] [[Bb]]" is kept through the sync, and nobody types in
-# the block after.
-NEEDLESS = [("rename", "Aa", "Dd"), ("rename", "Bb", "Aa"), ("sync",),
-            ("rename", "Aa", "Bb"), ("rename", "Dd", "Aa"),
-            ("rename", "Aa", "Dd")]
-GOES_PLAIN = [("rename", "Aa", "Dd"), ("sync",), ("page", "Aa"),
-              ("delete", "Aa"), ("rename", "Dd", "Aa")]
+def _edit(base: str, text: str) -> Edit:
+    """The edit that makes `text` of `base`, with one token out at most."""
+    had, has = base.split(" "), text.split(" ")
+    for dropped in (None, *range(len(had))):
+        kept = [token for i, token in enumerate(had) if i != dropped]
+        if has[:len(kept)] == kept:
+            return Edit(base, text, dropped)
+    raise AssertionError((base, text))
 
 
-def _kept_draft(steps: list[tuple[str, ...]], read_late: bool = False
-                ) -> tuple[str, list[str]]:
-    """Send the draft after `steps`, and judge it as `typed_back` does. The
-    text it leaves, and the texts it kept. With `read_late` the judge is told
-    that the device read the block at the sync, so the draft is no older."""
+Step = tuple[str, ...]
+
+
+def _play(steps: Sequence[Step], read_at_sync: bool = False
+          ) -> tuple[str, list[str]]:
+    """Run `steps` on the server, and judge each device's edits as
+    `typed_back` does. The text they leave, and the texts kept.
+
+    ("type", text), ("page", title), ("rename", old, new) and ("delete",
+    title) are a user's, elsewhere. ("read", device) reads the block;
+    ("sync", device) has the device keep its draft. ("send", device, base,
+    *texts) is a queue of edits, one request each, and "batch" the same in
+    one request, whose sender is not judged. "d2@2" is the device "d2" with
+    what it queued after a later sync. With `read_at_sync` the
+    judge is told that a device read the block as it last synced, so its
+    draft is no older."""
     app = fresh_app(template_db_path())
     try:
-        client, base = app.client, "[[Aa]] [[Bb]]"
-        _type(client, base)
+        client = app.client
         links = PageLinks(app, uid_of("uid_b1"))
-        links.saw(sent=(base,))
-        seen, synced = seq_of(0), 0
+        # the journal head a device knows, and the moments it read the block
+        # and last synced
+        devices: dict[str, tuple[SyncSeq, int, int]] = {}
+        typed_at = 0
+
+        def post(sender: str, ops: list[dict], seen: SyncSeq | None) -> None:
+            r = client.post("/api/ops", json={
+                "client_id": sender, "seen_seq": seen, "ops": ops,
+                "batch_id": f"batch_{len(links.moments):04}"})
+            assert r.status_code == 200, r.text
+
         for step, *names in steps:
-            if step == "sync":
-                seen, synced = _latest_seq(client), len(links.moments) - 1
-            elif step == "rename":
-                _rename(client, *names)
-                links.saw(moved=(names[0], names[1]))
+            if step == "type":
+                post("a user", [{"op": "update_text", "uid": links.uid,
+                                 "text": names[0]}], None)
+                links.saw(sent=(names[0],))
+                typed_at = len(links.moments) - 1
             elif step == "page":
-                r = client.post("/api/ops", json={
-                    "client_id": "other", "batch_id": "makes_a_page", "ops": [
-                        {"op": "create_page", "page_title": names[0]}]})
-                assert r.status_code == 200, r.text
+                post("a user", [{"op": "create_page",
+                                 "page_title": names[0]}], None)
                 links.saw()
-            else:
+            elif step == "rename":
+                _rename(client, *names, allow_merge=True)
+                links.saw(moved=(names[0], names[1]))
+            elif step == "delete":
                 assert client.delete(f"/api/page/{names[0]}"
                                      ).status_code == 200
                 links.saw(died=names[0])
-        read, until = synced if read_late else 0, len(links.moments)
-        before, was = _untracked_texts(app, ML), _ml_texts(client)[0]
-        _chained_push(client, base, base + " x", seen_seq=seen)
-        after, now = _untracked_texts(app, ML), _ml_texts(client)[0]
-        links.saw(sent=(base + " x",), by=CLIENT, asof=synced)
-        reopened, came_back = ([n for n in ("Aa", "Bb") if f(n, read, synced)]
-                               for f in (links.reopened, links.came_back))
-        own_edits_never_conflict(before, after, Edit(base, base + " x", None),
-                                 was, now, reopened, came_back)
-        for name, end in link_pairs(base + " x", now):
-            links.judge(name, end, Draft(CLIENT, (base,), read, synced, until,
-                                         dated=True))
-        assert was in after.values()
-        return now, [after[uid] for uid in after.keys() - before.keys()]
+            elif step in ("read", "sync"):
+                [device] = names
+                now = len(links.moments) - 1
+                read = now if step == "read" else devices[device][1]
+                devices[device] = _latest_seq(client), read, now
+            elif step == "batch":
+                device, *texts = names
+                seen, _, synced = devices[device]
+                asof = links.taken_from(Draft(
+                    client_id_of(device), (texts[0],), synced, synced,
+                    len(links.moments), dated=True))
+                post(client_id_of(device), [
+                    {"op": "update_text", "uid": links.uid, "text": text,
+                     "base_text_hash": text_hash(base)}
+                    for base, text in pairwise(texts)], seen)
+                links.saw(sent=tuple(texts[1:]), by=client_id_of(device),
+                          asof=asof)
+                typed_at = len(links.moments) - 1
+            else:
+                device, *texts = names
+                seen, read, synced = devices[device]
+                read = synced if read_at_sync else read
+                sender, until = client_id_of(device.split("@")[0]), len(links.moments)
+                alone = read >= typed_at
+                for n, text in enumerate(texts[1:], start=1):
+                    bases = tuple(texts[:n])
+                    before, was = _untracked_texts(app, ML), _ml_texts(
+                        client)[0]
+                    asof = links.taken_from(Draft(
+                        sender, bases[-1:], synced, synced, len(links.moments),
+                        dated=True))
+                    post(sender, [{
+                        "op": "update_text", "uid": links.uid, "text": text,
+                        "base_text_hash": text_hash(bases[-1])}], seen)
+                    after, now_reads = _untracked_texts(app, ML), _ml_texts(
+                        client)[0]
+                    judge_edit(links, _edit(bases[-1], text), sender,
+                               alone or n > 1, [read], synced, before, after, was, now_reads)
+                    links.saw(sent=(text,), by=sender, asof=asof)
+                    draft = Draft(sender, bases, read, synced, until,
+                                  dated=True)
+                    for name, end in link_pairs(text, now_reads):
+                        links.judge(name, end, draft, after.values())
+                typed_at = len(links.moments) - 1
+        kept = _untracked_texts(app, ML)
+        # the texts parked, not the headers they are under
+        return _ml_texts(client)[0], [
+            text for text in kept.values() if "conflict" not in text
+            and text in {m.text for m in links.moments}]
     finally:
         app.close()
 
 
-@pytest.mark.parametrize("steps,now", [
-    (NEEDLESS, "[[Bb]] [[Bb]] x"), (GOES_PLAIN, "Aa [[Bb]] x"),
-], ids=["a needless copy", "a kept link goes plain"])
-def test_the_limits_of_a_draft_kept_through_a_sync(
-        steps: list[tuple[str, ...]], now: str) -> None:
-    """The gate's own runs seldom draw these two, so an allowance for one
-    that is no longer needed would not show there."""
-    text, copies = _kept_draft(steps)
-    assert text == now and copies
+BOTH, D = "[[Aa]] [[Bb]]", "d2"
 
 
-@pytest.mark.parametrize("steps", [NEEDLESS, GOES_PLAIN])
-def test_no_limit_covers_a_draft_as_new_as_its_sync(
-        steps: list[tuple[str, ...]]) -> None:
-    expect_caught(lambda: _kept_draft(steps, read_late=True),
-                  "own_edits_never_conflict")
+@dataclass(frozen=True)
+class Limit:
+    """A history that ends in an accepted case, the text and copies it
+    leaves, and the allowance of `PageLinks` that lets it."""
+    steps: tuple[Step, ...]
+    now: str
+    copies: list[str]
+    allowance: str
+    # whether what lands is wrong for a draft read at its device's last sync
+    kept_draft: bool = False
 
 
-@pytest.mark.parametrize("steps,allowance", [
-    (NEEDLESS, "reopened"), (GOES_PLAIN, "came_back")])
-def test_each_limit_is_needed(monkeypatch: pytest.MonkeyPatch,
-                              steps: list[tuple[str, ...]],
-                              allowance: str) -> None:
-    monkeypatch.setattr(PageLinks, allowance, lambda *_: False)
-    expect_caught(lambda: _kept_draft(steps), "own_edits_never_conflict")
+# contracts/write-path.md § How old a text is has a row for each. The gate's
+# own runs seldom draw some and cannot draw others, so an allowance that
+# nothing needs any more would not show there.
+LIMITS = {
+    "the same text before, typed back": Limit((
+        ("type", "[[Aa]] k"), ("rename", "Aa", "Bb"), ("type", "[[Aa]] k"),
+        ("read", D), ("type", "over"), ("rename", "Aa", "Cc"),
+        ("send", D, "[[Aa]] k", "[[Aa]] k x")),
+        "[[Bb]] k x", ["over"], "_same_text_before"),
+    "the same text before, sent by the device": Limit((
+        ("type", "k [[Bb]]"), ("page", "Aa"), ("read", D),
+        ("rename", "Aa", "Cc"), ("send", D, "k [[Bb]]", "k [[Aa]]"),
+        ("page", "Aa"), ("type", "k [[Aa]]"), ("read", D), ("type", "over"),
+        ("send", D, "k [[Aa]]", "k [[Aa]] x")),
+        "k [[Cc]] x", ["over"], "_same_text_before"),
+    "the same text before, sent again within a batch": Limit((
+        ("type", BOTH), ("read", "d1"), ("rename", "Aa", "Dd"),
+        ("type", BOTH), ("read", D), ("delete", "Aa"),
+        ("batch", "d1", BOTH, BOTH, "[[Bb]]"),
+        ("send", D, BOTH, f"{BOTH} x")),
+        "[[Dd]] [[Bb]] x", ["[[Bb]]"], "_same_text_before"),
+    "the same text since": Limit((
+        ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Bb"),
+        ("page", "Aa"), ("type", "[[Aa]] k"), ("sync", D),
+        ("rename", "Aa", "Cc"), ("send", D, "[[Aa]] k", "[[Aa]] k x")),
+        "[[Cc]] k x", [], "_same_text_since"),
+    "typed over": Limit((
+        ("type", "[[Aa]] k"), ("read", D), ("type", "over"),
+        ("rename", "Aa", "Bb"), ("page", "Aa"), ("sync", D),
+        ("send", D, "[[Aa]] k", "[[Aa]] k x")),
+        "[[Aa]] k x", ["over"], "_typed_over", kept_draft=True),
+    "another device sends the text again": Limit((
+        ("type", "k [[Aa]]"), ("read", D), ("rename", "Aa", "Bb"),
+        ("page", "Aa"), ("read", "d1"), ("rename", "Aa", "Cc"), ("sync", D),
+        ("send", "d1", "k [[Bb]]", "k [[Aa]]"),
+        ("send", D, "k [[Aa]]", "k [[Aa]] x")),
+        "k [[Aa]] x", [], "_typed_over"),
+    "a link added to a title that moved on": Limit((
+        ("type", "[[Cc]]"), ("page", "Aa"), ("read", D),
+        ("rename", "Cc", "Dd"), ("rename", "Aa", "Bb"), ("sync", D),
+        ("send", D, "[[Cc]]", "[[Cc]] [[Aa]]")),
+        "[[Dd]] [[Bb]]", [], "_link_added"),
+    "the same, the text typed back": Limit((
+        ("type", "[[Cc]]"), ("page", "Aa"), ("read", D), ("type", "over"),
+        ("rename", "Aa", "Bb"), ("page", "Aa"), ("type", "[[Cc]]"),
+        ("rename", "Cc", "Dd"), ("rename", "Aa", "Ee"), ("sync", D),
+        ("send", D, "[[Cc]]", "[[Cc]] [[Aa]]")),
+        "[[Dd]] [[Ee]]", [], "_link_added"),
+    "a needless copy, and the wrong page": Limit((
+        ("type", BOTH), ("read", D), ("rename", "Aa", "Dd"),
+        ("rename", "Bb", "Aa"), ("sync", D), ("rename", "Aa", "Bb"),
+        ("rename", "Dd", "Aa"), ("rename", "Aa", "Dd"),
+        ("send", D, BOTH, f"{BOTH} x")),
+        "[[Bb]] [[Bb]] x", ["[[Dd]] [[Bb]]"], "reopened", kept_draft=True),
+    "a kept link goes plain": Limit((
+        ("type", BOTH), ("read", D), ("rename", "Aa", "Dd"), ("sync", D),
+        ("page", "Aa"), ("delete", "Aa"), ("rename", "Dd", "Aa"),
+        ("send", D, BOTH, f"{BOTH} x")),
+        "Aa [[Bb]] x", [BOTH], "came_back", kept_draft=True),
+    "a later edit's link goes plain": Limit((
+        ("type", BOTH), ("read", D), ("rename", "Bb", "Cc"), ("sync", D),
+        ("type", f"{BOTH} river"), ("delete", "Bb"), ("rename", "Cc", "Bb"),
+        ("send", D, BOTH, BOTH, f"{BOTH} x")),
+        "[[Aa]] Bb x", ["[[Aa]] Bb river", BOTH], "_later_edit",
+        kept_draft=True),
+    "a later edit's link opens the wrong page": Limit((
+        ("type", BOTH), ("read", D), ("rename", "Bb", "Cc"), ("sync", D),
+        ("type", f"{BOTH} river"), ("rename", "Bb", "Dd"),
+        ("rename", "Cc", "Bb"), ("send", D, BOTH, BOTH, f"{BOTH} x")),
+        "[[Aa]] [[Dd]] x", ["[[Aa]] [[Dd]] river", BOTH], "_later_edit",
+        kept_draft=True),
+    "a later edit, its text sent again by another device": Limit((
+        ("type", "k [[Aa]]"), ("read", "d1"), ("rename", "Aa", "Bb"),
+        ("read", D), ("page", "Ee"),
+        ("send", "d1", "k [[Aa]]", "k [[Aa]]"), ("rename", "Bb", "Cc"),
+        ("type", "k [[Aa]]"), ("type", "over"), ("rename", "Aa", "Bb"),
+        ("send", D, "k [[Bb]]", "k [[Aa]]", "k [[Aa]] x")),
+        "k [[Cc]] x", ["over"], "_step_outlasts_the_sync"),
+    "a link taken out, a title taken between two syncs": Limit((
+        ("type", "k [[Aa]]"), ("page", "Cc"), ("read", D),
+        ("rename", "Aa", "Bb"), ("rename", "Cc", "Dd"), ("read", "d2@2"),
+        ("delete", "Dd"), ("send", D, "k [[Aa]]", "k [[Aa]] [[Dd]]"),
+        ("send", "d2@2", "k [[Aa]] [[Dd]]", "k [[Aa]] [[Dd]] x",
+         "k [[Dd]] x")),
+        "k Dd x", ["k [[Bb]] [[Dd]]", "k [[Bb]] Dd x"], "taken_between"),
+    "a link added, a page merged into its title": Limit((
+        ("type", "[[Aa]] k"), ("page", "Bb"), ("read", D), ("delete", "Bb"),
+        ("page", "Bb"), ("rename", "Aa", "Bb"),
+        ("send", D, "[[Aa]] k", "[[Aa]] k [[Bb]]")),
+        "[[Bb]] k Bb", ["[[Bb]] k"], "merged_into"),
+    "the same, in place of the link it had": Limit((
+        ("type", "[[Aa]] k"), ("page", "Bb"), ("read", D), ("delete", "Bb"),
+        ("page", "Bb"), ("rename", "Aa", "Bb"),
+        ("send", D, "[[Aa]] k", "k [[Bb]]")),
+        "k Bb", ["[[Bb]] k"], "merged_into"),
+}
+JUDGED_IN = {"reopened": "own_edits_never_conflict",
+             "came_back": "own_edits_never_conflict",
+             "merged_into": "own_edits_never_conflict",
+             "taken_between": "own_edits_never_conflict"}
+
+
+@pytest.mark.parametrize("name", LIMITS)
+def test_each_limit_ends_as_the_contract_says(name: str) -> None:
+    text, copies = _play(LIMITS[name].steps)
+    assert text == LIMITS[name].now
+    assert sorted(copies) == sorted(LIMITS[name].copies)
+
+
+@pytest.mark.parametrize("name", LIMITS)
+def test_each_limit_is_needed(monkeypatch: pytest.MonkeyPatch, name: str
+                              ) -> None:
+    limit = LIMITS[name]
+    monkeypatch.setattr(PageLinks, limit.allowance, lambda *_: False)
+    expect_caught(lambda: _play(limit.steps), JUDGED_IN.get(
+        limit.allowance, "links_open_their_pages"))
+
+
+def test_the_same_text_read_at_the_sync_needs_no_limit(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    limit = LIMITS["the same text since"]
+    monkeypatch.setattr(PageLinks, limit.allowance, lambda *_: False)
+    assert _play(limit.steps, read_at_sync=True)[0] == limit.now
+
+
+@pytest.mark.parametrize(
+    "name", [name for name, limit in LIMITS.items() if limit.kept_draft])
+def test_no_limit_covers_a_draft_as_new_as_its_sync(name: str) -> None:
+    expect_caught(lambda: _play(LIMITS[name].steps, read_at_sync=True),
+                  "own_edits_never_conflict", "links_open_their_pages")
 
 
 @pytest.mark.parametrize("past", [False, True], ids=["one step", "two steps"])
@@ -176,3 +360,99 @@ def test_the_machine_takes_an_offline_edit_over_the_cap(past: bool) -> None:
         machine.no_text_lost()
     finally:
         machine.teardown()
+
+
+def test_the_machine_sends_a_text_again_from_after_a_routes_step() -> None:
+    """The page that took the name went the way the first did, so the op's
+    step is between the same two texts as the first rename's, and must not
+    take its age. `typed_back` hardly ever draws this."""
+    machine, uid = OpsMachine(), UIDS[0]
+    a, b, c = (raw_title_of(t) for t in TITLES if t != PAGES[0])
+    text = f"see [[{a}]]"
+
+    def send(sent: str, base: str | None = None, seen: SyncSeq | None = None
+             ) -> tuple[str, ...]:
+        op = {"op": "update_text", "uid": uid, "text": sent}
+        if base is not None:
+            op["base_text_hash"] = text_hash(base)
+        return machine._send([op], seen).paths
+
+    try:
+        machine.seed([MBlock(
+            uid=uid, page=PAGES[0], parent=None, order_idx=order_idx_of(0),
+            text=text, heading=None, collapsed=False, view_type=None)])
+        assert machine.app is not None
+        machine._rename_page(a, b)
+        machine._rename_page(b, c)
+        send(text)
+        send("typed over")
+        seen = _head(machine.app)
+        machine._rename_page(a, b)
+        assert "text: sent again, from later" in send(
+            text, "typed over", seen)
+        send(f"{text} x", text, seen)
+        assert machine.model.blocks[uid].text == f"see [[{b}]] x"
+        machine.model_agrees()
+        machine.deletes_agree()
+        machine.no_text_lost()
+    finally:
+        machine.teardown()
+
+
+def _stored(app: FreshApp, uid: BlockUid) -> str:
+    with read_db(app.config.db_path) as con:
+        [row] = con.select("SELECT text FROM blocks WHERE uid = ?", (uid,))
+    return row["text"]
+
+
+def _typed_back_where_a_copy_had_a_link(checks: Sequence[str]) -> None:
+    """A block refers to one that links another page. The page of that block
+    and the linked one are deleted, someone types the link back, and an edit
+    from before it all arrives. `checks` judge what it leaves."""
+    machine, (uid, ref) = OpsMachine(), UIDS[:2]
+    source, linked = [raw_title_of(t) for t in TITLES if t != PAGES[0]][:2]
+    text, base = f"see [[{linked}]]", f"(({ref}))"
+    edit = Edit(f"{base} k", f"{base} k x", None)
+    try:
+        machine.seed([MBlock(
+            uid=u, page=page, parent=None, order_idx=order_idx_of(0),
+            text=held, heading=None, collapsed=False, view_type=None)
+            for u, page, held in ((uid, PAGES[0], edit.base),
+                                  (ref, source, text))])
+        app = machine.app
+        assert app is not None
+        seen = _head(app)
+        machine._delete_page(source)
+        machine._delete_page(linked)
+        was = f"{text} k"
+        machine._send([{"op": "update_text", "uid": uid, "text": was}], None)
+        machine._send([{"op": "update_text", "uid": uid, "text": edit.sent,
+                        "base_text_hash": text_hash(edit.base)}], seen)
+        now = _stored(app, uid)
+        assert now == f"see {linked} k x"
+        for check in checks:
+            if check == "no_link_lost_unseen":
+                no_link_lost_unseen(edit, was, now,
+                                    _untracked_texts(app, "").values())
+            else:
+                getattr(machine, check)()
+    finally:
+        machine.teardown()
+
+
+TYPED_BACK_CHECKS = ("no_link_lost_unseen", "no_text_lost", "model_agrees")
+
+
+def test_a_link_typed_back_where_a_copy_had_one_is_kept() -> None:
+    """`typed_back` draws this in few runs."""
+    _typed_back_where_a_copy_had_a_link(TYPED_BACK_CHECKS)
+
+
+@pytest.mark.parametrize("check", TYPED_BACK_CHECKS[:2])
+def test_a_copys_links_must_be_asked_about(
+        monkeypatch: pytest.MonkeyPatch, check: str) -> None:
+    real = replay_core.land_text
+    monkeypatch.setattr(
+        replay_core, "land_text",
+        lambda *a, **k: real(*a, **k)._replace(brought=frozenset()))
+    expect_caught(lambda: _typed_back_where_a_copy_had_a_link([check]), check)

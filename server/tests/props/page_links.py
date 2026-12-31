@@ -1,10 +1,13 @@
 """Whether a link in an offline device's edit still opens the page it
 opened when the device last read the block. A page is told by its row, so
 a rename keeps it, and a page made again under an old title is another.
-Stated without the model, whose rules on titles repeat the server's."""
+Where a link should end is stated without the model, whose rules on titles
+repeat the server's. How old the server takes a text to be is not: the
+limits it accepts are about that, so `_newest_rewrite` and `_taken_from`
+restate its rule, by moments and not by steps."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from itertools import groupby
 
@@ -135,6 +138,25 @@ class PageLinks:
             f"(({uid}))" in text
             for uid in self.moments[start].live - moment.live)
 
+    def _left(self, text: str, i: int) -> str | None:
+        """The text the request `i` made of `text`, which it changed. The block
+        shows what the last edit of a batch left; an earlier one's links are
+        moved here. None where it copied a block in as well."""
+        moment = self.moments[i]
+        if not moment.sent or text == moment.sent[-1]:
+            return moment.text
+        start = moment.asof
+        assert start is not None, "nothing changes a text of no known age"
+        if any(f"(({uid}))" in text
+               for uid in self.moments[start].live - moment.live):
+            return None
+        tokens = text.split(" ")
+        for at, token in enumerate(tokens):
+            for name in link_counts(token):
+                now = self._title(name, start, i)
+                tokens[at] = name if now is None else token.replace(name, now)
+        return " ".join(tokens)
+
     def _rewrites(self, base: str, before: int) -> Iterator[tuple[int, int]]:
         """Each request before the moment `before` that made another text of
         `base`, with the moment `base` is as of there: the one before a rename
@@ -165,7 +187,7 @@ class PageLinks:
         # text, and elsewhere from its own client alone.
         routes = [(i, s) for i, s in rewrites if not self.moments[i].sent]
         same = [(i, s) for i, s in routes
-                if self.moments[i].text == self.moments[at].text]
+                if self.moments[i].text == self._left(base, at)]
         if draft.dated and self.moments[at].by != draft.client:
             same = same or routes
         if same and start < same[-1][0]:
@@ -199,39 +221,136 @@ class PageLinks:
 
     def came_back(self, name: str, read: int, synced: int) -> bool:
         """The page `name` opened at `read` was renamed by `synced`, and has
-        the name again."""
+        the name again, a page made under it in between having been
+        deleted."""
         return (self.reopened(name, read, synced)
                 and self.moments[-1].opens.get(name)
-                == self.moments[read].opens[name])
+                == self.moments[read].opens[name]
+                and any(m.died == name for m in self.moments[synced + 1:]))
 
-    def _misread(self, name: str, now: str | None, draft: Draft
-                 ) -> str | None:
-        """The accepted case, if any, that lets a dated draft's link to `name`
-        end at `now` and not at the page meant. All but one need a draft kept
-        through a sync, whose text is older than the batch can say."""
-        end = draft.until - 1
-        taken = self._taken_from(draft)
-        if taken < draft.read and now == self._title(name, taken, end):
-            # The block held the text then, it was rewritten, and it came
-            # back. When the draft arrives the block has another text again,
-            # so nothing says that the device read it once it was back.
-            return "follows the page of the same text before"
-        if not draft.read_link(name):
-            return ("added to a title that had moved on, follows the old page"
-                    if self.reopened(name, taken, draft.synced)
-                    and now == self._title(name, taken, end) else None)
-        if now != self._title(name, taken, end):
-            return None
+    def merged_into(self, name: str, synced: int) -> bool:
+        """The page `name` opened at `synced` has left the name. One the block
+        linked was merged into the next page to have it, which the block
+        links now."""
+        then = self.moments[synced].opens.get(name)
+        if then is None:
+            return False
+        linked = {self.moments[-1].opens.get(title)
+                  for title in link_counts(self.moments[-1].text)}
+        for i in range(synced + 1, len(self.moments)):
+            before, moved = self.moments[i - 1], self.moments[i].moved
+            if moved is None or moved[1] != name:
+                continue
+            page = before.opens.get(name)
+            if (page not in (None, then) and page in linked
+                    and moved[0] in link_counts(before.text)):
+                return True
+        return False
+
+    def taken_between(self, name: str, base: str, client: ClientId,
+                      synced: int) -> bool:
+        """`client` sent the text `base` before, from an older sync. `name`
+        opened no page then and one at `synced`, which has left it since."""
+        found = self._newest_rewrite(Draft(
+            client, (base,), synced, synced, len(self.moments), dated=True))
+        if found is None or found[1] != client:
+            return False
+        page = self.moments[synced].opens.get(name)
+        return (page is not None
+                and self.moments[found[0]].opens.get(name) is None
+                and self.moments[-1].opens.get(name) != page)
+
+    def outlasted(self, base: str, client: ClientId, synced: int
+                  ) -> list[int]:
+        """An edit `client` sent since its sync had its text `base` changed as
+        a rename or delete from before the sync had changed the block's.
+        Another client sent that text again in between, so the step of that
+        change ends after the sync, and `base` is taken to be from before the
+        change: the moments it can be."""
+        i = next((i for i in range(synced + 1, len(self.moments))
+                  if self.moments[i].by == client
+                  and self._changed(base, i)), None)
+        if i is None:
+            return []
+        left = self._left(base, i)
+        again = any(self.moments[at].by != client and self._changed(base, at)
+                    and self._left(base, at) == left
+                    for at in range(synced + 1, i))
+        return [start for at, start in self._rewrites(base, i)
+                if again and at <= synced and not self.moments[at].sent
+                and self.moments[at].text == left]
+
+    # The accepted cases, contracts/write-path.md § How old a text is: each
+    # says whether it lets a dated draft's link to `name` end at `now`, and
+    # not at the page meant. `copies` are the texts kept as conflicts.
+
+    def _ends_as_taken(self, name: str, now: str | None, draft: Draft) -> bool:
+        return now == self._title(name, self._taken_from(draft),
+                                  draft.until - 1)
+
+    def _same_text_before(self, name: str, now: str | None, draft: Draft,
+                          copies: Collection[str]) -> bool:
+        """The text the device read was rewritten before it read it: the block
+        had held it, or the device had sent it. When the draft arrives the
+        block has another text again, so nothing says which was read."""
+        return (self._taken_from(draft) < draft.read
+                and self._ends_as_taken(name, now, draft))
+
+    def _link_added(self, name: str, now: str | None, draft: Draft,
+                    copies: Collection[str]) -> bool:
+        return (not draft.read_link(name)
+                and self.reopened(name, self._taken_from(draft), draft.synced)
+                and self._ends_as_taken(name, now, draft))
+
+    def _same_text_since(self, name: str, now: str | None, draft: Draft,
+                         copies: Collection[str]) -> bool:
         held = [m.text == draft.bases[0]
                 for m in self.moments[draft.read:draft.until]]
-        if [value for value, _ in groupby(held)][:3] == [True, False, True]:
-            return "follows the page of the same text since"
+        return (draft.read_link(name)
+                and [value for value, _ in groupby(held)][:3]
+                == [True, False, True]
+                and self._ends_as_taken(name, now, draft))
+
+    def _typed_over(self, name: str, now: str | None, draft: Draft,
+                    copies: Collection[str]) -> bool:
+        """No rename or delete found the block with the text, or another
+        client sent the text again after the last that did."""
         found = self._newest_rewrite(draft)
-        if taken == draft.synced and (
-                found is None or found[1] not in (None, draft.client)):
-            # no rename or delete found the block with the text
-            return "stays as of the last sync, the block typed over"
-        return None
+        return (draft.read_link(name)
+                and self._taken_from(draft) == draft.synced
+                and (found is None or found[1] not in (None, draft.client))
+                and self._ends_as_taken(name, now, draft))
+
+    def _later_edit(self, name: str, now: str | None, draft: Draft,
+                    copies: Collection[str]) -> bool:
+        """The edit before it stored its text as sent, so nothing says that
+        this one's is older than the sync. The text the block then had is
+        kept."""
+        base = draft.bases[-1]
+        return (len(draft.bases) > 1 and draft.read_link(name)
+                and self.reopened(name, draft.read, draft.synced)
+                and self._stored_as_sent(base, draft.until)
+                and now == self._title(name, draft.synced, draft.until - 1)
+                and base in copies)
+
+    def _step_outlasts_the_sync(self, name: str, now: str | None,
+                                draft: Draft, copies: Collection[str]) -> bool:
+        return len(draft.bases) > 1 and any(
+            now == self._title(name, start, draft.until - 1)
+            for start in self.outlasted(draft.bases[-1], draft.client,
+                                        draft.synced))
+
+    def _sent_at(self, text: str, start: int) -> int:
+        return next(i for i in range(start, len(self.moments))
+                    if text in self.moments[i].sent)
+
+    def _stored_as_sent(self, text: str, start: int) -> bool:
+        """Whether the edit that sent `text`, from the moment `start` on, left
+        the block with it."""
+        i = self._sent_at(text, start)
+        moment = self.moments[i]
+        return (moment.text == text if text == moment.sent[-1]
+                else not self._changed(text, i))
 
     def _partly_moved(self, name: str, now: str | None, draft: Draft) -> bool:
         """What a draft with no sync position may leave of a link: only the
@@ -246,12 +365,13 @@ class PageLinks:
             now == self._title(name, found[0], end)
             for end in range(found[0] + 1, draft.until))
 
-    def judge(self, name: str, now: str | None, draft: Draft) -> None:
+    def judge(self, name: str, now: str | None, draft: Draft,
+              copies: Collection[str] = ()) -> None:
         """The draft had a link to `name`. In the block it is one to `now`, or
         plain. It is to the page meant, is plain if that page is gone, and
         stays as sent if `name` opened no page then. A link the device read in
         the block means what it did there, and one it added, what it did at
-        the device's last sync."""
+        the device's last sync. `copies` are the texts kept as conflicts."""
         case = (name, now, draft, self.moments)
         meant = self._title(name, (
             draft.read if draft.read_link(name)
@@ -262,9 +382,23 @@ class PageLinks:
             links_open_their_pages(self._partly_moved(name, now, draft), case)
             event("page links: moved as far as the block's rewrites say")
         else:
-            misread = self._misread(name, now, draft)
-            links_open_their_pages(misread is not None, case)
-            event(f"page links: {misread}")
+            misread = [label for accepted, label in LIMITS.items()
+                       if getattr(self, accepted)(name, now, draft, copies)]
+            links_open_their_pages(bool(misread), case)
+            event(f"page links: {misread[0]}")
+
+
+# Each accepted case of `PageLinks`, and the event that tallies it.
+LIMITS = {
+    "_same_text_before": "follows the page of the same text before",
+    "_link_added":
+        "added to a title that had moved on, follows the old page",
+    "_same_text_since": "follows the page of the same text since",
+    "_typed_over": "stays as of the last sync, the block typed over",
+    "_later_edit": "a later edit of a queue, read as of the last sync",
+    "_step_outlasts_the_sync":
+        "a later edit of a queue, its text sent again by another client",
+}
 
 
 def links_open_their_pages(allowed: bool, case: object) -> None:

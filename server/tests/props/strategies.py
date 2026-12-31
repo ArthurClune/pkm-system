@@ -144,7 +144,7 @@ def _stale(text: str) -> str:
 def _text_hash_field(draw: st.DrawFn, model: Model, uid: BlockUid) -> dict:
     """base_text_hash: correct, stale (the hash of a different text),
     absent, or the base of a rewrite recorded for the block (the hash of a
-    text the client sent before a page delete or a stale unlink rewrote
+    text the client sent before a page delete or an edit's step rewrote
     it, which the server walks from). A missing block has no current text;
     "correct" there hashes ""."""
     current = model.blocks[uid].text if uid in model.blocks else ""

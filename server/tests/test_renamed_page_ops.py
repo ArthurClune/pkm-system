@@ -1207,6 +1207,27 @@ def test_a_link_put_back_offline_is_not_turned_to_a_new_page_unseen(
     assert _copies(client) == [f"see [[{B}]]"]
 
 
+def test_a_link_formed_beside_one_of_its_title_is_not_moved(
+        client, post, typed):
+    """An accepted limit (contracts/write-path.md § How old a text is): the
+    link that forms where the copy goes in opens the page that took the name,
+    since the text has another link of that title by then. No strategy of the
+    property draws a `((ref))` inside a link's brackets."""
+    post(_create(COPIED, B, "Source"), seen_seq=None)
+    post(_make(C), seen_seq=None)
+    text = f"[[(({COPIED}))]] [[{A}]]"
+    seen = typed(text)
+    _delete(client, "Source")
+    _rename(client, B, "Meta")
+    _rename(client, C, B)
+    assert _note_text(client) == f"[[Meta]] [[{A}]]"
+    assert post(_edit(text, f"{text} x"), seen_seq=seen) == []
+    assert _note_text(client) == f"[[Meta]] [[{A}]] x"
+    assert post(_edit(f"{text} x", f"{text} [[{C}]]"), seen_seq=seen) == []
+    assert _note_text(client) == f"[[{B}]] [[{A}]] [[{B}]]"
+    assert _copies(client) == []
+
+
 KEEP_BOTH = f"see [[{A}]] [[{AI}]]"
 
 
@@ -1272,3 +1293,23 @@ def test_a_tab_reloaded_is_another_client(
                 device=second) == []
     assert _note_text(client) == f"see [[{B}]] t"
     assert _copies(client) == ([landed] if kept else [])
+
+
+def test_a_link_typed_where_the_senders_was_goes_with_it(
+        client, post, typed):
+    """An accepted limit (contracts/write-path.md § How old a text is). The
+    edit takes the second link out. By then a user has typed one to another
+    page there, and that page has the title the first one's had."""
+    seen = typed(f"[[{A}]] [[{C}]]")
+    _delete(client, A)
+    _rename(client, C, A)
+    now = f"{A} [[{A}]]"
+    assert _note_text(client) == now
+    typed("typed over")
+    _delete(client, A)
+    typed(f"{A} [[{AI}]]")
+    _rename(client, AI, A)
+    assert _note_text(client) == now
+    assert post(_edit(f"[[{A}]] [[{C}]]", f"[[{A}]]"), seen_seq=seen) == []
+    assert _note_text(client) == A
+    assert _copies(client) == []

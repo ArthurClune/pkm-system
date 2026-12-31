@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, replace
+from itertools import pairwise
 from itertools import groupby
 
 from hostile import event
@@ -223,6 +224,17 @@ class PageLinks:
         return then is not None and then != self.moments[synced].opens.get(
             name)
 
+    def _made_between(self, name: str, start: int, synced: int) -> bool:
+        """`name` opened no page at the moment `start`. The next to have it
+        was made under it, not renamed to it, and has left it by `synced`."""
+        if name in self.moments[start].opens:
+            return False
+        made = next((m for m in self.moments[start:synced + 1]
+                     if name in m.opens), None)
+        return (made is not None
+                and (made.moved is None or made.moved[1] != name)
+                and self.moments[synced].opens.get(name) != made.opens[name])
+
     def came_back(self, name: str, read: int, synced: int) -> bool:
         """The page `name` opened at `read` was renamed by `synced`, and has
         the name again, a page made under it in between having been
@@ -250,6 +262,15 @@ class PageLinks:
                     and moved[0] in link_counts(before.text)):
                 return True
         return False
+
+    def came_with_a_copy(self, name: str, synced: int) -> bool:
+        """The page `name` opened at `synced` has left the name, and a page
+        delete put a copy in the block that links the next page to have it."""
+        then = self.moments[synced].opens.get(name)
+        return then is not None and any(
+            m.died is not None and m.opens.get(name) not in (None, then)
+            and link_counts(m.text)[name] > link_counts(before.text)[name]
+            for before, m in pairwise(self.moments[synced:]))
 
     def taken_between(self, name: str, base: str, client: ClientId,
                       synced: int) -> bool:
@@ -302,8 +323,10 @@ class PageLinks:
 
     def _link_added(self, name: str, now: str | None, draft: Draft,
                     copies: Collection[str]) -> bool:
+        taken = self._taken_from(draft)
         return (not draft.read_link(name)
-                and self.reopened(name, self._taken_from(draft), draft.synced)
+                and (self.reopened(name, taken, draft.synced)
+                     or self._made_between(name, taken, draft.synced))
                 and self._ends_as_taken(name, now, draft))
 
     def _same_text_since(self, name: str, now: str | None, draft: Draft,

@@ -247,9 +247,10 @@ count for a title are those with `since` < `seq` <= `until`:
 
 A link can still end at another page than its writer meant, or go plain, and a
 copy can be kept that nobody needs. Each case below is accepted, and in each
-the words are kept. For a batch with a `seen_seq`, `props/page_links.LIMITS`
-and `own_edits_never_conflict` allow these and no others, and
-`props/test_page_links.LIMITS` has a history of each:
+but the last the words are kept. For a batch with a `seen_seq`, `props/page_links.LIMITS`
+and `own_edits_never_conflict` allow these and no others. Each has a history in
+`props/test_page_links.LIMITS`, or a test of its own where no allowance is
+needed:
 
 | Case | Outcome | Reason |
 |---|---|---|
@@ -257,13 +258,16 @@ and `own_edits_never_conflict` allow these and no others, and
 | a draft is kept through a sync, and the block lost its text and got it back since the draft was read | the link is read as of the text's return, or of the sync if that is earlier | the newest step from the text starts there |
 | a draft is kept through a sync, and no rename or delete found the block with its text | the link is read as of the sync | no step says the text is older |
 | the same, where one did, but another client has sent that text since, from after it | the link is read as of the sync | the other client's step is the newest from the text, and [tells nothing of this device](#how-old-a-text-is) |
-| a title named one page when the block held the text and another, or none, at the sync, and the user adds a link to it after the sync | the link is read as of the text. If the block got the text back, its last return counts, so the page can be one the device never saw under that title | it cannot be told from a link the text held |
+| a title named one page when the block held the text and another, or none, at the sync, and the user adds a link to it after the sync. Or it named none then, and a page made under it since had left it by the sync | the link is read as of the text. If the block got the text back, its last return counts, so the page can be one the device never saw under that title | it cannot be told from a link the text held, and no event says that a page was made |
 | the same title, linked in a draft kept through that sync. An edit before it in the queue left the block with the text sent, or a rename gave the block its text back | the link is read as of the sync, so it can open the page that had the title then, and a needless copy can be kept | the block has the text sent, so no walk says it is older than the sync |
 | the same, the page renamed back since, and a page made under the title in between and deleted | the link can go plain, and the text the block had is kept as a copy | by the events after the sync, the title's page is gone |
 | a later edit of a queue, on a text that a rename or delete from before the sync rewrote, and that another client sent again after the sync; and the queue's edits after it | the link is read as of before that rename or delete | the other client's step took the route's age and [ends at its own batch](#the-step-an-op-leaves), so the step of this queue's edit before takes that age too |
 | an edit adds a link to a title whose page has left it, and a page the block linked was merged into the next page of that title | a needless copy is kept, whether or not the edit takes another link out | the block's link to the title looks like [one typed since](#a-link-typed-back) |
-| an edit takes a link out past another client's edit of the same words | a needless copy is kept | the walk is [in doubt](#a-link-typed-back) there too. `own_edits_never_conflict` needs no allowance for it: someone else has typed since |
+| an edit adds a link to a title whose page has left it, and a copy for a deleted block brought a link to the page that has the title since | a needless copy is kept | the copy's step does not cover the page's change, so its link to the title looks like [one typed since](#a-link-typed-back) |
+| a link [formed where a copy joins the text](#links-in-a-stale-batch), its title one that another link of the text ends at | it can open the page that took the title | links are moved by title and not by place. No property draws a `((ref))` inside a link's brackets, so none allows for it |
+| an edit takes a link out past an op's step that is [in doubt](#a-link-typed-back): another client's edit of the same words, or one of its own that the walk does not start with. A tab reloaded is another client, so its queue can meet the step of an edit it sent before the reload | a needless copy is kept | nothing says whose link goes. `own_edits_never_conflict` needs no allowance for it: someone else has typed since, or the queue does not go on from its last edit |
 | an edit takes a link out, and another of its titles was taken by a page between two syncs of the device, each with an edit queued after it, and has moved since | a needless copy is kept | the walk is [in doubt](#a-link-typed-back), so any link that goes is kept |
+| an edit takes a link out. Another user has typed a link in its place since, to a page that now has the title the first one's page had, so the block's text is one the walk goes through | the user's link goes too, with no copy | the text is the same, and no title that the edit still links tells the two pages apart. Its sender did take out what stood there |
 
 ### Where a title went
 
@@ -331,6 +335,7 @@ Then the walk's copies go in for the text's `((ref))`s to deleted blocks
 | a `((ref))` that came in with a newer copy, the older copy one for it | stays | that block was already gone when the newer copy was made |
 | a link in the copy | moved as the text's are, by the events after the copy's position, before the copy goes in | the copy was made plain or renamed up to there. A leading `Name::` is no attribute there |
 | a link that neither the text nor a copy had, formed where they join | moved the same way, once the copy is in | |
+| the same, but the text or a copy, its links moved, links that title too | stays as formed | links are moved by title, and the title reads as one that has been moved |
 | the same, to the last name of a `gone` page that this pass wrote in a copy | plain | it is that page's name, and a link would make the deleted page again |
 | the same, to the page whose own delete made the copy | plain | the delete unlinked the block with the copy in it, and a link would make the page again |
 

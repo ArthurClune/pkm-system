@@ -926,7 +926,8 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
                              reopened: Collection[str] = (),
                              came_back: Collection[str] = (),
                              merged_into: Collection[str] = (),
-                             taken_between: Collection[str] = ()) -> None:
+                             taken_between: Collection[str] = (),
+                             came_with_a_copy: Collection[str] = ()) -> None:
     """`edit` takes a block from `was` to `now`. If nobody typed in it since
     the edit's device last held its text or sent an edit, it leaves no
     conflict copy, under a new header or an old one, but for three cases, and a
@@ -938,8 +939,9 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
     one the edit cost the block.
     A link the edit adds, to a title whose page has left it, can leave a
     needless copy when a page the block linked was merged into the next page
-    of that title (`merged_into`). The server cannot tell the block's link
-    from one typed since.
+    of that title (`merged_into`), or a copy for a deleted block brought a
+    link to that page (`came_with_a_copy`). The server cannot tell the
+    block's link from one typed since.
     A draft can be older than the sync its batch names. A title it links that
     opened another page by then, or none (`reopened`), can leave a needless
     copy. One whose page has it again (`came_back`) can go plain.
@@ -961,6 +963,8 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
         edit.dropped]
     why = ("a link added by the title of a page merged into"
            if link_counts(added).keys() & merged_into else
+           "a link added by the title of a page a copy links"
+           if link_counts(added).keys() & came_with_a_copy else
            "a title moved on by the last sync" if links & reopened else
            "a link taken out, a title taken between two syncs"
            if link_counts(took_out) and links & taken_between else None)
@@ -990,7 +994,8 @@ def judge_edit(links: PageLinks, edit: Edit, client: ClientId, alone: bool,
              if any(links.came_back(n, read, synced) for read in reads)],
             [n for n in names if links.merged_into(n, synced)],
             [n for n in names
-             if links.taken_between(n, edit.base, client, synced)])
+             if links.taken_between(n, edit.base, client, synced)],
+            [n for n in names if links.came_with_a_copy(n, synced)])
 
 
 # What `typed_back` draws its turns from.

@@ -103,8 +103,9 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False,
     """Run `steps` on the server, and judge each device's edits as
     `typed_back` does. The text they leave, and the texts kept.
 
-    ("type", text), ("page", title), ("rename", old, new) and ("delete",
-    title) are a user's, elsewhere. ("read", device) reads the block;
+    ("type", text), ("page", title), ("rename", old, new), ("delete",
+    title) and ("block", page, text), a block `REF` refers to, are a user's,
+    elsewhere. ("read", device) reads the block;
     ("sync", device) has the device keep its draft. ("send", device, base,
     *texts) is a queue of edits, one request each, and "batch" the same in
     one request, whose sender is not judged. "d2@2" is the device "d2" with
@@ -135,6 +136,11 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False,
             elif step == "page":
                 post("a user", [{"op": "create_page",
                                  "page_title": names[0]}], None)
+                links.saw()
+            elif step == "block":
+                post("a user", [{"op": "create", "uid": UIDS[1],
+                                 "page_title": names[0], "parent_uid": None,
+                                 "order_idx": 0, "text": names[1]}], None)
                 links.saw()
             elif step == "rename":
                 _rename(client, *names, allow_merge=True)
@@ -198,7 +204,7 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False,
         app.close()
 
 
-BOTH, D = "[[Aa]] [[Bb]]", "d2"
+BOTH, D, REF = "[[Aa]] [[Bb]]", "d2", f"(({UIDS[1]}))"
 
 
 @dataclass(frozen=True)
@@ -261,6 +267,11 @@ LIMITS = {
         ("rename", "Cc", "Dd"), ("rename", "Aa", "Ee"), ("sync", D),
         ("send", D, "[[Cc]]", "[[Cc]] [[Aa]]")),
         "[[Dd]] [[Ee]]", [], "_link_added"),
+    "the same, no page having the title then": Limit((
+        ("type", "[[Cc]]"), ("read", D), ("rename", "Cc", "Dd"),
+        ("page", "Aa"), ("rename", "Aa", "Bb"), ("sync", D), ("page", "Ee"),
+        ("rename", "Ee", "Aa"), ("send", D, "[[Cc]]", "[[Cc]] [[Aa]]")),
+        "[[Dd]] [[Bb]]", [], "_link_added"),
     "a needless copy, and the wrong page": Limit((
         ("type", BOTH), ("read", D), ("rename", "Aa", "Dd"),
         ("rename", "Bb", "Aa"), ("sync", D), ("rename", "Aa", "Bb"),
@@ -308,11 +319,18 @@ LIMITS = {
         ("page", "Bb"), ("rename", "Aa", "Bb"),
         ("send", D, "[[Aa]] k", "k [[Bb]]")),
         "k Bb", ["[[Bb]] k"], "merged_into"),
+    "a link added, a copy linking the page that took its title": Limit((
+        ("type", f"[[Dd]] {REF}"), ("page", "Bb"),
+        ("block", "Ee", "see[[Aa]]"), ("read", D), ("delete", "Bb"),
+        ("rename", "Aa", "Bb"), ("delete", "Ee"),
+        ("send", D, f"[[Dd]] {REF}", f"[[Dd]] {REF} [[Bb]]")),
+        "[[Dd]] see[[Bb]] Bb", ["[[Dd]] see[[Bb]]"], "came_with_a_copy"),
 }
 JUDGED_IN = {"reopened": "own_edits_never_conflict",
              "came_back": "own_edits_never_conflict",
              "merged_into": "own_edits_never_conflict",
-             "taken_between": "own_edits_never_conflict"}
+             "taken_between": "own_edits_never_conflict",
+             "came_with_a_copy": "own_edits_never_conflict"}
 
 
 @pytest.mark.parametrize("name", LIMITS)

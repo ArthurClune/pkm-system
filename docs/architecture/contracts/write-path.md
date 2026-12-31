@@ -136,7 +136,7 @@ one to the other (`replay_core.op_step`, written by `ops_core.rewrite_effects`):
 | its copies | every copy the walk's steps hold, though the text sent has no `((ref))` to it, each with the position it had | the next edit can bring the `((ref))` back |
 | its positions and sender | as [backend.md § Database](backend.md#database) has them | |
 | a step of the block between the same two texts | goes, and the new one is the newest from its hash | the same edit sent again adds no rows, and the client's next edit must follow this one |
-| the same, that step a route's, and the op's text from before it ended | the new step keeps that step's `base_seq`, names no sender and ends at the later of the two (`replay_core.in_place_of`) | the block itself held the text at that `base_seq`, so a draft on it can be that old on any device |
+| the same, that step a route's, and the op's text from before it ended | the new step keeps that step's `base_seq`, names no sender and ends at the later of the two (`replay_core.in_place_of`) | the block itself held the text at that `base_seq`, so a draft on it can be that old on any device. The step then ends at the op's batch, not at the rename: a device that synced between the two is read as older than the rename, and the next edit of its queue can open the wrong page |
 | the same, the op's text from that step's end or later | the new step keeps its own positions and sender | its titles can mean later pages |
 | the rows from the sent text's hash too costly to read | written beside any older step, whose age it cannot keep | a step the client's next edit needs must never be dropped |
 
@@ -235,7 +235,7 @@ these and no others, for a batch with a `seen_seq`:
 | a draft is kept through a sync, and no rename or delete found the block with its text | the link is read as of the sync | no step says the text is older |
 | a title named one page when the block held the text and another, or none, at the sync, and the user adds a link to it after the sync | the link is read as of the text | it cannot be told from a link the text held |
 | the same title, in a draft kept through that sync | a later edit of the queue can leave a needless copy | the block then holds the text sent, so no walk says it is older than the sync |
-| the same, the page renamed back since, and a page made under the title in between and deleted | the link can go plain | by the events after the sync, the title's page is gone |
+| the same, the page renamed back since, and a page made under the title in between and deleted | the link can go plain, and the text the block had is kept as a copy | by the events after the sync, the title's page is gone |
 
 ### Where a title went
 

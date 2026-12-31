@@ -46,7 +46,7 @@ TEETH = settings(settings.get_profile("merge"), database=None,
                  phases=(Phase.explicit, Phase.generate))
 
 
-def expect_caught(run: Callable[[], None], *invariants: str) -> None:
+def expect_caught(run: Callable[[], object], *invariants: str) -> None:
     """`run` fails an assertion in a function named by one of `invariants`:
     the innermost frame is the one that raised. Any other exception is a
     crash, not the property seeing the bug, and propagates. A function name

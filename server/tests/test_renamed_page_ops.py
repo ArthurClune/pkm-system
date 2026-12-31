@@ -910,3 +910,19 @@ def test_the_older_events_load_once_and_only_for_a_step(
     post(*_queue(SEE_A, SEE_A + " x", SEE_A + " x y"), seen_seq=seen)
     assert loads == [1]
     assert _note_text(client) == f"see [[{B}]] x y"
+
+
+def test_a_devices_own_queue_keeps_the_age_of_its_text(
+        client, post, typed, seeded_config):
+    """A rename moved the text the device goes on to type, long before. Its
+    step is as old as its own text, or its next edit would follow the page
+    of that time and leave a copy nobody needs."""
+    typed(SEE_A)
+    _rename(client, A, B)
+    typed(SEE_A)
+    typed("other")
+    seen = _head(seeded_config)
+    _rename(client, A, C)
+    _send(post, _queue("other", SEE_A, SEE_A + " x"), False, seen)
+    assert _note_text(client) == f"see [[{C}]] x"
+    assert _copies(client) == []

@@ -449,10 +449,7 @@ class OpsMachine(RuleBasedStateMachine):
                    seq_of(self.before_deletes[0]))
 
     def _over_the_cap(self, data: st.DataObject, word: str) -> None:
-        """The "over the cap" kind of `offline_edit`. With `past`, the
-        block also links a page deleted after the first, so the chain has a
-        step beyond the one over the cap, whose title the landing must make
-        plain too."""
+        """The "over the cap" kind of `offline_edit`."""
         uid = data.draw(st.sampled_from(sorted(self.model.blocks)),
                         label="block")
         home = self.model.blocks[uid].page
@@ -462,21 +459,32 @@ class OpsMachine(RuleBasedStateMachine):
             [u for u in UIDS if u not in self.model.blocks]), label="copied")
         past = data.draw(st.booleans(), label="past")
         form = data.draw(st.sampled_from(("[[{}]]", "#{}")), label="form")
-        later = next(p for p in PAGES if p not in (home, title))
-        before = (form.format(title) + (f" [[{later}]]" if past else "")
+        self.edit_over_the_cap(
+            uid, title, copied, form, past,
+            word if data.draw(st.booleans(), label="extend") else None)
+
+    def edit_over_the_cap(self, uid: BlockUid, page: str, copied: BlockUid,
+                          form: str, past: bool, word: str | None) -> None:
+        """An offline edit whose copies of a deleted block's text pass the
+        length cap. With `past`, the block also links a page deleted after
+        the first, so the chain has a step beyond the one over the cap,
+        whose title the landing must make plain too."""
+        home = self.model.blocks[uid].page
+        later = next(p for p in PAGES if p not in (home, page))
+        before = (form.format(page) + (f" [[{later}]]" if past else "")
                   + f" (({copied}))")
-        self._send([{"op": "create", "uid": copied, "page_title": title,
+        self._send([{"op": "create", "uid": copied, "page_title": page,
                      "parent_uid": None, "order_idx": 0,
                      "text": LONG_WITHIN_CAP}], None)
         self._send([{"op": "update_text", "uid": uid, "text": before}], None)
-        if self._delete_page(raw_title_of(title)) != 200:
+        if self._delete_page(raw_title_of(page)) != 200:
             event("offline over the cap: first delete refused")
             return
         if past and self._delete_page(raw_title_of(later)) != 200:
             event("offline over the cap: second delete refused")
             return
         sent = before + f" (({copied}))" * (COPIES_PAST_CAP - 1)
-        if data.draw(st.booleans(), label="extend"):
+        if word is not None:
             sent += " " + word
         event(f"offline over the cap: {'two steps' if past else 'one step'}")
         self._send([{"op": "update_text", "uid": uid, "text": sent,
@@ -900,15 +908,18 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
     A draft can be older than the sync its batch names. A title it links that
     opened another page by then, or none (`reopened`), can leave a needless
     copy. One whose page has it again (`came_back`) can go plain, where a
-    page made under it in between was deleted."""
+    page made under it in between was deleted: then the text it was in is
+    kept."""
     old, new = carried(edit.base, was), carried(edit.sent, now)
     taken = [] if edit.dropped is None else [old.pop(edit.dropped)]
     kept = edit.base.split(" ")
     if edit.dropped is not None:
         kept.pop(edit.dropped)
+    copies = [text for uid, text in after.items() if uid not in before]
     for sent, a, b in zip(kept, old, new):
         if link_counts(a) and not link_counts(b):
-            assert link_counts(sent).keys() & came_back, (edit, was, now)
+            assert link_counts(sent).keys() & came_back and was in copies, (
+                edit, was, now, copies)
             event("own edit: a link kept goes plain, its title back")
     if after.keys() <= before.keys():
         return
@@ -1160,10 +1171,12 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
                     base = text
                 until = len(links.moments)
                 # when the sender read the block: for one that is no
-                # device, any time the block had the text before its sync
-                reads = [since] if since is not None else [
-                    at for at, m in enumerate(links.moments[:asof + 1])
-                    if m.text == edits[0].base]
+                # device, any time the block had the text before its sync,
+                # unless it had it then too
+                held_at = [at for at, m in enumerate(links.moments[:asof + 1])
+                           if m.text == edits[0].base]
+                reads = ([since] if since is not None else
+                         [] if asof in held_at else held_at)
                 together = data.draw(st.sampled_from((False, False, True)),
                                      label="one batch")
                 if together:

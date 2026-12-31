@@ -1254,9 +1254,9 @@ def test_a_devices_own_queue_takes_a_link_out_with_no_copy(
 
 
 @pytest.mark.parametrize("device", ["offline", "another"])
-@pytest.mark.parametrize("dated", [True, False])
+@pytest.mark.parametrize("sync", ["none", "old", "new"])
 def test_a_link_past_an_ops_step_that_is_not_the_first_is_kept(
-        client, post, typed, device, dated):
+        client, post, typed, device, sync):
     """The second edit is on an older text than the first, which the same
     client sent. That text followed its links another way, so its step does
     not say what became of the block's."""
@@ -1265,12 +1265,12 @@ def test_a_link_past_an_ops_step_that_is_not_the_first_is_kept(
     _delete(client, C)
     _delete(client, B)
     now = f"[[{B}]] {C}"
-    typed(now)
+    synced = {"none": None, "old": seen, "new": typed(now)}
     again = f"[[{B}]] [[{C}]]"
     assert post(_edit(again, again), seen_seq=seen) == []
     assert _note_text(client) == now
     first = f"[[{A}]] [[{C}]]"
-    assert post(_edit(first, first), seen_seq=seen if dated else None,
+    assert post(_edit(first, first), seen_seq=synced[sync],
                 device=device) == []
     assert _note_text(client) == f"{B} {C}"
     assert _copies(client) == [now]

@@ -9,8 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field, replace
-from itertools import pairwise
-from itertools import groupby
+from itertools import groupby, pairwise
 
 from hostile import event
 from pkm.contracts.ops import BlockUid, ClientId

@@ -269,7 +269,8 @@ def test_typed_back_walks_forward_in_time(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(RewriteHistory, "newest", any_time)
     expect_caught(_typed_back(1500, ("edit",), ("rename",) * 4),
                   "no_spurious_copy", "model_agrees", "deletes_agree",
-                  "no_text_lost", "links_open_their_pages")
+                  "no_text_lost", "links_open_their_pages",
+                  "no_link_lost_unseen")
 
 
 def test_typed_back_leaves_a_step_as_old_as_its_text(
@@ -287,7 +288,7 @@ def test_typed_back_leaves_a_step_as_old_as_its_text(
     monkeypatch.setattr(ops_apply, "rewrite_effects", from_the_head)
     _caught_with_and_without_the_model(
         monkeypatch, 2000, ("edit",), ("rename",), "links_open_their_pages",
-        "own_edits_never_conflict")
+        "own_edits_never_conflict", "no_link_lost_unseen")
 
 
 def test_typed_back_ages_a_text_by_its_own_clients_step(
@@ -303,7 +304,8 @@ def test_typed_back_ages_a_text_by_its_own_clients_step(
 
     monkeypatch.setattr(ops_apply, "text_age", by_any)
     expect_caught(_typed_back(800, ("edit",), ("delete",)),
-                  *WITH_THE_MODEL, "links_open_their_pages")
+                  *WITH_THE_MODEL, "links_open_their_pages",
+                  "no_link_lost_unseen")
 
 
 def test_typed_back_sees_the_blocks_step_past_another_clients(
@@ -312,7 +314,8 @@ def test_typed_back_sees_the_blocks_step_past_another_clients(
     step hides the first delete's from a draft on that text."""
     monkeypatch.setattr(RewriteHistory, "newest_route", lambda *_: None)
     expect_caught(_typed_back(800, ("edit",), ("delete",) * 2),
-                  *WITH_THE_MODEL, "links_open_their_pages")
+                  *WITH_THE_MODEL, "links_open_their_pages",
+                  "no_link_lost_unseen")
 
 
 def test_typed_back_puts_the_oldest_copy_in_first(
@@ -336,8 +339,9 @@ def test_typed_back_puts_the_oldest_copy_in_first(
         self, turned(low)))
     monkeypatch.setattr(PageEvents, "deleted_at", lambda self, seq:
                         real_deleted_at(self, turned(seq)))
-    expect_caught(_typed_back(1500, ("edit",), ("delete",) * 2), "model_agrees",
-                  "deletes_agree", "own_edits_never_conflict")
+    expect_caught(_typed_back(1500, ("edit",), ("delete",) * 2),
+                  "model_agrees", "deletes_agree", "own_edits_never_conflict",
+                  "no_link_lost_unseen")
 
 
 def test_typed_back_leaves_a_title_that_named_no_page(
@@ -358,7 +362,7 @@ def test_typed_back_leaves_a_title_that_named_no_page(
     monkeypatch.setattr(PageEvents, "follow", borrowed)
     _caught_with_and_without_the_model(
         monkeypatch, 1500, ("edit",), ("rename",) * 2, "links_open_their_pages",
-        "own_edits_never_conflict")
+        "own_edits_never_conflict", "no_link_lost_unseen")
 
 
 def test_typed_back_keeps_a_link_typed_back(monkeypatch: pytest.MonkeyPatch

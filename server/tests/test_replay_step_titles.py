@@ -706,6 +706,28 @@ def test_an_ops_step_takes_the_age_of_the_route_step_it_replaces(
     assert [r.copy_seq for r in rows] == [None, 2]
 
 
+@pytest.mark.parametrize("sender,low,seen,want", [
+    ("other", 3, 9, 4),     # the block held the text at 4, then was renamed
+    ("other", 3, 2, 2),     # synced before that
+    ("other", 6, 9, 9),     # the other's text is from after the rename
+    ("me", 3, 9, 3),        # its own step says how old it is
+    (None, 3, 9, 3),
+    ("other", 3, None, 3),  # nothing but the walk tells an age
+])
+def test_another_clients_step_hides_no_age_the_block_gave_the_text(
+        sender, low, seen, want):
+    h0, h1, h2, h3 = (text_hash(f"w{i}") for i in range(4))
+    me, other = client_id_of("me_client"), client_id_of("other_client")
+    first = _hop(h0, h2, low, 8, {"me": me, "other": other, None: None}[sender])
+    history = replay_core.RewriteHistory(
+        [first, _hop(h0, h1, 4, 6), _hop(h0, h3, 1, 2)])
+    walk = history.walk_to(h0, h2)
+    assert [step.after_hash for step in walk.steps] == [h2]
+    age = replay_core.text_age(None if seen is None else seq_of(seen),
+                               walk.steps, me, history.newest_route(h0))
+    assert age is not None and age.since == want
+
+
 def test_walk_yields_steps_newest_first_until_an_unread_hash():
     # Two steps start from h0. The walk takes the newer that is not before
     # the step it came by, and stops at h2, unread.

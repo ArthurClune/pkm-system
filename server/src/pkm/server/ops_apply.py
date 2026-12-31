@@ -566,7 +566,8 @@ def _hashed_edit_context(
     the hash of (`classify_text_edit`)."""
     block, held = edited.info, edited.held
     walk = replay.walk(db, op.uid, base_hash, text_hash(held.text))
-    age = text_age(replay.seen, walk.steps, client_id)
+    age = text_age(replay.seen, walk.steps, client_id,
+                   replay.history(op.uid).newest_route(base_hash))
     events = (replay.events if age is None else replay.events_from(
         db, age.since, min((step.oldest_copy for step in walk.steps
                             if step.oldest_copy is not None), default=None)))

@@ -312,6 +312,14 @@ class RewriteHistory:
                 return step
         return None
 
+    def newest_route(self, base_hash: Sha256Hex) -> RewriteStep | None:
+        """The newest step from `base_hash` that a rename or delete made;
+        None from a hash not read, or too costly to read."""
+        steps = self._from.get(base_hash)
+        return next((step for step in reversed(steps.values())
+                     if step.sent_by is None), None) \
+            if isinstance(steps, dict) else None
+
     def step_to(self, base_hash: Sha256Hex,
                 after_hash: Sha256Hex) -> RewriteStep | None:
         """The step held from one text to the other; None from a hash not
@@ -358,17 +366,24 @@ class TextAge:
 
 
 def text_age(seen: SyncSeq | None, steps: Sequence[RewriteStep],
-             client_id: ClientId) -> TextAge | None:
+             client_id: ClientId, route: RewriteStep | None = None
+             ) -> TextAge | None:
     """The age of a text `client_id` sent, whose walk takes `steps`; None
     when nothing tells it. Another client's step does not make the text
     older than `seen`: this device can have had the same text from the
-    block itself."""
+    block itself. But where that client's text is from before `route`, the
+    newest rename or delete to rewrite the text the walk starts from
+    (`newest_route`), the block held the text at `route.base_seq`, so a
+    draft on it can be that old, as it could with no such step."""
     if seen is None:
         return TextAge(steps[0].base_seq, None, steps[-1].after_seq) \
             if steps else None
     since = seen
     if steps and steps[0].sent_by in (None, client_id):
         since = min(seen, steps[0].base_seq)
+    elif steps and route is not None \
+            and steps[0].base_seq < route.after_seq:
+        since = min(seen, route.base_seq)
     return TextAge(since, seen, END_OF_JOURNAL)
 
 

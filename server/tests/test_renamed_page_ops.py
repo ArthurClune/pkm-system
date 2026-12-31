@@ -815,6 +815,28 @@ def test_a_text_sent_again_keeps_its_age_for_another_device(
     assert _copies(client) == [] and _outline(client, A) is None
 
 
+@pytest.mark.parametrize("texts", [
+    (SEE_A,), (SEE_A + " t", SEE_A)], ids=["sent again", "typed and undone"])
+@pytest.mark.parametrize("gone", [False, True], ids=["renamed", "deleted"])
+def test_a_text_sent_again_after_two_renames_keeps_its_age_for_another_device(
+        client, post, typed, seeded_config, texts, gone):
+    """One device's op leaves a step from the text the first rename changed
+    to the one the second event left: no rename or delete made that step."""
+    seen = typed(SEE_A)
+    _rename(client, A, B)
+    if gone:
+        _delete(client, B)
+    else:
+        _rename(client, B, C)
+    now = f"see {B}" if gone else f"see [[{C}]]"
+    _send(post, _queue(SEE_A, *texts), False, seen)
+    assert _note_text(client) == now
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=_head(seeded_config),
+                device="second") == []
+    assert _note_text(client) == now + " x"
+    assert _copies(client) == [] and _outline(client, A) is None
+
+
 @pytest.mark.parametrize("sees_the_rename", [False, True])
 def test_a_text_sent_again_keeps_its_copys_age_for_another_device(
         client, post, typed, seeded_config, sees_the_rename):

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
 import type { BatchId, ClientId } from "../../api/brands";
-import { conflictLane, conflictNoise, type ConflictNoiseRun, type LaneClient,
+import { conflictLane, conflictNoise, type ConflictNoiseRun, excusedBy, type LaneClient,
          overtookAtDeath, overwrittenTarget, textEditors } from "./conflictNoise";
 import type { DeleteRecord, RenameRecord } from "./serverControl";
+import { sha256Hex } from "../../replica/sha256";
 import { batchIdOf, canonicalTitleOf, clientIdOf, seqOf, uidOf } from "../../test-helpers";
 
 const id = (s: string): BatchId => batchIdOf(s);
@@ -183,8 +184,8 @@ describe("conflictNoise", () => {
       uids: [], ...over,
     });
     const renamed = (from: string, day: number, ord: number): RenameRecord => ({
-      old_title: canonicalTitleOf(from), new_title: canonicalTitleOf("Fourth"), after_batch_id: id("a1"),
-      at: day * DAY, ord,
+      old_title: canonicalTitleOf(from), new_title: canonicalTitleOf("Fourth"), seq: seqOf(ord),
+      after_batch_id: id("a1"), at: day * DAY, ord,
     });
     const edited = (text: string, over: Partial<ConflictNoiseRun>): string[] =>
       conflictNoise(run({
@@ -252,6 +253,39 @@ describe("conflictNoise", () => {
 
     test("excuses nothing when the rewrite did not touch the block", () => {
       expect(edited("plain", { deletes: [deleted("Second", 0, 1), deleted("Third", 31, 2)] }))
+        .toHaveLength(1);
+    });
+  });
+
+  describe("one device's own edits", () => {
+    // Second is renamed Third. A, which has not seen it, links Second in
+    // pt_seed_2 (a1), then takes the link out (a2).
+    const sent = (load: string, text: string, base?: string): string => JSON.stringify({
+      client_id: load, batch_id: "x", seen_seq: 5, ops: [{
+        op: "update_text", uid: "pt_seed_2", text,
+        ...(base === undefined ? {} : { base_text_hash: sha256Hex(base) }) }] });
+    const edits = (load: string, over: Partial<ConflictNoiseRun> = {}): ConflictNoiseRun => run({
+      applied: [at("a1"), at("a2")],
+      committedBy: new Map([["A", new Map([
+        [id("a1"), sent("load-1", "[[Second]] one", "seed 2")],
+        [id("a2"), sent(load, "one", "[[Second]] one")]])]]),
+      renames: [{ old_title: canonicalTitleOf("Second"), new_title: canonicalTitleOf("Third"),
+                  seq: seqOf(10), after_batch_id: null, at: 0, ord: 1 }],
+      conflicts: [overwritten("pt_seed_2")], ...over,
+    });
+
+    test("a copy the contract has the server keep is no noise", () => {
+      expect(conflictNoise(edits("load-2"))).toEqual([]);
+      expect(excusedBy(edits("load-2"), "own edits")).toBe(1);
+    });
+
+    test("the same one page load sent is", () => {
+      expect(conflictNoise(edits("load-1"))).toHaveLength(1);
+      expect(excusedBy(edits("load-1"), "own edits")).toBe(0);
+    });
+
+    test("so is one at another edit than the contract's", () => {
+      expect(conflictNoise(edits("load-2", { conflicts: [overwritten("pt_seed_2", "a1")] })))
         .toHaveLength(1);
     });
   });

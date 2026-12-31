@@ -16,8 +16,9 @@
 //                     write fails)
 //   desync/poison     no onDesync, and onPoison only for expected rejections
 //   delete wins       no block a deleted page held is alive, and a deleted
-//                     title exists only if a rename or a batch not stale for
-//                     it made it since (deleteWins.ts)
+//                     title exists only if a rename made it since, or a
+//                     batch that could: one not stale for it, or whose title
+//                     the page deleted had only borrowed (deleteWins.ts)
 //   conflict noise    every "overwritten" conflict header is about a block
 //                     at least two clients wrote, or is the one a client's
 //                     lane write causes, or follows a rewrite the server
@@ -35,8 +36,9 @@
 //                     its applied_at, with every page rename and delete put
 //                     back after the batch it followed, at the clock it ran
 //                     at, on a fresh server reproduces the graph. Each body's
-//                     seen_seq is moved to the replay's journal, so it is
-//                     stale for the same titles (replaySeenSeq)
+//                     seen_seq is moved to the replay's journal, so its
+//                     titles are followed by the same renames and deletes
+//                     (replaySeenSeq)
 // The serial replay resets the server, so the faulted run's snapshot,
 // applied list, renames, deletes and conflict headers are read before it,
 // and every other invariant runs first; afterwards the server holds the
@@ -54,6 +56,7 @@ import { deleteWins, replaySeenSeq, withSeenSeq } from "./deleteWins";
 import type { HarnessClient } from "./harnessClient";
 import { canonicaliseMintedUids, diffGraphs, fromReplica, fromSnapshot,
          type NormalGraph, opUids } from "./normalise";
+import { eventSeqs } from "./pageEvents";
 import type { ConflictRecord, DeleteRecord, RenameRecord,
               ServerControl } from "./serverControl";
 
@@ -260,7 +263,7 @@ async function serialReplay(server: ServerControl, applied: Applied, faulted: Fa
   for (const row of applied) {
     for (const uid of opUids(committed.get(row.batch_id) ?? "{}")) known.add(uid);
   }
-  const faultedSeqs = deletes.map((d) => d.seq);
+  const faultedSeqs = eventSeqs(renames, deletes);
   let replayedSeqs: number[] = [];
   const eventsAfter = async (batch: BatchId | null): Promise<void> => {
     for (const e of events.filter((x) => eventOf(x).after_batch_id === batch)) {
@@ -269,7 +272,7 @@ async function serialReplay(server: ServerControl, applied: Applied, faulted: Fa
         ? await server.postRename(e.rename.old_title, e.rename.new_title)
         : await server.postDelete(e.delete.title);
       if (!res.ok) out.push(`replaying ${showEvent(e)} got ${res.status}: ${await res.text()}`);
-      if ("delete" in e) replayedSeqs = (await server.deletes()).map((d) => d.seq);
+      replayedSeqs = eventSeqs(await server.renames(), await server.deletes());
     }
   };
   await eventsAfter(null);
@@ -279,7 +282,8 @@ async function serialReplay(server: ServerControl, applied: Applied, faulted: Fa
     const body = withSeenSeq(recorded, (seen) =>
       replaySeenSeq(seen, faultedSeqs, replayedSeqs, faulted.seq));
     if (body === null) {
-      out.push(`replaying ${row.batch_id}: the replay lacks a delete its seen_seq had passed`);
+      out.push(`replaying ${row.batch_id}: the replay lacks a rename or delete` +
+               " its seen_seq had passed");
     }
     const res = await server.postRaw(body ?? recorded);
     if (!res.ok) out.push(`replaying ${row.batch_id} got ${res.status}: ${await res.text()}`);

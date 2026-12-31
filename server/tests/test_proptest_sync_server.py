@@ -157,11 +157,14 @@ def test_renames_are_logged_after_the_last_applied_batch_at_the_server_clock(
     assert _rename(client, "Nowhere", "Fourth") == 404
     assert read(con, "SELECT after_batch FROM proptest_renames ORDER BY rowid").fetchall() == [
         (0,), (read(con, "SELECT MAX(rowid) FROM applied_batches").fetchone()[0],)]
+    first, second = [row["seq"] for row in con.select(
+        "SELECT seq FROM page_renames ORDER BY rowid")]
+    assert first < second
     assert client.get("/__proptest/renames").json() == [
-        {"old_title": "Second", "new_title": "Third", "after_batch_id": None,
-         "at": START_MS + 1000, "ord": 1},
-        {"old_title": "Third", "new_title": "Second", "after_batch_id": "batch_extra_02",
-         "at": START_MS + 2000, "ord": 2},
+        {"old_title": "Second", "new_title": "Third", "seq": first,
+         "after_batch_id": None, "at": START_MS + 1000, "ord": 1},
+        {"old_title": "Third", "new_title": "Second", "seq": second,
+         "after_batch_id": "batch_extra_02", "at": START_MS + 2000, "ord": 2},
     ]
     # The log is the harness's own: the snapshot the oracle compares has no
     # trace of it, and a reset empties it.

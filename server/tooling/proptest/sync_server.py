@@ -76,30 +76,31 @@ FIXTURE_UIDS = ("pt_seed_6",)
 SECOND_PAGE = "Second"
 SECOND_UIDS = tuple(f"pt_sec_{i}" for i in range(1, 4))
 
-# Harness-only: every page retitle, in commit order, with the applied batch
-# it followed. A rename is a route of its own, not a batch, so the serial
-# replay could not otherwise put it back between the right two batches.
-# The trigger runs inside the rename's own write transaction, so the
+# Harness-only: every page rename (a page_renames insert), in commit order,
+# with the applied batch it followed. A rename is a route of its own, not a
+# batch, so the serial replay could not otherwise put it back between the
+# right two batches. The log outlives the 30 days the product keeps its own
+# rows. The trigger runs inside the rename's own write transaction, so the
 # highest applied_batches rowid it reads is exactly the last batch that
 # committed before it (no applied_batches row is ever deleted). `at` is the
-# page's new updated_at: the rename route stamps it with the server clock
-# it ran at, the same now_ms its block rewrites carry, so a replay with the
-# clock set there reproduces every timestamp the rename wrote. Only the
-# rename route retitles a page while the harness runs (the title migration
-# route is never called), and nothing the oracle compares reads this table.
+# server clock the route ran at, the same now_ms it stamps the page and its
+# block rewrites with, so a replay with the clock set there reproduces every
+# timestamp the rename wrote. No suite draws a merge; the replay posts each
+# row as a plain rename, which the server would refuse for one. Nothing the
+# oracle compares reads this table.
 RENAME_LOG_DDL = """
 CREATE TABLE proptest_renames(
   old_title   TEXT NOT NULL,
   new_title   TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
   after_batch INTEGER NOT NULL,
   at          INTEGER NOT NULL,
   ord         INTEGER NOT NULL
 );
-CREATE TRIGGER proptest_renames_au AFTER UPDATE OF title ON pages
-WHEN OLD.title IS NOT NEW.title BEGIN
-  INSERT INTO proptest_renames(old_title, new_title, after_batch, at, ord)
-  VALUES (OLD.title, NEW.title,
-          (SELECT COALESCE(MAX(rowid), 0) FROM applied_batches), NEW.updated_at,
+CREATE TRIGGER proptest_renames_ai AFTER INSERT ON page_renames BEGIN
+  INSERT INTO proptest_renames(old_title, new_title, seq, after_batch, at, ord)
+  VALUES (NEW.old_title, NEW.new_title, NEW.seq,
+          (SELECT COALESCE(MAX(rowid), 0) FROM applied_batches), NEW.renamed_at,
           MAX(COALESCE((SELECT MAX(ord) FROM proptest_renames), 0),
               COALESCE((SELECT MAX(ord) FROM proptest_deletes), 0)) + 1);
 END;
@@ -423,13 +424,14 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
             # preceded.
             rows = con.select(
                 "SELECT old_title AS log_old_title,"
-                " new_title AS log_new_title, at AS log_at, ord AS log_ord"
+                " new_title AS log_new_title, seq, at AS log_at,"
+                " ord AS log_ord"
                 " FROM proptest_renames ORDER BY rowid")
             after = _after_batches(con, "proptest_renames", _batch_lookup(con))
         finally:
             con.close()
         return [{"old_title": r["log_old_title"],
-                 "new_title": r["log_new_title"],
+                 "new_title": r["log_new_title"], "seq": r["seq"],
                  "after_batch_id": batch_id,
                  "at": r["log_at"], "ord": r["log_ord"]}
                 for r, batch_id in zip(rows, after, strict=True)]

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
-import type { BatchId } from "../../api/brands";
-import { BEYOND_ANY_SEQ, deleteWins, type DeleteWinsRun, replaySeenSeq, staleNamers,
-         withSeenSeq } from "./deleteWins";
+import type { BatchId, SyncSeq } from "../../api/brands";
+import { BEYOND_ANY_SEQ, deleteWins, type DeleteWinsRun, lentNamers, replaySeenSeq,
+         staleNamers, withSeenSeq } from "./deleteWins";
+import { eventSeqs } from "./pageEvents";
 import type { DeleteRecord, RenameRecord } from "./serverControl";
 import { batchIdOf, canonicalTitleOf, pageIdOf, seqOf, uidOf } from "../../test-helpers";
 
@@ -69,7 +70,7 @@ const del = (over: Partial<DeleteRecord> = {}): DeleteRecord => ({
 });
 
 const rename = (over: Partial<RenameRecord> = {}): RenameRecord => ({
-  old_title: canonicalTitleOf("Third"), new_title: canonicalTitleOf("Second"),
+  old_title: canonicalTitleOf("Third"), new_title: canonicalTitleOf("Second"), seq: seqOf(25),
   after_batch_id: id("b2"), at: 1000, ord: 2,
   ...over,
 });
@@ -90,6 +91,29 @@ const run = (b2: string, over: Partial<DeleteWinsRun> = {}): DeleteWinsRun => ({
   deletes: [del()],
   snapshot: snap([[1, "Proptest"], [2, "Second"]]),
   ...over,
+});
+
+describe("eventSeqs", () => {
+  // Second goes at 20, Third becomes Fourth at 25 and Fourth goes at 30. The
+  // replay's journal has fewer rows before each.
+  const events = (seqs: [number, number, number]): SyncSeq[] => eventSeqs(
+    [rename({ seq: seqOf(seqs[1]), ord: 2, new_title: canonicalTitleOf("Fourth") })],
+    [del({ seq: seqOf(seqs[0]), ord: 1 }),
+     del({ seq: seqOf(seqs[2]), ord: 3, title: canonicalTitleOf("Fourth") })]);
+  const [faulted, replayed] = [events([20, 25, 30]), events([18, 22, 27])];
+
+  test("renames and deletes come in commit order", () => {
+    expect(faulted).toEqual([20, 25, 30]);
+  });
+
+  test("a rename between two deletes keeps a batch on its side of each", () => {
+    const passed = (seen: number, seqs: readonly number[]): boolean[] =>
+      seqs.map((at) => at <= seen);
+    for (const seen of [19, 20, 24, 25, 29, 30, 40]) {
+      const inReplay = replaySeenSeq(seen, faulted, replayed, 40);
+      expect(passed(inReplay ?? NaN, replayed)).toEqual(passed(seen, faulted));
+    }
+  });
 });
 
 describe("deleteWins", () => {
@@ -202,6 +226,61 @@ describe("deleteWins", () => {
                          new_title: canonicalTitleOf("Fifth"), at: 1000 + 31 * DAY,
                          after_batch_id: id("b1") })] });
     expect(deleteWins(r)).toHaveLength(1);
+  });
+
+  describe("a title lent to the page deleted", () => {
+    // Third is renamed to Second at 15 and deleted under that name at 20. b2
+    // names Second.
+    const lent = (seen: number, over: Partial<DeleteWinsRun> = {}): DeleteWinsRun =>
+      run(body([createOn("Second")], seen), {
+        renames: [rename({ seq: seqOf(15), ord: 1, after_batch_id: null })],
+        deletes: [del({ ord: 2 })], ...over });
+    const earlier = (named: string): DeleteRecord =>
+      del({ title: canonicalTitleOf(named), seq: seqOf(12), ord: 0, after_batch_id: null });
+
+    test("a batch that had seen neither may make the page", () => {
+      expect(deleteWins(lent(10))).toEqual([]);
+      expect(lentNamers(lent(10))).toEqual([id("b2")]);
+    });
+
+    test("one that had seen the rename may not", () => {
+      expect(deleteWins(lent(15))).toHaveLength(1);
+      expect(lentNamers(lent(15))).toEqual([]);
+    });
+
+    test("one from before an earlier delete of the title may not", () => {
+      const r = lent(10, { deletes: [earlier("Second"), del({ ord: 2 })] });
+      expect(deleteWins(r)).toHaveLength(1);
+      expect(lentNamers(r)).toEqual([]);
+    });
+
+    test("an earlier delete of another title is no matter", () => {
+      expect(deleteWins(lent(10, { deletes: [earlier("Fourth"), del({ ord: 2 })] })))
+        .toEqual([]);
+    });
+
+    test("one from before a page of the title was renamed away may not", () => {
+      const away = rename({ old_title: canonicalTitleOf("Second"),
+                            new_title: canonicalTitleOf("Fourth"),
+                            seq: seqOf(12), ord: 0, after_batch_id: null });
+      expect(deleteWins(lent(10, { renames: [away, ...lent(10).renames] }))).toHaveLength(1);
+    });
+
+    test("a rename the server has forgotten lends nothing", () => {
+      const later = rename({ old_title: canonicalTitleOf("Fourth"),
+                             new_title: canonicalTitleOf("Fifth"),
+                             seq: seqOf(22), ord: 3, after_batch_id: id("b1"),
+                             at: 1000 + 31 * DAY });
+      expect(deleteWins(lent(10, { renames: [...lent(10).renames, later] }))).toHaveLength(1);
+    });
+
+    test("an earlier delete the server has forgotten hides no rename", () => {
+      const long = 1000 + 31 * DAY;
+      const r = lent(10, {
+        renames: [rename({ seq: seqOf(15), ord: 1, after_batch_id: null, at: long })],
+        deletes: [earlier("Second"), del({ ord: 2, at: long })] });
+      expect(deleteWins(r)).toEqual([]);
+    });
   });
 
   test("reports every violation", () => {

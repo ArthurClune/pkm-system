@@ -206,6 +206,7 @@ const readRename: Reader<RenameRecord> = (raw, at) => {
   return {
     old_title: canonicalTitleOf(field(r, "old_title", text, at)),
     new_title: canonicalTitleOf(field(r, "new_title", text, at)),
+    seq: seqOf(field(r, "seq", count, at)),
     after_batch_id: after === null ? null : batchIdOf(after),
     at: field(r, "at", num, at),
     ord: field(r, "ord", count, at),

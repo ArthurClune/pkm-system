@@ -11,11 +11,13 @@ import {
   parseSnapshot,
 } from "./wire";
 
-/** One page retitle, in commit order: the batch it followed (null: before
- * every batch) and the server clock it ran at. */
+/** One page rename, in commit order: the journal seq the server recorded it
+ * at, the batch it followed (null: before every batch) and the server clock it
+ * ran at. */
 export interface RenameRecord {
   old_title: CanonicalTitle;
   new_title: CanonicalTitle;
+  seq: SyncSeq;
   after_batch_id: BatchId | null;
   at: number;
   /** Position among renames and deletes together, in commit order. */
@@ -51,7 +53,7 @@ export interface ServerControl {
   rotateGeneration(): Promise<void>;
   /** applied_batches in commit order. */
   applied(): Promise<{ batch_id: BatchId; applied_at: number }[]>;
-  /** Every page retitle, in commit order. */
+  /** Every page rename, in commit order. */
   renames(): Promise<RenameRecord[]>;
   /** Every recorded page delete, in commit order. */
   deletes(): Promise<DeleteRecord[]>;

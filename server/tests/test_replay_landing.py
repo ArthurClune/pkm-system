@@ -483,8 +483,6 @@ def test_a_page_that_took_the_title_inside_anothers_step_is_no_excuse():
     ([_step(4, 8, sent_by=ME)], "[[A]] x"),
     # the edit's text has its age from the step
     ([_step(5, 8)], "[[A]] x"),
-    # no link of this text moves
-    *((steps, "[[C]] x") for steps in OTHERS_STEPS),
 ])
 def test_a_link_the_sender_took_out_is_no_sign_in_any_other_case(steps, sent):
     assert not _drops(sent, "[[B]]", *MIXED, steps=steps, seen=4,
@@ -501,13 +499,16 @@ def test_an_own_step_is_no_excuse_for_a_title_looked_up_again():
     assert not _drops("[[A]]", "[[A]]", *events, steps=walk, seen=1)
 
 
-def test_a_link_that_stays_as_sent_is_no_sign_past_another_clients_step():
+def test_past_another_clients_step_a_link_that_stays_as_sent_is_a_sign_too():
     # A took its name after the device synced, and moved on. To the other's
-    # text, from in between, it was the page that B is now.
+    # text, from in between, it was the page that B is now, and the edit
+    # turns that link to another page.
     events = [_rename(3, X, A), _rename(6, A, B)]
     steps = [_step(4, 8, sent_by=OTHER)]
     assert _land("[[A]] x", *events, steps=steps, seen=2).text == "[[A]] x"
-    assert not _drops("[[A]] x", "[[B]]", *events, steps=steps, seen=2)
+    assert _drops("[[A]] x", "[[B]]", *events, steps=steps, seen=2)
+    assert not _drops("[[A]] x", "[[C]]", *events, steps=steps, seen=2,
+                      landed="[[A]] [[C]] x")
 
 
 @pytest.mark.parametrize("sent,copy", [

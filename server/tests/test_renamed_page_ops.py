@@ -810,6 +810,39 @@ def test_a_link_typed_back_where_a_copy_formed_one_is_kept(
     assert _copies(client) == [f"[[{A}]]"]
 
 
+def test_a_link_typed_back_to_the_page_whose_delete_made_the_copy_is_kept(
+        client, post, typed):
+    """The delete left the name plain, so no rewrite ends at the text with
+    the link: the edit conflicts though nothing asks about that title."""
+    post(_create(COPIED, "Source", "Source"), seen_seq=None)
+    ref = f"[[(({COPIED}))]]"
+    seen = typed(ref)
+    _delete(client, "Source")
+    assert _note_text(client) == "Source"
+    typed("[[Source]]")
+    assert post(_edit(ref, ref + " x"), seen_seq=seen) == []
+    assert _note_text(client) == "Source x"
+    assert _copies(client) == ["[[Source]]"]
+
+
+@pytest.mark.parametrize("typed_back", [True, False])
+def test_a_link_typed_back_where_a_copy_in_a_copy_had_one_is_kept(
+        client, post, typed, typed_back):
+    inner, ref = uid_of("inner001"), f"(({COPIED}))"
+    post(_create(inner, SEE_A, "Inner"), seen_seq=None)
+    post(_create(COPIED, f"so (({inner}))", "Source"), seen_seq=None)
+    seen = typed(ref)
+    _delete(client, "Source")
+    _delete(client, "Inner")
+    assert _note_text(client) == f"so {SEE_A}"
+    _rename(client, A, B)
+    if typed_back:
+        typed(f"so {SEE_A}")
+    assert post(_edit(ref, ref + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"so see [[{B}]] x"
+    assert _copies(client) == ([f"so {SEE_A}"] if typed_back else [])
+
+
 def test_a_copy_from_another_devices_step_is_as_old_as_it_was(
         client, post, typed, seeded_config):
     """That step does not age this device's text, but the copy in it is
@@ -1055,3 +1088,79 @@ def test_a_link_typed_back_is_kept_past_the_devices_own_edit(
     assert post(_edit(first, first + " x"), seen_seq=middle) == []
     assert _note_text(client) == f"start {late} {A} x"
     assert _copies(client) == [f"{text} {A}"]
+
+
+def test_a_link_to_a_page_that_took_the_name_in_anothers_step_is_kept(
+        client, post, typed, seeded_config):
+    """A is deleted, and C takes its name before the other device's edit
+    lands. By the events of that edit's step nothing went from A."""
+    base = f"see [[{A}]] [[{C}]]"
+    seen = typed(base)
+    _delete(client, A)
+    before = _head(seeded_config)
+    _rename(client, C, A)
+    assert post(_edit(f"see {A} [[{C}]]", base), seen_seq=before,
+                device="one") == []
+    now = f"see [[{A}]] [[{A}]]"
+    assert _note_text(client) == now
+    assert post(_edit(base, base + " x"), seen_seq=seen) == []
+    assert _note_text(client) == f"see {A} [[{A}]] x"
+    assert _copies(client) == [now]
+
+
+@pytest.mark.parametrize("sent,needless", [
+    (f"{SEE_A} [[{C}]] k x", False),
+    # the server cannot tell whose link the edit takes out
+    (f"{SEE_A} k x", True),
+], ids=["keeps every link", "takes one out"])
+def test_past_another_devices_edit_only_a_link_that_goes_is_kept(
+        client, post, typed, sent, needless):
+    base = f"{SEE_A} [[{C}]]"
+    seen = typed(base)
+    _rename(client, A, B)
+    assert post(_edit(base, base + " k"), seen_seq=seen, device="one") == []
+    now = f"see [[{B}]] [[{C}]] k"
+    assert _note_text(client) == now
+    assert post(_edit(base + " k", sent), seen_seq=seen) == []
+    assert _note_text(client) == sent.replace(A, B)
+    assert _copies(client) == ([now] if needless else [])
+
+
+def test_a_link_taken_out_after_a_sync_in_the_queue_leaves_a_needless_copy(
+        client, post, typed, seeded_config):
+    """The page that C names now took the name between the two syncs, so the
+    server cannot tell whose the link to B is."""
+    late = "Cognitive Science"
+    typed(f"[[{C}]] first")
+    before = typed(SEE_A)
+    _rename(client, A, B)
+    _rename(client, C, late)
+    middle = _head(seeded_config)
+    _delete(client, late)
+    first = f"{SEE_A} [[{late}]]"
+    assert post(_edit(SEE_A, first), seen_seq=before) == []
+    now = f"see [[{B}]] [[{late}]]"
+    assert _note_text(client) == now
+    assert post(_edit(first, f"see [[{late}]]"), seen_seq=middle) == []
+    assert _note_text(client) == f"see {late}"
+    assert _copies(client) == [now]
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["another", "no page"])
+def test_a_link_another_device_sent_is_not_turned_unseen(
+        client, post, typed, seeded_config, taken):
+    """Two devices send the same words. The first means the page renamed
+    since, the second the page that has the name now, or one to be made. No
+    title moved since the second one's sync."""
+    typed(f"[[{A}]] [[{C}]]")
+    before = typed("see")
+    _rename(client, A, B)
+    if taken:
+        _rename(client, C, A)
+    seen = _head(seeded_config)
+    assert post(_edit("see", SEE_A), seen_seq=before, device="one") == []
+    assert _note_text(client) == f"see [[{B}]]"
+    assert post(_edit(SEE_A, SEE_A + " x"), seen_seq=seen) == []
+    assert _note_text(client) == SEE_A + " x"
+    assert _copies(client) == [f"see [[{B}]]"]
+

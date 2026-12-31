@@ -21,7 +21,8 @@ from props.model import (CLIENT, Copy, Event, MBlock, Model, Outcome, Rewrite,
 from props.page_links import COPIED
 from props.strategies import (PAGES, batch_for, cli_batch, op_for, seed_tree,
                               texts, uid_pool)
-from props.test_ops_state import Edit, own_edits_never_conflict
+from props.test_ops_state import (Edit, no_link_lost_unseen,
+                                  own_edits_never_conflict)
 from pkm.test_data.ids import (
     batch_id_of, canonical_title_of, client_id_of, malformed_uid, order_idx_of, raw_title_of, seq_of,
     uid_of,
@@ -1025,6 +1026,38 @@ def test_link_counts_counts_each_link_and_the_leading_attribute():
 
 
 NEW_COPY = {uid_of("copy_1"): "[[Alpha]]"}
+
+
+@pytest.mark.parametrize("sent,was,now,misread,passes", [
+    ("[[Alpha]]", "[[Beta]]", "Beta", [], False),
+    ("[[Alpha]]", "[[Beta]]", "[[Gamma]]", [], False),
+    # the sender's own link is at a page not meant: the page judge's to say
+    ("[[Alpha]]", "[[Beta]]", "[[Gamma]]", ["Alpha"], True),
+    ("[[Alpha]]", "[[Beta]]", "Beta", ["Alpha"], False),
+    ("[[Alpha]]", "Beta", "[[Gamma]]", [], True),
+    # a copy brought it
+    (f"(({COPIED}))", "copied [[Beta]]", "copied Beta", [], False),
+    (f"(({COPIED}))", "copied [[Beta]]", "copied [[Gamma]]", [], False),
+])
+def test_the_check_on_a_link_lost_unseen(sent, was, now, misread, passes):
+    edit = Edit(sent, sent, None)
+    no_link_lost_unseen(edit, was, now, [was])
+    if passes:
+        no_link_lost_unseen(edit, was, now, [], misread)
+    else:
+        with pytest.raises(AssertionError):
+            no_link_lost_unseen(edit, was, now, [], misread)
+
+
+@pytest.mark.parametrize("edit,was,now", [
+    (Edit("[[Alpha]] k", "k", 0), "[[Alpha]] k", "k"),
+    # its own link to the title stands in for the one that went
+    (Edit("[[Alpha]]", "[[Alpha]] [[Beta]]", None), "[[Beta]]",
+     "Alpha [[Beta]]"),
+], ids=["taken out by its sender", "as many as before"])
+def test_the_check_on_a_link_lost_unseen_lets_the_sender_take_it(
+        edit, was, now):
+    no_link_lost_unseen(edit, was, now, [])
 
 
 @pytest.mark.parametrize("edit,now", [

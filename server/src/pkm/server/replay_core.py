@@ -596,20 +596,49 @@ def _walked(steps: Sequence[RewriteStep],
     return Window(tuple(spans))
 
 
-def _has_anothers_step(steps: Sequence[RewriteStep], events: PageEvents,
-                       client_id: ClientId) -> bool:
-    """Whether one of `steps` moved the links of a text another client sent,
-    and not the block's own. One that kept a route's age (`in_place_of`)
-    names nobody, but covers more than the one event that a route's does. As
-    the walk's first it gave the edit's text its age, so the two agree."""
-    def is_anothers(at: int, step: RewriteStep) -> bool:
-        if step.sent_by is not None:
-            return step.sent_by != client_id
-        first = events.next_after(step.base_seq) if at > 0 else None
-        second = events.next_after(first) if first is not None else None
-        return second is not None and second <= step.after_seq
+def _is_anothers(at: int, step: RewriteStep, events: PageEvents,
+                 client_id: ClientId) -> bool:
+    """Whether the walk's step number `at` moved the links of a text another
+    client sent, and not the block's own. One that kept a route's age
+    (`in_place_of`) names nobody, but covers more than the one event that a
+    route's does. As the walk's first it gave the edit's text its age, so
+    the two agree."""
+    if step.sent_by is not None:
+        return step.sent_by != client_id
+    first = events.next_after(step.base_seq) if at > 0 else None
+    second = events.next_after(first) if first is not None else None
+    return second is not None and second <= step.after_seq
 
-    return any(is_anothers(at, step) for at, step in enumerate(steps))
+
+class _Asked(NamedTuple):
+    """A title that the text to land links, and the events that count for
+    it. `copied` is the position of the copy that brought it, None for one
+    of the text sent."""
+    title: CanonicalTitle
+    window: Window
+    copied: SyncSeq | None
+
+
+def _titles_asked(sent: str, landed: Landed, age: TextAge, events: PageEvents,
+                  canonical: Canonical) -> list[_Asked]:
+    """Those an event moved or took. The others stay as they were sent."""
+    asked = [_Asked(title, _window_as_sent(title, age, events), None)
+             for title in titles_linked(sent, canonical)]
+    asked += [_Asked(title, age.window(seq), seq)
+              for title, seq in landed.brought]
+    return [one for one in asked if events.follow(one.title, one.window).seqs]
+
+
+def _in_doubt(asked: Sequence[_Asked], steps: Sequence[RewriteStep],
+              age: TextAge, events: PageEvents, client_id: ClientId) -> bool:
+    """Whether the walk's events may not be what the block's links went
+    through (`drops_typed_link`)."""
+    if any(_is_anothers(at, step, events, client_id)
+           for at, step in enumerate(steps)):
+        return True
+    as_of_age = age.window(age.since)
+    return any(one.copied is None and one.window != as_of_age
+               for one in asked) and steps[0].sent_by == client_id
 
 
 def drops_typed_link(
@@ -628,41 +657,34 @@ def drops_typed_link(
     of those that count for the title, say which title the block was left
     with. One that a page only took in the walk was that page's.
 
-    A step of another client's says that of the text it sent, whose links can
-    be to other pages than the block's were. Past one, any link of the block
-    that `landed` has fewer of is kept too: an extra copy where the sender
-    took it out costs less than a link lost unseen. So too past the client's
-    own step, for a title looked up again from `seen`: it can have synced
-    since it sent that one."""
+    That can be trusted where the walk's steps moved the block's own links:
+    a rename's or delete's did, and so did those of this client's edits. It
+    cannot past another client's step, which moved the links of the text that
+    one sent, and they can be to other pages. Nor past this client's own, for
+    a title looked up again from `seen`: it can have synced since it sent
+    that one. There any link of the block that `landed` has fewer of is kept
+    too. A needless copy, where the sender took it out, costs less than a
+    link lost unseen."""
     if age is None or landed.text is None:
         return False
+    asked = _titles_asked(sent, landed, age, events, canonical)
+    walked = {copied: _walked(steps, copied)
+              for copied in {one.copied for one in asked}}
     typed: set[CanonicalTitle] = set()
-    moves = looked_up_again = False
-    as_of_age = age.window(age.since)
-    asked = [(title, _window_as_sent(title, age, events), None)
-             for title in titles_linked(sent, canonical)]
-    asked += [(title, age.window(seq), seq) for title, seq in landed.brought]
     for title, window, copied in asked:
         fate = events.follow(title, window)
-        if not fate.seqs:
-            continue
-        moves = True
-        looked_up_again |= copied is None and window != as_of_age
-        left = events.follow(title, window.meet(_walked(steps, copied)))
+        left = events.follow(title, window.meet(walked[copied]))
         if left.kind in ("same", "moved") and (
                 fate.kind == "gone" or fate.title != left.title):
             typed.add(left.title)
-    in_doubt = moves and _has_anothers_step(steps, events, client_id) or (
-        looked_up_again and steps[0].sent_by == client_id)
-    if not typed and not in_doubt:
+    doubt = _in_doubt(asked, steps, age, events, client_id)
+    if not typed and not doubt:
         return False
     had = Counter(map(canonical, linked_titles(current_text)))
     if not typed.isdisjoint(had):
         return True
-    if not in_doubt:
-        return False
     has = Counter(map(canonical, linked_titles(landed.text)))
-    return any(has[title] < links for title, links in had.items())
+    return doubt and any(has[title] < links for title, links in had.items())
 
 
 def _op_step_chars(steps: Sequence[RewriteStep]) -> int:
@@ -781,7 +803,9 @@ def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
             and not budget.pays(len(current_text))):
         return outcome("over_limit",
                        plain_links(sent, landed.lost, canonical))
-    if not walk.reached or landed.reads and drops_typed_link(
+    # with no step and nothing moved, the text lands on the one it is from
+    asks = bool(landed.reads or walk.steps)
+    if not walk.reached or asks and drops_typed_link(
             sent, landed, current_text, walk.steps, age, events,
             canonical, client_id):
         return outcome("conflict", landed.text)

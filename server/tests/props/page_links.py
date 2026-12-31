@@ -8,7 +8,7 @@ restate its rule, by moments and not by steps."""
 from __future__ import annotations
 
 from collections.abc import Collection, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import groupby
 
 from hostile import event
@@ -122,6 +122,10 @@ class PageLinks:
                 page = self.moments[i].opens[moved[1]]
         return next((title for title, opened in self.moments[end].opens.items()
                      if opened == page), None)
+
+    def meant(self, name: str, at: int) -> str | None:
+        """What a link to `name` written at the moment `at` is called now."""
+        return self._title(name, at, len(self.moments) - 1)
 
     def _changed(self, text: str, i: int) -> bool:
         """Whether the edit that sent `text` in the request `i` stored another.
@@ -323,22 +327,23 @@ class PageLinks:
 
     def _later_edit(self, name: str, now: str | None, draft: Draft,
                     copies: Collection[str]) -> bool:
-        """The edit before it stored its text as sent, so nothing says that
-        this one's is older than the sync. The text the block then had is
-        kept."""
-        base = draft.bases[-1]
-        return (len(draft.bases) > 1 and draft.read_link(name)
+        """An edit of the queue stored its text as sent, so nothing says that
+        the next one's is older than the sync, nor those after it. The text
+        the block then had is kept."""
+        return (draft.read_link(name)
                 and self.reopened(name, draft.read, draft.synced)
-                and self._stored_as_sent(base, draft.until)
                 and now == self._title(name, draft.synced, draft.until - 1)
-                and base in copies)
+                and any(self._stored_as_sent(base, draft.until)
+                        and base in copies for base in draft.bases[1:]))
 
     def _step_outlasts_the_sync(self, name: str, now: str | None,
                                 draft: Draft, copies: Collection[str]) -> bool:
-        return len(draft.bases) > 1 and any(
+        """So for an edit whose base is such a text (`outlasted`), and for the
+        queue's edits after it, whose steps keep its age."""
+        return any(
             now == self._title(name, start, draft.until - 1)
-            for start in self.outlasted(draft.bases[-1], draft.client,
-                                        draft.synced))
+            for base in draft.bases[1:]
+            for start in self.outlasted(base, draft.client, draft.synced))
 
     def _sent_at(self, text: str, start: int) -> int:
         return next(i for i in range(start, len(self.moments))
@@ -356,14 +361,21 @@ class PageLinks:
         """What a draft with no sync position may leave of a link: only the
         block's own rewrites say how old it is and how far to follow it. It
         stays as sent when the block has none for it, or did not hold it. Or
-        it stops at a name its page had on the way, or goes plain there."""
+        it stops at a name its page had on the way, or goes plain there. Each
+        edit of a queue is as old as its own base says, or as the one before
+        it."""
         found = self._newest_rewrite(draft)
         if now == name and (found is None
                             or not draft.read_link(name)):
             return True
-        return found is not None and any(
-            now == self._title(name, found[0], end)
-            for end in range(found[0] + 1, draft.until))
+        ages = [found, *(
+            self._newest_rewrite(replace(
+                draft, bases=(base,), until=len(self.moments) - 1))
+            for base in draft.bases[1:])]
+        return any(
+            now == self._title(name, age[0], end)
+            for age in ages if age is not None
+            for end in range(age[0] + 1, draft.until))
 
     def judge(self, name: str, now: str | None, draft: Draft,
               copies: Collection[str] = ()) -> None:

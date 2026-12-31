@@ -612,7 +612,6 @@ class Model:
         """contracts/write-path.md § Conflicts, A link typed back."""
         if age is None:
             return False
-        maybe = False
 
         def inside(event: Event, copied: SyncSeq | None) -> bool:
             return any(step.covers(event) or event.seq <= step.after_seq
@@ -633,13 +632,12 @@ class Model:
                     self._paths.append(
                         "text: a link typed back where a copy had one is kept")
                 return True
-            maybe = maybe or bool(went.by)
         again = any(follow(name, events).by
                     and events != self._counted(age.since, age)
                     for name, events in own)
         # a counter that loses nothing is all inside the other
         lost = link_counts(current) - link_counts(landed)
-        doubt = maybe and self._in_doubt(steps) or (
+        doubt = self._in_doubt(steps) or (
             again and steps[0].sent_by == self._client)
         if not (doubt and lost):
             return False

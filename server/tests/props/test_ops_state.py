@@ -900,19 +900,24 @@ def kept_links(edit: Edit, was: str, now: str
 
 
 def no_link_lost_unseen(edit: Edit, was: str, now: str,
-                        after: Collection[str]) -> None:
+                        after: Collection[str],
+                        misread: Collection[str] = ()) -> None:
     """`edit` takes a block from `was` to `now`. A link the block had, which
-    the sender did not take out, goes plain only where `was` is kept whole:
-    someone else can have typed it. Or the block has as many links to its
-    title as before, the sender's own in place of it. `after` has every text
-    kept. With no copy the block read as the edit's base did, but for its
-    links and copies."""
+    the sender did not take out, goes plain or to another title only where
+    `was` is kept whole: someone else can have typed it. Or the block has as
+    many links to its title as before, the sender's own in place of it.
+    `after` has every text kept. With no copy the block read as the edit's
+    base did, but for its links and copies.
+    Where the sender's own link ends at a page it did not mean (`misread`),
+    the other title is that fault, and `PageLinks.judge` says whether it is
+    accepted. That excuses no link that goes plain."""
     if now == was or was in after:
         return
     fewer = link_counts(was) - link_counts(now)
-    for _, a, b in kept_links(edit, was, now):
-        assert link_counts(b) or not link_counts(a).keys() & fewer, (
-            edit, was, now)
+    for sent, a, b in kept_links(edit, was, now):
+        if (link_counts(a) - link_counts(b)).keys() & fewer:
+            assert link_counts(b) and link_counts(sent).keys() & set(misread), (
+                edit, was, now)
 
 
 def own_edits_never_conflict(before: dict[BlockUid, str],
@@ -966,11 +971,15 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
 def judge_edit(links: PageLinks, edit: Edit, client: ClientId, alone: bool,
                reads: Collection[int], synced: int,
                before: dict[BlockUid, str], after: dict[BlockUid, str],
-               was: str, now: str) -> None:
+               was: str, now: str, device: bool = True) -> None:
     """One edit by a device that read its base at one of the moments `reads`
     of `links`, and last synced at `synced`. `alone`: nobody typed in the
-    block since. Call it before `links` has seen the edit."""
-    no_link_lost_unseen(edit, was, now, after.values())
+    block since. Not a `device`: nobody can say what its links meant. Call it
+    before `links` has seen the edit."""
+    no_link_lost_unseen(edit, was, now, after.values(), [
+        name for name, end in link_pairs(edit.sent, now)
+        if not device
+        or any(links.meant(name, at) != end for at in {*reads, synced})])
     if alone:
         names = link_counts(edit.sent)
         own_edits_never_conflict(
@@ -1077,7 +1086,8 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
                  client: ClientId = CLIENT,
                  asof: int | None = None,
                  reads: Collection[int] = (),
-                 base: str | None = None) -> None:
+                 base: str | None = None,
+                 device: bool = True) -> None:
             before, was = _untracked_texts(app, ""), stored_text()
             taken = None if base is None or asof is None else links.taken_from(
                 Draft(client, (base,), asof, asof, len(links.moments),
@@ -1086,7 +1096,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
             after = _untracked_texts(app, "")
             if edit is not None and asof is not None:
                 judge_edit(links, edit, client, alone, reads, asof, before, after,
-                           was, stored_text())
+                           was, stored_text(), device)
             no_spurious_copy(before, after, outcome)
             links.saw(sent=tuple(op["text"] for op in ops), by=client,
                       asof=taken)
@@ -1238,7 +1248,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
                         push([op], seen,
                              edit=edits[i], alone=current or i > 0,
                              client=client, asof=asof, reads=reads,
-                             base=edits[i].base)
+                             base=edits[i].base, device=since is not None)
                         judge(edits[:i + 1], client, seen is not None, since,
                               asof, until)
                         settle()

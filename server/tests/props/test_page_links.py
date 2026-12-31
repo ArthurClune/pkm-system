@@ -98,8 +98,8 @@ def _edit(base: str, text: str) -> Edit:
 Step = tuple[str, ...]
 
 
-def _play(steps: Sequence[Step], read_at_sync: bool = False
-          ) -> tuple[str, list[str]]:
+def _play(steps: Sequence[Step], read_at_sync: bool = False,
+          dated: bool = True) -> tuple[str, list[str]]:
     """Run `steps` on the server, and judge each device's edits as
     `typed_back` does. The text they leave, and the texts kept.
 
@@ -110,7 +110,7 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False
     one request, whose sender is not judged. "d2@2" is the device "d2" with
     what it queued after a later sync. With `read_at_sync` the
     judge is told that a device read the block as it last synced, so its
-    draft is no older."""
+    draft is no older. Not `dated`: no edit says when its device synced."""
     app = fresh_app(template_db_path())
     try:
         client = app.client
@@ -154,6 +154,7 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False
                 asof = links.taken_from(Draft(
                     client_id_of(device), (texts[0],), synced, synced,
                     len(links.moments), dated=True))
+                assert dated
                 post(client_id_of(device), [
                     {"op": "update_text", "uid": links.uid, "text": text,
                      "base_text_hash": text_hash(base)}
@@ -173,17 +174,18 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False
                         client)[0]
                     asof = links.taken_from(Draft(
                         sender, bases[-1:], synced, synced, len(links.moments),
-                        dated=True))
+                        dated=dated))
                     post(sender, [{
                         "op": "update_text", "uid": links.uid, "text": text,
-                        "base_text_hash": text_hash(bases[-1])}], seen)
+                        "base_text_hash": text_hash(bases[-1])}],
+                        seen if dated else None)
                     after, now_reads = _untracked_texts(app, ML), _ml_texts(
                         client)[0]
                     judge_edit(links, _edit(bases[-1], text), sender,
                                alone or n > 1, [read], synced, before, after, was, now_reads)
                     links.saw(sent=(text,), by=sender, asof=asof)
                     draft = Draft(sender, bases, read, synced, until,
-                                  dated=True)
+                                  dated=dated)
                     for name, end in link_pairs(text, now_reads):
                         links.judge(name, end, draft, after.values())
                 typed_at = len(links.moments) - 1
@@ -247,7 +249,7 @@ LIMITS = {
         ("page", "Aa"), ("read", "d1"), ("rename", "Aa", "Cc"), ("sync", D),
         ("send", "d1", "k [[Bb]]", "k [[Aa]]"),
         ("send", D, "k [[Aa]]", "k [[Aa]] x")),
-        "k [[Aa]] x", [], "_typed_over"),
+        "k [[Aa]] x", ["k [[Cc]]"], "_typed_over"),
     "a link added to a title that moved on": Limit((
         ("type", "[[Cc]]"), ("page", "Aa"), ("read", D),
         ("rename", "Cc", "Dd"), ("rename", "Aa", "Bb"), ("sync", D),
@@ -318,6 +320,39 @@ def test_each_limit_ends_as_the_contract_says(name: str) -> None:
     text, copies = _play(LIMITS[name].steps)
     assert text == LIMITS[name].now
     assert sorted(copies) == sorted(LIMITS[name].copies)
+
+
+def test_an_undated_queue_is_as_old_as_each_edits_own_text() -> None:
+    """The first edit sends a text that the block held after its base, and
+    the page linked there has been renamed since."""
+    text, copies = _play([
+        ("type", "[[Bb]] [[Cc]]"), ("read", D), ("rename", "Cc", "Dd"),
+        ("delete", "Bb"), ("type", "[[Bb]] [[Dd]]"), ("delete", "Bb"),
+        ("rename", "Dd", "Bb"),
+        ("send", D, "[[Bb]] [[Cc]]", "[[Bb]] [[Dd]]", "[[Bb]] [[Dd]] x")],
+        dated=False)
+    assert (text, copies) == ("Bb [[Bb]] x", [])
+
+
+@pytest.mark.parametrize("name", LIMITS)
+def test_each_limit_holds_for_the_queues_next_edit(name: str) -> None:
+    """The next edit is judged as well, and goes on from the same reading."""
+    *before, queue = LIMITS[name].steps
+    text, copies = _play([*before, (*queue, f"{queue[-1]} z")])
+    assert text == f"{LIMITS[name].now} z"
+    assert sorted(copies) == sorted(LIMITS[name].copies)
+
+
+def test_a_link_taken_out_past_another_devices_edit_leaves_a_copy() -> None:
+    """The one limit of the contract with no allowance: the sender is not
+    alone. The same edit with no link taken out leaves none."""
+    text = f"{BOTH} k"
+    before = [("type", BOTH), ("page", "Cc"), ("read", "d1"), ("read", D),
+              ("rename", "Aa", "Dd"), ("send", "d1", BOTH, text)]
+    assert _play([*before, ("send", D, text, "[[Aa]] k x")]) == (
+        "[[Dd]] k x", ["[[Dd]] [[Bb]] k"])
+    assert _play([*before, ("send", D, text, f"{text} x")]) == (
+        "[[Dd]] [[Bb]] k x", [])
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -405,12 +440,14 @@ def _stored(app: FreshApp, uid: BlockUid) -> str:
     return row["text"]
 
 
-def _typed_back_where_a_copy_had_a_link(checks: Sequence[str]) -> None:
+def _typed_back_where_a_copy_had_a_link(gone: bool, check: str) -> None:
     """A block refers to one that links another page. The page of that block
-    and the linked one are deleted, someone types the link back, and an edit
-    from before it all arrives. `checks` judge what it leaves."""
+    is deleted, and the linked one is deleted or renamed. Someone types the
+    link back, and an edit from before it all arrives. `check` judges what
+    it leaves."""
     machine, (uid, ref) = OpsMachine(), UIDS[:2]
-    source, linked = [raw_title_of(t) for t in TITLES if t != PAGES[0]][:2]
+    source, linked, new = [
+        raw_title_of(t) for t in TITLES if t != PAGES[0]][:3]
     text, base = f"see [[{linked}]]", f"(({ref}))"
     edit = Edit(f"{base} k", f"{base} k x", None)
     try:
@@ -423,36 +460,38 @@ def _typed_back_where_a_copy_had_a_link(checks: Sequence[str]) -> None:
         assert app is not None
         seen = _head(app)
         machine._delete_page(source)
-        machine._delete_page(linked)
+        if gone:
+            machine._delete_page(linked)
+        else:
+            machine._rename_page(linked, new)
         was = f"{text} k"
         machine._send([{"op": "update_text", "uid": uid, "text": was}], None)
         machine._send([{"op": "update_text", "uid": uid, "text": edit.sent,
                         "base_text_hash": text_hash(edit.base)}], seen)
         now = _stored(app, uid)
-        assert now == f"see {linked} k x"
-        for check in checks:
-            if check == "no_link_lost_unseen":
-                no_link_lost_unseen(edit, was, now,
-                                    _untracked_texts(app, "").values())
-            else:
-                getattr(machine, check)()
+        assert now == f"see {linked if gone else f'[[{new}]]'} k x"
+        if check == "no_link_lost_unseen":
+            no_link_lost_unseen(edit, was, now,
+                                _untracked_texts(app, "").values())
+        else:
+            getattr(machine, check)()
     finally:
         machine.teardown()
 
 
-TYPED_BACK_CHECKS = ("no_link_lost_unseen", "no_text_lost", "model_agrees")
-
-
-def test_a_link_typed_back_where_a_copy_had_one_is_kept() -> None:
-    """`typed_back` draws this in few runs."""
-    _typed_back_where_a_copy_had_a_link(TYPED_BACK_CHECKS)
-
-
-@pytest.mark.parametrize("check", TYPED_BACK_CHECKS[:2])
-def test_a_copys_links_must_be_asked_about(
-        monkeypatch: pytest.MonkeyPatch, check: str) -> None:
+@pytest.mark.parametrize("gone", [True, False], ids=["deleted", "renamed"])
+@pytest.mark.parametrize("check", ["no_link_lost_unseen", "no_text_lost",
+                                   "model_agrees"])
+def test_a_link_typed_back_where_a_copy_had_one_is_kept(
+        monkeypatch: pytest.MonkeyPatch, gone: bool, check: str) -> None:
+    """`typed_back` draws this in few runs. Each check passes, and two see
+    it when the copies' links are not asked about."""
+    _typed_back_where_a_copy_had_a_link(gone, check)
+    if check == "model_agrees":
+        return
     real = replay_core.land_text
     monkeypatch.setattr(
         replay_core, "land_text",
         lambda *a, **k: real(*a, **k)._replace(brought=frozenset()))
-    expect_caught(lambda: _typed_back_where_a_copy_had_a_link([check]), check)
+    expect_caught(
+        lambda: _typed_back_where_a_copy_had_a_link(gone, check), check)

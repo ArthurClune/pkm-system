@@ -115,7 +115,7 @@ before its `base_seq`: the op that left the step brought the copy up from there.
 | By all the events that count for it, the title | By those of them inside the walk | Typed back, if the block now links | Reason |
 |---|---|---|---|
 | is `same` or `unnamed` | not asked | nothing | the edit's link stays as sent |
-| is `moved` or `gone` | is `gone` | nothing | the block's own link went plain |
+| is `moved` or `gone` | is `gone` | nothing | the block's own link went plain, unless a step of the walk is in doubt (below) |
 | is `moved` or `gone` | is `unnamed` | nothing | a page took the title during the walk, so the block's link is to that page |
 | is `moved` or `gone` | is `same`, or `moved`, to the title the edit's link ends at | nothing | the link stays |
 | is `moved` or `gone` | is `same`, or `moved`, to a title the edit's link does not end at | that title | |
@@ -138,10 +138,11 @@ than the block's, so past one the table can be wrong:
 | the first, naming no client | holds, however many events it covers | the edit's text takes its age from this step |
 | a later one that names no client and covers more than one event | is in doubt | a route's covers its own event alone, so [an op took this one's age](#the-step-an-op-leaves) |
 
-Such a step counts only when one of the titles asked about is `moved` or `gone`
-by all the events that count. The edit then also conflicts if the text it would
-land as has fewer links to any title than the block's text. This only adds
-copies. One is needless where the sender took that link out.
+With such a step in the walk, the edit also conflicts if the text it would land
+as has fewer links to any title than the block's text. That does not wait for a
+title to be `moved` or `gone`: two devices can send the same words and mean two
+pages, and then the second edit turns the first one's link to another page. The
+rule only adds copies. One is needless where the sender took that link out.
 
 ### The step an op leaves
 
@@ -258,10 +259,11 @@ and `own_edits_never_conflict` allow these and no others, and
 | a draft is kept through a sync, and no rename or delete found the block with its text | the link is read as of the sync | no step says the text is older |
 | the same, where one did, but another client has sent that text since, from after it | the link is read as of the sync | the other client's step is the newest from the text, and [tells nothing of this device](#how-old-a-text-is) |
 | a title named one page when the block held the text and another, or none, at the sync, and the user adds a link to it after the sync | the link is read as of the text. If the block got the text back, its last return counts, so the page can be one the device never saw under that title | it cannot be told from a link the text held |
-| the same title, linked in a draft kept through that sync. The edit before it in the queue left the block with the text sent, or a rename gave the block its text back | the link is read as of the sync, so it can open the page that had the title then, and a needless copy can be kept | the block has the text sent, so no walk says it is older than the sync |
+| the same title, linked in a draft kept through that sync. An edit before it in the queue left the block with the text sent, or a rename gave the block its text back | the link is read as of the sync, so it can open the page that had the title then, and a needless copy can be kept | the block has the text sent, so no walk says it is older than the sync |
 | the same, the page renamed back since, and a page made under the title in between and deleted | the link can go plain, and the text the block had is kept as a copy | by the events after the sync, the title's page is gone |
-| a later edit of a queue, on a text that a rename or delete from before the sync rewrote, and that another client sent again after the sync | the link is read as of before that rename or delete | the other client's step took the route's age and [ends at its own batch](#the-step-an-op-leaves), so the step of this queue's edit before takes that age too |
+| a later edit of a queue, on a text that a rename or delete from before the sync rewrote, and that another client sent again after the sync; and the queue's edits after it | the link is read as of before that rename or delete | the other client's step took the route's age and [ends at its own batch](#the-step-an-op-leaves), so the step of this queue's edit before takes that age too |
 | an edit adds a link to a title whose page has left it, and a page the block linked was merged into the next page of that title | a needless copy is kept, whether or not the edit takes another link out | the block's link to the title looks like [one typed since](#a-link-typed-back) |
+| an edit takes a link out past another client's edit of the same words | a needless copy is kept | the walk is [in doubt](#a-link-typed-back) there too. `own_edits_never_conflict` needs no allowance for it: someone else has typed since |
 | an edit takes a link out, and another of its titles was taken by a page between two syncs of the device, each with an edit queued after it, and has moved since | a needless copy is kept | the walk is [in doubt](#a-link-typed-back), so any link that goes is kept |
 
 ### Where a title went

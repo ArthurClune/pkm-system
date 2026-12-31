@@ -291,11 +291,20 @@ class PageLinks:
                     synced: int) -> bool:
         """The text `base` is one `client` sent before, and no page it had
         seen had the title `name`. One had been renamed to it when that text
-        arrived, and has left it since."""
+        arrived, and has left it since. The block can have held the text as
+        sent, until a rename or delete."""
         rewrites = list(self._rewrites(base, len(self.moments)))
         if not rewrites:
             return False
         at, start = rewrites[-1]
+        if not self.moments[at].sent:
+            at = start
+            while at and self.moments[at - 1].text == base:
+                at -= 1
+            asof = self.moments[at].asof
+            if asof is None:
+                return False
+            start = asof
         sent = self.moments[at]
         page = sent.opens.get(name)
         return (sent.by == client and page is not None

@@ -316,6 +316,11 @@ LIMITS = {
         ("rename", "Bb", "Cc"),
         ("send", D, "[[Dd]] [[Aa]] [[Bb]]", "[[Dd]] [[Aa]] [[Bb]] x")),
         "[[Dd]] [[Cc]] [[Bb]] x", [], "typed_ahead"),
+    "the same, the block holding the text as sent": Limit((
+        ("type", "k"), ("page", "Cc"), ("read", D), ("page", "Aa"),
+        ("rename", "Aa", "Bb"), ("send", D, "k", "k [[Bb]]"),
+        ("rename", "Bb", "Cc"), ("send", D, "k [[Bb]]", "k [[Bb]] x")),
+        "k [[Bb]] x", [], "typed_ahead"),
     "a link added, a page merged into its title": Limit((
         ("type", "[[Aa]] k"), ("page", "Bb"), ("read", D), ("delete", "Bb"),
         ("page", "Bb"), ("rename", "Aa", "Bb"),
@@ -429,6 +434,32 @@ def test_what_a_link_typed_ahead_is(sender, at_sync, between, at_end, allowed
             replace(start, text="[[Cc]]", opens=between, sent=(text,),
                     by=client_id_of(sender), asof=0),
             replace(start, opens=at_end)])
+        assert links.typed_ahead("Bb", text, client_id_of(D), 0) == allowed
+    finally:
+        app.close()
+
+
+@pytest.mark.parametrize("sender,at_sync,between,at_end,allowed", [
+    (D, {}, {"Bb": 7}, {}, True),
+    ("d1", {}, {"Bb": 7}, {}, False),           # another client's words
+    (None, {}, {"Bb": 7}, {}, False),           # a user's, typed there
+    (D, {"Bb": 7}, {"Bb": 7}, {}, False),       # the sender saw the page
+    (D, {}, {"Bb": 7}, {"Bb": 7}, False),       # the page has it still
+])
+def test_what_a_link_typed_ahead_is_where_the_block_held_it(
+        sender, at_sync, between, at_end, allowed) -> None:
+    text = "k [[Bb]]"
+    start = Moment("k", at_sync, frozenset(), None, None, (), None, None)
+    held = replace(start, text=text, opens=between)
+    app = fresh_app(template_db_path())
+    try:
+        links = PageLinks(app, UIDS[0], [
+            start,
+            replace(held, sent=(text,), by=sender and client_id_of(sender),
+                    asof=0 if sender else None),
+            held,                               # another block's request
+            replace(start, text="k [[Cc]]", opens=at_end,
+                    moved=("Bb", "Cc"))])
         assert links.typed_ahead("Bb", text, client_id_of(D), 0) == allowed
     finally:
         app.close()

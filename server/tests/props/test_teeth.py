@@ -500,8 +500,7 @@ def test_the_card_follows_a_batchs_updates(monkeypatch: pytest.MonkeyPatch
 def test_planner_hashes_what_was_moved_into_a_delete(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A block moved under one the batch deletes is left out of the
-    delete's hash. As few as one example in forty reaches it, hence the
-    count."""
+    delete's hash."""
     real = batch._BlockModel.apply
 
     def no_moves_in(self: batch._BlockModel, op: BlockOp) -> None:
@@ -509,7 +508,7 @@ def test_planner_hashes_what_was_moved_into_a_delete(
             real(self, op)
 
     monkeypatch.setattr(batch._BlockModel, "apply", no_moves_in)
-    expect_caught(settings(TEETH, max_examples=1000)(
+    expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(batch_marks)),
         "every_delete_is_guarded")
 

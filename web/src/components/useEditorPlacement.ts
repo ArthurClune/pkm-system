@@ -4,6 +4,7 @@
 // carry off a popup already placed.
 import { useEffect, useLayoutEffect, useReducer, useRef,
          type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { caretLineBox } from "../outline/caretDisplayLine";
 import { placeList, placePicker, type Placed } from "../placeByBlock";
 import { visibleArea } from "../visibleArea";
@@ -89,7 +90,10 @@ export function useEditorPlacement(
   }, []);
 
   // A render rather than a measurement in the listener lets the keyboard bar
-  // move first.
+  // move first: its own listener was added in a layout effect of the commit
+  // that set `followLine`, and so has run. The render is not left to React,
+  // which puts a resize off to a later task: a scroll by the reader before
+  // that task would be undone.
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
@@ -97,9 +101,11 @@ export function useEditorPlacement(
     const onResize = () => {
       const now = viewOf(vv);
       // Another scale is a pinch zoom, and the reader looking elsewhere.
-      renderAgain(now.scale === was.scale && input.current !== null
-        && lineShowsIn(was, input.current));
+      const show = followLine && now.scale === was.scale
+        && input.current !== null && lineShowsIn(was, input.current);
       was = now;
+      if (show) flushSync(() => renderAgain(true));
+      else renderAgain(false);
     };
     const onPan = () => {
       // With another height its resize is still to be told.
@@ -111,7 +117,7 @@ export function useEditorPlacement(
       vv.removeEventListener("resize", onResize);
       vv.removeEventListener("scroll", onPan);
     };
-  }, [input]);
+  }, [input, followLine]);
 
   return { list, picker, edited: () => renderAgain(true) };
 }

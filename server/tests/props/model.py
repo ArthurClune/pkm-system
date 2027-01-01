@@ -670,10 +670,29 @@ class Model:
         lost = link_counts(current) - link_counts(landed)
         doubt = self._in_doubt(sent, age, steps) or (
             again and steps[0].sent_by == self._client)
-        if not (doubt and lost):
+        if doubt and lost:
+            self._paths.append("text: a link that may be typed back is kept")
+            return True
+        if not self._may_be_typed_since(lost, self._counted(age.since, age),
+                                        steps):
             return False
-        self._paths.append("text: a link that may be typed back is kept")
+        self._paths.append("text: a link typed in place of another is kept")
         return True
+
+    def _may_be_typed_since(self, names: Iterable[str],
+                            since: Sequence[Event], steps: Sequence[Rewrite]
+                            ) -> bool:
+        """contracts/write-path.md § Conflicts, A link typed in place of
+        another: of the events `since`, the walk's lead some name to one of
+        `names`, and all of them lead it elsewhere, or take its page."""
+        inside = [e for e in since if any(s.covers(e) for s in steps)]
+        for name in {*names, *(e.old for e in inside)}:
+            left, went = follow(name, inside), follow(name, since)
+            if (left.kind in ("same", "moved") and left.name in names
+                    and (went.kind == "gone" or went.kind == "moved"
+                         and went.name != left.name)):
+                return True
+        return False
 
     def rewrite_rows(self) -> list[RewriteRow]:
         """Every `block_rewrites` row the model expects for its uids."""

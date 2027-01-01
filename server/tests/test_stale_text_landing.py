@@ -371,7 +371,6 @@ def test_a_link_typed_back_after_its_page_was_deleted():
     # Or the walk's step is an earlier one.
     assert _drops("[[A]] x", "[[A]] y", _delete(5, A), steps=[_step(1, 2)])
     assert not _drops("[[A]] x", "A", _delete(5, A))
-    assert not _drops("x", "[[A]]", _delete(5, A))
 
 
 def test_a_link_typed_back_after_its_page_was_renamed():
@@ -539,13 +538,16 @@ def test_a_copys_link_is_asked_about_from_the_copy_on(
     # A is another page before the copy than after it
     events = [_rename(2, A, C), _rename(3, X, A), event]
     step = _step(1, 4, {ref: (copy, 4)})
-    assert _drops(sent, outside, *events, steps=[step], seen=1)
+    # `landed` takes no link out, so only the copy's own tells
+    assert _drops(sent, outside, *events, steps=[step], seen=1,
+                  landed=outside)
     assert not _drops(sent, "[[C]]", *events, steps=[step], seen=1)
     # the event is in the walk: the block's own link moved with it
     assert not _drops(sent, inside, *events, steps=[step, _step(4, 6)],
                       seen=1)
     # nothing is typed back where the copy does not go in
-    assert not _drops("no ref", outside, *events, steps=[step], seen=1)
+    assert not _drops("no ref", outside, *events, steps=[step], seen=1,
+                      landed=outside)
 
 
 def test_a_step_covers_its_copies_from_where_they_are_as_of():
@@ -555,9 +557,33 @@ def test_a_step_covers_its_copies_from_where_they_are_as_of():
     step = _step(8, 10, {uid_of("ref_0001"): ("see [[A]]", 4)}, sent_by=ME)
     bare = _step(8, 10, sent_by=ME)
     held = _step(3, 4, {uid_of("ref_0001"): ("see [[A]]", 4)})
-    assert not _drops(ref, "see A [[A]]", *events, steps=[step], seen=8)
+    block = "see A [[A]]"
+    assert not _drops(ref, block, *events, steps=[step], seen=8, landed=block)
     # a step that does not hold the copy says nothing of the delete at 6
-    assert _drops(ref, "see [[A]]", *events, steps=[held, bare], seen=8)
+    assert _drops(ref, block, *events, steps=[held, bare], seen=8,
+                  landed=block)
+
+
+@pytest.mark.parametrize("had,events,steps,typed", [
+    # no step: the block is in the words the edit was made from
+    ("[[A]]", [_delete(5, A)], [], True),
+    ("[[A]]", [_rename(5, A, B)], [], True),
+    ("[[A]]", [_rename(5, A, B), _rename(6, B, A)], [], False),
+    ("[[A]]", [_rename(5, C, B)], [], False),
+    # a page that took the title since is one the block never linked
+    ("[[A]]", [_rename(5, C, A)], [], False),
+    # the walk's own event is how the block came to the title
+    ("[[B]]", [_rename(5, A, B)], [_step(4, 5)], False),
+    ("[[B]]", [_rename(3, B, C), _rename(5, A, B)], [_step(4, 5)], False),
+    ("[[B]]", [_rename(5, A, B), _rename(6, B, C)], [_step(4, 5)], True),
+    ("[[B]]", [_rename(5, A, B), _delete(6, B)], [_step(4, 5)], True),
+    ("[[C]]", [_rename(5, A, B), _delete(6, A), _rename(7, B, C)],
+     [_step(4, 5), _step(6, 7)], False),
+])
+def test_a_link_typed_in_place_of_one_taken_out(had, events, steps, typed):
+    assert _drops("x", had, *events, steps=steps) == typed
+    # nothing is asked where the edit leaves the block as many
+    assert not _drops("x", had, *events, steps=steps, landed=had)
 
 
 def test_without_an_age_no_link_was_typed_back():

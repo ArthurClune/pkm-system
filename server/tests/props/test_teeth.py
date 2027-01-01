@@ -65,12 +65,13 @@ def expect_caught(run: Callable[[], object], *invariants: str) -> None:
     pytest.fail("mutant survived")
 
 
-def _typed_back(count: int, kinds: Sequence[str],
-                first_turns: Sequence[str]) -> Callable[[], None]:
+def _typed_back(count: int, kinds: Sequence[str], first_turns: Sequence[str],
+                takes_out: int = 4) -> Callable[[], None]:
     """`typed_back` from the turns a mutant needs, and only `kinds` after
     them. Drawn freely, some mutants show once in hundreds of examples."""
     return settings(TEETH, max_examples=count)(
-        given(st.data(), st.just(kinds), st.just(first_turns))(typed_back))
+        given(st.data(), st.just(kinds), st.just(first_turns),
+              st.just(takes_out))(typed_back))
 
 
 class SubmitsOnly(OpsMachine):
@@ -267,7 +268,7 @@ def test_deleted_offline_forgets_a_text_sent_late(
 
 
 def _alone(monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
-           first_turns: Sequence[str]) -> Callable[[], None]:
+           first_turns: Sequence[str], takes_out: int) -> Callable[[], None]:
     """`typed_back` with only the checks that know no model. They have
     judged an edit before the model is compared. Where the model then sees
     the mutant, the queue's next edit is still sent and judged, since one
@@ -289,7 +290,7 @@ def _alone(monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
     def until_it_drifts(data: st.DataObject) -> None:
         drifted.clear()
         try:
-            typed_back(data, kinds, first_turns)
+            typed_back(data, kinds, first_turns, takes_out)
         except _Drifted:
             pass
 
@@ -303,12 +304,13 @@ def _alone(monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
 
 def _caught_with_and_without_the_model(
         monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
-        first_turns: Sequence[str], *alone: str) -> None:
+        first_turns: Sequence[str], *alone: str, takes_out: int = 4) -> None:
     """The patched mutant is caught, and again with the model off, by a
     check that knows only pages, or only who typed what."""
-    expect_caught(_typed_back(count, kinds, first_turns),
+    expect_caught(_typed_back(count, kinds, first_turns, takes_out),
                   *WITH_THE_MODEL, *alone)
-    expect_caught(_alone(monkeypatch, count, kinds, first_turns), *alone)
+    expect_caught(_alone(monkeypatch, count, kinds, first_turns, takes_out),
+                  *alone)
 
 
 def test_typed_back_reads_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -442,7 +444,18 @@ def test_typed_back_keeps_a_link_typed_back(monkeypatch: pytest.MonkeyPatch
     since, and the text that held it is kept nowhere."""
     monkeypatch.setattr(stale_text, "drops_typed_link", lambda *_: False)
     _caught_with_and_without_the_model(
-        monkeypatch, 600, ("edit",), ("restore",), "no_link_lost_unseen")
+        monkeypatch, 600, ("edit",), ("restore",), "no_link_lost_unseen",
+        "no_link_typed_in_place_goes_unseen")
+
+
+def test_typed_back_keeps_a_link_typed_in_place(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An edit that takes a link out takes the one that someone typed there
+    since, to another page, and keeps it nowhere."""
+    monkeypatch.setattr(stale_text, "may_be_typed_since", lambda *_: False)
+    _caught_with_and_without_the_model(
+        monkeypatch, 800, ("edit",), ("rename", "restore"),
+        "no_link_typed_in_place_goes_unseen", takes_out=2)
 
 
 def test_typed_back_makes_no_copy_for_a_moved_link(

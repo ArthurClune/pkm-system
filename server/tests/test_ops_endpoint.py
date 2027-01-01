@@ -2220,7 +2220,7 @@ def test_a_link_typed_back_to_a_page_renamed_and_back_is_lost_once(
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
-def test_a_link_taken_out_before_a_merge_is_not_lost_by_the_next_edit(
+def test_a_link_typed_in_place_before_a_merge_is_kept_once(
         client, one_batch):
     _type(client, BOTH)
     seen = _latest_seq(client)
@@ -2232,7 +2232,8 @@ def test_a_link_taken_out_before_a_merge_is_not_lost_by_the_next_edit(
                   seen_seq=seen, one_batch=one_batch)
 
     assert _ml_texts(client)[0] == "see [[AI]] AI"
-    assert _conflicts(client) == []
+    [(_, lost)] = _conflicts(client)
+    assert lost == ["see [[AI]] and [[AI]]"]
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
@@ -2266,12 +2267,13 @@ def test_a_new_link_to_a_deleted_page_applies_clean_beside_a_live_one(client):
 
 
 @pytest.mark.parametrize("edit", ["Tags:: no link", "Tags:: AI"])
-def test_a_stale_edit_that_drops_a_link_typed_back_applies_clean(client, edit):
-    # the user took the link out, so nothing is lost that they did not drop
+def test_a_stale_edit_that_takes_out_a_link_typed_back_keeps_it(client, edit):
+    # the user took out the deleted page's link, not the one typed since
     _push_missing_a_delete(client, STALE_BASE, edit, STALE_BASE)
 
     assert _ml_texts(client)[0] == edit
-    assert _conflicts(client) == []
+    [(_, lost)] = _conflicts(client)
+    assert lost == [STALE_BASE]
 
 
 def test_a_link_to_a_deleted_page_the_block_lacks_goes_plain_clean(client):

@@ -1340,11 +1340,9 @@ def test_a_tab_reloaded_is_another_client(
     assert _copies(client) == ([landed] if kept else [])
 
 
-def test_a_link_typed_where_the_senders_was_goes_with_it(
-        client, post, typed):
-    """An accepted limit (contracts/write-path.md § How old a text is). The
-    edit takes the second link out. By then a user has typed one to another
-    page there, and that page has the title the first one's had."""
+def test_a_link_typed_where_the_senders_was_is_kept(client, post, typed):
+    """The edit takes the second link out. By then a user has typed one to
+    another page there, and that page has the title the first one's had."""
     seen = typed(f"[[{A}]] [[{C}]]")
     _delete(client, A)
     _rename(client, C, A)
@@ -1357,6 +1355,17 @@ def test_a_link_typed_where_the_senders_was_goes_with_it(
     assert _note_text(client) == now
     assert post(_edit(f"[[{A}]] [[{C}]]", f"[[{A}]]"), seen_seq=seen) == []
     assert _note_text(client) == A
+    assert _copies(client) == [now]
+
+
+def test_a_link_typed_where_the_senders_was_goes_with_an_undated_edit(
+        client, post, typed):
+    """An accepted limit (contracts/write-path.md § How old a text is)."""
+    typed(SEE_A)
+    _rename(client, A, B)
+    typed(SEE_A)
+    assert post(_edit(SEE_A, "see"), seen_seq=None) == []
+    assert _note_text(client) == "see"
     assert _copies(client) == []
 
 

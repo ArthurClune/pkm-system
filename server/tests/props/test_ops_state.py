@@ -1039,6 +1039,26 @@ def no_link_lost_unseen(edit: Edit, was: str, now: str,
                 misread), (edit, was, now)
 
 
+def no_link_typed_in_place_goes_unseen(
+        links: PageLinks, edit: Edit, moments: Collection[int], was: str,
+        now: str, after: Collection[str]) -> None:
+    """`edit` takes a block from `was` to `now`. Where the block had a link to
+    another page than the sender's words there were to at any of `moments`,
+    someone typed it since. It goes only where `was` is kept, or where the
+    block has as many links to its title as before. A `((ref))` names no page,
+    so what its copy links is not judged. Nor is an edit that does not say
+    when its device synced, or a draft from before that: two limits of
+    docs/architecture/contracts/write-path.md § How old a text is."""
+    if now == was or was in after:
+        return
+    fewer = link_counts(was) - link_counts(now)
+    for sent, had in zip(edit.base.split(" "), carried(edit.base, was)):
+        meant = {links.meant(name, at)
+                 for name in link_counts(sent) for at in moments}
+        typed = (link_counts(had).keys() & fewer.keys()) - meant
+        assert sent.startswith("((") or not typed, (edit, was, now, typed)
+
+
 def own_edits_never_conflict(before: dict[BlockUid, str],
                              after: dict[BlockUid, str],
                              edit: Edit, was: str, now: str,
@@ -1124,6 +1144,9 @@ def judge_edit(links: PageLinks, edit: Edit, client: ClientId, alone: bool,
         name for name, end in link_pairs(edit.sent, now)
         if not device
         or any(links.meant(name, at) != end for at in {*reads, synced})])
+    if device and dated and not alone and min(reads) >= synced:
+        no_link_typed_in_place_goes_unseen(
+            links, edit, {*reads, synced}, was, now, after.values())
     if alone:
         own_edits_never_conflict(
             before, after, edit, was, now,
@@ -1147,7 +1170,7 @@ TURNS = ("rename", "delete", "restore", "take name", "type", "rename",
 
 
 def typed_back(data: st.DataObject, kinds: Sequence[str],
-               first_turns: Sequence[str]) -> None:
+               first_turns: Sequence[str], takes_out: int) -> None:
     """One block on Alpha, which links other pages and a block of Beta's,
     while those pages are renamed, merged and deleted, users type a word in
     it or type back any text it has held, and devices send queues of one to
@@ -1164,6 +1187,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
     real one does. The server then reads the words it sent as older than they
     are, so such an edit is compared with the model and not judged.
 
+    One edit in `takes_out` leaves out a token of its base.
     The turns are `first_turns`, then three to seven of `kinds`. Titles are
     drawn from three names, so renames often undo one another.
     Every turn ends with `OpsMachine`'s invariants, and every edit from a
@@ -1371,7 +1395,8 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
                 for _ in range(data.draw(st.integers(1, 3), label="queue")):
                     kept = base.split(" ")
                     dropped = None
-                    if data.draw(st.integers(0, 3), label="drop one") == 3:
+                    if data.draw(st.integers(1, takes_out),
+                                 label="drop one") == takes_out:
                         dropped = data.draw(st.integers(0, len(kept) - 1))
                         kept.pop(dropped)
                     text = " ".join([*kept, *data.draw(
@@ -1432,6 +1457,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
 #   "page links: stays as of the last sync, the block typed over"
 #   "text: a link that may be typed back is kept"
 #   "text: a link typed back where a copy had one is kept"
+#   "text: a link typed in place of another is kept"
 #   "text: sent again, from later"
 #   "update_text brought up to date: clean"
 #   "update_text brought up to date: conflict"
@@ -1463,4 +1489,22 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
 }, "example")
 def test_typed_back() -> None:
     settings(max_examples=examples("typed_back"))(
-        given(st.data(), st.just(TURNS), st.just(()))(typed_back))()
+        given(st.data(), st.just(TURNS), st.just(()), st.just(4))(
+            typed_back))()
+
+
+# Floors: half the lowest share over 40 unseeded merge runs, 2027-01-01, of
+# what `test_typed_back` reaches less often or not at all.
+@merge_floors({
+    "kept texts": 1.309,
+    "text: a link typed back is kept": 0.236,
+    "text: a link typed in place of another is kept": 0.015,
+    "update_text brought up to date: conflict, edit rewritten": 0.485,
+}, "example")
+def test_typed_in_place() -> None:
+    """`typed_back` where a link has been typed over one whose page a rename
+    or delete took. Drawn freely, an edit seldom then takes that link out."""
+    settings(max_examples=examples("typed_in_place"))(
+        given(st.data(), st.just(("edit",)), st.sampled_from(
+            (("rename", "restore"), ("delete", "restore"))),
+            st.just(2))(typed_back))()

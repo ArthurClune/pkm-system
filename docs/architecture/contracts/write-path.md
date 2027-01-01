@@ -68,9 +68,10 @@ makes, checking in this order:
 | The walk reached rows too costly to read (`Walk.blind`) | `over_limit`: the block keeps its text; the edit lands under a conflict header [with every link made plain](#work-bounds-under-the-write-lock), and the ack lists the op as skipped (`text_limit`) |
 | The text brought up to date equals the block's | No-op, even with a stale hash |
 | Bringing it up to date stopped [at a limit or the budget](#work-bounds-under-the-write-lock) | `over_limit`, with the links that would have moved made plain |
-| The walk ends at the block's current text, it took a step or bringing the edit's up to date was charged, and the budget cannot pay to read the block's for a link typed back | the same |
+| The walk ends at the block's current text, it took a step or an event came [after the edit's text](#how-old-a-text-is), and the budget cannot pay to read the block's for a link typed since | the same |
 | The walk ends at another text than the block's | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
 | It ends at the block's, and the edit would take out [a link typed back](#a-link-typed-back), or another that may be one | Incoming wins; the overwritten text lands under a conflict header, however many links to the title the edit adds |
+| It ends at the block's, and the edit takes out [a link typed in place of another](#a-link-typed-in-place-of-another) | Incoming wins; the overwritten text lands under a conflict header |
 | It ends at the block's, otherwise | Clean apply |
 
 | Edit | Outcome |
@@ -155,6 +156,26 @@ title to be `moved` or `gone`: two devices can send the same words and mean two
 pages, and then the second edit turns the first one's link to another page. The
 rule only adds copies. One is needless where the sender took that link out.
 
+### A link typed in place of another
+
+An edit can take a link out after someone else typed one there, in the same
+words, to another page. No title the edit still links tells of it. So each
+title that the text it would land as has fewer links to than the block's is
+asked about (`stale_text.may_be_typed_since`). The title is taken back to each
+name the block's link can have had in the edit's text: itself, or any that the
+events inside the walk lead to it. Each name is then followed by all the events
+from the edit's [`since`](#how-old-a-text-is) to its `until`:
+
+| Of the names that the events inside the walk leave at the title, or lead to it | Typed since | Reason |
+|---|---|---|
+| all the events lead one to another title | yes | an event outside the walk took that page's title. It would have rewritten the block, had the block linked the page then |
+| all the events take the page of one | yes | the same, of a delete |
+| all the events leave each at the title | no | the link the sender took out is at that title now |
+| one is `unnamed` by all the events, and the others are as in the row above | no | no page had the name when the sender read it |
+
+One such name is enough. The names can be of several pages, and the record does
+not say which the block linked.
+
 ### The step an op leaves
 
 A client hashes its next edit from the text it sent. So a `create` or
@@ -219,8 +240,8 @@ away from a page, by a rename, merge or delete. It counts if the block links tha
 title, or if an event inside a step of the block took it too.
 
 A hash that matches the texts as stored is not asked this, so a link typed
-since in the same words goes with no copy. That is the same limit as
-[an edit's](#how-old-a-text-is), its last row.
+since in the same words goes with no copy. An edit
+[is asked](#a-link-typed-in-place-of-another).
 
 A copy that nobody needs can still land. Each case is accepted:
 
@@ -331,7 +352,8 @@ needed:
 | an edit takes a link out past an op's step that is [in doubt](#a-link-typed-back): another client's edit of the same words, or one of its own that the walk does not start with. A tab reloaded is another client, so its queue can meet the step of an edit it sent before the reload | a needless copy is kept | nothing says whose link goes. `own_edits_never_conflict` needs no allowance for it: someone else has typed since, or the queue does not go on from its last edit |
 | an edit of a text read before a sync adds a link to a title that a page was renamed to between the two. The page leaves the title, the device syncs again with its draft open, and the next edit arrives | the link lands as sent, and no copy is kept. It makes an empty page, or opens the next page to have the title, though the block showed the first page's next title | the first edit's step says [how old its text was](#the-step-an-op-leaves), and not when its device had synced. No page had the title then, so it is looked up again from the second sync, after the page had left it. One more position kept would only move the case one edit on |
 | an edit takes a link out, and another of its titles was taken by a page between two syncs of the device, each with an edit queued after it, and has moved since | a needless copy is kept | the walk is [in doubt](#a-link-typed-back), so any link that goes is kept |
-| an edit takes a link out. Another user has typed a link in its place since, to a page that now has the title the first one's page had, so the block's text is one the walk goes through | the user's link goes too, with no copy | the text is the same, and no title that the edit still links tells the two pages apart. Its sender did take out what stood there |
+| an edit with no `seen_seq`, and no step in its walk, takes a link out. Another user has [typed one in its place](#a-link-typed-in-place-of-another) since, in the same words | the user's link goes too, with no copy | nothing says how old the edit's text is |
+| a draft is kept open while its device syncs, and then takes a link out. Another user has typed one in its place, in the words the draft has, and the event that took the first one's title is from before the sync | the same | its `seen_seq` says that the device had heard of that event. Nothing says that the draft is older |
 
 ### Where a title went
 

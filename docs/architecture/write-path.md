@@ -264,6 +264,12 @@ go.** Often the sender took that link out, and the copy is needless. But a
 needless copy is deleted in a moment, and a link lost with no copy is not
 noticed.
 
+The same goes for a link that someone typed in the place of one the edit takes
+out. Its sender saw another page's link go. The block can be in the very words
+the edit was made from, so neither the hash nor the walk shows it. Only an event
+outside the walk does: one that took the title would have rewritten the block
+([contract](contracts/write-path.md#a-link-typed-in-place-of-another)).
+
 Two ages come from an op that was made before a rename or delete, sends the text
 the block held until then, and ends at the text that one made. The op's step
 replaces that one. It has to keep the age of the block's text, because another
@@ -448,7 +454,7 @@ for minutes.
 | putting in the copies for `((ref))`s (`stale_text._fill_refs`) | each text read or built, once for each time it is gone through |
 | the [step](#bringing-a-text-up-to-date) an op leaves (`stale_text._op_step_chars`) | each row's uid and copy, plus `ROW_CHARS` |
 | a deleted subtree [taken back](contracts/write-path.md#what-a-deleting-device-showed) (`rewrite_log.rewrites_of_blocks`) | `ROW_CHARS` for each row of its blocks, and the length of its texts |
-| the block's text, read for [a link typed back](#a-link-typed-back) | its length |
+| the block's text, read for [a link typed since](#a-link-typed-back), where an event came after the edit's text | its length |
 | finding a text's titles and following them | nothing; a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a move or delete of a large subtree, which rewrites or hashes every descendant | nothing |
 | the event loads (`rewrite_log.load_events`, `rewrite_log.load_older_events`), each at most once per batch | nothing; linear in the renames and deletes on record, which are pruned after `BLOCK_REWRITE_RETENTION_MS` |

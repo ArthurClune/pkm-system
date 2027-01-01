@@ -811,10 +811,10 @@ def test_a_link_typed_back_is_kept_when_the_edits_goes_plain():
                   seen_seq=seq_of(0))
     assert m.blocks[B].text == "see Alpha x"
     assert out.kept_texts == ("see [[Alpha]]",)
-    # an edit that took the link out loses nothing
+    # nor does one that took the link out take the one typed there since
     m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
     out = m.apply([_edit("see x", "see [[Alpha]]")], seen_seq=seq_of(0))
-    assert (m.blocks[B].text, out.kept_texts) == ("see x", ())
+    assert (m.blocks[B].text, out.kept_texts) == ("see x", ("see [[Alpha]]",))
 
 
 def test_a_page_with_a_deleted_ones_name_is_no_link_typed_back():
@@ -902,6 +902,26 @@ def test_a_link_another_client_sent_is_kept(other, kept):
     assert out.kept_texts == kept
     assert ("text: a link that may be typed back is kept" in out.paths
             ) == bool(kept)
+
+
+@pytest.mark.parametrize("typed_since", [True, False])
+@pytest.mark.parametrize("then_renamed", [True, False])
+def test_a_link_typed_in_place_of_one_taken_out_is_kept(
+        typed_since, then_renamed):
+    """The block is in the words the edit was made from, or one rename on."""
+    m = model(blk(B, page="Beta", text="see [[Alpha]]"))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    if typed_since:
+        m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
+    if then_renamed:
+        old = "Alpha" if typed_since else "Delta"
+        assert _rename(m, old, "Omega", 4) == 200
+    had = m.blocks[B].text
+    out = m.apply([_edit("see", "see [[Alpha]]")], seen_seq=seq_of(1))
+    assert m.blocks[B].text == "see"
+    assert out.kept_texts == ((had,) if typed_since else ())
+    assert ("text: a link typed in place of another is kept" in out.paths
+            ) == typed_since
 
 
 @pytest.mark.parametrize("typed_back", [True, False])

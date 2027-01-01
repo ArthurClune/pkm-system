@@ -143,7 +143,9 @@ const REACH: Reach = {
   //   "examples with an overwritten conflict on a lane write"
   //   "examples with an overwritten conflict behind an overtaking lost reply"
   //   "examples with an overwritten conflict past the rewrite retention"
-  // teeth.prop.ts reaches these two by construction:
+  // No floor, none in some run: over six runs on 2027-01-01 the first came 0
+  // or 1 times and the second 0 to 4. teeth.prop.ts reaches both by
+  // construction:
   //   "examples with an overwritten conflict one device's own edits may leave"
   //   "examples with a stale batch naming a title lent to a deleted page"
   // No floor, under ten in some run, so half of it is noise:

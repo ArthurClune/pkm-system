@@ -206,7 +206,7 @@ did. Otherwise a stale edit would make the old page again, or bring back a
 
 | Record | Says |
 |---|---|
-| the block's steps (`block_rewrites`): each time the server turned a text that the block held, or that a client sent, into another | how old the edit's text is, whether anyone has typed in the block since, and what stands in for a `((ref))` to a deleted block |
+| the block's steps (`block_rewrites`): each time the server turned a text that the block held, or that a client sent, into another | how old the edit's text is, whether the server's own rewrites lead from it to the text the block holds, and what stands in for a `((ref))` to a deleted block |
 | the events (`page_renames` and `page_deletions`) | where a title went |
 
 **Only the events say where a title went.** A step tells of one text, which the
@@ -225,8 +225,9 @@ edit's walk begins with it.
 
 A hashed edit walks the block's steps from the text it was made on
 (`replay_core.RewriteHistory.walk`). If the walk ends at the text the block
-holds, nobody has typed in it since. The contract has
-[what each end leads to](contracts/write-path.md#conflicts), and
+holds, the server's own rewrites lead there from the edit's text. Someone can
+still have typed in the block and [put a text back](#a-link-typed-back). The
+contract has [what each end leads to](contracts/write-path.md#conflicts), and
 [which steps a walk takes](contracts/write-path.md#the-walk), with why it only
 goes forward in time.
 

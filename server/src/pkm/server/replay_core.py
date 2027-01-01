@@ -226,7 +226,8 @@ class Walk:
     @property
     def reached(self) -> bool:
         """Whether the server's rewrites alone lead from the edit's base to
-        the text the block holds: nobody typed in it since."""
+        the text the block holds. Someone can have typed in it since all
+        the same, and put a text back (`drops_typed_link`)."""
         return self.end == self.current
 
 

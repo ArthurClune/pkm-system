@@ -66,8 +66,9 @@ def with_floors(floors: dict[str, float], per: str):
     case would otherwise stay green on the cases it still draws.
 
     A floor is half the lowest share the label reached over at least 30
-    unseeded runs, as the gate makes them (a seeded run repeats its draws,
-    so its spread says nothing), rounded down to three decimals;
+    runs with a seed each, as the gate makes them without `--seed` (runs
+    on one seed repeat its draws, so their spread says nothing), rounded
+    down to three decimals;
     `PKM_FLOOR_LOG` collects every label's count in each run, so `{}`
     floors measure a property that has none yet. Shares are heavy-tailed
     because a run's examples are correlated: a label fell under a

@@ -19,20 +19,9 @@ import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
 
+from proptest.server_side import DEFAULT_JOBS, run_server
 from proptest.sides import resolve_file_filter, sides_for
 from repo_git import changed_paths, repo_root
-
-
-def _run_server(repo: Path, seed: int | None, path: str | None = None,
-                replay_path: str | None = None, file: str | None = None) -> int:
-    # Hypothesis replays from the seed alone: path, replay_path and file are
-    # web-only.
-    cmd = ["uv", "run", "pytest", "-m", "proptest", "--no-cov", "-q", "tests/props"]
-    if seed is not None:
-        cmd.append(f"--hypothesis-seed={seed}")
-    result = subprocess.run(cmd, cwd=repo / "server",
-                            env={**os.environ, "HYPOTHESIS_PROFILE": "merge"}, check=False)
-    return result.returncode
 
 
 DEFAULT_WEB_PORT = 8978
@@ -169,7 +158,11 @@ def _props_suites(repo: Path) -> list[str]:
     return sorted(p.relative_to(root).as_posix() for p in root.rglob("*.prop.ts"))
 
 
-_RUNNERS = {"server": _run_server, "web": _run_web}
+def _jobs(raw: str) -> int:
+    jobs = int(raw)
+    if jobs < 1:
+        raise argparse.ArgumentTypeError(f"{raw} is not at least 1")
+    return jobs
 
 
 def main(argv: list[str]) -> int:
@@ -182,9 +175,18 @@ def main(argv: list[str]) -> int:
                     help="web only: fast-check command replayPath (with --seed and --path)")
     ap.add_argument("--file", default=None,
                     help="web only: a suite directory or file under web/src/props, e.g. ops")
+    ap.add_argument("--jobs", type=_jobs, default=DEFAULT_JOBS,
+                    help="server only: how many tests run at once (default %(default)s)")
+    ap.add_argument("--test", default=None,
+                    help="server only: a test id or a file under server, e.g. "
+                         "tests/props/test_ops_state.py::test_ops")
     a = ap.parse_args(argv)
     if a.file is not None and a.side != "web":
         print("--file is web only: name the side, as in `proptest/check.sh web --file ...`",
+              file=sys.stderr)
+        return 2
+    if a.test is not None and a.side != "server":
+        print("--test is server only: name the side, as in `proptest/check.sh server --test ...`",
               file=sys.stderr)
         return 2
     repo = repo_root()
@@ -203,10 +205,16 @@ def main(argv: list[str]) -> int:
             return 0
     else:
         sides = [a.side]
-    rc = 0
+    codes = []
     for side in sides:
-        rc = max(rc, _RUNNERS[side](repo, a.seed, a.path, a.replay_path, a.file))
-    return rc
+        if side == "server":
+            codes.append(run_server(repo / "server", a.seed, a.jobs,
+                                    a.test or "tests/props"))
+        else:
+            codes.append(_run_web(repo, a.seed, a.path, a.replay_path, a.file))
+    # A command killed by a signal has a negative code, which max() would
+    # lose beside a 0.
+    return 1 if min(codes) < 0 else max(codes)
 
 
 if __name__ == "__main__":

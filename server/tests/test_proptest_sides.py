@@ -106,7 +106,7 @@ def test_file_filter_unknown_name_resolves_to_nothing():
 def test_unknown_file_lists_suites_and_does_not_run(capsys, monkeypatch):
     import proptest.run as run
     monkeypatch.setattr(run, "_props_suites", lambda repo: _SUITES)
-    monkeypatch.setattr(run, "_RUNNERS", {"web": lambda *a: pytest.fail("ran")})
+    monkeypatch.setattr(run, "_run_web", lambda *a: pytest.fail("ran"))
     assert run.main(["web", "--file", "nope"]) == 2
     err = capsys.readouterr().err
     assert "nope" in err and "ops/ops.prop.ts" in err and "sync/sync.prop.ts" in err
@@ -116,7 +116,7 @@ def test_resolved_file_reaches_the_runner(monkeypatch):
     import proptest.run as run
     seen = []
     monkeypatch.setattr(run, "_props_suites", lambda repo: _SUITES)
-    monkeypatch.setattr(run, "_RUNNERS", {"web": lambda *a: seen.append(a[-1]) or 0})
+    monkeypatch.setattr(run, "_run_web", lambda *a: seen.append(a[-1]) or 0)
     assert run.main(["web", "--file", "ops"]) == 0
     assert seen == ["src/props/ops/"]
 

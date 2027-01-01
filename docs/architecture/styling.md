@@ -230,6 +230,12 @@ clear a rounded image corner. The exceptions, each commented in `styles.css`:
   scroll, so no ancestor between it and the document may set `overflow`.
   The column and gap widths of `.outline-with-toc` are counted in
   `FLOATING_TOC_MIN_PANE_PX`; change them together.
+- **Nothing in the page's flow is wider than the window.** Otherwise the page
+  can scroll sideways, and on an iPad it does so when a field in a fixed panel
+  takes the focus. `.block-text`'s `overflow-wrap: break-word` does not cover
+  an `inline-block` or a flex item inside it, whose box stays as wide as its
+  longest word. One that shows a name or other stored text takes
+  `overflow-wrap: anywhere`, as `.pdf-download` does.
 - **Screen-reader words.** `.visually-hidden` text is absolutely positioned,
   so its parent takes a position, as `.todo-meta` does, or a scrolling
   ancestor counts it where the page does not. In-app find skips it (`SKIPPED`

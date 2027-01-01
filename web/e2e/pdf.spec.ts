@@ -2,7 +2,8 @@
 // block, and drive the react-pdf viewer -- pages rasterize to canvases, the
 // indicator follows scroll, and the fullscreen overlay opens/closes.
 import { readFileSync } from "node:fs";
-import { type Page } from "@playwright/test";
+import { type Locator, type Page } from "@playwright/test";
+import { fill } from "./footOfPage";
 import { leaveApp } from "./leaveApp";
 import { expect, test } from "./ownPage";
 
@@ -82,6 +83,48 @@ test("uploaded multi-page PDF renders, scrolls, and expands", async ({ page, own
   // inline overflow style is removed, not just overridden)
   await expect(page.getByRole("button", { name: "Expand", exact: true })).toBeFocused();
   expect(await page.evaluate(() => document.body.style.overflow)).toBe("");
+});
+
+// A page wider than the window moves sideways when a field in a fixed panel
+// takes the focus on an iPad.
+test("a long file name wraps and never widens the page", async ({ page, ownPage }) => {
+  const name = `${"Quarterly_Report_Draft01".repeat(8)}.pdf`;
+  const upload = async (buffer: Buffer) => {
+    const res = await page.request.post("/api/assets", {
+      multipart: { file: { name: "long.pdf", mimeType: "application/pdf", buffer } },
+    });
+    expect(res.ok()).toBe(true);
+    return (await res.json() as { url: string }).url;
+  };
+  const stem = `pdfname${Date.now()}`;
+  await fill(page, ownPage.title, stem, [
+    `[${name}](${await upload(samplePdf)})`,
+    `[${name}](${await upload(Buffer.from("not a pdf"))})`,
+  ]);
+  const overflow = () => page.evaluate(() => {
+    const { scrollWidth, clientWidth } = document.scrollingElement!;
+    return scrollWidth - clientWidth;
+  });
+
+  // one viewer, and one plain link for the file that is no PDF
+  await expect(page.locator(".pdf-footer")).toBeVisible();
+  await expect(page.locator(".pdf-error-note")).toBeVisible();
+  expect(await overflow()).toBe(0);
+  // the name wraps, and the words beside it stay on one line
+  const lines = (at: Locator) => at.evaluate((el) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+  });
+  const viewer = page.locator(".pdf-footer");
+  expect(await lines(viewer.locator(".pdf-download"))).toBeGreaterThan(1);
+  expect(await lines(viewer.locator(".pdf-page-indicator"))).toBe(1);
+
+  await page.getByRole("button", { name: "Expand", exact: true }).click();
+  const overlay = page.getByRole("dialog");
+  await expect(overlay.getByRole("button", { name: "Close" }))
+    .toBeInViewport({ ratio: 1 });
+  expect(await lines(overlay.getByRole("link", { name: "Download" }))).toBe(1);
 });
 
 test.afterEach(async ({ page }) => {

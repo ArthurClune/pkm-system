@@ -171,15 +171,10 @@ not measured, and `draft` and `pageRead` only on three seeds.
 
 ### Failures found on the way, not about reach
 
-The survey met three. The queue's order failure became pkm-goj1. Two are open,
-and in neither is it settled whether the product or the model is wrong:
+The survey met three. The queue's order failure became pkm-goj1, and the undo
+property's `copy: none of` became pkm-6lxk. One was open when this was done, and
+whether the product or the model is wrong was not settled here:
 
-- **The undo property loses a copy.** `copy: none of [{"id":4,...,"text":"n6a
-  x7"}]`: a delete takes another device's word and asks for no copy. 1 of 30
-  seeds. `proptest/check.sh web --seed 28 --path '15154:3:1:5:4:5:10:10:3:2:15:15:15:4:14:15:20:20:21:21:27:25:29:28:31:31:37:40:40:40:43:34' --file outline/undo.prop.ts`.
-  Cut to 18 steps, no replica: make(0, stored); deliver; gone(0); undo; make(0);
-  deliver; other(0, at 3, swap); write(0, at 1, swap); remove(0); undo; deliver;
-  deliver; redo; answer(late); answer(late); limit; answer(late); unwrite.
 - **The queue's poison hold never lifts.** `not quiescent after 60 rounds: ...
   held poison`. Six commands given to `runQueueExample` show it each time:
   edit(ok, bad, mark fails); recoveryStart; resetEnd; edit(ok, bad);

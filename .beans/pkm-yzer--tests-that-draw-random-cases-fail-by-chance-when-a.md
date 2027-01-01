@@ -150,6 +150,13 @@ The mutant `test_ops_notes_another_clients_words` survived 5 of the seeds 1 to
 The rule is in docs/architecture/checks.md, Property gate: the generator builds
 a case that has a floor, and no single rule of a machine owns it.
 
+`test_typed_back_puts_the_oldest_copy_in_first` failed by chance too, with
+`caught outside (...) in no_spurious_copy` (seed 1452959711). The mutant was
+caught, by a check that the test did not name. It leaves an older copy's ref
+unfilled, so the server misses a link the block shows and keeps a conflict copy
+that is not owed. `no_spurious_copy` is now named there. Every teeth test was
+then run on 20 seeds, and no other was caught outside its names.
+
 ### Counts still near their floor
 
 | Count | Floor | Lowest | Seeds |

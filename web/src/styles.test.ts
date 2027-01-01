@@ -1125,3 +1125,10 @@ test("a ref to a quote reads as a quote and keeps the reference marker", () => {
   expect(rule).toContain("padding-left: 12px");
   expect(styles).not.toContain(".block-ref.quote-ref::before");
 });
+
+test("on iOS alone, a press never reaches the assistant's box itself", () => {
+  // the browser would scroll the page to the box: AssistantPanel's focusBox
+  expect(styles.replace(/\s+/g, " ")).toContain(
+    "@supports (-webkit-touch-callout: none) { "
+    + ".assistant-input textarea:not(:focus) { pointer-events: none; } }");
+});

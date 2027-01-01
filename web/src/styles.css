@@ -1557,7 +1557,15 @@ p.settings-note { font-size: 13px; color: var(--color-text-muted); margin-top: 6
 .assistant-confirm-actions { display: flex; gap: 8px; }
 .assistant-error { color: var(--color-error); font-size: 0.9em; }
 .assistant-input { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--color-border); }
+.assistant-box { flex: 1; display: flex; cursor: text; }
 .assistant-input textarea { flex: 1; resize: none; padding: 6px 8px; }
+/* iOS alone. It can focus a pressed field before the page hears of the press,
+ * and then scrolls the page to centre it, though this panel is fixed. So until
+ * the box has the focus, a press goes to .assistant-box, whose click focuses
+ * the box without a scroll. */
+@supports (-webkit-touch-callout: none) {
+  .assistant-input textarea:not(:focus) { pointer-events: none; }
+}
 /* .assistant-input is a flex row with the default align-items: stretch, so
  * Send would grow to the textarea's height and the pill would read as a tall
  * lozenge */

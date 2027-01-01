@@ -43,7 +43,7 @@ Import the same file from a check script (run it with `uv run --with selenium py
 ## What the simulator can and cannot prove
 
 - **Can, with simpad**: real WebKit layout, CSS support (`CSS.supports`), React handlers for click/focus/input/drag (via synthetic events), popover geometry, JS errors during an action.
-- **Can, with realtap**: taps through UIKit, the on-screen keyboard and the floating keyboard bar, the scroll iOS makes to show a focused field, rotation.
+- **Can, with realtap**: taps and pointer clicks through UIKit, the on-screen keyboard and the floating keyboard bar, the scroll iOS makes to show a focused field, rotation.
 - **Cannot, with simpad**: anything iOS does on a user's own press. A WebDriver tap gives the page `pointerdown` and nothing more, and `el.focus()` from a script opens no keyboard, so a pass there says nothing about either.
 - **Not shown either way**: a real drag. W3C touch actions fire `dragstart` but UIKit swallows every later move, so `dragover`/`drop` never arrive. realtap has no drag step. Report that limit on the bean; a physical iPad closes it.
 - **Not covered**: the installed app (PWA) and an iPhone. Say so when you report.
@@ -81,6 +81,10 @@ setInterval(() => {
 ```
 
 Tap only what is in sight where the page stands. The test scrolls to anything else before it taps, and that scroll looks like the app's.
+
+A finger and a pointer are different presses to iOS. With a `click`, the field can take the focus before the page hears `mousedown`; with a `tap` it does not. An iPad with a trackpad sends clicks, so test a press with both, and repeat each one: what iOS does on a click varies from one to the next.
+
+A `click` sometimes sends a stray `mousedown` at `clientX` -1, which takes the focus away. That is the test's pointer and not the app. Log the coordinates, and leave such a press out of the count.
 
 Which keyboard is up depends on what came before. Read `visualViewport.height` to know which one you tested, and judge what is covered from a shot, since `offsetTop` can say the view has moved when the screen shows that it has not:
 

@@ -104,16 +104,28 @@ class PageLinks:
             row["text"], {name: pages[key] for key, name in titles.items()},
             live, moved, died, sent, by, asof))
 
+    def _first_opened(self, name: str, start: int, end: int) -> int | None:
+        """The first moment from `start` to `end` that a page has `name`."""
+        return next((i for i in range(start, end + 1)
+                     if name in self.moments[i].opens), None)
+
+    def _renamed_to(self, name: str, start: int, end: int) -> bool:
+        """`name` opens no page at `start`, and the next to have it by `end`
+        was renamed to it, not made under it."""
+        at = self._first_opened(name, start, end)
+        if at is None or at == start:
+            return False
+        moved = self.moments[at].moved
+        return moved is not None and moved[1] == name
+
     def _title(self, name: str, start: int, end: int) -> str | None:
         """What a link to `name` written at the moment `start` is called at
         `end`: the title of the page it opened then, None for one deleted
         since. One that opened no page keeps `name`, unless the next page of
         that name was made, not renamed to it: then it was written for that
         page, for all that anyone can tell."""
-        at = next((i for i in range(start, end + 1)
-                   if name in self.moments[i].opens), None)
-        if at is None or at > start and (
-                (moved := self.moments[at].moved) and moved[1] == name):
+        at = self._first_opened(name, start, end)
+        if at is None or self._renamed_to(name, start, end):
             return name
         page = self.moments[at].opens[name]
         for i in range(at + 1, end + 1):
@@ -287,46 +299,41 @@ class PageLinks:
                 and self.moments[found[0]].opens.get(name) is None
                 and self.moments[-1].opens.get(name) != page)
 
-    def typed_ahead(self, name: str, base: str, client: ClientId,
-                    synced: int) -> bool:
-        """The text `base` is one `client` sent before, and no page it had
-        seen had the title `name`. One had been renamed to it when that text
-        arrived, and has left it since. The block can have held the text as
-        sent, until a rename or delete."""
+    def taken_since(self, name: str, base: str, client: ClientId,
+                    synced: int, dated: bool) -> bool:
+        """An edit made on `base`, a text the server has changed since, links
+        `name`. No page had that title at the sync, nor when the block last
+        held `base`, and the next to have it was renamed to it. An edit that
+        is not `dated` knows nothing past the block's last change."""
+        draft = Draft(client, (base,), synced, synced, len(self.moments),
+                      dated)
+        start = self.taken_from(draft)
+        if start is None or self._newest_rewrite(draft) is None:
+            return False
+        end = len(self.moments) - 1
+        while not dated and self.moments[end].text == self.moments[
+                end - 1].text:
+            end -= 1
+        return all(self._renamed_to(name, at, end)
+                   for at in ({start, synced} if dated else {start}))
+
+    def aged_by_a_route(self, base: str, client: ClientId) -> bool:
+        """The last change of the text `base` was to an edit of `client`, and
+        a rename or delete had made the same change to the block's. The edit
+        was from before that one, or from before such an edit in between. So
+        its step has the age of the block's text, and not of the client's."""
         rewrites = list(self._rewrites(base, len(self.moments)))
         if not rewrites:
             return False
-        at, start = rewrites[-1]
-        if not self.moments[at].sent:
-            at = start
-            while at and self.moments[at - 1].text == base:
-                at -= 1
-            asof = self.moments[at].asof
-            if asof is None:
-                return False
-            start = asof
-        sent = self.moments[at]
-        page = sent.opens.get(name)
-        return (sent.by == client and page is not None
-                and all(name not in self.moments[i].opens
-                        for i in (start, synced))
-                and self.moments[-1].opens.get(name) != page)
-
-    def taken_as_newer(self, name: str, base: str, client: ClientId) -> bool:
-        """`client` sent the text `base` before, as of an earlier moment than
-        the last rename or delete that made the block's text the same change.
-        An edit on it that does not say when its device synced is taken to be
-        from that one. By then `name` was the title of a page deleted since,
-        and at the earlier moment of one that lives."""
-        rewrites = list(self._rewrites(base, len(self.moments)))
-        if not rewrites or self.moments[rewrites[-1][0]].by != client:
-            return False
-        at, start = rewrites[-1]
-        routes = [s for i, s in rewrites if not self.moments[i].sent
-                  and self.moments[i].text == self._left(base, at)]
-        return (bool(routes) and start < routes[-1]
-                and self.meant(name, routes[-1]) is None
-                and self.meant(name, start) is not None)
+        last = rewrites[-1][0]
+        ended: int | None = None
+        for at, start in rewrites:
+            if self._left(base, at) != self._left(base, last):
+                continue
+            aged = ended is not None and start < ended
+            ended = at if aged or not self.moments[at].sent else None
+        return (ended is not None and bool(self.moments[last].sent)
+                and self.moments[last].by == client)
 
     def outlasted(self, base: str, client: ClientId, synced: int
                   ) -> list[int]:

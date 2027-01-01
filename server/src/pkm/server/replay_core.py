@@ -642,13 +642,20 @@ def _titles_asked(sent: str, landed: Landed, age: TextAge, events: PageEvents,
 
 
 def _in_doubt(asked: Sequence[_Asked], steps: Sequence[RewriteStep],
-              age: TextAge, client_id: ClientId) -> bool:
+              age: TextAge, client_id: ClientId, unnamed: bool) -> bool:
     """Whether the walk's events may not be what the block's links went
-    through (`drops_typed_link`)."""
-    if any(step.sent_by is not None for step in steps[1:]):
-        return True
-    if not steps or steps[0].sent_by is None:
+    through (`drops_typed_link`). `unnamed`: no page had some title of the
+    text sent when it was written, and one has taken it since. The block can
+    have been through a link to that page."""
+    if not steps:
         return False
+    if unnamed or any(step.sent_by is not None for step in steps[1:]):
+        return True
+    if steps[0].sent_by is None:
+        return False
+    if age.seen is None and steps[0].own_base_seq is not None:
+        # the text can be older than `text_age` takes it to be
+        return True
     as_of_age = age.window(age.since)
     return steps[0].sent_by != client_id or any(
         one.copied is None and one.window != as_of_age for one in asked)
@@ -675,9 +682,15 @@ def drops_typed_link(
     sent, and they can be to other pages. Only the walk's first can be
     trusted, and only if it is this client's: `sent` is as old as that text,
     but for a title looked up again from `seen`, since the client can have
-    synced in between. In any other walk any link of the block that
-    `landed` has fewer of is kept too. A needless copy, where the sender took
-    it out, costs less than a link lost unseen."""
+    synced in between. With no `seen`, not past a step with an
+    `own_base_seq` either.
+
+    A title that no page had, and one has taken since, stays as sent, so no
+    event tells where the block's link to that page went.
+
+    In any such walk any link of the block that `landed` has fewer of is kept
+    too. A needless copy, where the sender took it out, costs less than a
+    link lost unseen."""
     if age is None or landed.text is None:
         return False
     asked = _titles_asked(sent, landed, age, events, canonical)
@@ -690,7 +703,9 @@ def drops_typed_link(
         if left.kind in ("same", "moved") and (
                 fate.kind == "gone" or fate.title != left.title):
             typed.add(left.title)
-    doubt = _in_doubt(asked, steps, age, client_id)
+    doubt = _in_doubt(asked, steps, age, client_id, any(
+        events.follow(title, _window_as_sent(title, age, events)).kind
+        == "unnamed" for title in titles_linked(sent, canonical)))
     if not typed and not doubt:
         return False
     had = Counter(map(canonical, linked_titles(current_text)))

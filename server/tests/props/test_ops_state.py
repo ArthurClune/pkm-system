@@ -900,8 +900,7 @@ def kept_links(edit: Edit, was: str, now: str
 
 def no_link_lost_unseen(edit: Edit, was: str, now: str,
                         after: Collection[str],
-                        misread: Collection[str] = (),
-                        plain: Collection[str] = ()) -> None:
+                        misread: Collection[str] = ()) -> None:
     """`edit` takes a block from `was` to `now`. A link the block had, which
     the sender did not take out, goes plain or to another title only where
     `was` is kept whole: someone else can have typed it. Or the block has as
@@ -910,18 +909,14 @@ def no_link_lost_unseen(edit: Edit, was: str, now: str,
     base did, but for its links and copies.
     Where the sender's own link ends at a page it did not mean (`misread`),
     the other title is that fault, and `PageLinks.judge` says whether it is
-    accepted. So it is where the link stays as typed, to a title that a page
-    has had in between (`PageLinks.typed_ahead`). That excuses no link that
-    goes plain. Only one to a title of `plain` may: it is read as of a later
-    text than the sender's (`PageLinks.taken_as_newer`). By either, a link
-    that another user typed in place of the sender's can go too."""
+    accepted. That excuses no link that goes plain."""
     if now == was or was in after:
         return
     fewer = link_counts(was) - link_counts(now)
     for sent, a, b in kept_links(edit, was, now):
         if (link_counts(a) - link_counts(b)).keys() & fewer:
-            assert link_counts(sent).keys() & set(
-                misread if link_counts(b) else plain), (edit, was, now)
+            assert link_counts(b) and link_counts(sent).keys() & set(
+                misread), (edit, was, now)
 
 
 def own_edits_never_conflict(before: dict[BlockUid, str],
@@ -932,11 +927,12 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
                              merged_into: Collection[str] = (),
                              taken_between: Collection[str] = (),
                              came_with_a_copy: Collection[str] = (),
-                             taken_as_newer: Collection[str] = ()) -> None:
+                             taken_since: Collection[str] = (),
+                             aged_by_a_route: bool = False) -> None:
     """`edit` takes a block from `was` to `now`. If nobody typed in it since
     the edit's device last held its text or sent an edit, it leaves no
-    conflict copy, under a new header or an old one, but for three cases, and a
-    link the block held and the sender kept goes plain in two alone. A copy
+    conflict copy, under a new header or an old one, but for the cases below.
+    A link the block held and the sender kept goes plain in two alone. A copy
     is always of `was`.
     Renames and page deletes since then are no conflict. Stated without the
     model's rules, which could repeat a mistake in the server's, and by the
@@ -950,8 +946,11 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
     A draft can be older than the sync its batch names. A title it links that
     opened another page by then, or none (`reopened`), can leave a needless
     copy. One whose page has it again (`came_back`) can go plain. So can one
-    of an edit that does not say when its device synced, with no copy, where
-    its text is taken to be from a later moment (`taken_as_newer`).
+    of an edit that does not say when its device synced, on a text taken to
+    be from a later moment than it is (`aged_by_a_route`).
+    Two cases keep a copy wherever the block loses a link, since the server
+    cannot tell whose link goes: that one, and an edit with a title that no
+    page had at the sync, and one has been renamed to since (`taken_since`).
     An edit that takes a link out can leave a needless copy, where a page took
     a title it links between two syncs of the device, each with an edit after
     it (`taken_between`): the server cannot tell whose link goes."""
@@ -959,15 +958,16 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
     kept = kept_links(edit, was, now)
     for sent, a, b in kept:
         if link_counts(a) and not link_counts(b):
-            back = link_counts(sent).keys() & came_back and was in copies
-            assert back or link_counts(sent).keys() & taken_as_newer, (
+            back = link_counts(sent).keys() & came_back
+            assert was in copies and (back or aged_by_a_route), (
                 edit, was, now, copies)
             event("own edit: a link kept goes plain, " + (
-                "its title back" if back else "its text taken as newer"))
+                "its title back" if back else "its text read as newer"))
     if not copies:
         return
     added = " ".join(edit.sent.split(" ")[len(kept):])
     links = link_counts(edit.sent).keys()
+    goes = link_counts(was) - link_counts(now)
     took_out = "" if edit.dropped is None else edit.base.split(" ")[
         edit.dropped]
     why = ("a link added by the title of a page merged into"
@@ -976,7 +976,11 @@ def own_edits_never_conflict(before: dict[BlockUid, str],
            if link_counts(added).keys() & came_with_a_copy else
            "a title moved on by the last sync" if links & reopened else
            "a link taken out, a title taken between two syncs"
-           if link_counts(took_out) and links & taken_between else None)
+           if link_counts(took_out) and links & taken_between else
+           "a link goes, a title taken since the sync"
+           if goes and links & taken_since else
+           "a link goes, a text read as newer"
+           if goes and aged_by_a_route else None)
     assert was in copies and why is not None, (edit, was, now)
     event(f"own edit: a needless copy, {why}")
 
@@ -992,14 +996,10 @@ def judge_edit(links: PageLinks, edit: Edit, client: ClientId, alone: bool,
     `device`: nobody can say what its links meant. Call it before `links` has
     seen the edit."""
     names = link_counts(edit.sent)
-    newer = [n for n in names if not dated
-             and links.taken_as_newer(n, edit.base, client)]
     no_link_lost_unseen(edit, was, now, after.values(), [
         name for name, end in link_pairs(edit.sent, now)
         if not device
-        or any(links.meant(name, at) != end for at in {*reads, synced})
-        or name == end and links.typed_ahead(name, edit.base, client, synced)
-    ], newer)
+        or any(links.meant(name, at) != end for at in {*reads, synced})])
     if alone:
         own_edits_never_conflict(
             before, after, edit, was, now,
@@ -1010,7 +1010,10 @@ def judge_edit(links: PageLinks, edit: Edit, client: ClientId, alone: bool,
             [n for n in names if links.merged_into(n, synced)],
             [n for n in names
              if links.taken_between(n, edit.base, client, synced)],
-            [n for n in names if links.came_with_a_copy(n, synced)], newer)
+            [n for n in names if links.came_with_a_copy(n, synced)],
+            [n for n in names
+             if links.taken_since(n, edit.base, client, synced, dated)],
+            not dated and links.aged_by_a_route(edit.base, client))
 
 
 # What `typed_back` draws its turns from.

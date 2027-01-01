@@ -1236,11 +1236,13 @@ KEEP_BOTH = f"see [[{A}]] [[{AI}]]"
     ids=["sent again", "typed and undone"])
 @pytest.mark.parametrize("other", ["none", "before", "between"])
 @pytest.mark.parametrize("dated", [True, False])
-def test_a_devices_own_queue_takes_a_link_out_with_no_copy(
+def test_a_devices_own_queue_takes_a_link_out(
         client, post, typed, texts, other, dated):
     """One device, offline while a page it links is renamed, and another page
     too. Its first edits change nothing, so the step they leave has the age
-    of the rename's own and covers both renames."""
+    of the rename's own and covers both renames. With no `seen_seq` nothing
+    tells how old the last edit's text is. So nothing tells whose link goes,
+    and the text that had it is kept."""
     post(_make(C), seen_seq=None)
     head = typed(KEEP_BOTH)
     seen = head if dated else None
@@ -1252,19 +1254,20 @@ def test_a_devices_own_queue_takes_a_link_out_with_no_copy(
         _rename(client, C, "Meta")
     assert post(_edit(KEEP_BOTH, SEE_A), seen_seq=seen) == []
     assert _note_text(client) == f"see [[{B}]]"
-    assert _copies(client) == []
+    assert _copies(client) == ([] if dated else [f"see [[{B}]] [[{AI}]]"])
 
 
-def test_a_link_taken_out_after_one_typed_ahead_leaves_no_copy(
+def test_a_link_taken_out_after_one_typed_ahead_is_kept(
         client, post, typed):
     """The queue first adds a link by a title no page had at the sync. One
-    has taken it since, but the link that goes is the sender's to take."""
+    has taken it since, and no event tells whether the block went through a
+    link to that page. So any link that goes can be another user's."""
     seen = typed(KEEP_BOTH)
     _rename(client, A, C)
     first = f"{KEEP_BOTH} [[{C}]]"
     _send(post, _queue(KEEP_BOTH, first, f"see [[{A}]] [[{C}]]"), False, seen)
     assert _note_text(client) == f"see [[{C}]] [[{C}]]"
-    assert _copies(client) == []
+    assert _copies(client) == [f"see [[{C}]] [[{AI}]] [[{C}]]"]
 
 
 @pytest.mark.parametrize("device", ["offline", "another"])
@@ -1390,7 +1393,7 @@ def test_a_link_stays_after_an_own_step_with_a_later_deletes_age(
     assert _copies(client) == []
 
 
-def test_with_no_seen_seq_an_own_link_goes_with_a_page_deleted_later(
+def test_with_no_seen_seq_a_link_gone_with_a_page_deleted_later_is_kept(
         client, post, typed):
     """The history before, from a device that cannot say when it synced. Its
     second edit is read as of the delete, not as of its own first text."""
@@ -1406,4 +1409,4 @@ def test_with_no_seen_seq_an_own_link_goes_with_a_page_deleted_later(
     assert _note_text(client) == f"[[{B}]]"
     assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=None) == []
     assert _note_text(client) == f"{B} x"
-    assert _copies(client) == []
+    assert _copies(client) == [f"[[{B}]]"]

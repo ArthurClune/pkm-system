@@ -114,7 +114,8 @@ before its `base_seq`: the op that left the step brought the copy up from there.
 
 | By all the events that count for it, the title | By those of them inside the walk | Typed back, if the block now links | Reason |
 |---|---|---|---|
-| is `same` or `unnamed` | not asked | nothing | the edit's link stays as sent |
+| is `same` | not asked | nothing | the edit's link stays as sent |
+| is `unnamed` | not asked | nothing, but the walk is in doubt (below) | the edit's link stays as sent, and no event of its own tells where the block's went |
 | is `moved` or `gone` | is `gone` | nothing | the block's own link went plain, unless a step of the walk is in doubt (below) |
 | is `moved` or `gone` | is `unnamed` | nothing | a page took the title during the walk, so the block's link is to that page |
 | is `moved` or `gone` | is `same`, or `moved`, to the title the edit's link ends at | nothing | the link stays |
@@ -134,10 +135,16 @@ than the block's, so past one the table can be wrong:
 |---|---|---|
 | a route's | holds | it moved them |
 | the first, of the client whose edit it is | holds, but for a title looked up again from `seen_seq` | the edit's text is as old as that one. But a queue's edits each name the sync they were made after, and the device can have seen a page take the title in between |
+| the same, with an [`own_base_seq`](#the-step-an-op-leaves), and the edit's batch has no `seen_seq` | is in doubt | the edit [is read as of the step's `base_seq`](#how-old-a-text-is), and its text can be from before that |
 | the first, of another client | is in doubt | the edit takes no age from it, or [a route's](#the-step-an-op-leaves), which the text that client sent can be from before |
 | any other op's, the same client's too | is in doubt | nothing says that the text it sent is as old as the edit |
 
-With such a step in the walk, the edit also conflicts if the text it would land
+One title can put the whole walk in doubt, whoever left its steps: one of the
+text sent that is `unnamed` by the events that count for it. No page had it when
+the user typed it, and one has taken it since. The block can have been through a
+link to that page, and have had it moved.
+
+With a walk in doubt, the edit also conflicts if the text it would land
 as has fewer links to any title than the block's text. That does not wait for a
 title to be `moved` or `gone`: two devices can send the same words and mean two
 pages, and then the second edit turns the first one's link to another page. The
@@ -266,8 +273,10 @@ needed:
 | an edit adds a link to a title whose page has left it, and a page the block linked was merged into the next page of that title | a needless copy is kept, whether or not the edit takes another link out | the block's link to the title looks like [one typed since](#a-link-typed-back) |
 | an edit adds a link to a title whose page has left it, and a copy for a deleted block brought a link to the page that has the title since | a needless copy is kept | the copy's step does not cover the page's change, so its link to the title looks like [one typed since](#a-link-typed-back) |
 | a link [formed where a copy joins the text](#links-in-a-stale-batch), its title one that another link of the text ends at | it can open the page that took the title | links are moved by title and not by place. No property draws a `((ref))` inside a link's brackets, so none allows for it |
-| an edit adds a link to a title that no page had at the sync. A page was renamed to it by the time the edit arrived, and has left it since. Then the client's next edit arrives, from the same sync | the link lands as typed, so it makes a new page or opens another one, though the block showed that page's next title. No copy is kept | the title was unnamed when the user typed it, so nothing says which page they meant. The block's text is one the walk goes through, so a link another user typed there since looks like the server's rewrite of the sender's words, and goes too |
-| a rename or delete found the block with the edit's text, and the client had sent the same words from before that. The batch has no `seen_seq` | the link is read as of that rename or delete: it can go plain, or open another page. No copy is kept | with no `seen_seq` the step's `base_seq` counts, whatever its [`own_base_seq`](#how-old-a-text-is). The block's text is one the walk goes through, so a link another user typed there since goes too |
+| an edit adds a link to a title that no page had at the sync. A page was renamed to it by the time the edit arrived, and has left it since. Then the client's next edit arrives, from the same sync | the link lands as typed, so it makes a new page or opens another one, though the block showed that page's next title. The text the block had is kept as a copy | the title was unnamed when the user typed it, so nothing says which page they meant. Nor does anything say whether another user typed the block's link, so the walk is [in doubt](#a-link-typed-back) |
+| an edit links a title that no page had at the sync, and a page has been renamed to it since. The edit takes another link out | a needless copy is kept, unless the block has the text the edit was made on | the walk is [in doubt](#a-link-typed-back), so any link that goes is kept |
+| a rename or delete found the block with the edit's text, and the client had sent the same words from before that. The batch has no `seen_seq` | the link is read as of that rename or delete: it can go plain, or open another page. The text the block had is kept as a copy | with no `seen_seq` the step's `base_seq` counts, whatever its [`own_base_seq`](#how-old-a-text-is), so the walk is [in doubt](#a-link-typed-back) |
+| the same, and the edit takes a link out. The client sent a text again that a rename or delete had changed, or typed a word and took it out | a needless copy is kept | the same |
 | an edit takes a link out past an op's step that is [in doubt](#a-link-typed-back): another client's edit of the same words, or one of its own that the walk does not start with. A tab reloaded is another client, so its queue can meet the step of an edit it sent before the reload | a needless copy is kept | nothing says whose link goes. `own_edits_never_conflict` needs no allowance for it: someone else has typed since, or the queue does not go on from its last edit |
 | an edit takes a link out, and another of its titles was taken by a page between two syncs of the device, each with an edit queued after it, and has moved since | a needless copy is kept | the walk is [in doubt](#a-link-typed-back), so any link that goes is kept |
 | an edit takes a link out. Another user has typed a link in its place since, to a page that now has the title the first one's page had, so the block's text is one the walk goes through | the user's link goes too, with no copy | the text is the same, and no title that the edit still links tells the two pages apart. Its sender did take out what stood there |

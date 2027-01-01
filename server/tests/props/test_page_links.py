@@ -4,10 +4,11 @@ page that took the title since. Unmarked: these run in the default suite.
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from itertools import pairwise
+from typing import Literal
 
 import pytest
 
-from pkm.contracts.ops import BlockUid, SyncSeq, text_hash
+from pkm.contracts.ops import BlockUid, ClientId, SyncSeq, text_hash
 from pkm.contracts.titles import CanonicalTitle
 from pkm.server import replay_core
 from pkm.server.page_events import Fate, PageEvents, Window
@@ -15,7 +16,7 @@ from pkm.test_data.ids import client_id_of, order_idx_of, raw_title_of, uid_of
 from props.harness import (FreshApp, fresh_app, read_db,
                            template_db_path)
 from props.model import CLIENT, MBlock
-from props.page_links import Draft, Moment, PageLinks, link_pairs
+from props.page_links import Draft, PageLinks, link_pairs
 from props.strategies import PAGES, TITLES
 from props.test_ops_state import (UIDS, Edit, OpsMachine, _head,
                                   _untracked_texts, judge_edit,
@@ -119,7 +120,8 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False,
         # the journal head a device knows, and the moments it read the block
         # and last synced
         devices: dict[str, tuple[SyncSeq, int, int]] = {}
-        typed_at = 0
+        # the moment each device, as of one sync, last typed in the block
+        typed_at: dict[str, int] = {}
 
         def post(sender: str, ops: list[dict], seen: SyncSeq | None) -> None:
             r = client.post("/api/ops", json={
@@ -132,7 +134,7 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False,
                 post("a user", [{"op": "update_text", "uid": links.uid,
                                  "text": names[0]}], None)
                 links.saw(sent=(names[0],))
-                typed_at = len(links.moments) - 1
+                typed_at["a user"] = len(links.moments) - 1
             elif step == "page":
                 post("a user", [{"op": "create_page",
                                  "page_title": names[0]}], None)
@@ -167,13 +169,14 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False,
                     for base, text in pairwise(texts)], seen)
                 links.saw(sent=tuple(texts[1:]), by=client_id_of(device),
                           asof=asof)
-                typed_at = len(links.moments) - 1
+                typed_at[device] = len(links.moments) - 1
             else:
                 device, *texts = names
                 seen, read, synced = devices[device]
                 read = synced if read_at_sync else read
                 sender, until = client_id_of(device.split("@")[0]), len(links.moments)
-                alone = read >= typed_at
+                since = max(read, typed_at.get(device, 0))
+                alone = all(at <= since for at in typed_at.values())
                 for n, text in enumerate(texts[1:], start=1):
                     bases = tuple(texts[:n])
                     before, was = _untracked_texts(app, ML), _ml_texts(
@@ -194,7 +197,7 @@ def _play(steps: Sequence[Step], read_at_sync: bool = False,
                                   dated=dated)
                     for name, end in link_pairs(text, now_reads):
                         links.judge(name, end, draft, after.values())
-                typed_at = len(links.moments) - 1
+                typed_at[device] = len(links.moments) - 1
         kept = _untracked_texts(app, ML)
         # the texts parked, not the headers they are under
         return _ml_texts(client)[0], [
@@ -219,6 +222,8 @@ class Limit:
     kept_draft: bool = False
     # whether its edits say when their device synced
     dated: bool = True
+    # another allowance that lets it too
+    also: str | None = None
 
 
 # A device adds a link by a title no page had when it synced, and one has
@@ -292,7 +297,8 @@ LIMITS = {
         ("rename", "Bb", "Aa"), ("sync", D), ("rename", "Aa", "Bb"),
         ("rename", "Dd", "Aa"), ("rename", "Aa", "Dd"),
         ("send", D, BOTH, f"{BOTH} x")),
-        "[[Bb]] [[Bb]] x", ["[[Dd]] [[Bb]]"], "reopened", kept_draft=True),
+        "[[Bb]] [[Bb]] x", ["[[Dd]] [[Bb]]"], "reopened", kept_draft=True,
+        also="taken_since"),
     "a kept link goes plain": Limit((
         ("type", BOTH), ("read", D), ("rename", "Aa", "Dd"), ("sync", D),
         ("page", "Aa"), ("delete", "Aa"), ("rename", "Dd", "Aa"),
@@ -330,50 +336,39 @@ LIMITS = {
         ("send", D, "[[Dd]] [[Aa]]", "[[Dd]] [[Aa]] [[Bb]]"),
         ("rename", "Bb", "Cc"),
         ("send", D, "[[Dd]] [[Aa]] [[Bb]]", "[[Dd]] [[Aa]] [[Bb]] x")),
-        "[[Dd]] [[Cc]] [[Bb]] x", [], "typed_ahead"),
+        "[[Dd]] [[Cc]] [[Bb]] x", ["[[Dd]] [[Cc]] [[Cc]]"],
+        "taken_since"),
     "the same, the block holding the text as sent": Limit((
         ("type", "k"), ("page", "Cc"), ("read", D), ("page", "Aa"),
         ("rename", "Aa", "Bb"), ("send", D, "k", "k [[Bb]]"),
         ("rename", "Bb", "Cc"), ("send", D, "k [[Bb]]", "k [[Bb]] x")),
-        "k [[Bb]] x", [], "typed_ahead"),
+        "k [[Bb]] x", ["k [[Cc]]"], "taken_since"),
     "a device that cannot say when it synced": Limit((
         ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Cc"),
         ("page", "Aa"), ("type", "[[Aa]]"), ("rename", "Aa", "Bb"),
         ("delete", "Bb"), ("type", "[[Cc]] k"), ("rename", "Cc", "Bb"),
         ("send", D, "[[Aa]] k", "[[Aa]]", "[[Aa]] x")),
-        "Bb x", [], "taken_as_newer", dated=False),
-    "typed ahead, and a user typed the block's words back": Limit((
-        ("type", "[[Dd]] [[Aa]]"), ("page", "Cc"), ("read", D),
-        ("rename", "Aa", "Bb"),
-        ("send", D, "[[Dd]] [[Aa]]", "[[Dd]] [[Aa]] [[Bb]]"),
-        ("rename", "Bb", "Cc"), ("type", "over"),
-        ("type", "[[Dd]] [[Cc]] [[Cc]]"),
-        ("send", D, "[[Dd]] [[Aa]] [[Bb]]", "[[Dd]] [[Aa]] [[Bb]] x")),
-        "[[Dd]] [[Cc]] [[Bb]] x", [], "typed_ahead"),
-    "the same, the block holding the text as sent, typed back": Limit((
-        *AHEAD, ("rename", "Bb", "Cc"), ("type", "over"),
-        ("type", "k [[Cc]]"), AHEAD_NEXT),
-        "k [[Bb]] x", [], "typed_ahead"),
-    "the same after a merge": Limit((
-        *AHEAD, ("page", "Cc"), ("rename", "Bb", "Cc"), ("type", "over"),
-        ("type", "k [[Cc]]"), AHEAD_NEXT),
-        "k [[Bb]] x", [], "typed_ahead"),
-    "the same, the user's link to another page": Limit((
-        *AHEAD, ("rename", "Bb", "Cc"), ("type", "over"),
-        ("rename", "Cc", "Ee"), ("page", "Cc"), ("type", "k [[Cc]]"),
-        AHEAD_NEXT),
-        "k [[Bb]] x", [], "typed_ahead"),
-    "the same, the page deleted": Limit((
-        *AHEAD, ("rename", "Bb", "Cc"), ("delete", "Cc"),
-        ("type", "k [[Cc]]"), AHEAD_NEXT),
-        "k [[Bb]] x", [], "typed_ahead"),
-    "no sync position, and a user typed the block's words back": Limit((
-        *UNDATED, ("type", "over"), ("type", "[[Bb]]"), UNDATED_NEXT),
-        "Bb x", [], "taken_as_newer", dated=False),
-    "the same, for another page": Limit((
-        *UNDATED, ("type", "over"), ("rename", "Bb", "Ee"), ("page", "Bb"),
-        ("type", "[[Bb]]"), UNDATED_NEXT),
-        "Bb x", [], "taken_as_newer", dated=False),
+        "Bb x", ["[[Bb]]"], "aged_by_a_route", dated=False),
+    "a link added to such a title, then another taken out": Limit((
+        ("type", "[[Aa]] [[Cc]]"), ("read", D), ("rename", "Aa", "Bb"),
+        ("send", D, "[[Aa]] [[Cc]]", "[[Aa]] [[Cc]] [[Bb]]",
+         "[[Aa]] [[Bb]]")),
+        "[[Bb]] [[Bb]]", ["[[Bb]] [[Cc]] [[Bb]]"], "taken_since"),
+    "no sync position, sent again, then a link taken out": Limit((
+        ("type", "[[Aa]] [[Cc]]"), ("read", D), ("rename", "Aa", "Bb"),
+        ("send", D, "[[Aa]] [[Cc]]", "[[Aa]] [[Cc]]", "[[Aa]]")),
+        "[[Bb]]", ["[[Bb]] [[Cc]]"], "aged_by_a_route", dated=False),
+    "the same, typed and undone": Limit((
+        ("type", "[[Aa]] [[Cc]]"), ("read", D), ("rename", "Aa", "Bb"),
+        ("send", D, "[[Aa]] [[Cc]]", "[[Aa]] [[Cc]] x", "[[Aa]] [[Cc]]",
+         "[[Aa]]")),
+        "[[Bb]]", ["[[Bb]] [[Cc]]"], "aged_by_a_route", dated=False),
+    "no sync position, the page meant deleted too": Limit((
+        ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Cc"),
+        ("type", "[[Aa]]"), ("rename", "Aa", "Bb"), ("delete", "Bb"),
+        ("type", "[[Cc]] k"), ("rename", "Cc", "Bb"), ("type", "over"),
+        ("delete", "Bb"), ("send", D, "[[Aa]] k", "[[Aa]]", "[[Aa]] x")),
+        "Bb x", ["over", "[[Bb]]"], "aged_by_a_route", dated=False),
     "a link added, a page merged into its title": Limit((
         ("type", "[[Aa]] k"), ("page", "Bb"), ("read", D), ("delete", "Bb"),
         ("page", "Bb"), ("rename", "Aa", "Bb"),
@@ -391,13 +386,50 @@ LIMITS = {
         ("send", D, f"[[Dd]] {REF}", f"[[Dd]] {REF} [[Bb]]")),
         "[[Dd]] see[[Bb]] Bb", ["[[Dd]] see[[Bb]]"], "came_with_a_copy"),
 }
+
+# A user types the block's words again after the device's first edit: the
+# steps, the text its next edit leaves, the copy, and whether it is dated.
+TYPED_BY_A_USER: dict[str, tuple[tuple[Step, ...], str, str, bool]] = {
+    "typed ahead, in place of another link": ((
+        ("type", "[[Dd]] [[Aa]]"), ("page", "Cc"), ("read", D),
+        ("rename", "Aa", "Bb"),
+        ("send", D, "[[Dd]] [[Aa]]", "[[Dd]] [[Aa]] [[Bb]]"),
+        ("rename", "Bb", "Cc"), ("type", "over"),
+        ("type", "[[Dd]] [[Cc]] [[Cc]]"),
+        ("send", D, "[[Dd]] [[Aa]] [[Bb]]", "[[Dd]] [[Aa]] [[Bb]] x")),
+        "[[Dd]] [[Cc]] [[Bb]] x", "[[Dd]] [[Cc]] [[Cc]]", True),
+    "the block holding the text as sent": ((
+        *AHEAD, ("rename", "Bb", "Cc"), ("type", "over"),
+        ("type", "k [[Cc]]"), AHEAD_NEXT),
+        "k [[Bb]] x", "k [[Cc]]", True),
+    "the same after a merge": ((
+        *AHEAD, ("page", "Cc"), ("rename", "Bb", "Cc"), ("type", "over"),
+        ("type", "k [[Cc]]"), AHEAD_NEXT),
+        "k [[Bb]] x", "k [[Cc]]", True),
+    "the same, the user's link to another page": ((
+        *AHEAD, ("rename", "Bb", "Cc"), ("type", "over"),
+        ("rename", "Cc", "Ee"), ("page", "Cc"), ("type", "k [[Cc]]"),
+        AHEAD_NEXT),
+        "k [[Bb]] x", "k [[Cc]]", True),
+    "the same, the page deleted": ((
+        *AHEAD, ("rename", "Bb", "Cc"), ("delete", "Cc"),
+        ("type", "k [[Cc]]"), AHEAD_NEXT),
+        "k [[Bb]] x", "k [[Cc]]", True),
+    "no sync position": ((
+        *UNDATED, ("type", "over"), ("type", "[[Bb]]"), UNDATED_NEXT),
+        "Bb x", "[[Bb]]", False),
+    "no sync position, the link to another page": ((
+        *UNDATED, ("type", "over"), ("rename", "Bb", "Ee"), ("page", "Bb"),
+        ("type", "[[Bb]]"), UNDATED_NEXT),
+        "Bb x", "[[Bb]]", False),
+}
 JUDGED_IN = {"reopened": "own_edits_never_conflict",
              "came_back": "own_edits_never_conflict",
              "merged_into": "own_edits_never_conflict",
              "taken_between": "own_edits_never_conflict",
              "came_with_a_copy": "own_edits_never_conflict",
-             "typed_ahead": "no_link_lost_unseen",
-             "taken_as_newer": "no_link_lost_unseen"}
+             "taken_since": "own_edits_never_conflict",
+             "aged_by_a_route": "own_edits_never_conflict"}
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -429,8 +461,7 @@ def test_an_edit_on_the_devices_own_older_text_follows_its_link(
 
 def test_a_dated_link_that_goes_plain_with_a_later_page_is_caught(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """`taken_as_newer` allows it only of an edit that does not say when its
-    device synced."""
+    """The limit is of an edit that does not say when its device synced."""
     limit = LIMITS["a device that cannot say when it synced"]
     *before, (_, _, first, second, third) = limit.steps
     steps = [*before[:2], ("read", "d2@2"), *before[2:5], ("sync", "d2@2"),
@@ -451,7 +482,35 @@ def test_an_undated_queue_is_as_old_as_each_edits_own_text() -> None:
         ("rename", "Dd", "Bb"),
         ("send", D, "[[Bb]] [[Cc]]", "[[Bb]] [[Dd]]", "[[Bb]] [[Dd]] x")],
         dated=False)
-    assert (text, copies) == ("Bb [[Bb]] x", [])
+    assert text == "Bb [[Bb]] x"
+    assert sorted(copies) == ["Bb [[Bb]]", "Bb [[Dd]]"]
+
+
+@pytest.mark.parametrize("name", TYPED_BY_A_USER)
+def test_a_link_a_user_typed_where_the_senders_is_unsure_is_kept(
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Without the condition that keeps it, the check sees it go."""
+    steps, now, kept, dated = TYPED_BY_A_USER[name]
+    assert _play(steps, dated=dated) == (now, [kept])
+    _trusting(monkeypatch, "unnamed" if dated else "own_base_seq")
+    expect_caught(lambda: _play(steps, dated=dated), "no_link_lost_unseen")
+
+
+def _trusting(monkeypatch: pytest.MonkeyPatch,
+              what: Literal["unnamed", "own_base_seq"]) -> None:
+    """A walk is not in doubt for `what`."""
+    real = replay_core._in_doubt
+
+    def in_doubt(asked: Sequence[replay_core._Asked],
+                 steps: Sequence[replay_core.RewriteStep],
+                 age: replay_core.TextAge, client_id: ClientId,
+                 unnamed: bool) -> bool:
+        if what == "unnamed":
+            return real(asked, steps, age, client_id, False)
+        return real(asked, [replace(step, own_base_seq=None)
+                            for step in steps], age, client_id, unnamed)
+
+    monkeypatch.setattr(replay_core, "_in_doubt", in_doubt)
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -480,59 +539,10 @@ def test_a_link_taken_out_past_another_devices_edit_leaves_a_copy() -> None:
 def test_each_limit_is_needed(monkeypatch: pytest.MonkeyPatch, name: str
                               ) -> None:
     limit = LIMITS[name]
-    monkeypatch.setattr(PageLinks, limit.allowance, lambda *_: False)
+    for allowance in filter(None, (limit.allowance, limit.also)):
+        monkeypatch.setattr(PageLinks, allowance, lambda *_: False)
     expect_caught(lambda: _play(limit.steps, dated=limit.dated), JUDGED_IN.get(
         limit.allowance, "links_open_their_pages"))
-
-
-@pytest.mark.parametrize("sender,at_sync,between,at_end,allowed", [
-    (D, {}, {"Bb": 7}, {}, True),
-    (D, {}, {"Bb": 7}, {"Bb": 8}, True),        # another page has it since
-    ("d1", {}, {"Bb": 7}, {}, False),           # another client's words
-    (D, {"Bb": 7}, {"Bb": 7}, {}, False),       # the sender saw the page
-    (D, {}, {}, {}, False),                     # no page took the title
-    (D, {}, {"Bb": 7}, {"Bb": 7}, False),       # the page has it still
-])
-def test_what_a_link_typed_ahead_is(sender, at_sync, between, at_end, allowed
-                                    ) -> None:
-    text = "k [[Bb]]"
-    start = Moment("k", at_sync, frozenset(), None, None, (), None, None)
-    app = fresh_app(template_db_path())
-    try:
-        links = PageLinks(app, UIDS[0], [
-            start,
-            replace(start, text="[[Cc]]", opens=between, sent=(text,),
-                    by=client_id_of(sender), asof=0),
-            replace(start, opens=at_end)])
-        assert links.typed_ahead("Bb", text, client_id_of(D), 0) == allowed
-    finally:
-        app.close()
-
-
-@pytest.mark.parametrize("sender,at_sync,between,at_end,allowed", [
-    (D, {}, {"Bb": 7}, {}, True),
-    ("d1", {}, {"Bb": 7}, {}, False),           # another client's words
-    (None, {}, {"Bb": 7}, {}, False),           # a user's, typed there
-    (D, {"Bb": 7}, {"Bb": 7}, {}, False),       # the sender saw the page
-    (D, {}, {"Bb": 7}, {"Bb": 7}, False),       # the page has it still
-])
-def test_what_a_link_typed_ahead_is_where_the_block_held_it(
-        sender, at_sync, between, at_end, allowed) -> None:
-    text = "k [[Bb]]"
-    start = Moment("k", at_sync, frozenset(), None, None, (), None, None)
-    held = replace(start, text=text, opens=between)
-    app = fresh_app(template_db_path())
-    try:
-        links = PageLinks(app, UIDS[0], [
-            start,
-            replace(held, sent=(text,), by=sender and client_id_of(sender),
-                    asof=0 if sender else None),
-            held,                               # another block's request
-            replace(start, text="k [[Cc]]", opens=at_end,
-                    moved=("Bb", "Cc"))])
-        assert links.typed_ahead("Bb", text, client_id_of(D), 0) == allowed
-    finally:
-        app.close()
 
 
 def test_the_same_text_read_at_the_sync_needs_no_limit(
@@ -544,7 +554,10 @@ def test_the_same_text_read_at_the_sync_needs_no_limit(
 
 @pytest.mark.parametrize(
     "name", [name for name, limit in LIMITS.items() if limit.kept_draft])
-def test_no_limit_covers_a_draft_as_new_as_its_sync(name: str) -> None:
+def test_no_limit_covers_a_draft_as_new_as_its_sync(
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    if other := LIMITS[name].also:
+        monkeypatch.setattr(PageLinks, other, lambda *_: False)
     expect_caught(lambda: _play(LIMITS[name].steps, read_at_sync=True),
                   "own_edits_never_conflict", "links_open_their_pages")
 

@@ -610,10 +610,18 @@ class Model:
             return None
         return move_links(joined, formed)
 
-    def _in_doubt(self, steps: Sequence[Rewrite]) -> bool:
-        """Whether a step of the walk shows what became of a text that some
-        op sent, not of the block's own links. Only the first can be of a
-        text as old as the edit's, and only if this client sent it."""
+    def _in_doubt(self, sent: str, age: Age, steps: Sequence[Rewrite]
+                  ) -> bool:
+        """contracts/write-path.md § Conflicts, A link typed back: whether
+        the walk may not show what the block's own links went through."""
+        if not steps:
+            return False
+        if any(self._went(name, age).kind == "unnamed"
+               for name in titles_in(sent)):
+            return True
+        if (age.seen is None and steps[0].sent_by == self._client
+                and steps[0].own_base_seq is not None):
+            return True
         return any(
             step.sent_by not in ((None, self._client) if first else (None,))
             for first, step in zip([True, *[False] * len(steps)], steps))
@@ -648,7 +656,7 @@ class Model:
                     for name, events in own)
         # a counter that loses nothing is all inside the other
         lost = link_counts(current) - link_counts(landed)
-        doubt = self._in_doubt(steps) or (
+        doubt = self._in_doubt(sent, age, steps) or (
             again and steps[0].sent_by == self._client)
         if not (doubt and lost):
             return False

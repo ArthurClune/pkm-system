@@ -105,8 +105,12 @@ describe("a title a page took between two syncs", () => {
     expect(copies(...taken, first, then(25, "[[Second]] [[Third]] x"))).toEqual([1]);
   });
 
-  test("none where the edit has the same sync as the one before", () => {
-    expect(copies(...taken, first, then(5, "[[Third]]"))).toEqual([]);
+  test("so does one from the same sync as the edit before, which no page had then", () => {
+    expect(copies(...taken, first, then(5, "[[Third]]"))).toEqual([1]);
+  });
+
+  test("but not where no link goes", () => {
+    expect(copies(...taken, first, then(5, "[[Second]] [[Third]] x"))).toEqual([]);
   });
 
   test("none where the edit has no such title", () => {

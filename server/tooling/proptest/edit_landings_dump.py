@@ -140,6 +140,10 @@ TYPED_BACK: dict[str, tuple[Turn, ...]] = {
     "the first step another client's": (
         TYPED, Rename("Second", "Fourth"), Edit(0, ONE, MORE),
         Edit(0, MORE, "one", "b")),
+    "the first step the client's own, a later one an op's": (
+        TYPED, Rename("Second", "Fourth"), Edit(0, ONE, MORE),
+        Edit(1, "[[Fourth]] one x", "z", "b"), Rename("Fourth", "Fifth"),
+        Edit(1, "z", "[[Fourth]] one x", "b"), Edit(0, MORE, "one")),
     "another client's, every link kept": (
         TYPED, Rename("Second", "Fourth"), Edit(0, ONE, MORE),
         Edit(0, MORE, ONE, "b")),
@@ -151,6 +155,22 @@ TYPED_BACK: dict[str, tuple[Turn, ...]] = {
         TYPED, Rename("Second", "Fourth"), Edit(0, ONE, MORE),
         Rename("Beta", "Fifth"), Rename("Fifth", "Gamma"),
         Edit(2, MORE, "[[Fifth]] x")),
+    "a title no page had, taken since: past a route's step too": (
+        TYPED, Rename("Second", "Fourth"), Rename("Beta", "Fifth"),
+        Edit(0, ONE, "[[Fifth]] x")),
+    "the same, taken before the sync": (
+        TYPED, Rename("Second", "Fourth"), Rename("Beta", "Fifth"),
+        Edit(2, ONE, "[[Fifth]] x")),
+    "the same, no page has taken it": (
+        TYPED, Rename("Second", "Fourth"), Edit(0, ONE, "[[Fifth]] x")),
+    "the same, taken since, and no step": (
+        TYPED, Rename("Beta", "Fifth"), Edit(0, ONE, "[[Fifth]] x")),
+    "no seen_seq, the client's own step with the block's age": (
+        *SENT_AGAIN, Edit(None, ONE, "one")),
+    "the same step, with a seen_seq": (*SENT_AGAIN, Edit(0, ONE, "one")),
+    "no seen_seq, the client's own step with its own age": (
+        TYPED, Rename("Second", "Fourth"), Edit(0, ONE, MORE),
+        Edit(None, MORE, "one")),
 }
 
 STEP: dict[str, tuple[Turn, ...]] = {

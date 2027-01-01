@@ -57,7 +57,7 @@ import { batchIdOf, clientIdOf, fakeUnstoredEnv, pendingRowIdOf, seqOf,
          uidOf } from "../../test-helpers";
 import { behindProblems, claimProblems, copyProblems, deliveryProblems, followsLane, heardProblems, heldBy,
          holders, initialModel, keepsUpProblems, keptProblems, laneProblems, lockProblems,
-         noteApplied, notePoisonRelease, notePost, noteRead, noteRepairDelete, noteSafe,
+         noteApplied, noteNoRow, notePoisonRelease, notePost, noteRead, noteRepairDelete, noteSafe,
          passedInLane, releaseProblems,
          ticketProblem, unloadProblems, waitingProblems, type BatchInfo, type Fate, type Mark,
          type Owner, type Persist, type Refusal } from "./queueModel";
@@ -361,6 +361,7 @@ export async function runQueueExample(
         }
         const row = rows.find((r) => r.id === id && r.batch_id === batchId);
         if (row) row.poisoned = true;
+        else noteNoRow(model, batchId);
         return { pending: live(), matched: row !== undefined };
       });
     },
@@ -904,7 +905,7 @@ export async function runQueueExample(
       findings.push(`not quiescent after ${QUIESCE_ROUNDS} rounds: ` +
         `in flight ${inFlight.map((p) => p.batchId).join(" ") || "none"}, ` +
         `rebases ${rebases.length}, reads ${reads.length}, rows ${rows.length}, ` +
-        `lane ${unsent}, held ${holders(model).join(", ") || "none"}`);
+        `lane ${unsent}, held by the model ${holders(model).join(", ") || "none"}`);
       findings.push(...past.unclaimed().map((l) => `put back: load ${l.at} never is`));
     }
     const next = await past.notTakenNext();

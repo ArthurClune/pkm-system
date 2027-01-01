@@ -162,6 +162,8 @@ export function resolveDrop(blocks: BlockNode[], pageTitle: CanonicalTitle,
 }
 
 export interface OutlineDndApi {
+  /** The page's title now: it can have been renamed since it was shown. */
+  title(): CanonicalTitle;
   /** Move a group of blocks (a multi-block selection's roots, document
    * order; a plain drag passes one uid) to the target as a contiguous run. */
   moveTo(uids: BlockUid[], target: DropTarget): void;

@@ -42,6 +42,7 @@ import { applyOps, findNode, hidingAncestors, insertSubtree, removeSubtree,
 import { extendSelection, needsDeleteConfirmation, pruneSelection,
          selectedUids, startSelection,
          type BlockSelection } from "./blockSelection";
+import { moveMark, opsSince, titleSince } from "./knownPages";
 import { NO_TREE } from "./outlineState";
 import { acquireOutlineSession,
          type OutlineSessionHandle } from "./outlineSessions";
@@ -117,6 +118,12 @@ export function useOutline(
   const focusRef = useRef(focus);
   focusRef.current = focus;
   const sessionRef = useRef<OutlineSessionHandle | null>(null);
+  // The page can be renamed elsewhere while it is shown here, and an upload
+  // can end after that. What is planned names `pageTitle`, and what leaves
+  // this hook goes by titleNow or opsSince.
+  const openedAt = useMemo(() => ({ pageTitle, mark: moveMark() }), [pageTitle]).mark;
+  const titleNow = useCallback(
+    () => titleSince(pageTitle, openedAt), [pageTitle, openedAt]);
   const bootstrapRef = useRef(initial);
   bootstrapRef.current = initial;
   // The only record of unsaved text: a textarea is dirty exactly while this
@@ -217,6 +224,10 @@ export function useOutline(
     sessionRef.current?.applyOptimistic(next);
   }, []);
 
+  const noteDraft = useCallback(() => {
+    sessionRef.current?.noteDraft(pendingRef.current !== null);
+  }, []);
+
   /** End the pending draft and hand it over for flushing. */
   const takePendingDraft = useCallback((): PendingDraft | null => {
     stopTimer();
@@ -251,11 +262,12 @@ export function useOutline(
       return true;
     }
     const kept = keptRef.current;
-    if (kept?.text === text && kept.pageTitle === pageTitle) return true;
-    if (!sync.keepDraft(id, { uid, text, base, pageTitle })) return false;
-    keptRef.current = { text, pageTitle };
+    const now = titleNow();
+    if (kept?.text === text && kept.pageTitle === now) return true;
+    if (!sync.keepDraft(id, { uid, text, base, pageTitle: now })) return false;
+    keptRef.current = { text, pageTitle: now };
     return true;
-  }, [sync, pageTitle]);
+  }, [sync, titleNow]);
 
   /** Hand a draft run() refuses to the app-level notice (droppedDrafts.ts)
    * and forget it. Called when it can no longer stay on screen to be fixed,
@@ -269,11 +281,12 @@ export function useOutline(
     draftNoticeRef.current = null;
     setNoticeSlots((s) => clearNoticeIf(s, "edit", notice));
     // listed first, so the unload guard is not detached and attached again
-    dropDraft({ pageTitle, text: pending.text, notice,
+    dropDraft({ pageTitle: titleNow(), text: pending.text, notice,
                 forget: () => sync.forgetDraft(pending.id) });
     markRefusedPending();
-  }, [pageTitle, sync, markRefusedPending, keepDraftCopy, endDraft,
-      stopTimer]);
+    noteDraft();
+  }, [titleNow, sync, markRefusedPending, keepDraftCopy, endDraft,
+      stopTimer, noteDraft]);
 
   /** Drop a refused draft whose block has left the tree or is hidden under
    * a collapsed ancestor: no textarea can show it there. */
@@ -334,23 +347,26 @@ export function useOutline(
     const applied = plan.verdict.kind === "applied";
     if (plan.wireOps.length === 0) {
       if (pending) sync.forgetDraft(pending.id);
+      noteDraft();
       return applied;
     }
-    const write = sync.enqueue(plan.wireOps, ["page", pageTitle], pending?.id);
+    const wireOps = opsSince(plan.wireOps, openedAt);
+    const write = sync.enqueue(wireOps, ["page", titleNow()], pending?.id);
     const handle = sessionRef.current;
-    if (handle) handle.applyLocal(write, plan.wireOps);
+    if (handle) handle.applyLocal(write, wireOps);
     else {
       blocksRef.current = plan.next;
       setBlocks(plan.next);
     }
-    if (plan.entry) recordHistory(plan.entry);
+    if (plan.entry) recordHistory(plan.entry, openedAt);
     if (plan.focus) {
       setSelection(null);
       setFocus(plan.focus);
     }
+    noteDraft();
     return applied;
-  }, [releaseUnshownDraft, draftRefusal, takePendingDraft, stopTimer,
-      markRefusedPending, pageTitle, sync, setNotice]);
+  }, [releaseUnshownDraft, draftRefusal, takePendingDraft, stopTimer, noteDraft,
+      markRefusedPending, pageTitle, openedAt, titleNow, sync, setNotice]);
 
   const edit = useCallback((uid: BlockUid, plan: (node: BlockNode,
                             title: CanonicalTitle) => (CreateOp | UpdateTextOp)[],
@@ -508,6 +524,7 @@ export function useOutline(
       pendingRef.current = openDraft(newBatchId(), uid, shown);
       guardUnload(unloadOwner, () => draftAsksRef.current());
       markRefusedPending();
+      noteDraft();
       return true;
     },
     onDraftChange: (uid, text, holdFlush) => {
@@ -705,10 +722,11 @@ export function useOutline(
     onCopyNotice: (text) => setNotice(
       "copy", text === null ? null : copyFailedNotice(text)),
   }), [run, edit, flushNow, flushOtherDraft, stopTimer, markRefusedPending,
-      keepDraftCopy,
+      keepDraftCopy, noteDraft,
       unloadOwner, pageTitle, selection, sync, confirm, uploadAndPlace, setNotice]);
 
   const dnd = useMemo<OutlineDndApi>(() => ({
+    title: titleNow,
     flushDraft: flushNow,
     moveTo: (uids, target) => run((b) =>
       moveBlocksTo(b, pageTitle, uids, target.parent_uid, target.order_idx)),
@@ -725,7 +743,7 @@ export function useOutline(
         blocksRef.current, node, target.parent_uid, target.order_idx));
     },
     refuse: (notice) => setNotice("edit", notice),
-  }), [run, flushNow, pageTitle, publishBlocks, setNotice]);
+  }), [run, flushNow, pageTitle, titleNow, publishBlocks, setNotice]);
 
   // The first block of a drop or upload that fell back to the end of the
   // page, waiting for the render that puts it in the DOM.

@@ -461,6 +461,7 @@ describe("outline repair of a rejected batch", () => {
       </SyncProvider>,
     );
     const sourceDnd = {
+      title: () => sourceTitle,
       moveTo: vi.fn(),
       flushDraft: vi.fn(() => true),
       removeSubtreeLocal: vi.fn(() => moved),

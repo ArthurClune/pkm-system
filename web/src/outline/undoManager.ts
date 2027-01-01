@@ -43,6 +43,7 @@ import type { FocusTarget } from "./edits";
 import { dropEntry, emptyHistory, recordEntry, restoreCleared, restoreEntry,
          takeRedo, takeUndo, takeUndoOf, type HistoryEntry, type HistoryState,
          type ReplayKind as Kind, type Undoable } from "./history";
+import { moveMark, opsSince, titleSince, type MoveMark } from "./knownPages";
 import { loadOutlineBlocks } from "./loadOutlineBlocks";
 import { nothingTo } from "./notices";
 import { substituteMissingDaily } from "./missingPage";
@@ -90,7 +91,10 @@ const made = new WeakMap<Entry, () => boolean>();
 const fallen = new WeakSet<Entry>();
 // Those that left the history, unless pressed for since.
 const dropped = new WeakSet<Entry>();
-const hooks = new Map<CanonicalTitle, Set<OutlineHistoryHooks>>();
+// Until when each entry's titles are right: a page can be renamed after.
+const titledAt = new WeakMap<HistoryEntry, MoveMark>();
+interface Mounted { title: CanonicalTitle; since: MoveMark; h: OutlineHistoryHooks }
+const hooks = new Set<Mounted>();
 // A refusal's notice for a page no outline showed when it was refused,
 // handed to the next outline that registers for that page.
 const pendingNotices = new Map<string, string>();
@@ -126,21 +130,14 @@ let releaser: AssetReleaser = defaultReleaser;
 export function registerOutlineHistory(
   title: CanonicalTitle, h: OutlineHistoryHooks,
 ): () => void {
-  let set = hooks.get(title);
-  if (!set) {
-    set = new Set();
-    hooks.set(title, set);
-  }
-  set.add(h);
+  const mounted = { title, since: moveMark(), h };
+  hooks.add(mounted);
   const notice = pendingNotices.get(title);
   if (notice !== undefined) {
     pendingNotices.delete(title);
     h.showNotice(notice);
   }
-  return () => {
-    set.delete(h);
-    if (set.size === 0) hooks.delete(title);
-  };
+  return () => { hooks.delete(mounted); };
 }
 
 export function setHistoryNavigator(nav: (path: string) => void): () => void {
@@ -178,10 +175,27 @@ export async function historyIdle(): Promise<void> {
 
 /** What an undo or redo said is over with the next change or press. */
 function clearNotices(): void {
-  for (const set of hooks.values()) set.forEach((h) => h.clearNotice());
+  for (const { h } of hooks) h.clearNotice();
 }
 
-export function recordHistory(entry: Entry): void {
+/** The outlines that show the page with this title now. */
+const mountedOn = (title: CanonicalTitle): OutlineHistoryHooks[] =>
+  [...hooks].flatMap((mounted) =>
+    titleSince(mounted.title, mounted.since) === title ? [mounted.h] : []);
+
+/** Puts an entry under the titles its pages have now. */
+function retitled(entry: HistoryEntry): CanonicalTitle {
+  const since = titledAt.get(entry) ?? moveMark();
+  titledAt.set(entry, moveMark());
+  entry.pageTitle = titleSince(entry.pageTitle, since);
+  entry.ops = opsSince(entry.ops, since);
+  entry.inverse = opsSince(entry.inverse, since);
+  return entry.pageTitle;
+}
+
+/** `since`: when the titles in the entry were right, if not now. */
+export function recordHistory(entry: Entry, since = moveMark()): void {
+  if (!("replay" in entry)) titledAt.set(entry, since);
   clearNotices();
   recordedAt = ++clock;
   placed.set(entry, recordedAt);
@@ -351,7 +365,7 @@ export function resetHistory(): void {
  * up to date. A session outlives its outlines while a write is undelivered,
  * and then hears of no other device's edits. */
 export function isOutlineMounted(title: CanonicalTitle): boolean {
-  return hooks.has(title);
+  return mountedOn(title).length > 0;
 }
 
 /** Saves the draft an outline of `title` holds, for a write made outside
@@ -359,7 +373,7 @@ export function isOutlineMounted(title: CanonicalTitle): boolean {
  * typed over. False when an outline kept a draft it may not save. */
 export function flushOutlineDrafts(title: CanonicalTitle): boolean {
   let flushed = true;
-  for (const h of [...hooks.get(title) ?? []]) {
+  for (const h of mountedOn(title)) {
     flushed = h.flushPending() && flushed;
   }
   return flushed;
@@ -370,9 +384,7 @@ function flushAll(): boolean {
   // Only the focused outline can hold a pending draft; flushing the rest is
   // a no-op (pendingTextOps returns [] for unchanged text).
   let flushed = true;
-  for (const title of [...hooks.keys()]) {
-    flushed = flushOutlineDrafts(title) && flushed;
-  }
+  for (const { h } of [...hooks]) flushed = h.flushPending() && flushed;
   return flushed;
 }
 
@@ -392,14 +404,13 @@ const nothingDone = (why: string): Dispatched =>
 // finds nothing left of its edit to replay leaves the history.
 function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
                   putBack: PutBack): Promise<DeliveryOutcome> {
-  const title = entry.pageTitle;
   let refused = false;
   const onStopped = (refusal: Refusal): string => {
     refused = true;
     putBack(refusal === CHANGED_SINCE);
     if (refusal !== CHANGED_SINCE) return refusal;
     if (toldOn !== null) pendingNotices.delete(toldOn.title);
-    if (queued > 0) toldOn = { title, kind };
+    if (queued > 0) toldOn = { title: entry.pageTitle, kind };
     return nothingTo(kind);
   };
   const sent = ({ delivered }: Dispatched): Dispatched => {
@@ -418,7 +429,7 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
   // page's undo never overtakes an earlier undo still waiting on a page read.
   if (queued === 0) {
     if (standsAs(entry, kind)) return nothingDone("nothing to replay").delivered;
-    const handle = peekOutlineSession(title);
+    const handle = peekOutlineSession(retitled(entry));
     if (handle) {
       return sent(dispatchWithSession(sync, handle, entry, kind,
                                       onStopped)).delivered;
@@ -436,7 +447,7 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
   }> => {
     try {
       if (idle()) return nothingDone("nothing to replay");
-      const handle = peekOutlineSession(title);
+      const handle = peekOutlineSession(retitled(entry));
       const write = handle
         ? dispatchWithSession(sync, handle, entry, kind, onStopped)
         : await dispatchUnmounted(sync, entry, kind, onStopped, idle);
@@ -500,7 +511,6 @@ async function dispatchUnmounted(
   sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
   onStopped: OnStopped, idle: () => boolean,
 ): Promise<Dispatched> {
-  const title = entry.pageTitle;
   // No session holds the page's tree, so the page as the normal read returns
   // it is the tree to plan against. If that read fails the recorded batch
   // ships, its texts hashed on what they replaced (resolveAnchors). A session
@@ -511,12 +521,13 @@ async function dispatchUnmounted(
   let live: BlockNode[] | null;
   let readError: unknown = null;
   try {
-    live = await loadPage(title);
+    live = await loadPage(entry.pageTitle);
   } catch (e: unknown) {
     live = null;
     readError = e;
   }
   if (idle()) return nothingDone("nothing to replay");
+  const title = retitled(entry);
   const handle = peekOutlineSession(title);
   if (handle) {
     return dispatchWithSession(sync, handle, entry, kind, onStopped);
@@ -544,9 +555,9 @@ function refuse(title: CanonicalTitle, focus: FocusTarget | null,
 }
 
 function tell(title: CanonicalTitle, notice: string): void {
-  const registered = hooks.get(title);
+  const registered = mountedOn(title);
   toldAt = performance.now();
-  if (registered) {
+  if (registered.length > 0) {
     registered.forEach((h) => h.showNotice(notice));
   } else {
     pendingNotices.set(title, notice);
@@ -560,8 +571,8 @@ function settle(title: CanonicalTitle, focus: FocusTarget | null): void {
     tell(title, nothingTo(toldOn.kind, toldOn.title));
     toldOn = null;
   }
-  const registered = hooks.get(title);
-  if (registered) {
+  const registered = mountedOn(title);
+  if (registered.length > 0) {
     registered.forEach((h) => h.applyFocus(focus));
   } else {
     // No mounted outline to show the effect (a lingering session, if any,

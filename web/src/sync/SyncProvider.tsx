@@ -11,6 +11,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState,
 import { apiFetch } from "../api/client";
 import { setOfflineGateway } from "../api/offlineGateway";
 import { dropDraft } from "../outline/droppedDrafts";
+import { hearPages } from "../outline/followPages";
 import { attachActiveOutlineWriteReplay, forgetLeftoverWrites,
          hearOutlineBatch, repairActiveOutlineSessions, trackActiveOutlineWrite,
          retryPutOffReads, trackLeftoverWrite }
@@ -210,7 +211,7 @@ export function SyncProvider({ children, replica }: {
       attachReplay: attachActiveOutlineWriteReplay,
       repairSessions: repairActiveOutlineSessions,
       retryPutOffReads,
-      hearPages: () => undefined,
+      hearPages,
     },
     isMounted: () => mountedRef.current,
     report: {

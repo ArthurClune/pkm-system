@@ -9,7 +9,7 @@
 // post-settlement repair pass). This module owns what is left: the registry,
 // handle refcounts, the editor lease, loader election, write tracking, and
 // read causality.
-import type { BlockUid, RawTitle } from "../api/brands";
+import type { BlockUid, CanonicalTitle, RawTitle } from "../api/brands";
 import type { OnBehind } from "../api/client";
 import { isOffline } from "../api/offlineGateway";
 import type { BlockNode, PagePayload } from "../api/payloads";
@@ -42,6 +42,7 @@ import {
   type Revision,
   type TreeStanding,
 } from "./outlineState";
+import { noteRead } from "./knownPages";
 import { madeHere } from "./missingPage";
 import {
   createParentReadElection,
@@ -56,6 +57,9 @@ import {
   type RepairCohort,
   type RepairTarget,
 } from "./repairEpochs";
+
+import { retitle, retitleOps, retitleReplay, retitleScope,
+         type Moves } from "./retitle";
 
 export type { ReadSource, ReadToken } from "./outlineState";
 export type { ParentReadiness } from "./parentReadElection";
@@ -100,6 +104,9 @@ export interface SharedOutlineSnapshot {
   /** Why the session's last read of its own failed, while its tree is not
    * current. */
   readError: string | null;
+  /** Once a rename or a merge has taken the page from the title it was opened
+   * under: where its views are to go, at once unless a draft holds them. */
+  moved: { to: CanonicalTitle; isHeld: boolean } | null;
 }
 
 export interface EditorLease {
@@ -138,6 +145,8 @@ export interface OutlineSessionHandle {
   ): () => void;
   applyLocal(ticket: WriteTicket, ops: readonly BlockOp[]): void;
   applyOptimistic(blocks: BlockNode[]): void;
+  /** Whether this view has a draft open. */
+  noteDraft(isOpen: boolean): void;
   /** Reads the page again, through `load` or the elected loader. */
   requestAuthoritative(load?: OutlineLoader): Promise<void>;
   release(): void;
@@ -224,6 +233,10 @@ type HeldRead = "out" | "publishing" | "captured" | "activated";
 
 interface Session {
   title: RawTitle;
+  /** The title, once it is not the one the views have it under. */
+  movedTo: CanonicalTitle | null;
+  /** The views with a draft open. */
+  drafts: Set<symbol>;
   state: OutlineState;
   snapshot: SharedOutlineSnapshot;
   handles: number;
@@ -257,9 +270,22 @@ interface Session {
 }
 
 const sessions = new Map<string, Session>();
+/** Those whose page has moved, until their views have left. None is under a
+ * title here: the old one may be another page's now, and the views that are
+ * to come read the page again. Nor does one read anything, since its loaders
+ * have the old title. It still takes writes. */
+const departed = new Set<Session>();
+
+const isOut = ({ movedTo }: Session): boolean => movedTo !== null;
+
+/** The page's own session first. */
+const sessionsOf = (title: RawTitle): Session[] =>
+  [...sessions.values(), ...departed].filter((s) => s.title === title);
 
 interface UnresolvedWrite {
   ticket: WriteTicket;
+  /** The ticket's, under the titles its pages have now. */
+  scope: readonly string[];
   /** The batch's wire ops: every scoped title's replay unless the UI that did
    * the local tree surgery captured something more precise. */
   ops: readonly BlockOp[];
@@ -281,6 +307,7 @@ function replayFor(
 }
 
 function maybeDeleteSession(session: Session): void {
+  if (session.handles === 0) departed.delete(session);
   if (session.handles === 0 && session.heldReads.size === 0 &&
       session.state.waiting.size === 0 &&
       session.authoritativeRead === null &&
@@ -297,6 +324,8 @@ const snapshotOf = (session: Session): SharedOutlineSnapshot => ({
   revision: session.state.revision,
   tree: session.state.tree,
   readError: session.readError,
+  moved: session.movedTo &&
+    { to: session.movedTo, isHeld: session.drafts.size > 0 },
 });
 
 function publish(session: Session): void {
@@ -326,6 +355,7 @@ function setReadError(session: Session, error: string | null): void {
 }
 
 function awaitRead(session: Session, reader: WaitingReader): () => void {
+  if (isOut(session)) return () => undefined;
   session.readers.add(reader);
   // The writes may have settled while the replica was being asked, and then
   // no transition is left to end the wait.
@@ -382,6 +412,7 @@ function applyTransition(
  * reads the page itself: a repair, being offline, or a pull that the replica
  * waits for, which has to answer as long as a write waits. */
 const needsRetry = (session: Session): boolean =>
+  !isOut(session) &&
   (session.ownReadPutOff?.noServer ??
     (session.state.tree === "current" && session.state.mayLack)) &&
   session.authoritativeRead === null && readsOut(session).length === 0 &&
@@ -530,6 +561,7 @@ function requestAuthoritative(
   session: Session,
   load?: OutlineLoader,
 ): Promise<void> {
+  if (isOut(session)) return Promise.resolve();
   const repairing = activeRepairCompletion();
   if (repairing) return repairing;
   if (session.authoritativeRead) return session.authoritativeRead;
@@ -588,7 +620,7 @@ function requestAuthoritative(
 function repairTargetFor(sessionOf: () => Session): RepairTarget {
   return {
     currentState: () => sessionOf().state,
-    isActive: () => sessionOf().handles > 0,
+    isActive: () => sessionOf().handles > 0 && !isOut(sessionOf()),
     settle: () => { maybeDeleteSession(sessionOf()); },
     repairRead: (overtaken) => {
       const session = sessionOf();
@@ -597,7 +629,7 @@ function repairTargetFor(sessionOf: () => Session): RepairTarget {
       startAuthoritativeRead(session);
       return (async () => {
         if (previous) await previous.catch(() => undefined);
-        if (session.handles === 0) return null;
+        if (session.handles === 0 || isOut(session)) return null;
         const loader = electLoader(session);
         if (!loader) {
           throw new Error(
@@ -617,6 +649,8 @@ function repairTargetFor(sessionOf: () => Session): RepairTarget {
         session.authoritativeRead = request;
         try {
           await request;
+        } catch (error: unknown) {
+          if (!isOut(session)) throw error;
         } finally {
           if (session.authoritativeRead === request) {
             session.authoritativeRead = null;
@@ -666,13 +700,13 @@ function runEffects(session: Session, effects: readonly OutlineEffect[]): void {
  * genuinely has nothing to rebase. */
 function trackWrite(
   session: Session,
-  ticket: WriteTicket,
+  { ticket, scope }: Pick<UnresolvedWrite, "ticket" | "scope">,
   replay: readonly OutlineReplayAction[],
 ): void {
-  if (!scopeContainsTitle(ticket.scope, session.title) ||
+  if (!scopeContainsTitle(scope, session.title) ||
       session.state.waiting.has(ticket.id)) return;
   applyTransition(session, transitionOutline(session.state, {
-    type: "write-started", ticketId: ticket.id, scope: ticket.scope, replay,
+    type: "write-started", ticketId: ticket.id, scope, replay,
   }));
   void ticket.settled.then((outcome) => {
     if (outcome.status !== "persisted") return;
@@ -781,9 +815,11 @@ function createSession(
   // it through a closure: nothing touches `session` before this returns.
   const session: Session = {
     title,
+    movedTo: null,
+    drafts: new Set(),
     state,
     snapshot: { blocks: state.blocks, revision: state.revision,
-                tree: state.tree, readError: null },
+                tree: state.tree, readError: null, moved: null },
     handles: 0,
     listeners: new Set(),
     editor: null,
@@ -835,9 +871,14 @@ export function acquireOutlineSession(
     publish(session);
     grantEditor(session);
   }
+  return openHandle(session);
+}
+
+function openHandle(session: Session): OutlineSessionHandle {
+  const { title } = session;
   session.handles += 1;
   for (const unresolved of unresolvedWrites.values()) {
-    trackWrite(session, unresolved.ticket, replayFor(unresolved, title));
+    trackWrite(session, unresolved, replayFor(unresolved, title));
   }
   noteLeftovers(session, session.state.blocks);
 
@@ -914,7 +955,7 @@ export function acquireOutlineSession(
         },
       };
     },
-    readSource: () => readSource(session.state),
+    readSource: () => isOut(session) ? null : readSource(session.state),
     mayTakeTemplate: () => mayTakeTemplate(session.state),
     putOff,
     judgeAnswer: (token, blocks, behindUntil) => {
@@ -935,7 +976,10 @@ export function acquireOutlineSession(
     receiveParentAuthoritative: (token, payload, behindUntil) => {
       const accepted = finishManualRead(
         session, token, payload.blocks, behindUntil, madeHere(payload));
-      if (accepted) session.election.publish(token, payload);
+      if (accepted) {
+        noteRead(payload);
+        session.election.publish(token, payload);
+      }
       return accepted;
     },
     failAuthoritativeRead: (token, error) =>
@@ -991,7 +1035,8 @@ export function acquireOutlineSession(
       }
       // First, for a ticket the delivery registry has not told of: one that
       // waits already is taken to be tracked.
-      trackWrite(session, ticket, [{ type: "ops", ops: [...ops] }]);
+      trackWrite(session, unresolvedWrites.get(ticket.id) ?? { ticket, scope: ticket.scope },
+                 [{ type: "ops", ops: [...ops] }]);
       applyTransition(session, transitionOutline(session.state, {
         type: "local-ops", ticketId: ticket.id, ops, nowMs: Date.now(),
       }));
@@ -1004,6 +1049,12 @@ export function acquireOutlineSession(
       applyTransition(session, transitionOutline(session.state, {
         type: "local-tree", blocks,
       }));
+    },
+    noteDraft: (isOpen) => {
+      if (released || session.drafts.has(handleId) === isOpen) return;
+      if (isOpen) session.drafts.add(handleId);
+      else session.drafts.delete(handleId);
+      if (isOut(session)) publish(session);
     },
     requestAuthoritative: (load) => requestAuthoritative(session, load),
     release: () => {
@@ -1018,6 +1069,7 @@ export function acquireOutlineSession(
       for (const remove of [...parentControllers]) remove();
       parentControllers.clear();
       session.election.releaseWaiters(handleId);
+      if (session.drafts.delete(handleId) && isOut(session)) publish(session);
       session.handles -= 1;
       if (session.handles === 0) noteOutlineLeft(session);
       scheduleRetry(session);
@@ -1033,9 +1085,8 @@ export function acquireOutlineSession(
  * outline shows at once in an open page, and one made before the page is
  * read is in that read. Callers must release(). */
 export function peekOutlineSession(title: RawTitle): OutlineSessionHandle | null {
-  const tree = sessions.get(title)?.state.tree ?? "unread";
-  if (tree === "unread") return null;
-  return acquireOutlineSession(title, null);
+  const session = sessionsOf(title).at(0);
+  return session && session.state.tree !== "unread" ? openHandle(session) : null;
 }
 
 export function isOutlineEditorActive(title: RawTitle): boolean {
@@ -1059,7 +1110,7 @@ const heardByRequest = new Set<WsBatch[]>();
  * is out. One kept only by its writes is `behind`, and stays so. */
 export function hearOutlineBatch(batch: WsBatch): void {
   for (const heard of heardByRequest) heard.push(batch);
-  for (const session of [...sessions.values()]) {
+  for (const session of [...sessions.values(), ...departed]) {
     const requested = [...session.heldReads.values()].some(
       (held) => held === "captured" || held === "activated");
     if (session.handles > 0 || requested) hearRemote(session, batch);
@@ -1104,26 +1155,24 @@ export function trackActiveOutlineWrite(
   if (ticket.scope[0] !== "page") return;
   if (!unresolvedWrites.has(ticket.id)) {
     unresolvedWrites.set(ticket.id, {
-      ticket, ops: [...ops], capturedByTitle: new Map(),
+      ticket, scope: ticket.scope, ops: [...ops], capturedByTitle: new Map(),
     });
     writesMade += 1;
     for (const title of ticket.scope.slice(1)) lastMade.set(title, writesMade);
     void ticket.delivered.finally(() => {
-      if (unresolvedWrites.get(ticket.id)?.ticket !== ticket) return;
+      const settled = unresolvedWrites.get(ticket.id);
+      if (settled?.ticket !== ticket) return;
       unresolvedWrites.delete(ticket.id);
       settlements += 1;
-      for (const title of ticket.scope.slice(1)) {
+      for (const title of settled.scope.slice(1)) {
         lastSettlement.set(title, settlements);
       }
     });
   }
   const unresolved = unresolvedWrites.get(ticket.id);
   if (!unresolved || unresolved.ticket !== ticket) return;
-  for (const title of new Set(ticket.scope.slice(1))) {
-    const session = sessions.get(title);
-    if (session) {
-      trackWrite(session, ticket, replayFor(unresolved, session.title));
-    }
+  for (const session of [...sessions.values(), ...departed]) {
+    trackWrite(session, unresolved, replayFor(unresolved, session.title));
   }
 }
 
@@ -1203,8 +1252,8 @@ export function writesWaitingOn(titles: readonly RawTitle[]): WaitingWrite[] {
       putOn: (title, blocks) =>
         replayActions(blocks, [{ type: "ops", ops }], title),
     })),
-    ...[...unresolvedWrites.values()].filter(({ ticket }) =>
-      titles.some((title) => scopeContainsTitle(ticket.scope, title)))
+    ...[...unresolvedWrites.values()].filter(({ scope }) =>
+      titles.some((title) => scopeContainsTitle(scope, title)))
       .map((write): WaitingWrite => ({
         ticket: write.ticket, ops: write.ops,
         putOn: (title, blocks) =>
@@ -1222,11 +1271,11 @@ export function attachActiveOutlineWriteReplay(
 ): void {
   const unresolved = unresolvedWrites.get(ticket.id);
   if (!unresolved || unresolved.ticket !== ticket ||
-      !scopeContainsTitle(ticket.scope, title)) return;
+      !scopeContainsTitle(unresolved.scope, title)) return;
   const captured = [...replay];
   unresolved.capturedByTitle.set(title, captured);
-  const session = sessions.get(title);
-  if (session?.state.waiting.has(ticket.id)) {
+  for (const session of sessionsOf(title)) {
+    if (!session.state.waiting.has(ticket.id)) continue;
     applyTransition(session, transitionOutline(session.state, {
       type: "write-replay", ticketId: ticket.id, replay: captured,
     }));
@@ -1296,6 +1345,55 @@ export function captureActiveOutlineReads(): CapturedOutlineReads {
       for (const read of captures.values()) read.release();
     },
   };
+}
+
+/** Its page has another title: what was asked under the old one is not to be
+ * shown, and its views are to go. */
+function depart(session: Session, to: CanonicalTitle): void {
+  session.title = to;
+  session.movedTo = to;
+  session.state = { ...session.state, title: to };
+  session.authoritativeAgain = false;
+  startAuthoritativeRead(session);
+  session.readers.clear();
+  scheduleRetry(session);
+  departed.add(session);
+}
+
+/** Takes what this tab holds of pages that were renamed or merged to where
+ * they have gone. It is all done when this returns, so that no write made
+ * later can name an old title. */
+export function movePages(moves: Moves): void {
+  if (moves.length === 0) return;
+  const going = [...sessions.values(), ...departed].flatMap((session) => {
+    const move = moves.find(({ from }) => from === session.title);
+    return move ? [{ session, to: move.to }] : [];
+  });
+  for (const { session } of going) {
+    if (!isOut(session)) sessions.delete(session.title);
+  }
+  for (const { session, to } of going) {
+    if (session.handles > 0) depart(session, to);
+  }
+  for (const write of unresolvedWrites.values()) {
+    const scope = retitleScope(write.scope, moves);
+    if (scope.every((title, i) => title === write.scope[i])) continue;
+    write.scope = scope;
+    write.ops = retitleOps(write.ops, moves);
+    write.capturedByTitle = new Map(
+      [...write.capturedByTitle].map(([name, replay]) =>
+        [retitle(name, moves), retitleReplay(replay, moves)]));
+    writesMade += 1;
+    for (const title of scope.slice(1)) lastMade.set(title, writesMade);
+  }
+  for (const leftover of leftovers) leftover.ops = retitleOps(leftover.ops, moves);
+  // One a page was merged into has the writes that wait on that too.
+  for (const session of sessions.values()) {
+    for (const write of unresolvedWrites.values()) {
+      trackWrite(session, write, replayFor(write, session.title));
+    }
+  }
+  for (const { session } of going) publish(session);
 }
 
 export function isOutlineSessionActive(title: RawTitle): boolean {

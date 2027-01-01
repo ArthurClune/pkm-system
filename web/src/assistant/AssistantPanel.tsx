@@ -343,6 +343,21 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
 
   if (!open) return null;
 
+  // On iOS a press lands on .assistant-box and not on the box itself
+  // (styles.css).
+  const focusBox = () => {
+    const box = boxRef.current;
+    if (box !== document.activeElement) box?.focus({ preventScroll: true });
+  };
+
+  // A button pressed while the box is typed in leaves it the focus. Losing it
+  // would close an on-screen keyboard, and the panel, as it came down, would
+  // take the button from under the press.
+  const keepBox = (e: React.MouseEvent) => {
+    if (document.activeElement === boxRef.current
+        && (e.target as Element).closest("button")) e.preventDefault();
+  };
+
   const submit = () => {
     const text = draft.trim();
     if (!text || assistant.status !== "idle") return;
@@ -355,6 +370,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
       className="assistant-panel"
       style={{ "--keyboard-lift": `${lift}px` } as CSSProperties}
       aria-label="Assistant"
+      onMouseDown={keepBox}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
           e.stopPropagation();
@@ -445,24 +461,23 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
         )}
       </div>
       <div className="assistant-input">
-        <textarea
-          className="input-control"
-          placeholder="Ask about your notes…"
-          value={draft}
-          rows={2}
-          ref={boxRef}
-          onChange={(e) => setDraft(e.target.value)}
-          onFocus={onFocus}
-          // Before the browser's own focus, to which an iPad adds a scroll of
-          // the page. The press still places the caret.
-          onMouseDown={(e) => e.currentTarget.focus({ preventScroll: true })}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-        />
+        <div className="assistant-box" onClick={focusBox}>
+          <textarea
+            className="input-control"
+            placeholder="Ask about your notes…"
+            value={draft}
+            rows={2}
+            ref={boxRef}
+            onChange={(e) => setDraft(e.target.value)}
+            onFocus={onFocus}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+          />
+        </div>
         {assistant.canStop ? (
           <button type="button" className="btn-secondary" onClick={() => assistant.stop()}>
             Stop

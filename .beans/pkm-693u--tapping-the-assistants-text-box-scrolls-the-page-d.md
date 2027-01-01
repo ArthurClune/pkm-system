@@ -26,3 +26,5 @@ Fix: the box takes the focus with `preventScroll` on `mousedown`. iOS then uncov
 Measured in the iPad simulator with real taps: the page went from 1000 to 1503 before, and stays at 1000 now, with the full keyboard, with the floating bar and in landscape.
 
 WebDriver's taps never reach the page as a press. A UI test (XCUITest) that drives Safari gives real ones, and its `typeText` brings up the on-screen keyboard, and after that the floating bar.
+
+Correction: this held for finger taps only. A trackpad's click still scrolled the page, which pkm-rl7s fixes by another mechanism.

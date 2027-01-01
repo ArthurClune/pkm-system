@@ -1066,13 +1066,29 @@ describe("ConfirmCard: Allow waits until the whole card has been in view", () =>
   });
 });
 
-// On an iPad the browser answers a plain focus by scrolling the page under
-// the fixed panel, to centre the field.
-test("a press takes the focus to the box without a scroll", () => {
+// On an iPad the browser answers a focus of its own making by scrolling the
+// page under the fixed panel, to centre the field. styles.css sends the press
+// to the box's wrapper there.
+test("a press on the box's wrapper focuses the box without a scroll", () => {
   render(<AssistantPanel open onClose={() => {}} />);
   const box = screen.getByPlaceholderText(/ask about your notes/i);
   const focus = vi.spyOn(box, "focus");
-  fireEvent.mouseDown(box);
+  fireEvent.click(box.parentElement!);
   expect(box).toHaveFocus();
   expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+  // a focus asked for again could bring the scroll back
+  fireEvent.click(box);
+  expect(focus).toHaveBeenCalledTimes(1);
+});
+
+test("a press on a button leaves the focus in the box, if it is there", () => {
+  render(<AssistantPanel open onClose={() => {}} />);
+  const press = (name: string) =>
+    fireEvent.mouseDown(screen.getByRole("button", { name }));
+  // fireEvent gives false for an event whose default was prevented
+  expect(press("New chat")).toBe(true);
+  screen.getByPlaceholderText(/ask about your notes/i).focus();
+  expect(press("New chat")).toBe(false);
+  expect(press("Send")).toBe(false);
+  expect(fireEvent.mouseDown(screen.getByRole("combobox"))).toBe(true);
 });

@@ -45,3 +45,7 @@ Paused: Arthur will file a feature request with GoodLinks' developer for an imag
 ## Ruling (2026-10-29)
 
 Arthur: moved out of the security epic (pkm-mfd0). Still paused until his GoodLinks feature request.
+
+## Re-checked (2027-01-01)
+
+Still deferred. Arthur has sent the feature request and has had no reply. GoodLinks 4.2's API and the command-line tool added in 4.1 return an article's text, with no way to its images. Both take an option that stops the download of an uncached article (`--auto-download false` in the tool), which would settle the last of the side findings above.

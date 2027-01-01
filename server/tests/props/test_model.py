@@ -757,7 +757,7 @@ def test_a_replay_ends_part_way_at_the_current_text():
         "update_text replay: clean, edit rewritten")
 
 
-def test_a_stale_unlink_of_a_link_typed_back_keeps_the_overwritten_text():
+def test_a_link_typed_back_is_kept_when_the_edits_goes_plain():
     m = deleted(blk(B, page="Beta", text="see [[Alpha]]"))
     m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
     out = m.apply([_edit("see [[Alpha]] x", "see [[Alpha]]")],

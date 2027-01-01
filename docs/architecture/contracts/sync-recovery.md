@@ -158,7 +158,7 @@ order they were made, then the drafts in theirs.
 | A batch put back | Posts |
 |---|---|
 | into the replica, its position (`EntryBase.seen`) of the replica's generation | with that `seen_seq` |
-| into the replica, with no position or one of another generation | without `seen_seq`, so it counts as current, and can bring back a page deleted since |
+| into the replica, with no position or one of another generation | without `seen_seq`, so it counts as current, and can bring back a page renamed or deleted since |
 | into the lane | the same |
 
 | A batch put back | Its entry goes | It shows |

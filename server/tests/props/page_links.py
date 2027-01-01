@@ -394,7 +394,10 @@ class PageLinks:
                           copies: Collection[str]) -> bool:
         """The text the device read was rewritten before it read it: the block
         had held it, or the device had sent it. When the draft arrives the
-        block has another text again, so nothing says which was read."""
+        block has another text again, so nothing says which was read. A
+        draft kept through a second sync is let by this too: its text is the
+        device's last edit, whose step says how old that text was, and not
+        when the device had synced."""
         return (self._taken_from(draft) < draft.read
                 and self._ends_as_taken(name, now, draft))
 

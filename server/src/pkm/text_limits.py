@@ -21,8 +21,9 @@ TextLimitKind = Literal["length", "nesting"]
 # Most unlink work a server rewrite may ask for, measured as the text's
 # `[[` depth times its length: `unlink.unlink_title_refs` makes up to
 # depth + 3 passes, each reading the whole text. Judged where a page
-# delete or a delete's replay splices copies in, since copies that each
-# nest within the cap can wrap thousands of links 32 deep. At twice the
+# delete splices copies in, and where a stale text gets the same copies
+# (`replay_core._fill_refs`), since copies that each nest within the cap
+# can wrap thousands of links 32 deep. At twice the
 # length cap, any text within the length cap nested twice passes, and no
 # unlink judged here costs much more than the passes over one such text.
 # Prod's largest, measured with every block's copies spliced in, was
@@ -95,9 +96,9 @@ def rewrite_nesting_violation(
     past the cap and deeper than `before`. Linear in both texts.
 
     Copies that each nest within the cap can join into one deep link (one
-    opens runs, another closes them), so a page delete and a delete's
-    replay ask it of the text with copies spliced in, before unlinking,
-    through `unlink_refused`.
+    opens runs, another closes them), so a page delete, and a stale text
+    that gets its copies, ask it of the text with copies spliced in, before
+    unlinking, through `unlink_refused`.
     """
     # The fast path `text_limit_violation` takes, whatever the length.
     if after.count("[[") <= MAX_LINK_NESTING:

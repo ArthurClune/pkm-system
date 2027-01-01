@@ -301,6 +301,16 @@ one as `UNTITLED_PAGE_TITLE`.
 | a rename to it that is no merge, before any event of the two rows above | `unnamed`: it stays as sent, whatever comes later | no page had the title before the events that count, so the sender meant one it made, not the page that borrowed the name |
 | any other, a merge into it included | no change; `same` when no event changes it | |
 
+No event tells of a page being made. So where no page had the title at the
+position the text or the `page_title` is as of, what has happened to it since
+decides:
+
+| Since then, a page was | The title | A page made offline under it, and its lines | Reason |
+|---|---|---|---|
+| renamed to it | `unnamed` | the page is made, and holds them | the sender meant a page of their own, not the one that borrowed the name |
+| made under it, then deleted | `gone` | its `create_page` is dropped, and the lines land under a header, reported `page_deleted` | it reads as a page that had the title all along, and a delete wins |
+| made under it, then renamed or merged | `moved` | its `create_page` changes nothing, and the lines go on the renamed page | it reads the same way. With no rename, both devices' lines would be on one page |
+
 An op whose page was renamed or merged to a day deleted since makes that day
 again.
 

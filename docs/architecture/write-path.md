@@ -206,14 +206,14 @@ did. Otherwise a stale edit would make the old page again, or bring back a
 
 | Record | Says |
 |---|---|
-| the block's steps (`block_rewrites`): each time the server turned one text of the block into another | how old the edit's text is, whether anyone has typed in the block since, and what stands in for a `((ref))` to a deleted block |
+| the block's steps (`block_rewrites`): each time the server turned a text that the block held, or that a client sent, into another | how old the edit's text is, whether anyone has typed in the block since, and what stands in for a `((ref))` to a deleted block |
 | the events (`page_renames` and `page_deletions`) | where a title went |
 
-**Only the events say where a title went.** A step tells of one
-text of the block, so it knows nothing of a link that was not in that text. The
-edit can add one, or a user can have typed over it before the rename. An event
-holds for any text. The steps still give the age, because a text can be older
-than its device's last sync: an open editor keeps its draft while renames
+**Only the events say where a title went.** A step tells of one text, which the
+block held or a client sent, so it knows nothing of a link that was not in that
+text. The edit can add one, or a user can have typed over it before the rename.
+An event holds for any text. The steps still give the age, because a text can be
+older than its device's last sync: an open editor keeps its draft while renames
 arrive.
 
 The client hashes its next edit from the text it sent, not the text the server
@@ -224,15 +224,11 @@ edit's walk begins with it.
 ### The walk
 
 A hashed edit walks the block's steps from the text it was made on
-(`replay_core.RewriteHistory.walk`). It applies clean if the walk ends at the
-text the block holds, unless it would take out [a link typed
-back](#a-link-typed-back), and conflicts if it ends at another
-([contract](contracts/write-path.md#the-walk)).
-
-The walk only goes forward in time. A page renamed away, back and away again
-leaves steps both ways between the same two texts. By the hashes alone a walk
-could take the third step and then the second, and end at a text the block has
-left.
+(`replay_core.RewriteHistory.walk`). If the walk ends at the text the block
+holds, nobody has typed in it since. The contract has
+[what each end leads to](contracts/write-path.md#conflicts), and
+[which steps a walk takes](contracts/write-path.md#the-walk), with why it only
+goes forward in time.
 
 It stops at the block's current text, though steps can lead on from there. A
 block can come back to an old text: a user types it back, a second rename undoes
@@ -263,13 +259,13 @@ go.** Often the sender took that link out, and the copy is needless. But a
 needless copy is deleted in a moment, and a link lost with no copy is not
 noticed.
 
-Two ages come from an op that sends a text the block itself held until a rename
-or delete, and ends at the text that one made. The op's step replaces that one.
-It has to keep the age of the block's text, because another device's draft can
-have been read then. It keeps the age of the text it sent as well
-(`own_base_seq`), because the same client's next edit is made on that text and
-not on the block's. Read by the wrong one of the two, an edit's link would be
-followed to another page
+Two ages come from an op that was made before a rename or delete, sends the text
+the block held until then, and ends at the text that one made. The op's step
+replaces that one. It has to keep the age of the block's text, because another
+device's draft can have been read then. It keeps the age of the text it sent as
+well (`own_base_seq`), because the same client's next edit is made on that text
+and not on the block's. Read by the wrong one of the two, an edit's link would
+be followed to another page
 ([contract](contracts/write-path.md#the-step-an-op-leaves)).
 
 ## Missing targets
@@ -293,11 +289,13 @@ the server journals them to bring the client back.
 
 An offline device that never pulled a page's rename or delete still holds
 edits against the page. A batch's `seen_seq` says when its device last synced,
-and `apply_batch` loads the events after it once (`rewrite_log.load_events`).
-The older ones load only for an edit whose walk reaches behind that position.
+and `apply_batch` loads the events after it (`rewrite_log.load_events`). The
+rest of the record loads only for an edit whose walk takes a step, or a copy,
+from before that position (`rewrite_log.load_older_events`).
 
-A batch without `seen_seq` pays no query, and only a hashed edit's walk can tell
-its age. The CLI and the MCP server send none, and neither does the web for a
+A batch without `seen_seq` loads no events as it begins. Only the walk of a
+hashed edit can tell its age, and the first that takes a step loads the whole
+record. The CLI and the MCP server send none, and neither does the web for a
 batch that has [no position to
 give](sync-and-offline.md#an-online-edit-end-to-end).
 
@@ -310,7 +308,8 @@ that or as the first step of its walk, whichever is older
 **A step that another client's op left does not make a text older.** This device
 can have read the same words from the block itself, after that client did. A
 rename or delete that found the block with the words is different: a draft on
-them can be from before it, whoever has sent them since.
+them can be from before it. That holds though another client has sent them
+since, if its text was from before it too.
 
 Some cases cannot be told apart. Nothing says which of two times a block held a
 text was the one a device read, for example. The contract lists each that is
@@ -325,10 +324,15 @@ lands on the renamed page, and does not make the old one again. Asking only
 whether a page has the title now would not do, since another page may have
 taken it.
 
-A title that no page had then stays as sent, whatever takes it later. The sender
-meant a page of their own by it, not the one that has borrowed the name since.
-So a page made offline keeps its name and its lines, though another page had the
-name for a while and was deleted under it.
+A title that no page had then stays as sent if a page has been renamed to it
+since. The sender meant a page of their own by it, not the one that borrowed the
+name. So a page made offline keeps its name and its lines, though another page
+took the name for a while and was deleted under it.
+
+A page *made* under the title since cannot be told from the sender's, because
+the record has no event for a page being made. If that page was then deleted or
+renamed, an offline page of the same title goes the same way
+([contract](contracts/write-path.md#where-a-title-went)).
 
 Links to a deleted page are made plain or fenced, never resolved
 ([contract](contracts/write-path.md#links-in-a-stale-batch)). A fenced

@@ -198,6 +198,34 @@ def test_a_page_made_offline_keeps_its_lines_though_the_name_was_borrowed(
     assert _notes(client) == []
 
 
+def test_a_page_made_offline_goes_with_one_made_and_deleted_elsewhere(
+        client, post, typed):
+    seen = typed("plain")
+    post(_make(B), seen_seq=None, device="online")
+    _delete(client, B)
+    [skip] = post(_make(B), _create(LINE, "a thought", B),
+                  _edit("plain", f"plain [[{B}]]"), seen_seq=seen)
+    assert skip["reason"] == "page_deleted"
+    assert _outline(client, B) is None
+    assert _notes(client) == [
+        (f"[[conflict]] `{B}` (page not found) — {ORPHAN}", ["a thought"])]
+    assert _note_text(client) == f"plain {B}"
+
+
+@pytest.mark.parametrize("merge", [False, True], ids=["renamed", "merged"])
+def test_a_page_made_offline_goes_with_one_made_and_renamed_elsewhere(
+        client, post, typed, merge):
+    seen = typed("plain")
+    post(_make(B), *([_make(C)] if merge else []),
+         seen_seq=None, device="online")
+    _rename(client, B, C, merge=merge)
+    assert post(_make(B), _create(LINE, "a thought", B),
+                _edit("plain", f"plain [[{B}]]"), seen_seq=seen) == []
+    assert _outline(client, B) is None
+    assert _outline(client, C) == [("a thought", [])]
+    assert _note_text(client) == f"plain [[{C}]]" and _notes(client) == []
+
+
 def test_a_blank_page_title_follows_untitled(client, post, seeded_config):
     post(_create(LINE, "first", " "), seen_seq=None)
     seen = _head(seeded_config)

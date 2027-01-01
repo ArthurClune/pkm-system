@@ -1587,7 +1587,7 @@ def test_chained_edits_after_a_two_step_rename_replay_apply_clean(client):
     assert _conflicts(client) == []
 
 
-def test_chained_edits_replaying_a_rename_and_a_stale_unlink_apply_clean(
+def test_chained_edits_past_a_rename_and_a_delete_apply_clean(
         client):
     _rename(client, "AI", "Cognition")
     seen = _latest_seq(client)
@@ -1631,7 +1631,7 @@ def test_chained_edits_after_a_replayed_conflict_keep_the_page_renamed(client):
     assert client.get("/api/page/AI").status_code == 404
 
 
-def test_chained_edits_replaying_a_rename_and_a_stale_unlink_over_a_conflict(
+def test_chained_edits_past_a_rename_and_a_delete_over_a_conflict(
         client):
     _rename(client, "AI", "Cognition")
     r = _post(client, {"op": "update_text", "uid": "uid_b1",
@@ -1784,7 +1784,7 @@ def _push_missing_a_delete(client, base: str, text: str, retyped: str):
 
 
 @pytest.mark.parametrize("edit", [STALE_EDIT, STALE_BASE])
-def test_a_stale_unlink_of_a_link_typed_back_keeps_the_overwritten_text(
+def test_a_link_typed_back_is_kept_when_the_edits_goes_plain(
         client, edit):
     _push_missing_a_delete(client, STALE_BASE, edit, STALE_BASE)
 
@@ -1793,7 +1793,7 @@ def test_a_stale_unlink_of_a_link_typed_back_keeps_the_overwritten_text(
     assert lost == [STALE_BASE]
 
 
-def test_a_stale_unlink_after_a_replay_keeps_the_overwritten_text(client):
+def test_a_link_typed_back_is_kept_past_another_pages_rename(client):
     old, new = "[[Paper]] [[AI]]", "[[Draft]] [[AI]]"
     _type(client, old)
     _rename(client, "Paper", "Draft")
@@ -1918,7 +1918,7 @@ def test_taking_out_the_link_of_a_page_that_took_the_name_applies_clean(
     assert _conflicts(client) == []
 
 
-def test_a_stale_unlink_of_one_of_two_links_to_a_page_keeps_the_text(client):
+def test_a_link_typed_back_beside_a_merged_pages_link_is_kept(client):
     # The link typed back and the merged page's link read the same, and the
     # edit keeps only the second.
     _type(client, BOTH)
@@ -1942,7 +1942,7 @@ def _match_titles_without_their_padding(seeded_config):
     con.close()
 
 
-def test_a_stale_unlink_of_a_padded_link_typed_back_keeps_the_text(
+def test_a_padded_link_typed_back_is_kept_when_the_edits_goes_plain(
         client, seeded_config):
     _match_titles_without_their_padding(seeded_config)
     padded = "see [[ AI ]]"
@@ -2274,7 +2274,7 @@ def test_a_stale_edit_that_drops_a_link_typed_back_applies_clean(client, edit):
     assert _conflicts(client) == []
 
 
-def test_a_stale_unlink_of_a_link_the_block_lacks_applies_clean(client):
+def test_a_link_to_a_deleted_page_the_block_lacks_goes_plain_clean(client):
     seen = _latest_seq(client)
     assert client.delete("/api/page/Paper").status_code == 200
 

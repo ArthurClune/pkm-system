@@ -70,7 +70,7 @@ def test_delete_block_with_link_and_ref_is_rewritten_once(db):
     assert kinds == {"unlink", "inline"}
 
 
-def test_delete_records_replay_rows(db):
+def test_delete_records_rewrite_rows(db):
     before4, before5 = _text(db, uid_of("uid_b4")), _text(db, uid_of("uid_b5"))
     delete_page_unlinking(db, page_id_of(1), TITLE, NOW)
     unlink = db.select("SELECT uid, base_hash, after_hash,"

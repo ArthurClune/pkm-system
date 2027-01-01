@@ -1,4 +1,4 @@
-"""How the text of an old edit lands (`replay_core.land_text`): by its age,
+"""How the text of an old edit lands (`stale_text.land_text`): by its age,
 the events since, and the copies its block's steps hold. The steps and the
 events are written by hand."""
 from __future__ import annotations
@@ -8,21 +8,22 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 import pytest
-from replay_cases import NO_BOUND
+from stale_text_cases import NO_BOUND
 from scaling import loop_steps
 
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
                                BlockUid, ClientId, SyncSeq, text_hash)
 from pkm.contracts.titles import CanonicalTitle
 from pkm.refs import canonicalize_title
-from pkm.server import page_events, replay_core
+from pkm.server import page_events, stale_text
 from pkm.server.link_moves import move_links
 from pkm.server.page_events import (END_OF_JOURNAL, PageEvent, PageEvents,
                                     Window)
-from pkm.server.replay_core import (ROW_CHARS, BlockRewrite, Landed,
-                                    RewriteStep, StepCopy, TextAge, Walk,
-                                    classify_text_edit, drops_typed_link,
-                                    land_text, op_step, text_age)
+from pkm.server.stale_text import (ROW_CHARS, BlockRewrite, Landed,
+                                   RewriteHistory, RewriteStep, StepCopy,
+                                   TextAge, Walk,
+                                   classify_text_edit, drops_typed_link,
+                                   land_text, op_step, text_age)
 from pkm.server.rewrite_log import rewrites_within
 from pkm.test_data.ids import (canonical_title_of, client_id_of, seq_of,
                                uid_of)
@@ -60,7 +61,8 @@ def _step(low: int, high: int,
 
 
 def _age(seen: int | None, steps: Sequence[RewriteStep]) -> TextAge | None:
-    return text_age(None if seen is None else seq_of(seen), steps, ME)
+    return text_age(None if seen is None else seq_of(seen), steps,
+                    RewriteHistory(), ME)
 
 
 def _land(text: str, *events: PageEvent, steps: Sequence[RewriteStep] = (),
@@ -641,14 +643,14 @@ def test_a_fences_backticks_are_allowed_past_the_cap():
 
 def test_a_copy_used_many_times_is_judged_before_it_is_spliced(monkeypatch):
     built: list[int] = []
-    splice = replay_core.splice
+    splice = stale_text.splice
 
     def noting(text, spans):
         made = splice(text, spans)
         built.append(len(made))
         return made
 
-    monkeypatch.setattr(replay_core, "splice", noting)
+    monkeypatch.setattr(stale_text, "splice", noting)
     steps = [_step(3, 5, {U: ("c" * 100_000, 5)})]
     text = f"(({U})) " * 1000
     for allowance in (NO_BOUND, 16 * FULL):
@@ -734,13 +736,13 @@ def test_no_text_is_brought_up_to_date_without_a_bound(bounded):
 
 def test_each_move_gets_what_is_left_of_the_allowance(monkeypatch):
     given: list[int] = []
-    real = replay_core.move_links
+    real = stale_text.move_links
 
     def noting(text, fate_of, canonical, allowance, only=None):
         given.append(allowance)
         return real(text, fate_of, canonical, allowance, only)
 
-    monkeypatch.setattr(replay_core, "move_links", noting)
+    monkeypatch.setattr(stale_text, "move_links", noting)
     steps = [_step(3, 5, {U: ("[[A]]", 5), V: ("A", 5)})]
     text = f"[[A]] (({U})) [[(({V}))]]"
     landed = _land(text, _rename(7, A, B), steps=steps, allowance=10_000)
@@ -753,13 +755,13 @@ def test_each_move_gets_what_is_left_of_the_allowance(monkeypatch):
 
 def test_copies_too_costly_to_read_are_not_read(monkeypatch):
     read: list[int] = []
-    real = replay_core.move_links
+    real = stale_text.move_links
 
     def noting(text, *rest, **named):
         read.append(len(text))
         return real(text, *rest, **named)
 
-    monkeypatch.setattr(replay_core, "move_links", noting)
+    monkeypatch.setattr(stale_text, "move_links", noting)
     text = f"(({U})) (({V}))"
     steps = [_step(3, 5, {U: ("c" * 1000, 5), V: ("d" * 1000, 5)})]
     cost = 3 * len(text) + 2 * 2 * 1002
@@ -773,7 +775,7 @@ def test_a_step_of_many_copies_costs_the_refs_a_text_has():
         steps = [_step(3, 5, {
             U: ("one", 5), **{uid_of(f"held_{n:06d}"): ("c", 5)
                               for n in range(held)}})]
-        return loop_steps(replay_core, lambda: _land(
+        return loop_steps(stale_text, lambda: _land(
             f"x (({W}))", _rename(7, A, B), steps=steps))
 
     assert work(5_000) == work(5)
@@ -782,12 +784,12 @@ def test_a_step_of_many_copies_costs_the_refs_a_text_has():
 def _classified(steps: Sequence[RewriteStep], sent: str,
                 *events: PageEvent) -> tuple[int, int]:
     """The loop steps an edit takes, and what it is charged."""
-    outcome: list[replay_core.TextEditOutcome] = []
+    outcome: list[stale_text.TextEditOutcome] = []
     current = text_hash("current")
     walk = Walk(tuple(steps), current, current, False)
     age, known = _age(1, steps), PageEvents(events)
-    work = loop_steps([replay_core, page_events], lambda: outcome.append(
-        replay_core.classify_text_edit(
+    work = loop_steps([stale_text, page_events], lambda: outcome.append(
+        stale_text.classify_text_edit(
             sent, walk, age, known, "current", canonical, ME, NO_BOUND)))
     return work, outcome[0].reads
 

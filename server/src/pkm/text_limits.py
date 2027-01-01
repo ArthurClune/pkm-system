@@ -22,7 +22,7 @@ TextLimitKind = Literal["length", "nesting"]
 # `[[` depth times its length: `unlink.unlink_title_refs` makes up to
 # depth + 3 passes, each reading the whole text. Judged where a page
 # delete splices copies in, and where a stale text gets the same copies
-# (`replay_core._fill_refs`), since copies that each nest within the cap
+# (`stale_text._fill_refs`), since copies that each nest within the cap
 # can wrap thousands of links 32 deep. At twice the
 # length cap, any text within the length cap nested twice passes, and no
 # unlink judged here costs much more than the passes over one such text.

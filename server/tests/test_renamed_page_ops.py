@@ -685,7 +685,7 @@ def test_a_create_past_the_budget_lands_plain_and_its_next_edit_is_clean(
     _rename(client, A, B)
     sent = f"see [[{A}]] and [[{AI}]]"
     with monkeypatch.context() as spent:
-        spent.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK", 0)
+        spent.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK", 0)
         assert post(_create(LINE, sent, OWN), seen_seq=seen) == []
     assert _texts(client, OWN) == [f"see {A} and [[{AI}]]"]
     assert post(_edit(sent, sent + " x", LINE), seen_seq=seen) == []

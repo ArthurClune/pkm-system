@@ -56,7 +56,8 @@ from pkm.server.ops_apply import BatchEffects, apply_batch
 from pkm.server.ops_core import (Effect, JudgedBatch, OpTextLimitViolation,
                                  find_op_text_limit_violation, judge_batch,
                                  rewrite_effects)
-from pkm.server.replay_core import RewriteStep, TextAge, text_age
+from pkm.server.stale_text import (RewriteHistory, RewriteStep, TextAge,
+                                   text_age)
 from pkm.server.run import serve as serve_as_production
 from pkm.server.rewrite_log import SeenEvents, load_events
 from pkm.text_limits import TextLimitViolation
@@ -273,10 +274,10 @@ _age_teeth = {"as_synced": False}
 
 
 def _text_age_with_teeth(seen: SyncSeq | None, steps: Sequence[RewriteStep],
-                         client_id: ClientId, route: RewriteStep | None = None
+                         history: RewriteHistory, client_id: ClientId
                          ) -> TextAge | None:
     blind = _age_teeth["as_synced"] and seen is not None
-    return text_age(seen, () if blind else steps, client_id, route)
+    return text_age(seen, () if blind else steps, history, client_id)
 
 
 # Harness-only teeth for the ops property's "rejection" check. With "off",

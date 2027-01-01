@@ -1,6 +1,6 @@
 """Rewrites of a block a test writes down. Either brought to an edit as the
 shell does it: the walk from a base hash, the record of the renames and
-deletes, then the landing or the decision. Or stored, for a batch to read."""
+deletes, then the decision. Or stored, for a batch to read."""
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
@@ -12,9 +12,9 @@ from pkm.contracts.ops import (BlockUid, RewriteKind, Sha256Hex, SyncSeq,
 from pkm.server.config import Config
 from pkm.server.db import open_db
 from pkm.server.page_events import PageEvent, PageEvents
-from pkm.server.replay_core import (BlockRewrite, RewriteHistory,
-                                    TextEditOutcome, classify_text_edit,
-                                    land_text, text_age)
+from pkm.server.stale_text import (BlockRewrite, RewriteHistory,
+                                   TextEditOutcome, Walk, classify_text_edit,
+                                   text_age)
 from pkm.server.rewrite_log import write_steps
 from pkm.test_data.ids import canonical_title_of, client_id_of, seq_of
 
@@ -22,6 +22,9 @@ ME = client_id_of("me_client")
 # An allowance past the work of any text, for a test of something else: the
 # product has no call without one.
 NO_BOUND: Final = 2**62
+# The hash of a text that no step leads to, for a walk that goes as far as
+# its steps do: someone typed in the block since.
+TYPED_SINCE: Final = text_hash("typed since")
 # Journal positions a step spans: more than any test's step has titles.
 _SPAN = 1_000_000
 
@@ -59,23 +62,14 @@ def rewritten(rows: Sequence[BlockRewrite],
         for row in rows), PageEvents(events))
 
 
-class Walked(NamedTuple):
-    """The text a landing made, and the hash its walk ended at."""
-    text: str | None
-    end: Sha256Hex
-
-
-def land_rows(text: str, base_hash: Sha256Hex,
-              rows: Sequence[BlockRewrite],
-              canonical: Callable[[str], str],
-              current: Sha256Hex | None = None) -> Walked:
-    """An edit hashed on `base_hash`, brought through `rows`, newest first."""
-    placed, events = rewritten(rows, canonical)
-    walk = RewriteHistory(placed).walk_to(base_hash, current)
-    landed = land_text(text, walk.steps, text_age(None, walk.steps, ME),
-                       events, lambda raw: canonical_title_of(canonical(raw)),
-                       NO_BOUND)
-    return Walked(landed.text, walk.end)
+def walked(rows: Sequence[BlockRewrite], base_hash: Sha256Hex,
+           current: Sha256Hex = TYPED_SINCE) -> tuple[RewriteHistory, Walk]:
+    """The walk from `base_hash` in a block with `rows`, newest first, and the
+    history it read, one hash at a time as it reached them."""
+    history = RewriteHistory()
+    while (base := history.next_unread(base_hash, current)) is not None:
+        history.add_read(base, [r for r in rows if r.base_hash == base])
+    return history, history.walk_to(base_hash, current)
 
 
 def classify(text: str, base_hash: Sha256Hex, current_text: str,
@@ -85,9 +79,9 @@ def classify(text: str, base_hash: Sha256Hex, current_text: str,
              seen: SyncSeq | None = None) -> TextEditOutcome:
     """Where an edit hashed on `base_hash` lands, by `rows`, newest first."""
     placed, events = rewritten(rows, canonical)
-    walk = RewriteHistory(placed).walk_to(base_hash, text_hash(current_text))
+    history, walk = walked(placed, base_hash, text_hash(current_text))
     return classify_text_edit(
-        text, walk, text_age(seen, walk.steps, ME), events, current_text,
+        text, walk, text_age(seen, walk.steps, history, ME), events, current_text,
         lambda raw: canonical_title_of(canonical(raw)), ME, allowance)
 
 

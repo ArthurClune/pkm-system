@@ -270,9 +270,9 @@ def test_a_huge_page_title_hint_lands_a_header_within_the_cap(
     assert row["n"] <= MAX_BLOCK_TEXT_CHARS
 
 
-# An edit whose replay would be over a limit lands as a conflict entry. The
-# replay it skipped had unlinked or renamed titles away; landed as sent,
-# its links would re-create those pages.
+# An edit that would be over a limit once up to date lands as a conflict
+# entry. The renames and deletes it missed had moved its titles away; landed
+# as sent, its links would re-create those pages.
 
 def _today_conflicts(client) -> list[tuple[str, list[str]]]:
     r = client.get(f"/api/page/{title_for_date(date.today())}")
@@ -283,7 +283,7 @@ def _today_conflicts(client) -> list[tuple[str, list[str]]]:
             if b["text"].startswith("[[conflict]]")]
 
 
-def _replay_skipped_over_limit(client, uid: BlockUid, base: str,
+def _edit_skipped_over_limit(client, uid: BlockUid, base: str,
                                text: str) -> None:
     r = _post(client, {"op": "update_text", "uid": uid, "text": text,
                        "base_text_hash": text_hash(base)})
@@ -292,7 +292,7 @@ def _replay_skipped_over_limit(client, uid: BlockUid, base: str,
         (uid, "text_limit")]
 
 
-def test_an_over_limit_replay_after_a_delete_does_not_recreate_the_page(
+def test_an_over_limit_edit_after_a_delete_does_not_recreate_the_page(
         client):
     _page(client)
     source, referrer = uid_of("rp_src_0001"), uid_of("rp_ref_0001")
@@ -304,7 +304,7 @@ def test_an_over_limit_replay_after_a_delete_does_not_recreate_the_page(
     assert r.status_code == 200, r.text[:500]
     assert client.delete("/api/page/RpDel").status_code == 200
 
-    _replay_skipped_over_limit(client, referrer, original,
+    _edit_skipped_over_limit(client, referrer, original,
                                f"[[RpDel]] (({source})) (({source}))")
 
     assert client.get("/api/page/RpDel").status_code == 404
@@ -312,7 +312,7 @@ def test_an_over_limit_replay_after_a_delete_does_not_recreate_the_page(
     assert landed == f"RpDel (({source})) (({source}))"
 
 
-def test_an_over_limit_replay_after_a_rename_does_not_recreate_the_old_title(
+def test_an_over_limit_edit_after_a_rename_does_not_recreate_the_old_title(
         client):
     _page(client)
     referrer = uid_of("rp_ref_0002")
@@ -321,17 +321,17 @@ def test_an_over_limit_replay_after_a_rename_does_not_recreate_the_old_title(
     r = client.post("/api/page/Old/rename", json={"new_title": "n" * 1000})
     assert r.status_code == 200, r.text[:500]
 
-    _replay_skipped_over_limit(client, referrer, original, "[[Old]] " * 1000)
+    _edit_skipped_over_limit(client, referrer, original, "[[Old]] " * 1000)
 
     assert client.get("/api/page/Old").status_code == 404
     [(_, [landed])] = _today_conflicts(client)
     assert landed == "Old " * 1000
 
 
-def test_an_over_limit_replay_unlinks_titles_past_the_step_it_stopped_at(
+def test_an_over_limit_edit_unlinks_titles_past_the_step_it_stopped_at(
         client):
     # The rename's step is over the cap; the later delete of RpX is a step
-    # the replay never reached, and its title must not come back either.
+    # the landing never reached, and its title must not come back either.
     _page(client)
     referrer = uid_of("rp_ref_0003")
     original = "[[RpX]] " + "[[Old]] " * 900
@@ -340,7 +340,7 @@ def test_an_over_limit_replay_unlinks_titles_past_the_step_it_stopped_at(
     assert r.status_code == 200, r.text[:500]
     assert client.delete("/api/page/RpX").status_code == 200
 
-    _replay_skipped_over_limit(client, referrer, original,
+    _edit_skipped_over_limit(client, referrer, original,
                                "[[RpX]] " + "[[Old]] " * 1000)
 
     assert client.get("/api/page/RpX").status_code == 404
@@ -349,7 +349,7 @@ def test_an_over_limit_replay_unlinks_titles_past_the_step_it_stopped_at(
     assert landed == "RpX " + "Old " * 1000
 
 
-def test_an_over_limit_replay_judges_the_nesting_its_copies_join(client):
+def test_an_over_limit_edit_judges_the_nesting_its_copies_join(client):
     # The delete inlined two copies that each hold half the nesting cap:
     # one opens its runs, the other closes them. The stale edit refers to
     # each three times, so with the copies in it would nest past the cap,
@@ -372,7 +372,7 @@ def test_an_over_limit_replay_judges_the_nesting_its_copies_join(client):
     stored = _block_text(client, referrer)
 
     stale = f"(({opens}))" * 3 + "[[RpNest]]" + f"(({closes}))" * 3
-    _replay_skipped_over_limit(client, referrer, original, stale)
+    _edit_skipped_over_limit(client, referrer, original, stale)
 
     assert client.get("/api/page/RpNest").status_code == 404
     assert _block_text(client, referrer) == stored
@@ -396,7 +396,7 @@ def _plain_space_titles(config) -> None:
         con.close()
 
 
-def test_an_over_limit_replay_unlinks_a_padded_renamed_away_title(
+def test_an_over_limit_edit_unlinks_a_padded_renamed_away_title(
         client, seeded_config):
     # Under plain-space titles `[[ Old ]]` is the page Old, as the rename
     # that retitled it matched. The landing must match it the same way.
@@ -408,7 +408,7 @@ def test_an_over_limit_replay_unlinks_a_padded_renamed_away_title(
     r = client.post("/api/page/Old/rename", json={"new_title": "n" * 1000})
     assert r.status_code == 200, r.text[:500]
 
-    _replay_skipped_over_limit(client, referrer, original,
+    _edit_skipped_over_limit(client, referrer, original,
                                "[[Old]] " * 1000 + "[[ Old ]]")
 
     assert client.get("/api/page/Old").status_code == 404

@@ -4,7 +4,7 @@ texts up to date is bounded however many ops it holds.
 The sent op can be a few characters while the copies and titles its walk
 and the events give it are a megabyte, so a batch of 500 such ops would do
 work set by the server's history, not by the request. Each op's landing is
-charged to the batch's `MAX_BATCH_REPLAY_WORK`: the rows its walk reads,
+charged to the batch's `MAX_BATCH_HISTORY_WORK`: the rows its walk reads,
 each pass over a text, each text it builds, the block's text where a link
 typed back is looked for, and the rows the op records. Past the budget a
 batch's remaining texts keep their words with the links that moved made
@@ -15,8 +15,8 @@ import time
 from collections.abc import Sequence
 
 import pytest
-from replay_cases import (NO_BOUND, classify, deleted, renamed, step_row,
-                          store_rewrites)
+from stale_text_cases import (NO_BOUND, classify, deleted, renamed, step_row,
+                              store_rewrites)
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
 
@@ -24,16 +24,16 @@ from pkm import refs, spans, text_limits, unlink
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, BlockUid, RewriteKind,
                                Sha256Hex, SyncSeq, text_hash)
 from pkm.refs import normalize_title
-from pkm.server import (link_moves, ops_apply, ops_core, replay_core,
+from pkm.server import (link_moves, ops_apply, ops_core, stale_text,
                         rewrite_log)
 from pkm.server.page_events import PageEvent
-from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK,
-                                    MAX_REPLAYED_REWRITES, ROW_CHARS)
+from pkm.server.stale_text import (MAX_BATCH_HISTORY_WORK,
+                                   MAX_WALK_STEPS, ROW_CHARS)
 from pkm.server.db import open_db
 from pkm.test_data.ids import (batch_id_of, client_id_of, order_idx_of,
                                seq_of, uid_of)
 
-MODULES = (unlink, refs, spans, ops_core, replay_core, link_moves,
+MODULES = (unlink, refs, spans, ops_core, stale_text, link_moves,
            text_limits)
 SRC = uid_of("rbw_src_001")
 COPY = uid_of("rbw_copy_01")
@@ -48,7 +48,7 @@ def _post(client, ops: Sequence[object], seen_seq: SyncSeq | None = None):
     global _batch_counter
     _batch_counter += 1
     return client.post("/api/ops", json={
-        "client_id": client_id_of("replaywork"),
+        "client_id": client_id_of("historywork"),
         "batch_id": batch_id_of(f"rbw_{_batch_counter:08d}"),
         "ops": ops, "seen_seq": seen_seq})
 
@@ -80,7 +80,7 @@ def _stale_edit(original: str, uid: BlockUid = SRC) -> dict[str, object]:
             "base_text_hash": text_hash(original)}
 
 
-def test_an_edit_pays_for_its_replay_once(client, seeded_config):
+def test_an_edit_pays_for_its_landing_once(client, seeded_config):
     # The classification brings the text up to date, and the rows the op
     # records take that text as they find it, so the route costs about one
     # landing.
@@ -88,7 +88,7 @@ def test_an_edit_pays_for_its_replay_once(client, seeded_config):
     con = open_db(seeded_config.db_path)
     try:
         read = rewrite_log.rewrites_within(
-            con, SRC, text_hash(original), MAX_BATCH_REPLAY_WORK)
+            con, SRC, text_hash(original), MAX_BATCH_HISTORY_WORK)
     finally:
         con.close()
     assert read is not None
@@ -103,7 +103,7 @@ def test_an_edit_pays_for_its_replay_once(client, seeded_config):
 
 
 @pytest.mark.parametrize("blocks", ["one", "each"])
-def test_a_batch_stops_replaying_at_its_work_budget(
+def test_a_batch_stops_moving_links_at_its_work_budget(
         client, seeded_config, blocks):
     # Each op puts in a copy of about 400,000 characters. Past the batch's
     # budget the rest keep their ref, so four times the ops cost about the
@@ -160,7 +160,7 @@ def test_the_reviewed_batch_lands_every_op_in_bounded_time(
     copy = ("[[[[a]]]]" + "x" * 991) * 900
     assert refs.link_nesting_depth(copy) * len(copy) <= \
         text_limits.MAX_UNLINK_WORK
-    original = _history(seeded_config, copy, MAX_REPLAYED_REWRITES)
+    original = _history(seeded_config, copy, MAX_WALK_STEPS)
     started = time.perf_counter()
     r = _post(client, [_stale_edit(original)] * 500)
     elapsed = time.perf_counter() - started
@@ -178,7 +178,7 @@ def test_the_reviewed_batch_lands_every_op_in_bounded_time(
 
 _RENAMED = "[[A]] " * 1_000
 _NAMES = ["A", *(f"r{i:02d}" + "t" * 987
-                 for i in range(MAX_REPLAYED_REWRITES))]
+                 for i in range(MAX_WALK_STEPS))]
 
 
 def _renames() -> list[PageEvent]:
@@ -191,7 +191,7 @@ def _retitle_history(config, uid: BlockUid) -> None:
     `_RENAMED`, an edit of 6,000 characters, is 995,000 long, under the
     cap."""
     _seed(config, [(uid, "Src", "current")])
-    hashes = _hashes(_RENAMED, MAX_REPLAYED_REWRITES)
+    hashes = _hashes(_RENAMED, MAX_WALK_STEPS)
     store_rewrites(config, [
         (uid, step_row(hashes[i], hashes[i + 1], i, i + 1, old, new))
         for i, (old, new) in enumerate(zip(_NAMES, _NAMES[1:]))])
@@ -222,7 +222,7 @@ def test_a_batch_of_renamed_edits_stops_at_its_work_budget(
     assert skipped.count("text_limit") > 60
 
 
-def _charged(text: str, rows: list[replay_core.BlockRewrite],
+def _charged(text: str, rows: list[stale_text.BlockRewrite],
              allowance: int = NO_BOUND, current: str = "current"
              ) -> tuple[str, str, int]:
     """How the edit `text`, made on "a", lands on a block holding `current`,
@@ -232,7 +232,7 @@ def _charged(text: str, rows: list[replay_core.BlockRewrite],
     return outcome.kind, outcome.text, outcome.reads
 
 
-def _pays(text: str, rows: list[replay_core.BlockRewrite], charge: int,
+def _pays(text: str, rows: list[stale_text.BlockRewrite], charge: int,
           current: str = "current") -> str:
     """The text it lands as, charged `charge` exactly: that much pays for
     it, and with less it stops and spends all there was."""
@@ -246,7 +246,7 @@ def _pays(text: str, rows: list[replay_core.BlockRewrite], charge: int,
     return landed
 
 
-def _step(*rows: tuple[RewriteKind, str, str]) -> list[replay_core.BlockRewrite]:
+def _step(*rows: tuple[RewriteKind, str, str]) -> list[stale_text.BlockRewrite]:
     """The rows `(kind, old, new)` of one step from "a" to "b"."""
     return [step_row(text_hash("a"), text_hash("b"), 0, 1, old, new, kind)
             for kind, old, new in rows]
@@ -297,7 +297,7 @@ def test_a_batch_pays_for_the_blocks_it_reads_for_a_link_typed_back(
     r = _post(client, [{"op": "update_text", "uid": uid, "text": "[[A]] y",
                         "base_text_hash": text_hash("a")} for uid in uids])
     assert r.status_code == 200, r.text[:300]
-    paid = MAX_BATCH_REPLAY_WORK // size
+    paid = MAX_BATCH_HISTORY_WORK // size
     assert [s["index"] for s in r.json()["skipped"]] == list(range(paid, ops))
     assert _text(seeded_config, uids[paid - 1]) == "[[Bb]] y"
     assert _text(seeded_config, uids[paid]) == current
@@ -331,7 +331,7 @@ def test_creates_and_edits_with_no_hash_pay_and_are_never_refused(
         return _scalar(seeded_config, "SELECT count(*) AS n FROM blocks"
                        " WHERE text = ?", (text,))
 
-    paid = MAX_BATCH_REPLAY_WORK // (
+    paid = MAX_BATCH_HISTORY_WORK // (
         len(_RENAMED) + 1_000 * 995 + ROW_CHARS)
     assert stored(f"[[{_NAMES[-1]}]] " * 1_000) == paid
     assert stored("A " * 1_000) == ops - paid
@@ -342,7 +342,7 @@ def test_once_renames_run_the_budget_out_later_renames_land_as_sent(
     # The first edit's renames stop with part of the budget left; that
     # spends it, so the small renames after it, each of which would fit in
     # what was left, have their links made plain.
-    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK", 900_000)
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK", 900_000)
     big = uid_of("rbw_ren_big")
     _retitle_history(seeded_config, big)
     small = [uid_of(f"rbw_ren_s{i:02d}") for i in range(10)]
@@ -373,8 +373,8 @@ def test_an_edit_of_the_current_text_spends_none_of_the_budget(
                              0, 1, "A", "B")) for i in range(50)),
         (stale, step_row(text_hash("[[A]]"), text_hash("[[B]]"), 0, 1,
                          "A", "B"))], [renamed(1, "A", "B")])
-    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
-                        10 * replay_core.ROW_CHARS)
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK",
+                        10 * stale_text.ROW_CHARS)
 
     r = _post(client, [
         {"op": "update_text", "uid": uid, "text": "[[A]] x",
@@ -386,7 +386,7 @@ def test_an_edit_of_the_current_text_spends_none_of_the_budget(
     assert _text(seeded_config, stale) == "[[B]] x"
 
 
-def test_a_replay_reads_no_rows_past_the_current_text(
+def test_a_walk_reads_no_rows_past_the_current_text(
         client, seeded_config, monkeypatch):
     # One row leads from the edit's base to the current text, and many lead
     # on from there. The walk ends at the current text, so it neither reads
@@ -399,8 +399,8 @@ def test_a_replay_reads_no_rows_past_the_current_text(
         *((uid, step_row(text_hash("[[B]]"), text_hash(f"after {i}"), 1, 2,
                          "A", "B")) for i in range(50))],
         [renamed(1, "A", "B")])
-    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
-                        10 * replay_core.ROW_CHARS)
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK",
+                        10 * stale_text.ROW_CHARS)
 
     r = _post(client, [{"op": "update_text", "uid": uid, "text": "[[A]] x",
                         "base_text_hash": text_hash("[[A]]")}])
@@ -434,7 +434,7 @@ def test_the_stale_titles_cost_one_pass_however_many_were_deleted(
         got = []
         work = loop_steps(MODULES, lambda: got.append(client.post(
             "/api/ops", json={
-                "client_id": client_id_of("replaywork"),
+                "client_id": client_id_of("historywork"),
                 "batch_id": batch_id_of(f"rbw_stale_{k:04d}"),
                 "seen_seq": seq_of(0),
                 "ops": [{"op": "create", "uid": uid_of(f"rbw_stl_{k:03d}"),
@@ -472,7 +472,7 @@ def test_a_stale_edit_costs_its_own_links_however_many_were_deleted(
         got = []
         work = loop_steps(MODULES, lambda: got.append(client.post(
             "/api/ops", json={
-                "client_id": client_id_of("replaywork"),
+                "client_id": client_id_of("historywork"),
                 "batch_id": batch_id_of(f"rbw_many_{k:04d}"),
                 "seen_seq": seq_of(0),
                 "ops": [{"op": "create",
@@ -495,13 +495,13 @@ def test_a_stale_edit_costs_its_own_links_however_many_were_deleted(
 _COPY_UID = uid_of("rbw_copy_02")
 
 
-def _over_limit_batch(text: str, rows: tuple[replay_core.BlockRewrite, ...],
+def _over_limit_batch(text: str, rows: tuple[stale_text.BlockRewrite, ...],
                       ops: int) -> int:
     """Loop steps of `ops` copies of one stale edit, the batch's budget
     threaded through them as `apply_batch` threads it. Each lands
     `over_limit`, and the budget never goes below 0."""
     def run() -> None:
-        allowance = replay_core.MAX_BATCH_REPLAY_WORK
+        allowance = stale_text.MAX_BATCH_HISTORY_WORK
         for _ in range(ops):
             outcome = classify(
                 text, text_hash(text), "current", rows, normalize_title,
@@ -544,7 +544,7 @@ def test_a_rename_then_a_copy_too_long_pays_for_the_rename(monkeypatch):
         return out
 
     monkeypatch.setattr(link_moves, "splice", counted)
-    monkeypatch.setattr(replay_core, "splice", counted)
+    monkeypatch.setattr(stale_text, "splice", counted)
 
     def chars(ops: int) -> int:
         built[0] = 0
@@ -556,7 +556,7 @@ def test_a_rename_then_a_copy_too_long_pays_for_the_rename(monkeypatch):
     assert large < 2 * small, (small, large)
 
 
-def _stops(text: str, rows: list[replay_core.BlockRewrite],
+def _stops(text: str, rows: list[stale_text.BlockRewrite],
            charge: int) -> None:
     """The edit stops at a limit, charged for what it scanned and built
     before; given less than that, it spends exactly what it was given."""

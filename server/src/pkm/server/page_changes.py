@@ -13,7 +13,7 @@ from pkm.database import Db
 from pkm.refs import CanonicalTitle, normalize_title
 from pkm.rename import rewrite_title_refs_map, spelled_or_canonical
 from pkm.server.block_authors import NOBODY
-from pkm.server.replay_core import delete_rows, rename_rows
+from pkm.server.stale_text import delete_rows, rename_rows
 from pkm.server.rewrite_log import (prune_block_rewrites,
                                     prune_page_deletions, record_deletion,
                                     record_rename, write_steps)

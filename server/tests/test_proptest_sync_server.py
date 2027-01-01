@@ -396,7 +396,7 @@ def test_conflicts_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
         assert anon.get("/__proptest/conflicts").status_code == 401
 
 
-def test_rewrite_teeth_drop_the_replay_rows_until_reset(client: TestClient) -> None:
+def test_rewrite_teeth_drop_the_rewrite_rows_until_reset(client: TestClient) -> None:
     try:
         assert client.post("/__proptest/rewrites/teeth",
                            json={"drop_replayed": True}).status_code == 200

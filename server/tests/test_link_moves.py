@@ -11,7 +11,7 @@ import pytest
 from hostile import count, event, with_floors
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-from replay_cases import NO_BOUND
+from stale_text_cases import NO_BOUND
 from scaling import loop_steps
 
 from pkm import refs, rename, spans, unlink

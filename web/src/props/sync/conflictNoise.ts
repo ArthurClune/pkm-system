@@ -24,7 +24,7 @@
 // the same client is noise again.
 //
 // A conflict is also allowed once the server has forgotten the rewrite the
-// edit missed. A stale edit replays through the recorded rename or page
+// edit missed. A stale edit follows the recorded rename or page
 // delete only while that record lasts (contracts/write-path.md
 // § Conflicts); past the retention it meets the ordinary conflict path.
 // CrossMidnight can move the clock that far while an edit is on its way.

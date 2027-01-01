@@ -10,7 +10,7 @@ import pytest
 
 from pkm.contracts.ops import BlockUid, ClientId, SyncSeq, text_hash
 from pkm.contracts.titles import CanonicalTitle
-from pkm.server import replay_core
+from pkm.server import stale_text
 from pkm.server.page_events import Fate, PageEvents, Window
 from pkm.test_data.ids import client_id_of, order_idx_of, raw_title_of, uid_of
 from props.harness import (FreshApp, fresh_app, read_db,
@@ -496,7 +496,7 @@ def test_a_dated_link_that_goes_plain_with_a_later_page_is_caught(
              *before[5:], ("send", D, first, second),
              ("send", "d2@2", second, third)]
     assert _play(steps) == ("[[Bb]] x", [])
-    monkeypatch.setattr(replay_core.RewriteStep, "age_for",
+    monkeypatch.setattr(stale_text.RewriteStep, "age_for",
                         lambda step, _: step.base_seq)
     expect_caught(lambda: _play(steps), "no_link_lost_unseen")
 
@@ -528,11 +528,11 @@ def test_a_link_a_user_typed_where_the_senders_is_unsure_is_kept(
 def _trusting(monkeypatch: pytest.MonkeyPatch,
               what: Literal["unnamed", "own_base_seq"]) -> None:
     """A walk is not in doubt for `what`."""
-    real = replay_core._in_doubt
+    real = stale_text._in_doubt
 
-    def in_doubt(asked: Sequence[replay_core._Asked],
-                 steps: Sequence[replay_core.RewriteStep],
-                 age: replay_core.TextAge, events: PageEvents,
+    def in_doubt(asked: Sequence[stale_text._Asked],
+                 steps: Sequence[stale_text.RewriteStep],
+                 age: stale_text.TextAge, events: PageEvents,
                  client_id: ClientId) -> bool:
         if what == "unnamed":
             asked = [one for one in asked if one.fate.kind != "unnamed"]
@@ -540,7 +540,7 @@ def _trusting(monkeypatch: pytest.MonkeyPatch,
             steps = [replace(step, own_base_seq=None) for step in steps]
         return real(asked, steps, age, events, client_id)
 
-    monkeypatch.setattr(replay_core, "_in_doubt", in_doubt)
+    monkeypatch.setattr(stale_text, "_in_doubt", in_doubt)
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -703,9 +703,9 @@ def test_a_link_typed_back_where_a_copy_had_one_is_kept(
     _typed_back_where_a_copy_had_a_link(gone, check)
     if check == "model_agrees":
         return
-    real = replay_core.land_text
+    real = stale_text.land_text
     monkeypatch.setattr(
-        replay_core, "land_text",
+        stale_text, "land_text",
         lambda *a, **k: real(*a, **k)._replace(brought=frozenset()))
     expect_caught(
         lambda: _typed_back_where_a_copy_had_a_link(gone, check), check)

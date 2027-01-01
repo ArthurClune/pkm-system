@@ -168,7 +168,7 @@ def test_rename_replay_applies_cleanly_onto_the_renamed_text(small_fixture):
         expected = (RENAME_REF_TEXT.replace("Perf Rename Source", RENAME_TARGET_TITLE)
                     + " (offline edit predating the rename)")
         assert text == expected
-        # replayed cleanly, not as a conflict
+        # applied cleanly, not as a conflict
         assert read(con, "SELECT COUNT(*) FROM conflict_headers").fetchone()[0] == 0
 
 

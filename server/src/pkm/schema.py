@@ -220,7 +220,7 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 --   inline   old_title = the target block uid, new_title = the copied text
 -- The allowed values are enforced by SQLite's CHECK and the RewriteKind type.
 -- A stale device's update_text walks from the text it was made on to the
--- text the block holds (replay_core.RewriteHistory): that says how old the
+-- text the block holds (stale_text.RewriteHistory): that says how old the
 -- edit is, and gives the copies for its refs to deleted blocks. Where its
 -- links went, page_renames and page_deletions say; only an older server
 -- reads the titles here. The rows of one before/after pair are one step, and
@@ -235,11 +235,11 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 -- its first write, and its event's seq (page_renames, page_deletions). A
 -- route with no event, a daily note's delete or the title migration, gives
 -- the head after its last write. For an op's, how old the text sent was, and
--- how far it was brought (replay_core.op_step).
+-- how far it was brought (stale_text.op_step).
 -- copy_seq is what an inline row's copied text is as of, NULL on the others,
 -- and sent_by the client whose op wrote the row, NULL on a route's.
 -- own_base_seq is on those of an op that replaced a route's step and kept its
--- base_seq (replay_core.in_place_of), since a draft on that text can be that
+-- base_seq (stale_text.in_place_of), since a draft on that text can be that
 -- old on any device: it is how old the op's own text was. Else NULL. A row
 -- with no base_seq is from before the five existed, and is not read.
 CREATE TABLE IF NOT EXISTS block_rewrites(

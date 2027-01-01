@@ -5,7 +5,7 @@ import { batchIdOf, canonicalTitleOf, clientIdOf, seqOf } from "../../test-helpe
 import { type BlockWrite, ownCopies } from "./ownCopies";
 import type { PageEvent } from "./pageEvents";
 
-const [FIRST, SECOND] = ["load-1", "load-2"].map(clientIdOf);
+const [FIRST, SECOND, THIRD] = ["load-1", "load-2", "load-3"].map(clientIdOf);
 
 /** An edit of `base` to `text` at the sync `seen`; hashless with no base. */
 const edit = (seen: number | undefined, base: string | null, text: string,
@@ -150,5 +150,65 @@ describe("the edit's walk", () => {
                   edit(5, "#Third", "#Third"),
                   edit(undefined, "#Third", "[[Second]] [[Second]]"),
                   edit(5, "[[Second]] [[Second]]", "[[Second]]"))).toEqual([3]);
+  });
+
+});
+
+describe("a text the block held, or was sent, more than once", () => {
+  const [text, more] = ["[[Second]] one", "[[Second]] one x"];
+  const typed = edit(0, null, text);
+  const undone = (seen: number): Edit[] => [edit(seen, text, more), edit(seen, more, text)];
+  const backAndOn: Change[] = [["Second", "Third"], ["Third", "Second"], ["Second", "Fourth"]];
+
+  test("an undo's own age is the next edit's, though the block held its text later", () => {
+    // so the server moves the link of that edit, and the last takes it out
+    expect(copies(typed, ...backAndOn, ...undone(0), edit(15, text, more),
+                  edit(15, more, "one", SECOND))).toEqual([4]);
+  });
+
+  test("the age the block gave it counts too, where that is lower", () => {
+    // Second is Fourth's page until 40, then another one that takes its name.
+    expect(copies(typed, ["Second", "Fourth"], ["Beta", "Third"], ...undone(0),
+                  edit(15, text, "two"), ["Fourth", "Proptest"], ["Second", "Fourth"],
+                  edit(15, "two", text), edit(45, text, more),
+                  edit(45, more, "[[Fourth]]", SECOND))).toEqual([6]);
+  });
+
+  // In the next two, a link read as of the last edit's sync would open a new
+  // page, and take out Fourth's.
+  test("another page load's edit is as old as the block's text, sent again since", () => {
+    expect(copies(typed, ...backAndOn, ...undone(0), edit(35, text, more, SECOND))).toEqual([]);
+  });
+
+  test("so it is where the text sent again went elsewhere than the block's", () => {
+    expect(copies(typed, ["Second", "Third"], ["Third", "Fourth"], ...undone(0),
+                  edit(20, text, more, SECOND))).toEqual([]);
+  });
+
+  test("but not where only page loads sent that text", () => {
+    expect(copies(["Second", "Fourth"], edit(0, "seed", text), ...undone(0),
+                  edit(15, text, more, SECOND))).toEqual([3]);
+  });
+
+  test("nor where it was sent after the rename that rewrote the block's", () => {
+    // Second is another page from 20. The third edit is read as of its sync,
+    // so it leaves no step, and the last has nothing of the server's to keep.
+    expect(copies(typed, ["Second", "Fourth"], ["Fourth", "Proptest"],
+                  edit(25, "[[Proptest]] one", "two"), ["Second", "Beta"],
+                  edit(25, "two", text), edit(35, text, more, SECOND),
+                  edit(35, more, "x", THIRD))).toEqual([3]);
+  });
+
+  test("a text sent after that rename keeps its own age", () => {
+    expect(copies(typed, ["Second", "Fourth"], ["Fourth", "Proptest"],
+                  edit(25, "[[Proptest]] one", "two"), ["Second", "Fourth"],
+                  edit(25, "two", text), edit(25, text, more),
+                  edit(35, more, "[[Fourth]]", SECOND))).toEqual([]);
+  });
+
+  test("a text the block came back to is walked from the last time", () => {
+    expect(copies(typed, ["Second", "Fourth"], ["Fourth", "Third"], ["Third", "Fourth"],
+                  edit(undefined, "[[Third]] one", "[[Third]] two"),
+                  edit(35, "[[Third]] two", "two", SECOND))).toEqual([2]);
   });
 });

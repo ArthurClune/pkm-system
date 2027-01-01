@@ -28,18 +28,22 @@ export interface BlockWrite {
   base?: Sha256Hex;
 }
 
-/** One rewrite of the block (contracts/write-path.md § The walk): the
- * journal positions it covers, low < seq <= high, and the page load whose edit
- * it was, null for a rename or delete. `held`: the block itself had the text
- * before at `low`, as before every rename or delete. */
-interface Step { low: number; high: number; by: ClientId | null; held: boolean }
+/** One rewrite of the block from a text to another (contracts/write-path.md
+ * § The walk): the journal positions it covers, low < seq <= high, and the
+ * page load whose edit it was, null for a rename or delete. `own`: the edit's
+ * took the `low` of an older one between the same texts, and this is how old
+ * the edit's own text was. */
+interface Step {
+  from: string;
+  to: string;
+  low: number;
+  high: number;
+  by: ClientId | null;
+  own?: number;
+}
 
-/** What the block went through since a device sent it a text: that text, then
- * what each step left. */
-interface Trail { texts: string[]; steps: Step[] }
-
-/** A step between two texts that the block itself held the first of. */
-interface Held { from: string; to: string; step: Step }
+/** Whether the block itself had the text before at `low`. */
+const heldFrom = (step: Step): boolean => step.by === null || step.own !== undefined;
 
 const linkTokens = (text: string) => scanGrammar(text).tokens.flatMap((t) =>
   (t.kind === "attribute" || t.kind === "page-ref" || t.kind === "hashtag") &&
@@ -68,49 +72,69 @@ const linksOf = (text: string): CanonicalTitle[] =>
 const countOf = (links: readonly CanonicalTitle[], title: CanonicalTitle): number =>
   links.filter((t) => t === title).length;
 
-/** `trail` one rewrite on. A block back at a text it had has not been
- * through what lies between: a walk ends where it meets the block's text. */
-function rewritten({ texts, steps }: Trail, step: Step, text: string): Trail {
-  const back = texts.indexOf(text);
-  return back >= 0 ? { texts: texts.slice(0, back + 1), steps: steps.slice(0, back) }
-    : { texts: [...texts, text], steps: [...steps, step] };
-}
-
 /** How old the edit's text is, and the last event that counts for it
- * (contracts/write-path.md § How old a text is). */
-function ageOf({ seen, load }: BlockWrite,
-               steps: readonly Step[]): { since: number; until: number } {
+ * (contracts/write-path.md § How old a text is). `route` is the newest step
+ * from the text it was made on that the block held. */
+function ageOf({ seen, load }: BlockWrite, steps: readonly Step[],
+               route: Step | undefined): { since: number; until: number } {
   const [first] = steps;
   if (seen === undefined) {
     return { since: first?.low ?? 0, until: steps.at(-1)?.high ?? 0 };
   }
-  const older = first !== undefined && (first.held || first.by === load);
-  return { since: older ? Math.min(seen, first.low) : seen, until: Infinity };
+  const lows = first === undefined ? []
+    : first.by === load ? [first.low, first.own ?? first.low]
+      : route !== undefined && first.low < route.high ? [route.low] : [];
+  return { since: Math.min(seen, ...lows), until: Infinity };
 }
 
 /** One block, as one device's edits and the events leave it. */
 class Block {
-  private trail: Trail | null = null;
-  private readonly held: Held[] = [];
+  private text: string | null = null;
+  /** One for each two texts, oldest first. */
+  private steps: Step[] = [];
 
   event(e: PageEvent): void {
-    if (this.trail === null) return;
-    const from = this.trail.texts[this.trail.texts.length - 1];
-    const to = relinked(from, (title) => follow(title, [e]));
-    if (to === from) return;
-    const step: Step = { low: e.seq - 1, high: e.seq, by: null, held: true };
-    this.held.push({ from, to, step });
-    this.trail = rewritten(this.trail, step, to);
+    if (this.text === null) return;
+    const from = this.text;
+    this.text = relinked(from, (title) => follow(title, [e]));
+    if (this.text !== from) {
+      this.keep({ from, to: this.text, low: e.seq - 1, high: e.seq, by: null });
+    }
+  }
+
+  private between(from: string, to: string): Step | undefined {
+    return this.steps.find((s) => s.from === from && s.to === to);
+  }
+
+  private keep(step: Step): void {
+    const older = this.between(step.from, step.to);
+    this.steps = [...this.steps.filter((s) => s !== older), step];
+  }
+
+  /** The steps from the text with this hash to the block's, or null where
+   * none lead there. */
+  private walk(base: Sha256Hex | undefined): Step[] | null {
+    const texts = [this.text, ...this.steps.map((s) => s.from)];
+    let at = texts.find((t) => t !== null && base === sha256Hex(t));
+    if (at === undefined) return null;
+    const taken: Step[] = [];
+    while (at !== this.text) {
+      const next = this.steps.filter((s) => s.from === at && !taken.includes(s)).at(-1);
+      if (next === undefined) return null;
+      taken.push(next);
+      at = next.to;
+    }
+    return taken;
   }
 
   /** The edit lands; whether the server keeps the text it overwrites, though
    * the edit's walk ends there. `standing` are the events it holds then. */
   edit(write: BlockWrite, standing: readonly PageEvent[]): boolean {
-    const { texts, steps: all } = this.trail ?? { texts: [], steps: [] };
-    const start = texts.findIndex((t) => write.base === sha256Hex(t));
-    const steps = start < 0 ? [] : all.slice(start);
+    const walked = this.walk(write.base);
+    const steps = walked ?? [];
     const [first] = steps;
-    const age = ageOf(write, steps);
+    const route = this.steps.filter((s) => s.from === first?.from && heldFrom(s)).at(-1);
+    const age = ageOf(write, steps, route);
     const counting = eventsAfter(standing, age.since).filter((e) => e.seq <= age.until);
     const again = (title: CanonicalTitle): boolean =>
       write.seen !== undefined && age.since < write.seen &&
@@ -119,7 +143,7 @@ class Block {
       again(title) ? eventsAfter(counting, write.seen ?? 0) : counting;
     const lands = relinked(write.text, (title) => follow(title, eventsFor(title)));
 
-    const [had, has] = [linksOf(texts.at(-1) ?? ""), linksOf(lands)];
+    const [had, has] = [linksOf(this.text ?? ""), linksOf(lands)];
     const moved = linksOf(write.text).filter((t) => follow(t, eventsFor(t)).seqs.length > 0);
     const typedBack = moved.some((title) => {
       const fate = follow(title, eventsFor(title));
@@ -133,25 +157,22 @@ class Block {
        (first.by !== write.load || moved.some(again)));
     const takesOut = had.some((title) => countOf(has, title) < countOf(had, title));
 
-    this.trail = { texts: [write.text], steps: [] };
     if (lands !== write.text) {
       const head = standing.at(-1)?.seq ?? 0;
-      const step = this.inPlace(write.text, lands, {
-        low: age.since, high: Math.min(age.until, head), by: write.load, held: false });
-      this.trail = rewritten(this.trail, step, lands);
+      this.keep(this.inPlace({ from: write.text, to: lands, low: age.since,
+                               high: Math.min(age.until, head), by: write.load }));
     }
-    return start >= 0 && (typedBack || (inDoubt && takesOut));
+    this.text = lands;
+    return walked !== null && (typedBack || (inDoubt && takesOut));
   }
 
   /** The step an edit leaves, which keeps the age of one between the same two
    * texts where the block had the first (contracts/write-path.md § The step
    * an op leaves). */
-  private inPlace(from: string, to: string, step: Step): Step {
-    const older = this.held.filter((h) => h.from === from && h.to === to).at(-1)?.step;
-    if (older === undefined || step.low >= older.high) return step;
-    const kept = { ...step, low: older.low, high: Math.max(step.high, older.high), held: true };
-    this.held.push({ from, to, step: kept });
-    return kept;
+  private inPlace(step: Step): Step {
+    const older = this.between(step.from, step.to);
+    if (older === undefined || !heldFrom(older) || step.low >= older.high) return step;
+    return { ...step, low: older.low, own: step.low };
   }
 }
 

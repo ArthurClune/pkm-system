@@ -65,6 +65,7 @@ const stubServer = (): ServerControl => ({
   setEchoTeeth: unstubbed("setEchoTeeth"),
   setStaleTeeth: unstubbed("setStaleTeeth"),
   setRewriteTeeth: unstubbed("setRewriteTeeth"),
+  setAgeTeeth: unstubbed("setAgeTeeth"),
   setLimitTeeth: unstubbed("setLimitTeeth"),
   setStrictLimitTeeth: unstubbed("setStrictLimitTeeth"),
   changes: unstubbed("changes"),

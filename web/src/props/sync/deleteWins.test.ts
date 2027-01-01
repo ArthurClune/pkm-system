@@ -3,7 +3,8 @@ import type { BatchId, SyncSeq } from "../../api/brands";
 import { BEYOND_ANY_SEQ, deleteWins, type DeleteWinsRun, lentNamers, replaySeenSeq,
          staleNamers, withSeenSeq } from "./deleteWins";
 import { journalMarks } from "./pageEvents";
-import type { DeleteRecord, RenameRecord } from "./serverControl";
+import type { AppliedRecord, DeleteRecord, RenameRecord } from "./serverControl";
+import { sha256Hex } from "../../replica/sha256";
 import { batchIdOf, canonicalTitleOf, pageIdOf, seqOf, uidOf } from "../../test-helpers";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -66,6 +67,9 @@ describe("withSeenSeq", () => {
 
 const id = (s: string): BatchId => batchIdOf(s);
 
+const at = (batch: string, head: number): AppliedRecord =>
+  ({ batch_id: id(batch), applied_at: 1000, head: seqOf(head) });
+
 const body = (ops: unknown[], seen?: number): string =>
   JSON.stringify({ client_id: "c", batch_id: "x", ops,
                    ...(seen === undefined ? {} : { seen_seq: seen }) });
@@ -94,7 +98,7 @@ const snap = (pages: Pages, blocks: [string, number][] = []): DeleteWinsRun["sna
 /** b1 lands, Second is deleted after it at seq 20, then b2 (whose body is
  * given) lands; Second exists at quiescence unless `pages` says otherwise. */
 const run = (b2: string, over: Partial<DeleteWinsRun> = {}): DeleteWinsRun => ({
-  applied: [{ batch_id: id("b1"), applied_at: 1000 }, { batch_id: id("b2"), applied_at: 1000 }],
+  applied: [at("b1", 5), at("b2", 30)],
   committed: new Map([[id("b1"), body([])], [id("b2"), b2]]),
   renames: [],
   deletes: [del()],
@@ -242,8 +246,7 @@ describe("deleteWins", () => {
 
   test("a batch clock past the retention window prunes nothing, so the delete is still checked", () => {
     const r = run(body([createOn("Second")], 10), {
-      applied: [{ batch_id: id("b1"), applied_at: 1000 },
-                { batch_id: id("b2"), applied_at: 1000 + 31 * DAY }] });
+      applied: [at("b1", 5), { ...at("b2", 30), applied_at: 1000 + 31 * DAY }] });
     expect(deleteWins(r)).toHaveLength(1);
   });
 
@@ -307,6 +310,81 @@ describe("deleteWins", () => {
         renames: [rename({ seq: seqOf(15), ord: 1, after_batch_id: null, at: long })],
         deletes: [earlier("Second"), del({ ord: 2, at: long })] });
       expect(deleteWins(r)).toEqual([]);
+    });
+  });
+
+  describe("an edit hashed on an older text", () => {
+    // b1 links Second, which is deleted at 20. Third takes its title at 25
+    // and is deleted at 30. b2's device had synced at 22.
+    const text = "[[Second]] a";
+    const link = (over: object = {}): string => body(
+      [{ op: "update_text", uid: "pt_seed_1", text: "[[Second]] b",
+         base_text_hash: sha256Hex(text), ...over }], 22);
+    const r = (b2: string, blocks: [string, number][] = [["pt_seed_1", 1]],
+               first = text): DeleteWinsRun => run(b2, {
+      committed: new Map([
+        [id("b1"), body([{ op: "update_text", uid: "pt_seed_1", text: first }], 5)],
+        [id("b2"), b2]]),
+      renames: [rename({ after_batch_id: id("b1") })],
+      deletes: [del(), del({ seq: seqOf(30), ord: 3, uids: [] })],
+      snapshot: snap([[1, "Proptest"], [2, "Second"]], blocks) });
+
+    test("is as old as that text, not as its sync", () => {
+      expect(deleteWins(r(link()))).toHaveLength(1);
+      expect(lentNamers(r(link()))).toEqual([]);
+    });
+
+    test("one with no hash is as old as its sync", () => {
+      expect(deleteWins(r(link({ base_text_hash: undefined })))).toEqual([]);
+      expect(lentNamers(r(link({ base_text_hash: undefined })))).toEqual([id("b2")]);
+    });
+
+    test("so may one be of a block gone since, whose text was parked", () => {
+      expect(deleteWins(r(link(), []))).toEqual([]);
+    });
+
+    test("or of a block whose text a deleted block's went into", () => {
+      const ref = `${text} ((pt_sec_1))`;
+      expect(deleteWins(r(link({ base_text_hash: sha256Hex(ref) }), undefined, ref)))
+        .toEqual([]);
+    });
+  });
+
+  describe("a title that a link of another one is followed to", () => {
+    // Second becomes Fourth at 15, which is deleted at 20.
+    const moved = (b2: string, over: Partial<DeleteWinsRun> = {}): DeleteWinsRun => run(b2, {
+      renames: [rename({ old_title: canonicalTitleOf("Second"),
+                         new_title: canonicalTitleOf("Fourth"), seq: seqOf(15), ord: 0,
+                         after_batch_id: id("b1") })],
+      deletes: [del({ title: canonicalTitleOf("Fourth") })],
+      snapshot: snap([[1, "Proptest"], [2, "Fourth"]], [["pt_seed_1", 1]]), ...over });
+
+    test("is no reason for the page while the delete counts", () => {
+      expect(deleteWins(moved(body([createOn("Second")], 10)))).toHaveLength(1);
+    });
+
+    test("but is once a later delete has made the server forget it", () => {
+      const pruned = del({ title: canonicalTitleOf("Third"), seq: seqOf(22), ord: 2,
+                           at: 1000 + 31 * DAY, uids: [] });
+      expect(deleteWins(moved(body([createOn("Second")], 10), {
+        deletes: [del({ title: canonicalTitleOf("Fourth") }), pruned] }))).toEqual([]);
+    });
+
+    test("or where an edit with no seen_seq reaches the rename alone", () => {
+      const text = "[[Second]] a";
+      const b2 = (named: string): string => body([
+        { op: "update_text", uid: "pt_seed_1", text: named, base_text_hash: sha256Hex(text) }]);
+      const turns = (named: string): DeleteWinsRun => moved(b2(named), {
+        // b3 types over the link, between the rename and the delete
+        applied: [at("b1", 1), at("b3", 16), at("b2", 20)],
+        committed: new Map([
+          [id("b1"), body([{ op: "update_text", uid: "pt_seed_1", text }], 1)],
+          [id("b3"), body([{ op: "update_text", uid: "pt_seed_1", text: "z",
+                             base_text_hash: sha256Hex("[[Fourth]] a") }], 16)],
+          [id("b2"), b2(named)]]),
+        deletes: [del({ title: canonicalTitleOf("Fourth"), after_batch_id: id("b3") })] });
+      expect(deleteWins(turns("[[Second]] b"))).toEqual([]);
+      expect(deleteWins(turns("[[Third]] b"))).toHaveLength(1);
     });
   });
 

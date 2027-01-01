@@ -34,7 +34,7 @@ describe("overwrittenTarget", () => {
 });
 
 const at = (batch: string, ms = 0): ConflictNoiseRun["applied"][number] =>
-  ({ batch_id: id(batch), applied_at: ms });
+  ({ batch_id: id(batch), applied_at: ms, head: seqOf(0) });
 
 const run = (over: Partial<ConflictNoiseRun> = {}): ConflictNoiseRun => ({
   applied: [at("a1"), at("b1"), at("a2")],

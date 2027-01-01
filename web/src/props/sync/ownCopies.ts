@@ -11,12 +11,17 @@
 //     this one's is older than its sync, and a page has left one of its
 //     titles since then.
 // This follows one block's links through its edits and the events, and says
-// at which edits the contract has the server keep a copy.
-import type { BatchId, CanonicalTitle, ClientId, Sha256Hex } from "../../api/brands";
+// at which edits the contract has the server keep a copy. Who sends the edits
+// does not matter to it, so it says how old any edit's text is too
+// (deleteWins.ts), but for a limit or a budget the server came to.
+import type { BatchId, BlockUid, CanonicalTitle, ClientId, Sha256Hex } from "../../api/brands";
 import { isRefTitle, scanGrammar } from "../../grammar/scan";
 import { sha256Hex } from "../../replica/sha256";
-import { canonicalTitleOf } from "../../test-helpers";
-import { eventsAfter, type Fate, firstAfter, follow, type PageEvent, standingAt } from "./pageEvents";
+import { canonicalTitleOf, clientIdOf, shaOf, uidOf } from "../../test-helpers";
+import { asSynced, counting, type Fate, firstAfter, follow, type PageEvent, readAgain,
+         RECORD_RETENTION_MS, standingAt, type TextAge } from "./pageEvents";
+import type { AppliedRecord } from "./serverControl";
+import { record } from "./wire";
 
 /** One text write of the block, as its batch sent it. */
 export interface BlockWrite {
@@ -28,16 +33,44 @@ export interface BlockWrite {
   base?: Sha256Hex;
 }
 
+/** The text writes that an ops body makes, each with its block. */
+export function blockWrites(batch: BatchId, body: string): { uid: BlockUid; write: BlockWrite }[] {
+  const parsed = record(JSON.parse(body), "committed body");
+  const ops: unknown[] = Array.isArray(parsed.ops) ? parsed.ops : [];
+  return ops.flatMap((raw) => {
+    const op = record(raw, "committed op");
+    if ((op.op !== "create" && op.op !== "update_text") || typeof op.uid !== "string" ||
+        typeof op.text !== "string") return [];
+    return [{ uid: uidOf(op.uid), write: {
+      batch, load: clientIdOf(String(parsed.client_id)), text: op.text,
+      ...(typeof parsed.seen_seq === "number" ? { seen: parsed.seen_seq } : {}),
+      ...(typeof op.base_text_hash === "string" ? { base: shaOf(op.base_text_hash) } : {}) } }];
+  });
+}
+
+/** What the server made of a write, by the contract. */
+export interface Landing {
+  write: BlockWrite;
+  age: TextAge;
+  /** The text the block was left with. */
+  text: string;
+  /** Why the text before it is kept in a copy: somebody typed in the block
+   * since the edit's base, or a link the edit takes out may be one typed
+   * since (§ A link typed back). */
+  copy: "typed in" | "link" | null;
+}
+
 /** One rewrite of the block from a text to another (contracts/write-path.md
- * § The walk): the journal positions it covers, low < seq <= high, and the
- * page load whose edit it was, null for a rename or delete. `own`: the edit's
- * took the `low` of an older one between the same texts, and this is how old
- * the edit's own text was. */
+ * § The walk): the journal positions it covers, low < seq <= high, when it was
+ * made, and the page load whose edit it was, null for a rename or delete.
+ * `own`: the edit's took the `low` of an older one between the same texts, and
+ * this is how old the edit's own text was. */
 interface Step {
   from: string;
   to: string;
   low: number;
   high: number;
+  at: number;
   by: ClientId | null;
   own?: number;
 }
@@ -72,33 +105,33 @@ const linksOf = (text: string): CanonicalTitle[] =>
 const countOf = (links: readonly CanonicalTitle[], title: CanonicalTitle): number =>
   links.filter((t) => t === title).length;
 
-/** How old the edit's text is, and the last event that counts for it
- * (contracts/write-path.md § How old a text is). `route` is the newest step
- * from the text it was made on that the block held. */
+/** How old the edit's text is (contracts/write-path.md § How old a text is).
+ * `route` is the newest step from the text it was made on that the block
+ * held. */
 function ageOf({ seen, load }: BlockWrite, steps: readonly Step[],
-               route: Step | undefined): { since: number; until: number } {
+               route: Step | undefined): TextAge {
   const [first] = steps;
-  if (seen === undefined) {
-    return { since: first?.low ?? 0, until: steps.at(-1)?.high ?? 0 };
-  }
-  const lows = first === undefined ? []
-    : first.by === load ? [first.low, first.own ?? first.low]
-      : route !== undefined && first.low < route.high ? [route.low] : [];
-  return { since: Math.min(seen, ...lows), until: Infinity };
+  if (first === undefined) return asSynced(seen);
+  if (seen === undefined) return { since: first.low, until: steps.at(-1)?.high ?? 0 };
+  const lows = first.by === load ? [first.low, first.own ?? first.low]
+    : route !== undefined && first.low < route.high ? [route.low] : [];
+  return { since: Math.min(seen, ...lows), until: Infinity, seen };
 }
 
-/** One block, as one device's edits and the events leave it. */
+/** One block, as the edits of it and the events leave it. */
 class Block {
+  /** Null before the first write seen: its text then is not known. */
   private text: string | null = null;
   /** One for each two texts, oldest first. */
   private steps: Step[] = [];
 
   event(e: PageEvent): void {
+    this.steps = this.steps.filter((s) => s.at >= e.at - RECORD_RETENTION_MS);
     if (this.text === null) return;
     const from = this.text;
     this.text = relinked(from, (title) => follow(title, [e]));
     if (this.text !== from) {
-      this.keep({ from, to: this.text, low: e.seq - 1, high: e.seq, by: null });
+      this.keep({ from, to: this.text, low: e.seq - 1, high: e.seq, at: e.at, by: null });
     }
   }
 
@@ -111,36 +144,33 @@ class Block {
     this.steps = [...this.steps.filter((s) => s !== older), step];
   }
 
-  /** The steps from the text with this hash to the block's, or null where
-   * none lead there. */
-  private walk(base: Sha256Hex | undefined): Step[] | null {
+  /** The steps from the text with this hash, and whether they lead to the
+   * block's. */
+  private walk(base: Sha256Hex): { steps: Step[]; reached: boolean } {
     const texts = [this.text, ...this.steps.map((s) => s.from)];
     let at = texts.find((t) => t !== null && base === sha256Hex(t));
-    if (at === undefined) return null;
-    const taken: Step[] = [];
-    while (at !== this.text) {
-      const next = this.steps.filter((s) => s.from === at && !taken.includes(s)).at(-1);
-      if (next === undefined) return null;
-      taken.push(next);
+    const steps: Step[] = [];
+    while (at !== undefined && at !== this.text) {
+      const end = steps.at(-1)?.high ?? 0;
+      const next = this.steps.filter((s) =>
+        s.from === at && s.low >= end && !steps.includes(s)).at(-1);
+      if (next === undefined) return { steps, reached: false };
+      steps.push(next);
       at = next.to;
     }
-    return taken;
+    return { steps, reached: at !== undefined };
   }
 
-  /** The edit lands; whether the server keeps the text it overwrites, though
-   * the edit's walk ends there. `standing` are the events it holds then. */
-  edit(write: BlockWrite, standing: readonly PageEvent[]): boolean {
-    const walked = this.walk(write.base);
-    const steps = walked ?? [];
+  /** The write lands. `standing` are the events the server holds then. */
+  write(write: BlockWrite, { head, applied_at }: AppliedRecord,
+        standing: readonly PageEvent[]): Landing {
+    const { steps, reached } = write.base === undefined || this.text === null
+      ? { steps: [], reached: true }
+      : this.walk(write.base);
     const [first] = steps;
     const route = this.steps.filter((s) => s.from === first?.from && heldFrom(s)).at(-1);
     const age = ageOf(write, steps, route);
-    const counting = eventsAfter(standing, age.since).filter((e) => e.seq <= age.until);
-    const again = (title: CanonicalTitle): boolean =>
-      write.seen !== undefined && age.since < write.seen &&
-      follow(title, counting).kind === "unnamed";
-    const eventsFor = (title: CanonicalTitle): PageEvent[] =>
-      again(title) ? eventsAfter(counting, write.seen ?? 0) : counting;
+    const eventsFor = (title: CanonicalTitle): PageEvent[] => counting(title, standing, age);
     const lands = relinked(write.text, (title) => follow(title, eventsFor(title)));
 
     const [had, has] = [linksOf(this.text ?? ""), linksOf(lands)];
@@ -154,16 +184,18 @@ class Block {
     });
     const inDoubt = steps.slice(1).some((s) => s.by !== null) ||
       (first !== undefined && first.by !== null &&
-       (first.by !== write.load || moved.some(again)));
+       (first.by !== write.load || moved.some((t) => readAgain(t, standing, age))));
     const takesOut = had.some((title) => countOf(has, title) < countOf(had, title));
+    const copy = write.base === undefined || lands === this.text ? null
+      : !reached ? "typed in" : typedBack || (inDoubt && takesOut) ? "link" : null;
 
     if (lands !== write.text) {
-      const head = standing.at(-1)?.seq ?? 0;
       this.keep(this.inPlace({ from: write.text, to: lands, low: age.since,
-                               high: Math.min(age.until, head), by: write.load }));
+                               high: Math.min(age.until, head), at: applied_at,
+                               by: write.load }));
     }
     this.text = lands;
-    return walked !== null && (typedBack || (inDoubt && takesOut));
+    return { write, age, text: lands, copy };
   }
 
   /** The step an edit leaves, which keeps the age of one between the same two
@@ -172,23 +204,30 @@ class Block {
   private inPlace(step: Step): Step {
     const older = this.between(step.from, step.to);
     if (older === undefined || !heldFrom(older) || step.low >= older.high) return step;
-    return { ...step, low: older.low, own: step.low };
+    return { ...step, low: older.low, high: Math.max(step.high, older.high), own: step.low };
   }
 }
 
-/** The batches at which the contract has the server keep a copy of a block's
- * text, by `writes`, every write of it, all one device's, in commit order. */
-export function ownCopies(writes: readonly BlockWrite[], events: readonly PageEvent[],
-                          applied: readonly { batch_id: BatchId }[]): Set<BatchId> {
+/** What each of `writes` came to: every write of one block, in commit order. */
+export function landings(writes: readonly BlockWrite[], events: readonly PageEvent[],
+                         applied: readonly AppliedRecord[]): Landing[] {
   const at = new Map(applied.map((r, i) => [r.batch_id, i]));
   const place = firstAfter(applied);
   const block = new Block();
   let next = 0;
-  return new Set(writes.flatMap((write) => {
-    const row = at.get(write.batch) ?? applied.length;
+  return writes.flatMap((write) => {
+    const row = at.get(write.batch);
+    if (row === undefined) return [];
     for (; next < events.length && place(events[next]) <= row; next += 1) {
       block.event(events[next]);
     }
-    return block.edit(write, standingAt(events, applied, row)) ? [write.batch] : [];
-  }));
+    return [block.write(write, applied[row], standingAt(events, applied, row))];
+  });
 }
+
+/** The batches at which the contract has the server keep a copy of a block's
+ * text, by `writes`, every write of it, all one device's, in commit order. */
+export const ownCopies = (writes: readonly BlockWrite[], events: readonly PageEvent[],
+                          applied: readonly AppliedRecord[]): Set<BatchId> =>
+  new Set(landings(writes, events, applied)
+    .flatMap(({ write, copy }) => copy === "link" ? [write.batch] : []));

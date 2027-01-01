@@ -82,6 +82,10 @@ export interface ServerControl {
    * edit of the block conflicts: a deliberate corruption for the oracle's
    * teeth. A reset turns it off. */
   setRewriteTeeth(on: boolean): Promise<void>;
+  /** While on, an edit's text is as old as its batch's sync, whatever text it
+   * was made on, so it can bring a page deleted before that sync back: a
+   * deliberate corruption for the oracle's teeth. A reset turns it off. */
+  setAgeTeeth(on: boolean): Promise<void>;
   /** With `off`, POST /api/ops judges no text against the length and
    * nesting limits, so it stores a text enqueueBatch refuses: a deliberate
    * corruption for the ops suite's teeth. A reset turns the limits back
@@ -161,6 +165,7 @@ function control(cookie: string, signal?: AbortSignal): ServerControl {
     setRewriteTeeth: async (on) => {
       await post("/__proptest/rewrites/teeth", { drop_replayed: on });
     },
+    setAgeTeeth: async (on) => { await post("/__proptest/age/teeth", { as_synced: on }); },
     setLimitTeeth: async (off) => { await post("/__proptest/limits/teeth", { off }); },
     setStrictLimitTeeth: async (on) => { await post("/__proptest/limits/strict", { on }); },
     changes: async (since) =>

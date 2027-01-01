@@ -302,6 +302,33 @@ test("a stale batch may make a page whose title was only lent to one deleted", a
   expect(await device.findings()).toEqual([]);
 });
 
+/** A device links Second, syncs once the page is deleted, and types on in that
+ * text after another page had the title and was deleted under it. By its sync
+ * the title was only lent, and by the text it is a deleted page's. */
+async function olderThanItsSync(): Promise<Posted> {
+  const device = new Posted();
+  await device.edit("load-1", await server.latestSeq(), "fixture 1", "[[Second]] a");
+  await deletePage("Second");
+  const seen = await server.latestSeq();
+  await renamePage("Proptest", "Second");
+  await deletePage("Second");
+  await device.edit("load-1", seen, "[[Second]] a", "[[Second]] b");
+  return device;
+}
+
+test("an edit of a text from before a delete leaves the page deleted", async () => {
+  const device = await olderThanItsSync();
+  expect(await pageTitles()).not.toContain("Second");
+  expect(await device.findings()).toEqual([]);
+});
+
+test("one read as of its sync, the page back, trips delete wins", async () => {
+  await server.setAgeTeeth(true);
+  const device = await olderThanItsSync();
+  expect(await pageTitles()).toContain("Second");
+  expect((await device.findings())[0]).toMatch(/^Second was deleted .* and exists/);
+});
+
 /** The copies a device's own edits leave by the contract (ownCopies.ts), drawn
  * too seldom to rely on. */
 const OWN_COPIES: Record<string, (device: Posted, seen: SyncSeq) => Promise<string>> = {

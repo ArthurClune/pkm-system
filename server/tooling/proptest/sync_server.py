@@ -56,7 +56,7 @@ from pkm.server.ops_apply import BatchEffects, apply_batch
 from pkm.server.ops_core import (Effect, JudgedBatch, OpTextLimitViolation,
                                  find_op_text_limit_violation, judge_batch,
                                  rewrite_effects)
-from pkm.server.replay_core import RewriteStep
+from pkm.server.replay_core import RewriteStep, TextAge, text_age
 from pkm.server.run import serve as serve_as_production
 from pkm.server.rewrite_log import SeenEvents, load_events
 from pkm.text_limits import TextLimitViolation
@@ -264,6 +264,21 @@ def _rewrite_effects_with_teeth(
                            client_id)
 
 
+# Harness-only teeth for "delete wins" again: while armed, an edit's text is as
+# old as its batch's sync, whatever its walk says, so an edit of an older text
+# can bring a deleted page back. ops_apply reads text_age through its module
+# global, which build_app points here; disarmed, it is the real function.
+# Reset disarms it, as it does _stale_teeth.
+_age_teeth = {"as_synced": False}
+
+
+def _text_age_with_teeth(seen: SyncSeq | None, steps: Sequence[RewriteStep],
+                         client_id: ClientId, route: RewriteStep | None = None
+                         ) -> TextAge | None:
+    blind = _age_teeth["as_synced"] and seen is not None
+    return text_age(seen, () if blind else steps, client_id, route)
+
+
 # Harness-only teeth for the ops property's "rejection" check. With "off",
 # /api/ops judges no text against the length and nesting limits, as before
 # the limits existed, so the server stores a text the replica's enqueue
@@ -313,6 +328,10 @@ class _StaleTeethBody(StrictModel):
 
 class _RewriteTeethBody(StrictModel):
     drop_replayed: bool
+
+
+class _AgeTeethBody(StrictModel):
+    as_synced: bool
 
 
 class _LimitTeethBody(StrictModel):
@@ -388,6 +407,8 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
     _stale_teeth["empty"] = False
     ops_apply.rewrite_effects = _rewrite_effects_with_teeth
     _rewrite_teeth["drop_replayed"] = False
+    ops_apply.text_age = _text_age_with_teeth
+    _age_teeth["as_synced"] = False
     ops_core.find_op_text_limit_violation = _find_op_text_limit_violation_with_teeth
     _limit_teeth["off"] = _limit_teeth["at_limit"] = False
 
@@ -407,6 +428,7 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         echo["drop_cross_page_title"] = False
         _stale_teeth["empty"] = False
         _rewrite_teeth["drop_replayed"] = False
+        _age_teeth["as_synced"] = False
         _limit_teeth["off"] = _limit_teeth["at_limit"] = False
         return {"db_path": str(db_path)}
 
@@ -516,6 +538,11 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
     def rewrite_teeth(body: _RewriteTeethBody) -> dict:
         _rewrite_teeth["drop_replayed"] = body.drop_replayed
         return {"drop_replayed": body.drop_replayed}
+
+    @app.post("/__proptest/age/teeth", dependencies=[Depends(require_auth)])
+    def age_teeth(body: _AgeTeethBody) -> dict:
+        _age_teeth["as_synced"] = body.as_synced
+        return {"as_synced": body.as_synced}
 
     @app.post("/__proptest/limits/teeth", dependencies=[Depends(require_auth)])
     def limit_teeth(body: _LimitTeethBody) -> dict:

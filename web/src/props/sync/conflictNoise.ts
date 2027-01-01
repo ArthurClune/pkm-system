@@ -31,13 +31,12 @@
 //
 // Nor is one that a device's own edits leave where the server cannot tell a
 // link the device takes out from one typed since (ownCopies.ts).
-import type { BatchId, BlockUid, CanonicalTitle, ClientId, Sha256Hex } from "../../api/brands";
+import type { BatchId, BlockUid, CanonicalTitle, ClientId } from "../../api/brands";
 import { extractRefs } from "../../grammar/refs";
-import { clientIdOf, shaOf, uidOf } from "../../test-helpers";
-import { type BlockWrite, ownCopies } from "./ownCopies";
+import { uidOf } from "../../test-helpers";
+import { type BlockWrite, blockWrites, ownCopies } from "./ownCopies";
 import { pageEvents, RECORD_RETENTION_MS } from "./pageEvents";
-import type { ConflictRecord, DeleteRecord, RenameRecord } from "./serverControl";
-import { record } from "./wire";
+import type { AppliedRecord, ConflictRecord, DeleteRecord, RenameRecord } from "./serverControl";
 
 const OVERWRITTEN = / — overwritten by \(\(([^()\s]+)\)\)$/;
 
@@ -50,7 +49,7 @@ export function overwrittenTarget(header: string): BlockUid | null {
 
 export interface ConflictNoiseRun {
   /** applied_batches in commit order, each with the clock it ran at. */
-  applied: readonly { batch_id: BatchId; applied_at: number }[];
+  applied: readonly AppliedRecord[];
   /** Client name -> the request bodies its transport committed, by batch. */
   committedBy: ReadonlyMap<string, ReadonlyMap<BatchId, string>>;
   /** Batches sent from a client's in-memory lane after a failed local write. */
@@ -62,35 +61,23 @@ export interface ConflictNoiseRun {
   deletes: readonly DeleteRecord[];
 }
 
-/** One applied batch's text writes: its client, the page load that sent it,
- * its seen_seq and, for each uid it created or update_text'ed, the texts it
- * sent, each with the hash of the text it was made on. */
+/** One applied batch's text writes: its client and, for each uid it created or
+ * update_text'ed, what it sent. */
 interface TextWrite {
   batch: BatchId;
   client: string;
-  load: ClientId;
-  seen?: number;
-  texts: Map<BlockUid, { text: string; base?: Sha256Hex }[]>;
+  texts: Map<BlockUid, BlockWrite[]>;
 }
 
 function textWrites(run: Pick<ConflictNoiseRun, "applied" | "committedBy">): TextWrite[] {
   return run.applied.flatMap(({ batch_id }) => [...run.committedBy].flatMap(([client, committed]) => {
     const body = committed.get(batch_id);
     if (body === undefined) return [];
-    const parsed = record(JSON.parse(body), "committed body");
-    const ops: unknown[] = Array.isArray(parsed.ops) ? parsed.ops : [];
     const texts: TextWrite["texts"] = new Map();
-    for (const raw of ops) {
-      const op = record(raw, "committed op");
-      if ((op.op !== "create" && op.op !== "update_text") || typeof op.uid !== "string" ||
-          typeof op.text !== "string") continue;
-      const uid = uidOf(op.uid);
-      texts.set(uid, [...texts.get(uid) ?? [], {
-        text: op.text,
-        ...(typeof op.base_text_hash === "string" ? { base: shaOf(op.base_text_hash) } : {}) }]);
+    for (const { uid, write } of blockWrites(batch_id, body)) {
+      texts.set(uid, [...texts.get(uid) ?? [], write]);
     }
-    return [{ batch: batch_id, client, load: clientIdOf(String(parsed.client_id)), texts,
-              ...(typeof parsed.seen_seq === "number" ? { seen: parsed.seen_seq } : {}) }];
+    return [{ batch: batch_id, client, texts }];
   }));
 }
 
@@ -208,11 +195,12 @@ function rewriteExpired(run: ConflictNoiseRun, writes: readonly TextWrite[],
 }
 
 /** Whether the contract has the server keep a copy where `batch` edits
- * `uid`, a block that only one device writes. */
+ * `uid`, a block that only one device writes. Where the batch edits it twice,
+ * a copy due at either edit excuses one at the other: the header log does not
+ * say which edit wrote it. */
 function ownEditsCopy(run: ConflictNoiseRun, writes: readonly TextWrite[],
                       batch: BatchId, uid: BlockUid): boolean {
-  const mine = writes.flatMap(({ texts, ...w }): BlockWrite[] =>
-    (texts.get(uid) ?? []).map((sent) => ({ ...w, ...sent })));
+  const mine = writes.flatMap((w) => w.texts.get(uid) ?? []);
   return ownCopies(mine, pageEvents(run.renames, run.deletes), run.applied).has(batch);
 }
 

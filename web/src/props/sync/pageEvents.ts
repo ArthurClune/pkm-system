@@ -91,3 +91,25 @@ export function follow(title: CanonicalTitle, events: readonly PageEvent[]): Fat
   }
   return { kind: seqs.length > 0 ? "moved" : "same", title: at, seqs };
 }
+
+/** How old a sent text is: the events after `since`, up to `until`, count for
+ * its titles. `seen` is its batch's seen_seq. */
+export interface TextAge { since: number; until: number; seen?: number }
+
+/** A text no step says the age of (contracts/write-path.md § How old a text
+ * is): as its sync, or as sent where there was none. */
+export const asSynced = (seen: number | undefined): TextAge =>
+  seen === undefined ? { since: 0, until: 0 } : { since: seen, until: Infinity, seen };
+
+/** Whether `title` named no page at the text's age and was taken by one since,
+ * so that it is read as of the sync. */
+export const readAgain = (title: CanonicalTitle, events: readonly PageEvent[],
+                          { since, until, seen }: TextAge): boolean =>
+  seen !== undefined && since < seen &&
+  follow(title, eventsAfter(events, since).filter((e) => e.seq <= until)).kind === "unnamed";
+
+/** Those of `events` that count for `title` in a text of this age. */
+export const counting = (title: CanonicalTitle, events: readonly PageEvent[],
+                         age: TextAge): PageEvent[] =>
+  eventsAfter(events, readAgain(title, events, age) ? age.seen ?? 0 : age.since)
+    .filter((e) => e.seq <= age.until);

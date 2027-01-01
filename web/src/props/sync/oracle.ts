@@ -17,12 +17,15 @@
 //   desync/poison     no onDesync, and onPoison only for expected rejections
 //   delete wins       no block a deleted page held is alive, and a deleted
 //                     title exists only if a rename made it since, or a
-//                     batch that could: one not stale for it, or whose title
-//                     the page deleted had only borrowed (deleteWins.ts)
+//                     batch that could: one that names it, or a title that
+//                     leads to it, by the events that count for what it
+//                     sends (deleteWins.ts)
 //   conflict noise    every "overwritten" conflict header is about a block
 //                     at least two clients wrote, or is the one a client's
 //                     lane write causes, or follows a rewrite the server
-//                     has forgotten (conflictNoise.ts)
+//                     has forgotten (conflictNoise.ts), or is one that the
+//                     contract has one device's own edits leave
+//                     (ownCopies.ts)
 //   lease held        no recovery's renewal, commit or abort was refused as
 //                     expired, unless its life had ended or its worker had
 //                     died: progress renews the lease, however slow the

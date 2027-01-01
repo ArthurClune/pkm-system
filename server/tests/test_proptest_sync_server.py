@@ -417,6 +417,44 @@ def test_rewrite_teeth_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
                          json={"drop_replayed": True}).status_code == 401
 
 
+def _edit_older_than_its_sync(client: TestClient) -> None:
+    """A device links Second, syncs after the page's delete, and edits that
+    text once another page has had the title and been deleted under it."""
+    def send(batch_id: BatchId, base: str, text: str) -> None:
+        body = {**_batch(batch_id, [{"op": "update_text", "uid": FIXTURE_UIDS[0],
+                                     "text": text, "base_text_hash": text_hash(base)}]),
+                "seen_seq": seen}
+        assert client.post("/api/ops", json=body).status_code == 200
+
+    def head() -> int:
+        return client.get("/api/sync/snapshot").json()["seq"]
+
+    seen = head()
+    send(batch_id_of("batch_age_01"), "fixture 1", "[[Second]] a")
+    assert _delete(client, "Second") == 200
+    seen = head()
+    assert _rename(client, "Proptest", "Second") == 200
+    assert _delete(client, "Second") == 200
+    send(batch_id_of("batch_age_02"), "[[Second]] a", "[[Second]] b")
+
+
+def test_age_teeth_read_an_edit_as_of_its_sync_until_reset(client: TestClient) -> None:
+    try:
+        assert client.post("/__proptest/age/teeth", json={"as_synced": True}).status_code == 200
+        _edit_older_than_its_sync(client)
+        assert "Second" in _titles(client)
+    finally:
+        client.post("/__proptest/reset")
+    _edit_older_than_its_sync(client)
+    assert "Second" not in _titles(client)
+    assert _text_of(client, uid_of(FIXTURE_UIDS[0])) == "Second b"
+
+
+def test_age_teeth_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
+    with TestClient(build_app(tmp_path, clock)) as anon:
+        assert anon.post("/__proptest/age/teeth", json={"as_synced": True}).status_code == 401
+
+
 def _nest(depth: int) -> str:
     """`[[` runs nested `depth` deep, none of them a ref (`a//` is no
     title), so only the nesting limit can refuse it."""

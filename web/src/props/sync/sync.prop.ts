@@ -472,7 +472,7 @@ async function runExample(names: readonly string[], cmds: Commands,
     if (deletes.length > 0 && staleNamers({ applied, deletes, committed }).length > 0) {
       count("examples with a stale batch naming a deleted page");
     }
-    if (lentNamers({ applied, deletes, renames, committed }).length > 0) {
+    if (lentNamers({ applied, deletes, renames, committed, snapshot: snap }).length > 0) {
       count("examples with a stale batch naming a title lent to a deleted page");
     }
     const conflicts = await guard.server.conflicts();

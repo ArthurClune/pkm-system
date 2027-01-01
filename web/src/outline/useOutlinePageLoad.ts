@@ -60,7 +60,7 @@
 //    releases the session — in that order, so cancellation can never elect
 //    a controller belonging to the unmounting surface.
 import type { CanonicalTitle, RawTitle } from "../api/brands";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PagePayload } from "../api/payloads";
 import { loadOutlineBlocks, readPage, statusOf } from "./loadOutlineBlocks";
 import type { MissingPagePolicy } from "./missingPage";
@@ -87,6 +87,8 @@ export interface OutlinePageLoad {
   payload: PagePayload | null;
   /** The failure message for the requested title; each surface renders it. */
   error: string | null;
+  /** The page's title, once it is no longer the one it was loaded under. */
+  movedTo: CanonicalTitle | null;
   /** Start a fresh guarded read, e.g. after a resync bump. */
   reload: () => void;
 }
@@ -94,6 +96,7 @@ export interface OutlinePageLoad {
 export function useOutlinePageLoad(
   title: RawTitle,
   missingPage: MissingPagePolicy,
+  onMoved: (to: CanonicalTitle) => void,
 ): OutlinePageLoad {
   const [payloadState, setPayloadState] = useState<{
     title: RawTitle;
@@ -114,6 +117,21 @@ export function useOutlinePageLoad(
   const cancelPutOffRef = useRef<(() => void) | null>(null);
   const missingPageRef = useRef(missingPage);
   missingPageRef.current = missingPage;
+
+  const [movedTo, setMovedTo] = useState<CanonicalTitle | null>(null);
+  // Counts the times the page came back to the title it was loaded under.
+  const [returns, setReturns] = useState(0);
+  const shownRef = useRef<RawTitle | null>(title);
+  shownRef.current = title;
+  const onMovedRef = useRef(onMoved);
+  onMovedRef.current = onMoved;
+  // Before the draft that the outline flushes as it goes, which lets the
+  // session's views go: the user has gone elsewhere, and is not to be taken
+  // along with the page.
+  useLayoutEffect(() => {
+    shownRef.current = title;
+    return () => { shownRef.current = null; };
+  }, [title]);
 
   const load = useCallback((source: PageReadSource,
                             handle = sessionRef.current) => {
@@ -227,6 +245,20 @@ export function useOutlinePageLoad(
     setErrorState(null);
     const handle = acquireOutlineSession(key, null);
     sessionRef.current = handle;
+    setMovedTo(null);
+    const unsubscribe = handle.subscribe(() => {
+      const { moved } = handle.getSnapshot();
+      if (moved === null) return;
+      setMovedTo(moved.to);
+      if (moved.isHeld || shownRef.current !== title) return;
+      unsubscribe();
+      if (moved.to !== title) {
+        onMovedRef.current(moved.to);
+        return;
+      }
+      setResolved(null);
+      setReturns((n) => n + 1);
+    });
     // The "page" kind outranks every other loader for this title (see
     // outlineSessions' LOADER_PRECEDENCE): this surface owns the full-payload
     // parent read, so session-started reads should use the same fetch and the
@@ -241,6 +273,7 @@ export function useOutlinePageLoad(
     );
     load("parent", handle);
     return () => {
+      unsubscribe();
       seqRef.current += 1;
       const read = readRef.current;
       if (read?.handle === handle) {
@@ -253,7 +286,7 @@ export function useOutlinePageLoad(
       if (sessionRef.current === handle) sessionRef.current = null;
       handle.release();
     };
-  }, [load, key]);
+  }, [load, key, title, returns]);
 
   const payload = payloadState?.title === title ? payloadState.payload : null;
   const loadedRef = useRef(false);
@@ -265,6 +298,7 @@ export function useOutlinePageLoad(
   return {
     payload,
     error: errorState?.title === title ? errorState.message : null,
+    movedTo,
     reload,
   };
 }

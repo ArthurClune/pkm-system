@@ -42,6 +42,7 @@ import { applyOps, findNode, hidingAncestors, insertSubtree, removeSubtree,
 import { extendSelection, needsDeleteConfirmation, pruneSelection,
          selectedUids, startSelection,
          type BlockSelection } from "./blockSelection";
+import { keepCaret, takeCaret } from "./keptCaret";
 import { moveMark, opsSince, titleSince } from "./knownPages";
 import { NO_TREE } from "./outlineState";
 import { acquireOutlineSession,
@@ -208,7 +209,17 @@ export function useOutline(
     adoptShared();
     setSession(handle);
     updateLease();
+    const caret = takeCaret(pageTitle);
+    if (caret && (lease?.granted ?? true)) {
+      setFocus(validateOutlineFocus(caret, blocksRef.current));
+    }
     return () => {
+      const { moved } = handle.getSnapshot();
+      const focused = focusRef.current;
+      const input = document.activeElement;
+      if (moved && focused && input instanceof HTMLTextAreaElement) {
+        keepCaret(moved.to, { uid: focused.uid, cursor: input.selectionStart });
+      }
       unsubscribeLease?.();
       lease?.release();
       unsubscribe();

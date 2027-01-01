@@ -1377,14 +1377,14 @@ export function movePages(moves: Moves): void {
   }
   for (const write of unresolvedWrites.values()) {
     const scope = retitleScope(write.scope, moves);
-    if (scope.every((title, i) => title === write.scope[i])) continue;
+    if (scope.every((name, i) => name === write.scope[i])) continue;
     write.scope = scope;
     write.ops = retitleOps(write.ops, moves);
     write.capturedByTitle = new Map(
       [...write.capturedByTitle].map(([name, replay]) =>
         [retitle(name, moves), retitleReplay(replay, moves)]));
     writesMade += 1;
-    for (const title of scope.slice(1)) lastMade.set(title, writesMade);
+    for (const name of scope.slice(1)) lastMade.set(name, writesMade);
   }
   for (const leftover of leftovers) leftover.ops = retitleOps(leftover.ops, moves);
   // One a page was merged into has the writes that wait on that too.

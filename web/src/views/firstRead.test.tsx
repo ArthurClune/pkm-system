@@ -346,7 +346,7 @@ it("a sidebar panel shows the page with the waiting tick", async () => {
   tick();
   render(
     <SyncContext.Provider value={sync}>
-      <MemoryRouter><EditableSidebarPanel title={NOTES} /></MemoryRouter>
+      <MemoryRouter><EditableSidebarPanel onMoved={vi.fn()} title={NOTES} /></MemoryRouter>
     </SyncContext.Provider>);
   await wait();
   expect(screen.queryByText(START)).toBeNull();
@@ -518,7 +518,7 @@ it("a journal day whose page is still being read offers nothing to type into",
      fireEvent.click(screen.getByRole("link", { name: "open the journal" }));
      const panel = render(
        <SyncContext.Provider value={sync}>
-         <MemoryRouter><EditableSidebarPanel title={TODAY} /></MemoryRouter>
+         <MemoryRouter><EditableSidebarPanel onMoved={vi.fn()} title={TODAY} /></MemoryRouter>
        </SyncContext.Provider>);
      await wait();
      const day = document.querySelector<HTMLElement>(".journal-day")!;
@@ -727,7 +727,7 @@ describe("a page the replica cannot answer for", () => {
     fireEvent.click(screen.getByRole("link", { name: "open the page" }));
     const panel = render(
       <SyncContext.Provider value={sync}>
-        <MemoryRouter><EditableSidebarPanel title={NOTES} /></MemoryRouter>
+        <MemoryRouter><EditableSidebarPanel onMoved={vi.fn()} title={NOTES} /></MemoryRouter>
       </SyncContext.Provider>);
     await wait();
     expect(screen.queryByText(/Could not load/)).toBeNull();
@@ -1315,7 +1315,7 @@ async function mountBook(surface: Surface, sync: SyncFake) {
     const [seed, setSeed] = useState(true);
     return <>
       <button onClick={() => setShown(!shown)}>panel</button>
-      {shown && <EditableSidebarPanel title={BOOK} seedTemplate={seed}
+      {shown && <EditableSidebarPanel onMoved={vi.fn()} title={BOOK} seedTemplate={seed}
         onSeedTemplateHandled={() => setSeed(false)} />}
     </>;
   }
@@ -1464,7 +1464,7 @@ it("a page that cannot be read says so in each view of it", async () => {
   Object.assign(server, { unreachable: true, replica: false });
   function Panel() {
     const [shown, setShown] = useState(false);
-    return shown ? <aside><EditableSidebarPanel title={NOTES} /></aside>
+    return shown ? <aside><EditableSidebarPanel onMoved={vi.fn()} title={NOTES} /></aside>
       : <button onClick={() => setShown(true)}>panel</button>;
   }
   await mountList(holdingSync().sync, <Panel />);
@@ -1680,7 +1680,7 @@ describe("a repair that finds a page's blocks nowhere", () => {
     const { sync } = holdingSync();
     await mountList(sync, <>
       <input aria-label="search" />
-      <aside><EditableSidebarPanel title={NOTES} /></aside>
+      <aside><EditableSidebarPanel onMoved={vi.fn()} title={NOTES} /></aside>
     </>);
     await open("open the page");
     const panel = within(screen.getByRole("complementary"));

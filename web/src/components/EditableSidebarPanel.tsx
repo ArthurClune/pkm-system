@@ -19,18 +19,21 @@
 // a collapsed subtree is revealed first, as in the main pane: EditablePage
 // expands its hiding ancestors and reports when the rows have rendered.
 import { useCallback, useRef, useState } from "react";
-import type { BlockUid, RawTitle } from "../api/brands";
+import type { BlockUid, CanonicalTitle, RawTitle } from "../api/brands";
 import { BlockRefProvider } from "./BlockRefProvider";
 import { substituteMissingDaily } from "../outline/missingPage";
 import { useOutlinePageLoad } from "../outline/useOutlinePageLoad";
 import { useScrollFlashTarget } from "../useScrollFlashTarget";
 import { EditablePage } from "../views/EditablePage";
 
-export function EditableSidebarPanel({ title, uid, seedTemplate, onSeedTemplateHandled }: {
+export function EditableSidebarPanel({ title, uid, seedTemplate, onSeedTemplateHandled,
+                                       onMoved }: {
   title: RawTitle; uid?: BlockUid; seedTemplate?: boolean;
   onSeedTemplateHandled?: () => void;
+  onMoved: (to: CanonicalTitle) => void;
 }) {
-  const { payload, error } = useOutlinePageLoad(title, substituteMissingDaily);
+  const { payload, error } =
+    useOutlinePageLoad(title, substituteMissingDaily, onMoved);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [revealed, setRevealed] = useState(0);

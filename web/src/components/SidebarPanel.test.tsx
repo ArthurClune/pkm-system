@@ -26,7 +26,7 @@ function renderPanel(titleText: string) {
       <DndProvider>
         <Harness onReady={(d) => { dnd = d; }} />
         <MemoryRouter>
-          <SidebarPanel title={rawTitleOf(titleText)} onClose={() => undefined} />
+          <SidebarPanel onMoved={vi.fn()} title={rawTitleOf(titleText)} onClose={() => undefined} />
         </MemoryRouter>
       </DndProvider>
     </SyncContext.Provider>);
@@ -40,7 +40,7 @@ it("fetches its page and renders title plus block tree, no backlinks", async () 
       total_pages: 1, offset: 0, limit: 20 },
   })]]);
   render(<MemoryRouter>
-    <SidebarPanel title={rawTitleOf("Paper")} onClose={() => undefined} />
+    <SidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} onClose={() => undefined} />
   </MemoryRouter>);
   expect(await screen.findByText("a paper block")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Paper" })).toBeInTheDocument();
@@ -51,7 +51,7 @@ it("close button fires onClose", async () => {
   stubFetch([["/api/page/Paper", pagePayload(canonicalTitleOf("Paper"), [])]]);
   const onClose = vi.fn();
   render(<MemoryRouter>
-    <SidebarPanel title={rawTitleOf("Paper")} onClose={onClose} />
+    <SidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} onClose={onClose} />
   </MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "close panel" }));
   expect(onClose).toHaveBeenCalledOnce();
@@ -77,7 +77,7 @@ it("dragging is disabled while disconnected (writes paused invariant)", async ()
     <SyncContext.Provider value={sync}>
       <DndProvider>
         <MemoryRouter>
-          <SidebarPanel title={rawTitleOf("Paper")} onClose={() => undefined} />
+          <SidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} onClose={() => undefined} />
         </MemoryRouter>
       </DndProvider>
     </SyncContext.Provider>);

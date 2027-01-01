@@ -39,7 +39,7 @@ function mount(sync = makeSync(), titleText = "Paper",
   render(
     <MemoryRouter>
       <SyncContext.Provider value={sync}>
-        <EditableSidebarPanel title={rawTitleOf(titleText)} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf(titleText)} />
       </SyncContext.Provider>
     </MemoryRouter>);
   return sync;
@@ -67,7 +67,7 @@ test("a title change cannot mount the previous payload under the new title", asy
   const tree = (titleText: string) => (
     <MemoryRouter>
       <SyncContext.Provider value={sync}>
-        <EditableSidebarPanel title={rawTitleOf(titleText)} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf(titleText)} />
       </SyncContext.Provider>
     </MemoryRouter>
   );
@@ -136,7 +136,7 @@ test("a non-canonical requested title keys the outline by the payload's title", 
   render(
     <MemoryRouter>
       <SyncContext.Provider value={sync}>
-        <EditableSidebarPanel title={rawTitleOf("  Paper  ")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("  Paper  ")} />
       </SyncContext.Provider>
     </MemoryRouter>);
   await screen.findByText("a paper block");
@@ -176,7 +176,7 @@ test("main-first same-title mounts keep one editor and one live fallback", async
     <MemoryRouter>
       <SyncContext.Provider value={makeSync()}>
         <EditablePage title={canonicalTitleOf("Paper")} initial={blocks} />
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
       </SyncContext.Provider>
     </MemoryRouter>);
 
@@ -193,7 +193,7 @@ test("sidebar-first same-title mounts preserve its editor when main joins", asyn
   const view = (showMain: boolean) => (
     <MemoryRouter>
       <SyncContext.Provider value={sync}>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
         {showMain && <EditablePage title={canonicalTitleOf("Paper")} initial={blocks} />}
       </SyncContext.Provider>
     </MemoryRouter>
@@ -217,7 +217,7 @@ test("an expired sidebar parent cannot publish an empty same-title child", async
     <SyncContext.Provider value={makeSync()}>
       <MemoryRouter
                     initialEntries={["/page/Paper"]}>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
@@ -270,7 +270,7 @@ const missingDailyTree = (surface: "main" | "sidebar") => (
                   initialEntries={["/page/June%203rd%2C%202026"]}>
       {surface === "main"
         ? <Routes><Route path="/page/*" element={<PageView />} /></Routes>
-        : <EditableSidebarPanel title={MISSING_DAILY} />}
+        : <EditableSidebarPanel onMoved={vi.fn()} title={MISSING_DAILY} />}
     </MemoryRouter>
   </SyncContext.Provider>
 );
@@ -297,7 +297,7 @@ test("shows the fetch error", async () => {
   render(
     <MemoryRouter>
       <SyncContext.Provider value={makeSync()}>
-        <EditableSidebarPanel title={rawTitleOf("Missing")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Missing")} />
       </SyncContext.Provider>
     </MemoryRouter>);
   expect(await screen.findByText(/request failed: 404/i)).toBeInTheDocument();
@@ -313,7 +313,7 @@ test("a uid prop scrolls to and flashes that block within the panel's own contai
   const { container } = render(
     <MemoryRouter>
       <SyncContext.Provider value={makeSync()}>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} uid={uidOf("uid_s1")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} uid={uidOf("uid_s1")} />
       </SyncContext.Provider>
     </MemoryRouter>);
   await screen.findByText("target block");
@@ -338,7 +338,7 @@ test("a uid under a collapsed ancestor is expanded, then scrolled to and flashed
   const { container } = render(
     <MemoryRouter>
       <SyncContext.Provider value={sync}>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} uid={uidOf("uid_s1")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} uid={uidOf("uid_s1")} />
       </SyncContext.Provider>
     </MemoryRouter>);
   await screen.findByText("target block");
@@ -362,7 +362,7 @@ test("a uid under a collapsed ancestor stays hidden when the page is open elsewh
     render(
       <MemoryRouter>
         <SyncContext.Provider value={sync}>
-          <EditableSidebarPanel title={rawTitleOf("Paper")} uid={uidOf("uid_s1")} />
+          <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} uid={uidOf("uid_s1")} />
         </SyncContext.Provider>
       </MemoryRouter>);
     await screen.findByText("parent");
@@ -381,7 +381,7 @@ test("no uid prop: no scroll/flash side effect", async () => {
   render(
     <MemoryRouter>
       <SyncContext.Provider value={makeSync()}>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
       </SyncContext.Provider>
     </MemoryRouter>);
   await screen.findByText("target block");
@@ -402,7 +402,7 @@ test("a ((uid)) ref missing from the seed map resolves live in the panel", async
   render(
     <MemoryRouter>
       <SyncContext.Provider value={makeSync()}>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
       </SyncContext.Provider>
     </MemoryRouter>);
 
@@ -418,7 +418,7 @@ test("releases a failed parent read when the panel unmounts", async () => {
   const view = render(
     <MemoryRouter>
       <SyncContext.Provider value={makeSync()}>
-        <EditableSidebarPanel title={rawTitleOf("Failed sidebar read")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Failed sidebar read")} />
       </SyncContext.Provider>
     </MemoryRouter>);
   expect(await screen.findByText(/request failed: 404/i)).toBeInTheDocument();
@@ -436,7 +436,7 @@ test("a padded title ends with one session, under the canonical key", async () =
   const { unmount } = render(
     <MemoryRouter>
       <SyncContext.Provider value={makeSync()}>
-        <EditableSidebarPanel title={rawTitleOf("Paper ")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper ")} />
       </SyncContext.Provider>
     </MemoryRouter>);
   expect(await screen.findByText("a paper block")).toBeInTheDocument();
@@ -454,7 +454,7 @@ test("seedTemplate on an empty Paper/ panel seeds the template", async () => {
   render(
     <MemoryRouter>
       <SyncContext.Provider value={sync}>
-        <EditableSidebarPanel title={rawTitleOf("Paper/X")} seedTemplate
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper/X")} seedTemplate
                               onSeedTemplateHandled={onHandled} />
       </SyncContext.Provider>
     </MemoryRouter>);

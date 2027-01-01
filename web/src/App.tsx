@@ -286,6 +286,10 @@ export function App() {
                       seedTemplate={entry.seed !== undefined}
                       onSeedTemplateHandled={() => setStack((s) => s.map((e) =>
                         e.id === entry.id ? { ...e, seed: undefined } : e))}
+                      // Without the block it was opened at, which would be
+                      // scrolled to again.
+                      onMoved={(to) => setStack((s) => s.map((e) =>
+                        e.id === entry.id ? { id: e.id, title: to } : e))}
                       onClose={() => setStack((s) => s.filter((e) => e.id !== entry.id))}
                     />
                   ))}

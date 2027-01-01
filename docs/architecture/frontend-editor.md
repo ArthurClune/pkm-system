@@ -614,6 +614,10 @@ from it:
 | the text is changed by another device, or by undo and redo | no |
 | a scroll | no |
 
+On a resize the line is judged and scrolled to within the event (`flushSync`).
+React puts the render of a resize off to a later task, and a scroll by the
+reader before that task would be undone.
+
 While the bar is up, `--keyboard-room` adds the height of bar and keyboard to
 the foot of the page and of an overlaid sidebar. Without it their last line
 could not be scrolled that far. Taking the room away can scroll the page, so

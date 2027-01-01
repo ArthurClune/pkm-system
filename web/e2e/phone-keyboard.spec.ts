@@ -115,6 +115,27 @@ test.describe("a reader who has scrolled away from the line", () => {
     }
   });
 
+  test("stays there when it was while the keyboard came up",
+    async ({ page }) => {
+      await openKeyboard(page, 0);
+      await scrollBy(page, await input(page).evaluate((line) =>
+        line.getBoundingClientRect().bottom - 700));
+      // In one script, so that nothing queued by the resize runs in between.
+      await page.evaluate(({ taken, y }) => {
+        const vv = window.visualViewport!;
+        Object.defineProperty(vv, "height", {
+          configurable: true, get: () => window.innerHeight - taken });
+        vv.dispatchEvent(new Event("resize"));
+        window.scrollTo(0, y);
+      }, { taken: KEYBOARD, y: AWAY });
+      await expect(page.locator(".keyboard-bar"))
+        .toHaveCSS("bottom", `${KEYBOARD}px`);
+      await page.waitForTimeout(100);
+      expect(await scrollY(page)).toBe(AWAY);
+      await page.keyboard.type("x");
+      await expectLineAboveBar(page);
+    });
+
   test("is brought back by a keyboard only where the line was in sight",
     async ({ page }) => {
       await openKeyboard(page, 0);

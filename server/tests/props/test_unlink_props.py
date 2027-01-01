@@ -16,7 +16,7 @@ import pytest
 from hypothesis import given, settings, strategies as st
 
 from hostile import count, event
-from replay_cases import land_rows
+from replay_cases import classify
 from pkm.contracts.ops import BlockUid, text_hash
 from pkm.refs import extract, normalize_title, strip_code
 from pkm.server.replay_core import BlockRewrite, delete_rows
@@ -196,11 +196,11 @@ def second_pass_inert(original: str, new: str) -> None:
 def replay_reproduces(original: str, new: str, uid: BlockUid,
                       plan: DeletePlan) -> None:
     rows = _rows(original, new, uid, plan)
-    assert rows, (original, new)
-    replayed = land_rows(
-        original, text_hash(original), rows[::-1], normalize_title, current=None)
-    assert (replayed.text, replayed.end) == (new, text_hash(new)), (
-        original, new)
+    assert {(r.base_hash, r.after_hash) for r in rows} == {
+        (text_hash(original), text_hash(new))}, (original, new)
+    outcome = classify(original, text_hash(original), new, rows[::-1],
+                       normalize_title)
+    assert (outcome.kind, outcome.text) == ("identical", new), (original, new)
 
 
 def delete_rewrite_properties(

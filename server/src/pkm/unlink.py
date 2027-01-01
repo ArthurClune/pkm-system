@@ -382,16 +382,13 @@ def unlink_stale_within(text: str, is_target: TitleMatch,
     return Unlinked(defused, max(longest, length), ticks + 2, read)
 
 
-def unlink_stale_refs(text: str, is_target: TitleMatch,
-                      plain_name: PlainName | None = None) -> str:
+def unlink_stale_refs(text: str, is_target: TitleMatch) -> str:
     """`unlink_title_refs` plus the leading attribute it never touches: what
     a stale offline text gets, since a rewrite of it may not leave the page
     referenced. A real delete refuses attribute blocks instead, and reports
     a source whose unlink has not settled; here what the passes left is
-    fenced (`_run_fence`). A link is made plain as `plain_name` of its
-    title, by default as it is written."""
-    unlinked = unlink_stale_within(
-        text, is_target, plain_name or _as_written, None)
+    fenced (`_run_fence`)."""
+    unlinked = unlink_stale_within(text, is_target, _as_written, None)
     assert unlinked.text is not None  # no `most` to stop it
     return unlinked.text
 

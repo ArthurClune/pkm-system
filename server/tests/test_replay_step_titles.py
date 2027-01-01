@@ -18,8 +18,8 @@ import pytest
 
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
-from replay_cases import (NO_BOUND, deleted, renamed, step_row,
-                          store_rewrites)
+from replay_cases import (NO_BOUND, TYPED_SINCE, deleted, renamed, step_row,
+                          store_rewrites, walked)
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
 
@@ -601,35 +601,38 @@ def test_a_batch_keeps_the_rows_it_reads_and_records_as_a_read_of_all(
     # every row makes, in the same order. One too costly to read stays so,
     # whatever is recorded.
     table = list(stored)
-    history = replay_core.RewriteHistory.lazy()
+    history = replay_core.RewriteHistory()
     for base in costly:
         history.add_too_costly(base)
 
-    def read_in(base: Sha256Hex) -> None:
-        if history.needs_read(base):
-            history.add_read(base, [r for r in reversed(table)
-                                    if r.base_hash == base])
+    def read_in(base: Sha256Hex, into: replay_core.RewriteHistory) -> None:
+        if into.needs_read(base):
+            into.add_read(base, [r for r in reversed(table)
+                                 if r.base_hash == base])
 
     for base in reached:
-        read_in(base)
+        read_in(base, history)
     replaced = False
     for drawn in recorded:
         first = drawn[0]
         rows = [replace(r, base_hash=first.base_hash,
                         after_hash=first.after_hash, base_seq=first.base_seq,
                         after_seq=first.after_seq) for r in drawn]
-        read_in(first.base_hash)
+        read_in(first.base_hash, history)
         history.record(rows)
         older = [r for r in table if (r.base_hash, r.after_hash)
                  == (first.base_hash, first.after_hash)]
         replaced |= bool(older)
         table = [r for r in table if r not in older] + rows
-    whole = replay_core.RewriteHistory(list(reversed(table)))
+    whole = replay_core.RewriteHistory()
+    for base in _HASHES:
+        read_in(base, whole)
     read = {b for b in _HASHES if not history.needs_read(b)} - costly
     assert {b: w for b, w in _steps(history).items() if b in read} == \
         {b: w for b, w in _steps(whole).items() if b in read}
     for base in costly:
-        assert history.too_costly(base) and history.next_unread(base, None) is None
+        assert history.too_costly(base)
+        assert history.next_unread(base, TYPED_SINCE) is None
         assert _walked(history, base) == [(base, None)]
     if replaced:
         event("a recorded step replaces a stored one")
@@ -642,7 +645,7 @@ def _walked(history: replay_core.RewriteHistory, base: Sha256Hex
     """Each hash a walk from `base` reaches, with the after hash of the step
     it takes there, None where it stops at rows it has not read."""
     return [(at.base_hash, None if at.step is None else at.step.after_hash)
-            for at in history.walk(base, None)]
+            for at in history.walk(base, TYPED_SINCE)]
 
 
 def _hop(base: Sha256Hex, after: Sha256Hex, low: int, high: int,
@@ -653,15 +656,15 @@ def _hop(base: Sha256Hex, after: Sha256Hex, low: int, high: int,
 def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     # The shell reads each hash the walk reaches; one too costly is marked
     # so, and the walk stops there, an over_limit edit with no link left.
-    history = replay_core.RewriteHistory.lazy()
+    history = replay_core.RewriteHistory()
     first, second = text_hash("a"), text_hash("b")
-    assert history.next_unread(first, None) == first
+    assert history.next_unread(first, TYPED_SINCE) == first
     history.add_read(first, [_hop(first, second, 0, 1)])
-    assert history.next_unread(first, None) == second
+    assert history.next_unread(first, TYPED_SINCE) == second
     history.add_too_costly(second)
-    assert history.next_unread(first, None) is None
+    assert history.next_unread(first, TYPED_SINCE) is None
     assert _walked(history, first) == [(first, second), (second, None)]
-    walk = history.walk_to(first, text_hash("current"))
+    walk = history.walk_to(first, TYPED_SINCE)
     assert walk.blind
     outcome = replay_core.classify_text_edit(
         "[[z]] [[y]] #w", walk, None, PageEvents(()), "current",
@@ -678,9 +681,8 @@ def test_a_step_is_its_pairs_newest_rows():
     stale = replace(step_row(h0, h1, 2, 6, GONE, "old", "inline"), sent_by=me)
     theirs = replace(stale, base_seq=seq_of(4), sent_by=other)
     old = replace(_hop(h0, h1, 9, 9), base_seq=None, after_seq=None)
-    history = replay_core.RewriteHistory(
-        [old, copy, _hop(h0, h1, 4, 6, me), stale, theirs])
-    [step] = history.walk_to(h0, None).steps
+    _, walk = walked([old, copy, _hop(h0, h1, 4, 6, me), stale, theirs], h0, h1)
+    [step] = walk.steps
     assert (step.base_seq, step.after_seq, step.sent_by) == (4, 6, me)
     assert set(step.copies) == {_CITED}
 
@@ -700,7 +702,7 @@ def test_an_ops_step_takes_the_age_of_the_route_step_it_replaces(
     older = replace(
         _hop(h0, h1, 4, 8, sender and client_id_of(f"{sender}_client")),
         own_base_seq=seq_of(2) if aged else None)
-    history = replay_core.RewriteHistory([older])
+    history, _ = walked([older], h0, h1)
     held = history.step_to(h0, h1)
     assert held is not None and history.step_to(h1, h0) is None
     copy = replace(step_row(h0, h1, low, high, GONE, "copy", "inline"),
@@ -725,9 +727,8 @@ def test_another_clients_step_hides_no_age_the_block_gave_the_text(
     h0, h1, h2, h3 = (text_hash(f"w{i}") for i in range(4))
     me, other = client_id_of("me_client"), client_id_of("other_client")
     first = _hop(h0, h2, low, 8, {"me": me, "other": other, None: None}[sender])
-    history = replay_core.RewriteHistory(
-        [first, _hop(h0, h1, 4, 6), _hop(h0, h3, 1, 2)])
-    walk = history.walk_to(h0, h2)
+    history, walk = walked(
+        [first, _hop(h0, h1, 4, 6), _hop(h0, h3, 1, 2)], h0, h2)
     assert [step.after_hash for step in walk.steps] == [h2]
     age = replay_core.text_age(None if seen is None else seq_of(seen),
                                walk.steps, history, me)
@@ -746,10 +747,9 @@ def test_an_edit_is_as_old_as_the_text_its_client_sent(
     h0, h1 = text_hash("w0"), text_hash("w1")
     step = replace(_hop(h0, h1, 4, 8, client_id_of(f"{sender}_client")),
                    own_base_seq=seq_of(own))
-    history = replay_core.RewriteHistory([step])
-    age = replay_core.text_age(
-        None if seen is None else seq_of(seen), history.walk_to(h0, h1).steps,
-        history, client_id_of("me_client"))
+    history, walk = walked([step], h0, h1)
+    age = replay_core.text_age(None if seen is None else seq_of(seen),
+                               walk.steps, history, client_id_of("me_client"))
     assert age is not None and age.since == want
 
 
@@ -757,7 +757,7 @@ def test_walk_yields_steps_newest_first_until_an_unread_hash():
     # Two steps start from h0. The walk takes the newer that is not before
     # the step it came by, and stops at h2, unread.
     h0, h1, h2 = (text_hash(f"w{i}") for i in range(3))
-    history = replay_core.RewriteHistory.lazy()
+    history = replay_core.RewriteHistory()
     history.add_read(h0, [_hop(h0, h1, 0, 1), _hop(h0, h2, 2, 3)])
     history.add_read(h1, [_hop(h1, h0, 1, 2)])
     assert _walked(history, h0) == [(h0, h1), (h1, h0), (h0, h2), (h2, None)]
@@ -771,7 +771,7 @@ def test_a_walk_goes_forward_in_time():
     # leads on, but it was before it. A step may start where one ended.
     a, b = text_hash("[[A]]"), text_hash("[[B]]")
     renames = [_hop(a, b, 0, 1), _hop(b, a, 1, 2)]
-    history = replay_core.RewriteHistory(list(reversed(renames)))
+    history, _ = walked(list(reversed(renames)), a)
     assert _walked(history, a) == [(a, b), (b, a)]
     history.record([_hop(a, b, 2, 3)])
     assert _walked(history, a) == [(a, b)]
@@ -780,7 +780,7 @@ def test_a_walk_goes_forward_in_time():
 
 def test_walk_ends_with_none_at_a_hash_too_costly():
     h0, h1 = text_hash("w0"), text_hash("w1")
-    history = replay_core.RewriteHistory.lazy()
+    history = replay_core.RewriteHistory()
     history.add_read(h0, [_hop(h0, h1, 0, 1)])
     history.add_too_costly(h1)
     assert _walked(history, h0) == [(h0, h1), (h1, None)]
@@ -792,13 +792,13 @@ def test_walk_stops_at_the_bound_without_none():
     # for that hash's rows nor stopping blind.
     n = replay_core.MAX_REPLAYED_REWRITES
     hashes = [text_hash(f"w{i}") for i in range(n + 1)]
-    history = replay_core.RewriteHistory.lazy()
+    history = replay_core.RewriteHistory()
     for i in range(n):
         history.add_read(hashes[i], [_hop(hashes[i], hashes[i + 1], i, i + 1)])
     walked = _walked(history, hashes[0])
     assert walked == [(hashes[i], hashes[i + 1]) for i in range(n)]
-    assert history.next_unread(hashes[0], None) is None
-    walk = history.walk_to(hashes[0], None)
+    assert history.next_unread(hashes[0], TYPED_SINCE) is None
+    walk = history.walk_to(hashes[0], TYPED_SINCE)
     assert not walk.blind and len(walk.steps) == n
 
 

@@ -216,11 +216,11 @@ class WalkStep(NamedTuple):
 class Walk:
     """The steps from the text an edit was made on (`RewriteHistory.walk`),
     found once: `end`, the hash they lead to; `current`, the hash of the text
-    the block holds, None for no block's text; `blind`, whether the walk
-    stopped at a hash whose rows were too costly to read."""
+    the block holds; `blind`, whether the walk stopped at a hash whose rows
+    were too costly to read."""
     steps: tuple[RewriteStep, ...]
     end: Sha256Hex
-    current: Sha256Hex | None
+    current: Sha256Hex
     blind: bool
 
     @property
@@ -236,36 +236,27 @@ TOO_COSTLY: Final = "too_costly"
 
 class RewriteHistory:
     """A block's rewrite steps, found by the hash they start from: what an
-    edit's walk goes through. Built from rows, it holds every hash those rows
-    start from. `lazy()` holds none: the shell reads one base hash's rows
-    when a walk reaches it (`next_unread`, `add_read`), and marks one too
-    costly to read (`add_too_costly`), where a walk stops blind. The batch
-    keeps it as it records more (`record`), so no op reads a hash's rows
+    edit's walk goes through. It starts with none: the shell reads one base
+    hash's rows when a walk reaches it (`next_unread`, `add_read`), and marks
+    one too costly to read (`add_too_costly`), where a walk stops blind. The
+    batch keeps it as it records more (`record`), so no op reads a hash's rows
     twice, nor rows its walk never reaches: an op costs what its own steps
     do, however many rows the block holds."""
 
-    def __init__(self, rows: Sequence[BlockRewrite] = ()) -> None:
+    def __init__(self) -> None:
         # Each hash's steps by the hash they lead to, oldest first. One with
-        # no entry is not read yet, unless every row is.
+        # no entry is not read yet.
         self._from: dict[Sha256Hex, dict[Sha256Hex, RewriteStep]
                          | Literal["too_costly"]] = {}
-        self._all_read = True
-        self._add(rows)
-
-    @classmethod
-    def lazy(cls) -> RewriteHistory:
-        history = cls()
-        history._all_read = False
-        return history
 
     def needs_read(self, base_hash: Sha256Hex) -> bool:
-        return not self._all_read and base_hash not in self._from
+        return base_hash not in self._from
 
     def too_costly(self, base_hash: Sha256Hex) -> bool:
         return self._from.get(base_hash) == TOO_COSTLY
 
     def walk(self, base_hash: Sha256Hex,
-             current: Sha256Hex | None) -> Iterator[WalkStep]:
+             current: Sha256Hex) -> Iterator[WalkStep]:
         """The steps from `base_hash`, in order, at most
         `MAX_REPLAYED_REWRITES` of them: from each hash the newest not taken
         yet that starts no earlier than the step before it ended (`newest`).
@@ -276,8 +267,7 @@ class RewriteHistory:
         held that text. It ends too at a hash with no step left, or at the
         bound, which reads no further; it ends with `WalkStep(h, None)`
         exactly when it reaches a hash `h` whose rows are not read, or were
-        too costly to read. `current` None is no block's text, and walks the
-        chain to its end."""
+        too costly to read."""
         taken: set[int] = set()
         at = NO_SEQ
         for _ in range(MAX_REPLAYED_REWRITES):
@@ -293,8 +283,7 @@ class RewriteHistory:
             yield WalkStep(base_hash, step)
             base_hash, at = step.after_hash, step.after_seq
 
-    def walk_to(self, base_hash: Sha256Hex,
-                current: Sha256Hex | None) -> Walk:
+    def walk_to(self, base_hash: Sha256Hex, current: Sha256Hex) -> Walk:
         """The whole of `walk`, once no hash it reaches is left to read
         (`next_unread`)."""
         steps: list[RewriteStep] = []
@@ -308,7 +297,7 @@ class RewriteHistory:
         return Walk(tuple(steps), end, current, blind)
 
     def next_unread(self, base_hash: Sha256Hex,
-                    current: Sha256Hex | None) -> Sha256Hex | None:
+                    current: Sha256Hex) -> Sha256Hex | None:
         """The first hash the walk reaches whose rows are not read yet, or
         None when the walk needs no more."""
         for at in self.walk(base_hash, current):
@@ -327,34 +316,31 @@ class RewriteHistory:
         assert self.needs_read(base_hash)
         self._from[base_hash] = TOO_COSTLY
 
+    def _held(self, base_hash: Sha256Hex) -> dict[Sha256Hex, RewriteStep]:
+        """The steps from `base_hash`; none from a hash not read, or too
+        costly to read."""
+        steps = self._from.get(base_hash)
+        return steps if isinstance(steps, dict) else {}
+
     def newest(self, base_hash: Sha256Hex, taken: AbstractSet[int],
                at: SyncSeq) -> RewriteStep | None:
         """The newest step from `base_hash` that starts no earlier than `at`
-        and whose id is not in `taken`; None from a hash not read, or too
-        costly to read."""
-        steps = self._from.get(base_hash)
-        if not isinstance(steps, dict):
-            return None
-        for step in reversed(steps.values()):
+        and whose id is not in `taken`."""
+        for step in reversed(self._held(base_hash).values()):
             if step.base_seq >= at and id(step) not in taken:
                 return step
         return None
 
     def newest_route(self, base_hash: Sha256Hex) -> RewriteStep | None:
         """The newest step from `base_hash`, a text the block itself held
-        until a rename or delete; None from a hash not read, or too costly to
-        read."""
-        steps = self._from.get(base_hash)
-        return next((step for step in reversed(steps.values())
-                     if step.block_held_it), None) \
-            if isinstance(steps, dict) else None
+        until a rename or delete."""
+        return next((step for step in reversed(self._held(base_hash).values())
+                     if step.block_held_it), None)
 
     def step_to(self, base_hash: Sha256Hex,
                 after_hash: Sha256Hex) -> RewriteStep | None:
-        """The step held from one text to the other; None from a hash not
-        read, or too costly to read."""
-        steps = self._from.get(base_hash)
-        return steps.get(after_hash) if isinstance(steps, dict) else None
+        """The step held from one text to the other."""
+        return self._held(base_hash).get(after_hash)
 
     def record(self, rows: Sequence[BlockRewrite]) -> None:
         """Keep rows just written, as a read of every row would find them:
@@ -368,17 +354,10 @@ class RewriteHistory:
         """`rows`, newest first, and newer than every row held. A step
         replaces an older one between the same texts."""
         for step in reversed(_rewrite_steps(rows)):
-            steps = self._kept_from(step.base_hash)
+            steps = self._from[step.base_hash]
+            assert isinstance(steps, dict)
             steps.pop(step.after_hash, None)
             steps[step.after_hash] = step
-
-    def _kept_from(self, base_hash: Sha256Hex
-                   ) -> dict[Sha256Hex, RewriteStep]:
-        """The hash's own steps, to add to."""
-        assert not self.needs_read(base_hash)
-        steps = self._from.setdefault(base_hash, {})
-        assert isinstance(steps, dict)
-        return steps
 
 
 @dataclass(frozen=True)

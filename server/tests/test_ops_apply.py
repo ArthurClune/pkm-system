@@ -9,7 +9,7 @@ import pytest
 from pkm.refs import normalize_title
 
 from rawread import read, trace
-from replay_cases import (deleted, land_rows, renamed, step_row,
+from replay_cases import (classify, deleted, renamed, step_row,
                           store_rewrites)
 from pkm.contracts.daily import title_for_date
 from pkm.contracts.ops import (MAX_OUTLINE_DEPTH, BlockUid, CreateOp, CreatePageOp, DeleteOp, MoveOp, OpBatch,
@@ -655,13 +655,12 @@ def _rewrite_chain(steps: int) -> tuple[replay_core.BlockRewrite, ...]:
 
 
 def test_replay_follows_a_chain_of_records_up_to_the_cap():
-    replayed = land_rows(
-        "[[T0]] edited", text_hash("[[T0]]"), _rewrite_chain(12),
-        normalize_title, current=None)
-
     cap = replay_core.MAX_REPLAYED_REWRITES
-    assert replayed.text == f"[[T{cap}]] edited"
-    assert replayed.end == text_hash(f"[[T{cap}]]")
+    for steps, kind in ((cap, "clean"), (cap + 2, "conflict")):
+        outcome = classify("[[T0]] edited", text_hash("[[T0]]"),
+                           f"[[T{steps}]]", _rewrite_chain(steps),
+                           normalize_title)
+        assert (outcome.kind, outcome.text) == (kind, f"[[T{cap}]] edited")
 
 
 def test_replay_rewrites_a_padded_spelling_that_canonicalises_to_the_old_title():
@@ -669,20 +668,20 @@ def test_replay_rewrites_a_padded_spelling_that_canonicalises_to_the_old_title()
         base_hash=text_hash("[[Old]]"), after_hash=text_hash("[[New]]"),
         old_text="Old", new_text="New"),)
 
-    replayed = land_rows(
-        "[[ Old ]] edited", text_hash("[[Old]]"), rewrites,
-        lambda raw: normalize_title(raw).strip(" "), current=None)
+    outcome = classify(
+        "[[ Old ]] edited", text_hash("[[Old]]"), "[[New]]", rewrites,
+        lambda raw: normalize_title(raw).strip(" "))
 
-    assert replayed.text == "[[New]] edited"
+    assert (outcome.kind, outcome.text) == ("clean", "[[New]] edited")
 
 
 def test_replay_leaves_an_unrecorded_base_hash_untouched():
     stale = text_hash("never rewritten")
 
     for rows in (_rewrite_chain(3), ()):
-        replayed = land_rows(
-            "[[T0]] edited", stale, rows, normalize_title, current=None)
-        assert (replayed.text, replayed.end) == ("[[T0]] edited", stale)
+        outcome = classify("[[T0]] edited", stale, "[[T3]]", rows,
+                           normalize_title)
+        assert (outcome.kind, outcome.text) == ("conflict", "[[T0]] edited")
 
 
 def test_replay_ignores_an_inline_record_whose_key_is_no_uid():
@@ -691,9 +690,9 @@ def test_replay_ignores_an_inline_record_whose_key_is_no_uid():
         base_hash=text_hash(before), after_hash=text_hash(after),
         old_text="not a uid", new_text="copy", kind="inline")
 
-    replayed = land_rows(
-        before, text_hash(before), (record,), normalize_title, current=None)
-    assert (replayed.text, replayed.end) == (before, text_hash(after))
+    outcome = classify(before, text_hash(before), after, (record,),
+                       normalize_title)
+    assert (outcome.kind, outcome.text) == ("clean", before)
 
 
 def test_clean_edit_with_block_rewrites_does_not_create_daily_page(
@@ -857,10 +856,10 @@ def test_replay_applies_one_multi_title_rewrite_as_a_single_step():
         replay_core.BlockRewrite(text_hash(before), text_hash(after), old, new)
         for old, new in (("A", "A2"), ("B", "B2")))
 
-    replayed = land_rows(
-        "[[A]] and [[B]] edited", text_hash(before), records, normalize_title, current=None)
-    assert (replayed.text, replayed.end) == (
-        "[[A2]] and [[B2]] edited", text_hash(after))
+    outcome = classify("[[A]] and [[B]] edited", text_hash(before), after,
+                       records, normalize_title)
+    assert (outcome.kind, outcome.text) == ("clean",
+                                            "[[A2]] and [[B2]] edited")
 
 
 # --- ops on missing blocks ---------------------------------------------------

@@ -509,7 +509,7 @@ class BatchReplay:
         return self.events
 
     def history(self, uid: BlockUid) -> RewriteHistory:
-        return self.histories.setdefault(uid, RewriteHistory.lazy())
+        return self.histories.setdefault(uid, RewriteHistory())
 
     def walk(self, db: Db, uid: BlockUid, base_hash: Sha256Hex,
              current: Sha256Hex) -> Walk:

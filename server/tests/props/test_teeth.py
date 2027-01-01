@@ -38,6 +38,7 @@ from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
 from props.test_unlink_props import delete_rewrite_properties, scenario
+from replay_cases import TYPED_SINCE
 
 pytestmark = pytest.mark.proptest
 
@@ -145,8 +146,8 @@ def test_ops_follows_a_renamed_page(monkeypatch: pytest.MonkeyPatch
 
 
 def _walk_ends_at(monkeypatch: pytest.MonkeyPatch,
-                  end: Callable[[Sha256Hex, Sha256Hex | None],
-                                Sha256Hex | None]) -> None:
+                  end: Callable[[Sha256Hex, Sha256Hex], Sha256Hex]
+                  ) -> None:
     """Every replay walk ends at `end(base, current)`, not at `current`."""
     real = RewriteHistory.walk
     monkeypatch.setattr(
@@ -158,7 +159,7 @@ def test_ops_replays_nothing_over_the_current_text(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A walk goes on past the text the block holds, so an edit of that
     text replays the rewrites that start from it."""
-    _walk_ends_at(monkeypatch, lambda base, current: None)
+    _walk_ends_at(monkeypatch, lambda base, current: TYPED_SINCE)
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=600, stateful_step_count=30))),
         "model_agrees", "deletes_agree")
@@ -184,7 +185,8 @@ def test_typed_back_ends_a_walk_part_way(monkeypatch: pytest.MonkeyPatch
     """A walk ends at the current text only when it starts there, so an
     edit from before it replays on, past it."""
     _walk_ends_at(monkeypatch,
-                  lambda base, current: current if base == current else None)
+                  lambda base, current: current if base == current
+                  else TYPED_SINCE)
     expect_caught(_typed_back(1000, ("edit",), ("rename", "restore")),
         "no_spurious_copy", "model_agrees", "deletes_agree")
 

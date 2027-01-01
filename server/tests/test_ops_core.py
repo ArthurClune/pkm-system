@@ -8,7 +8,7 @@ from pydantic import TypeAdapter, ValidationError
 from scaling import loop_steps
 
 from rawread import read
-from replay_cases import ME, classify, land_rows, rewritten
+from replay_cases import ME, classify, rewritten, walked
 from pkm import refs, spans, unlink
 from pkm.server import ops_core, replay_core
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
@@ -1388,10 +1388,9 @@ def test_skip_report_names_the_op_and_where_its_note_landed(op, ctx,
 def test_replay_applies_an_unlink_step():
     t0, t1 = "Tags:: #AI", "Tags:: AI"
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "AI", "", "unlink"),)
-    replayed = land_rows(
-        "Tags:: #AI plus", text_hash(t0), rewrites, normalize_title, current=None)
-    assert replayed.text == "Tags:: AI plus"
-    assert replayed.end == text_hash(t1)
+    outcome = classify("Tags:: #AI plus", text_hash(t0), t1, rewrites,
+                       normalize_title)
+    assert (outcome.kind, outcome.text) == ("clean", "Tags:: AI plus")
 
 
 def test_replay_unlink_matches_through_the_given_canonicaliser():
@@ -1399,24 +1398,20 @@ def test_replay_unlink_matches_through_the_given_canonicaliser():
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "AI", "", "unlink"),)
     stale = "x [[ AI ]] y offline"
     # plain normalize_title matching leaves the padded link
-    assert land_rows(
-        stale, text_hash(t0), rewrites, normalize_title, current=None).text == stale
-    replayed = land_rows(
-        stale, text_hash(t0), rewrites,
-        canonical=lambda title: title.strip(" "), current=None)
-    text, base = replayed.text, replayed.end
-    assert text == "x  AI  y offline"
-    assert base == text_hash(t1)
+    assert classify(stale, text_hash(t0), t1, rewrites,
+                    normalize_title).text == stale
+    outcome = classify(stale, text_hash(t0), t1, rewrites,
+                       canonical=lambda title: title.strip(" "))
+    assert (outcome.kind, outcome.text) == ("clean", "x  AI  y offline")
 
 
 def test_replay_applies_an_inline_step():
     t0, t1 = "see ((uid_p1))", "see copied"
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "uid_p1", "copied",
                              "inline"),)
-    replayed = land_rows(
-        "see ((uid_p1)) more", text_hash(t0), rewrites, normalize_title, current=None)
-    assert replayed.text == "see copied more"
-    assert replayed.end == text_hash(t1)
+    outcome = classify("see ((uid_p1)) more", text_hash(t0), t1, rewrites,
+                       normalize_title)
+    assert (outcome.kind, outcome.text) == ("clean", "see copied more")
 
 
 def test_replay_chains_unlink_then_retitle():
@@ -1425,10 +1420,9 @@ def test_replay_chains_unlink_then_retitle():
         BlockRewrite(text_hash(t1), text_hash(t2), "Paper", "Papers"),
         BlockRewrite(text_hash(t0), text_hash(t1), "AI", "", "unlink"),
     )
-    replayed = land_rows(
-        "#AI [[Paper]] x", text_hash(t0), rewrites, normalize_title, current=None)
-    assert replayed.text == "AI [[Papers]] x"
-    assert replayed.end == text_hash(t2)
+    outcome = classify("#AI [[Paper]] x", text_hash(t0), t2, rewrites,
+                       normalize_title)
+    assert (outcome.kind, outcome.text) == ("clean", "AI [[Papers]] x")
 
 
 def _top_create(title_text: str, text: str) -> CreateOp:
@@ -1566,8 +1560,7 @@ def test_rewrite_effects_record_the_copies_of_the_walk():
     ref, t0, t1 = "uid_u0000002", "x ((uid_u0000002)) y", "x text y"
     rows, _ = rewritten([BlockRewrite(text_hash(t0), text_hash(t1), ref,
                                       "text", "inline")], normalize_title)
-    walk = replay_core.RewriteHistory(rows).walk_to(text_hash(t0),
-                                                    text_hash(t1))
+    _, walk = walked(rows, text_hash(t0), text_hash(t1))
     pair = text_hash(t0 + "!"), text_hash(t1 + "!")
     assert rewrite_effects(_U1, t0 + "!", t1 + "!", _SINCE, _HEAD, walk.steps,
                            ME) == (RecordRewrite(_U1, (
@@ -1592,6 +1585,6 @@ def test_replay_of_a_real_delete_unlink_row_fences_a_leading_attribute():
     t0 = "old"
     rewrites = (BlockRewrite(text_hash(t0), text_hash("new"), "X", "",
                              "unlink"),)
-    text = land_rows(
-        "X:: v see [[X]]", text_hash(t0), rewrites, normalize_title, current=None).text
-    assert text == "`X`:: v see X"
+    outcome = classify("X:: v see [[X]]", text_hash(t0), "new", rewrites,
+                       normalize_title)
+    assert (outcome.kind, outcome.text) == ("clean", "`X`:: v see X")

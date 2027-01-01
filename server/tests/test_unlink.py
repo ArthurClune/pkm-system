@@ -9,7 +9,8 @@ from hypothesis import strategies as st
 from scaling import loop_steps
 
 from pkm import refs, spans, unlink
-from pkm.contracts.ops import MAX_LINK_NESTING, BlockUid
+from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
+                               BlockUid)
 from pkm.refs import canonicalize_title, extract, normalize_title
 from pkm.unlink import (
     MAX_DELETE_COPY_CHARS,
@@ -533,7 +534,9 @@ def test_an_alias_label_full_of_tags_is_unlinked_in_one_splice():
     ("[[Other]] `[[T]]`", "[[Other]] `[[T]]`"),
 ])
 def test_a_link_may_be_made_plain_under_another_name(text, expected):
-    assert unlink_stale_refs(text, is_t, lambda _raw: "Last") == expected
+    unlinked = unlink.unlink_stale_within(text, is_t, lambda _raw: "Last",
+                                          MAX_BLOCK_TEXT_CHARS)
+    assert unlinked.text == expected
 
 
 def test_a_link_fenced_since_it_did_not_settle_takes_the_other_name():
@@ -544,9 +547,9 @@ def test_a_link_fenced_since_it_did_not_settle_takes_the_other_name():
         return raw in ("a[", "c")
 
     assert unlink_stale_refs(text, is_target) == "aaaa[[`c`]]"
-    assert unlink_stale_refs(
-        text, is_target, lambda raw: "Last" if raw == "c" else raw
-    ) == "aaaa[[`Last`]]"
+    assert unlink.unlink_stale_within(
+        text, is_target, lambda raw: "Last" if raw == "c" else raw,
+        MAX_BLOCK_TEXT_CHARS).text == "aaaa[[`Last`]]"
 
 
 def test_a_fence_is_held_to_the_length_without_its_backticks():
@@ -554,7 +557,7 @@ def test_a_fence_is_held_to_the_length_without_its_backticks():
     # name. The first pass reads the most, or the one that finds the fence.
     text = "[[a[]]" + "[a[]]" * 3 + "[c]]"
 
-    def within(name: str, most: int | None) -> unlink.Unlinked:
+    def within(name: str, most: int) -> unlink.Unlinked:
         return unlink.unlink_stale_within(
             text, lambda raw: raw in ("a[", "c"),
             lambda raw: name if raw == "c" else raw, most)

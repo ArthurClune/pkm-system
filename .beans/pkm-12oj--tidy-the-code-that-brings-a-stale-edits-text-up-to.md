@@ -5,13 +5,13 @@ status: in-progress
 type: task
 priority: low
 created_at: 2027-01-01T04:22:22Z
-updated_at: 2027-01-01T17:52:47Z
+updated_at: 2027-01-01T17:58:02Z
 ---
 
 Left from the record of renames. Nothing here is a fault a user meets. Each
 item stands alone.
 
-- [ ] **Modes only tests use.** `replay_core.RewriteHistory(rows)` with
+- [x] **Modes only tests use.** `replay_core.RewriteHistory(rows)` with
       `_all_read`: the product only calls `lazy()`. `walk`, `walk_to` and
       `next_unread` take `current=None`: the product always has the block's
       hash. `unlink.unlink_stale_refs` takes a `plain_name`: the product never

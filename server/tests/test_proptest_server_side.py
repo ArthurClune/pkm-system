@@ -159,7 +159,10 @@ def test_a_test_draws_the_same_alone_and_beside_others(suite, tmp_path):
     assert draws() != beside
 
 
-GATE = ("import sys; from pathlib import Path\n"
+# A shell starts a background job with SIGINT ignored, and what it starts
+# inherits that, so the gate under test asks for Python's own handler.
+GATE = ("import signal, sys; from pathlib import Path\n"
+        "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
         "from proptest.server_side import run_server\n"
         "run_server(Path(sys.argv[1]), 5, 2, '.')\n")
 SLEEPS = "time.sleep(60)"

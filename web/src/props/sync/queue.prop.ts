@@ -41,6 +41,8 @@ const REACH: Reach = {
   // lowered further ("poison released, others held", "outline stable:
   // nothing owed, poison repair failed"); and of "discard of a failed
   // mark, no repair running" once the mix's failing marks restored it.
+  // 69 runs on 2027-01-01, once a mix built the banner of a failed mark, set
+  // the floors of "discard", "retryMarks" and the failed and unmatched marks.
   // "lane rejected after an outline repair's onStable" counts leased lane
   // rejections too since 2026-11-12, a few per ten thousand.
   // The unload labels were measured over 30 runs on 2026-12-27, the dying
@@ -73,8 +75,8 @@ const REACH: Reach = {
     "copy: a stored batch keeps its own behind the lane": 0.111,
     "desync: lane rejection": 0.031,
     "desync: local refusal": 0.214,
-    "discard": 0.007,
-    "discard of a failed mark, no repair running": 0.0004,
+    "discard": 0.01,
+    "discard of a failed mark, no repair running": 0.002,
     "discard skipped": 0.181,
     "discard, during a repair": 0.006,
     "drain": 0.187,
@@ -94,8 +96,8 @@ const REACH: Reach = {
     "leased flush preempted between lane entries": 0.002,
     "leased flush with a lane entry ahead": 0.007,
     "leased lane batch rejected": 0.003,
-    "mark fails, no repair running": 0.002,
-    "mark finds no row, no repair running": 0.002,
+    "mark fails, no repair running": 0.007,
+    "mark finds no row, no repair running": 0.007,
     "outline repair fails": 0.026,
     "outline stable: lane owed": 0.011,
     "outline stable: nothing owed": 0.068,
@@ -153,7 +155,7 @@ const REACH: Reach = {
     "respond skipped": 1.188,
     "resumeStartup": 0.062,
     "resumeStartup skipped": 0.32,
-    "retryMarks": 0.0003,
+    "retryMarks": 0.002,
     "retryMarks skipped": 0.19,
     "retryTimer": 0.272,
     "startup released, others held": 0.02,
@@ -161,7 +163,7 @@ const REACH: Reach = {
     "unload: an edit waits for the replica": 0.383,
     "unload: a stored batch with no copy behind the lane": 0.024,
     "unload: an edit with no copy waits for the replica": 0.075,
-    "unmatched round, no repair": 0.003,
+    "unmatched round, no repair": 0.011,
     "worker dies under the drain's read, the lane waiting: an owner holds": 0.006,
     "worker dies under the drain's read, the lane waiting: offline": 0.002,
     "workerDies": 0.01,

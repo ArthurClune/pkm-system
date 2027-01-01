@@ -142,6 +142,22 @@ const refusedUnderFlushCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
   { t: "respond", kind: "ack" }, { t: "respond", kind }, ...after,
 ]);
 
+// The banner of a mark that failed, then its Discard or Retry. It takes a
+// batch stored and refused by the server, a mark that fails, and the press
+// before anything else clears the banner, which the mixes above draw about
+// once in a thousand.
+const failedMarkCommands: fc.Arbitrary<QueueCmd[]> = fc.tuple(
+  fewCommands,
+  fc.constantFrom<Mark>("fails", "unmatched"),
+  fewCommands,
+  fc.constantFrom<QueueCmd>({ t: "discard" }, { t: "retryMarks" }),
+  fc.array(queueCommand, { maxLength: 20 }),
+).map(([before, mark, between, press, after]): QueueCmd[] => [
+  ...before,
+  { t: "edit", persist: "ok", refusal: "none", bad: true, mark, full: false },
+  { t: "respond", kind: "ack" }, ...between, press, ...after,
+]);
+
 const editKind: fc.Arbitrary<EditKind> = fc.oneof(
   { weight: 6, arbitrary: fc.constant<EditKind>("batch") },
   { weight: 3, arbitrary: fc.constantFrom<EditKind>("flushed", "draft") },
@@ -194,5 +210,6 @@ export const queueCommands: fc.Arbitrary<QueueCmd[]> = fc.oneof(
       .map((cmds): QueueCmd[] => [{ t: "offline" }, ...cmds]) },
   { weight: 1, arbitrary: deathCommands },
   { weight: 1, arbitrary: refusedUnderFlushCommands },
+  { weight: 1, arbitrary: failedMarkCommands },
   { weight: 10, arbitrary: pastCommands },
 );

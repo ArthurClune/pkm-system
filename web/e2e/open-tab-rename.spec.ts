@@ -254,9 +254,10 @@ for (const tab of ["the first tab", "a second tab"]) {
     await expect(page.locator(".ws-banner")).toHaveCount(0, { timeout: 30_000 });
     if (view === page) await expectFollowed(view, title, "first", 5);
     else {
-      // With no replica, editing pauses offline, which closes the editor.
       await expectAt(view, title);
-      await view.locator("main .block-text", { hasText: "first" }).click();
+      // With no replica the text box is read-only offline, and closes only if
+      // the page is read again meanwhile.
+      await view.locator("main").locator(".block-text, textarea.block-input").click();
     }
     await expectTypedOn(view, elsewhere.api, title, old, ["first"]);
   });

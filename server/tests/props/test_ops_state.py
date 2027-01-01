@@ -30,7 +30,7 @@ from hypothesis.vendor.pretty import RepresentationPrinter
 
 from conftest import SEED_BLOCKS
 from hostile import count, event
-from pkm.contracts.ops import (BlockUid, ClientId, PageId, SyncSeq,
+from pkm.contracts.ops import (NO_SEQ, BlockUid, ClientId, PageId, SyncSeq,
                                subtree_hash, text_hash)
 from pkm.contracts.titles import RawTitle
 from pkm.refs import canonicalize_title, extract, is_blank_title
@@ -1160,6 +1160,10 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
     on the one before it. So a walk can start from the current text, meet it
     part-way or never meet it.
 
+    That client can say that it has seen less than it said before, which no
+    real one does. The server then reads the words it sent as older than they
+    are, so such an edit is compared with the model and not judged.
+
     The turns are `first_turns`, then three to seven of `kinds`. Titles are
     drawn from three names, so renames often undo one another.
     Every turn ends with `OpsMachine`'s invariants, and every edit from a
@@ -1221,6 +1225,7 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
         # a client is one tab: it reads the block again only after its last
         # edit has landed
         last_edit = {CLIENT: 0, OTHER: 0}
+        said_seen = NO_SEQ
 
         def stored_text() -> str:
             with read_db(app.config.db_path) as con:
@@ -1341,6 +1346,9 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
                     _, seen, _ = data.draw(st.sampled_from(offline[device:]),
                                            label="synced")
                 asof = next((at for _, head, at in offline if head == seen), 0)
+                falls = device is None and seen is not None and seen < said_seen
+                if device is None and seen is not None:
+                    said_seen = max(said_seen, seen)
                 current = device is not None and device >= typed_over
                 if device is not None and data.draw(
                         st.integers(0, 4), label="says when it synced") == 4:
@@ -1394,7 +1402,8 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
                 else:
                     for i, op in enumerate(ops):
                         push([op], seen,
-                             edit=edits[i], alone=current or i > 0,
+                             edit=None if falls else edits[i],
+                             alone=current or i > 0,
                              client=client, asof=asof, reads=reads,
                              base=edits[i].base, device=since is not None)
                         judge(edits[:i + 1], client, seen is not None, since,

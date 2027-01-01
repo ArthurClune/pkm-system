@@ -156,9 +156,16 @@ class PageLinks:
             return True
         start = moment.asof
         return any(self._title(name, start, i) != name
-                   for name in link_counts(text)) or any(
-            f"(({uid}))" in text
-            for uid in self.moments[start].live - moment.live)
+                   for name in link_counts(text)) or self._copied_into(text, i)
+
+    def _copied_into(self, text: str, i: int) -> bool:
+        """Whether the request `i` put a copy of a deleted block in `text`. A
+        `((ref))` that the batch's last edit left in the block had none: each
+        edit hands the next the copies its walk found."""
+        moment = self.moments[i]
+        assert moment.asof is not None, "nothing changes a text of no known age"
+        return any(f"(({uid}))" in text and f"(({uid}))" not in moment.text
+                   for uid in self.moments[moment.asof].live - moment.live)
 
     def _left(self, text: str, i: int) -> str | None:
         """The text the request `i` made of `text`, which it changed. The block
@@ -169,8 +176,7 @@ class PageLinks:
             return moment.text
         start = moment.asof
         assert start is not None, "nothing changes a text of no known age"
-        if any(f"(({uid}))" in text
-               for uid in self.moments[start].live - moment.live):
+        if self._copied_into(text, i):
             return None
         tokens = text.split(" ")
         for at, token in enumerate(tokens):

@@ -487,6 +487,21 @@ def test_an_edit_on_the_devices_own_older_text_follows_its_link(
     assert _play(steps) == (now, [])
 
 
+@pytest.mark.parametrize("first", [(), (f"[[Aa]] {REF}",)],
+                         ids=["one edit", "an edit of no change first"])
+def test_a_dead_ref_that_stays_says_nothing_of_a_texts_age(first) -> None:
+    """Another device's batch sends the draft's text as it was, with a
+    `((ref))` that no copy goes in for. The draft is read as it is without
+    that edit: the same text before."""
+    text = f"[[Aa]] {REF}"
+    assert _play([
+        ("type", text), ("block", "Ee", "copied"), ("rename", "Aa", "Bb"),
+        ("read", "d1"), ("delete", "Ee"), ("delete", "Bb"),
+        ("type", f"[[Bb]] {REF}"), ("rename", "Bb", "Aa"), ("read", D),
+        ("batch", "d1", text, *first, f"{text} k"),
+        ("send", D, text, f"{text} x")]) == (f"Bb {REF} x", [f"{text} k"])
+
+
 def test_a_dated_link_that_goes_plain_with_a_later_page_is_caught(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """The limit is of an edit that does not say when its device synced."""

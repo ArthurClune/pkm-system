@@ -1,11 +1,11 @@
 ---
 # pkm-lg2l
 title: A page is read without end on a slow link while a write to it waits
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-27T07:35:49Z
-updated_at: 2026-12-27T07:35:49Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 ## Symptom
@@ -31,3 +31,9 @@ In a unit test with a mocked replica, whose every pull takes longer than the wai
 - [ ] Reproduce it in a browser with slowed pulls
 - [ ] Reproduce it, or rule it out, with a refused batch held
 - [ ] Bound the reads that a late pull's end asks for
+
+## Reasons for Scrapping
+
+Accepted. It ends when the waiting write is delivered, and there is never more than one request out. Never seen in a browser.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

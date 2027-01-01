@@ -1,11 +1,11 @@
 ---
 # pkm-g7l5
 title: With the storage full, a draft's copy can win over newer text on its line
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-29T22:33:09Z
-updated_at: 2026-12-29T22:33:09Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 With the browser storage full at a flush, the batch gets no copy and the entry of the draft it came from stands in for it. That entry has an id of its own and is put back after every batch. So in a few cases, each of which also needs the page to be killed before the edits are sent, an older text of the line is applied last:
@@ -22,3 +22,9 @@ A direction to look at, not yet checked: give the batch the id of the draft it t
 - [ ] Decide whether one id for a draft and its batch holds in every flush, the split and delete ones included
 - [ ] Fix, with the property judging drafts by the order rule as well as batches
 - [ ] Take the cases out of the contract
+
+## Reasons for Scrapping
+
+Accepted, knowing that an older text can win over a newer one. It takes full browser storage at a flush and the app killed before the edits are sent. docs/architecture/contracts/sync-recovery.md, What the copy does not cover, has the cases.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

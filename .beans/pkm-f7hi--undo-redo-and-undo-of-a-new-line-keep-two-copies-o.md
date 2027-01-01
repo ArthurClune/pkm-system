@@ -1,11 +1,11 @@
 ---
 # pkm-f7hi
 title: Undo, redo and undo of a new line keep two copies of another device's words
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-28T00:39:08Z
-updated_at: 2026-12-28T16:37:00Z
+updated_at: 2027-01-01T10:24:51Z
 parent: pkm-1aqj
 ---
 
@@ -25,3 +25,9 @@ No words are lost. The rule is that a copy too many loses nothing
 
 - [ ] Decide whether the second copy is worth avoiding: the record would have to
       say that the server has kept the first one
+
+## Reasons for Scrapping
+
+Accepted. Nothing is lost: a second copy of the same words after undo, redo and undo.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

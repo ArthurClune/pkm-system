@@ -1,11 +1,11 @@
 ---
 # pkm-fb8b
 title: The sync property does not see a needless copy under a conflict header already there
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2027-01-01T03:54:24Z
-updated_at: 2027-01-01T03:54:24Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 The web sync property's rule "conflict noise" (`web/src/props/sync/conflictNoise.ts`)
@@ -31,3 +31,7 @@ had the same gap and counts the copies now.
 
 - [ ] the sync server logs each copy
 - [ ] `conflictNoise` judges copies, with a tooth for a second copy under one header
+
+## Reasons for Scrapping
+
+Merged into pkm-1vmm, which has its text.

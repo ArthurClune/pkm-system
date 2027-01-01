@@ -1,0 +1,80 @@
+---
+# pkm-1vmm
+title: Faults that the web's property suites cannot see
+status: todo
+type: task
+priority: normal
+created_at: 2027-01-01T10:24:51Z
+updated_at: 2027-01-01T10:24:51Z
+---
+
+Four places where a property passes over a fault, or never draws the case.
+
+- [ ] The hidden rule, for a line this browser moved out itself
+- [ ] Conflict noise, for a second copy under one header
+- [ ] The undo property, on a page that an outline shows
+- [ ] The delete-wins check, for a block that ever held a `((ref))`
+
+## The hidden rule passes over a line this browser moved out itself
+
+The `hidden` rule of `web/src/props/sync/unstored.prop.ts` passes over a line that the batches a window names take away on their own (`mayBeMissing` in `web/src/props/sync/namedDelete.ts`). It judges by the server rows the replica has been given. Those do not hold a batch of this browser that was acked, or named by an earlier window, with its row still to come.
+
+So if this browser itself moved a line out of a block, and then deleted the block in a later batch, a fault that dropped the first batch's effect would be passed over. The replica shows the line, rightly, today: unit tests confirm both halves. The text would be hidden for part of a long catch-up and not lost, and the checks at rest still ask for it.
+
+- [ ] Before the named ops, apply to the record the ops of this browser's batches that were acked or named earlier with a seq past the cursor
+- [ ] A scripted run with a mutant that drops such a batch's effect, caught by `hidden`
+
+## The sync property does not see a needless copy under a conflict header already there
+
+The web sync property's rule "conflict noise" (`web/src/props/sync/conflictNoise.ts`)
+finds needless conflict copies by the conflict headers that the server makes. A
+block has one header a day, and a second copy of its text goes under the header
+already there. So once a block has any header that day, a later needless copy of it
+is not judged, and the property passes.
+
+The first header need not be for an overwritten text. Seen on the real server: after
+a move of the block that could not be done, the server was made to keep a needless
+copy and `conflictNoise` returned `[]`. Without the move it reported that copy.
+
+The rule is also asked of a batch and not of an edit: a copy that is right at one
+edit excuses a needless one at another edit of the same block in the same batch.
+
+How often the suite draws either is not measured.
+
+### Fix
+
+Log each copy with its block and its batch in `server/tooling/proptest/sync_server.py`,
+beside the log of headers, and judge those. That closes both. `edit_landings_dump.py`
+had the same gap and counts the copies now.
+
+- [ ] the sync server logs each copy
+- [ ] `conflictNoise` judges copies, with a tooth for a second copy under one header
+
+## The undo property covers a page that an outline shows
+
+`web/src/props/outline/undo.prop.ts` replays edits only on a page that no
+outline shows. There a replay reads the page first and is planned on that read.
+With an outline open, a replay is planned on the session's tree, which changes
+under it as writes are delivered and other devices' writes come in. Unit and
+browser tests cover that path, and no property does.
+
+- [ ] The harness can have an outline session open for the page, and open or
+      close it between steps
+- [ ] The same model judges the result (`undoModel.ts`), with a label and a
+      floor for a replay on an open outline
+- [ ] A mutant that only an open outline shows is caught
+
+
+Two rules of `outline/ownText.ts` are too rarely decisive on a page that no outline shows, and their mutants can survive the 20,000 examples of a mutant run. Both have unit tests.
+
+- [ ] Blocks under a deleted one are gone too. Its mutant survived 1 run of 6: "the blocks under a deleted one are taken to be there"
+- [ ] A second waiting undo that puts a block back goes on from the texts since the first. Its mutant starts the record again
+- [ ] A refused make or delete, which the harness does not refuse
+
+## The delete-wins check is wide after a `((ref))`
+
+In `web/src/props/sync/deleteWins.ts`, `sentTitles` allows any age for every write
+of a block that ever had a `((ref))` (`hadRef`), not only for the write that had
+it. No contract row is that wide. Add a tally beside `lentNamers`, so that its
+share of the runs is known, then narrow it to the writes from the one with the
+ref on.

@@ -1,11 +1,11 @@
 ---
 # pkm-ebvm
 title: A second edit after another sync can keep a link under a title its page has left
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2027-01-01T03:29:35Z
-updated_at: 2027-01-01T03:29:35Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 A device's second edit of a block can leave a link under a title that its page
@@ -40,3 +40,9 @@ one sync and left before the next".
 - [ ] Find a rule that ends it. Keeping the sync's position on the step as well
       only moves the case one edit on
 - [ ] Take the history out of `LIMITS`, and the row out of the contract
+
+## Reasons for Scrapping
+
+Accepted limit. No words are lost: a link ends on an empty page or on the next page of that name. It takes a draft held open through two syncs with a rename before each. Keeping one more position only moves the case one edit on. The contract has the row.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

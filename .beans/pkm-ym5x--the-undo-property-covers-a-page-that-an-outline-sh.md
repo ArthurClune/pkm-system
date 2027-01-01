@@ -1,11 +1,11 @@
 ---
 # pkm-ym5x
 title: The undo property covers a page that an outline shows
-status: todo
+status: scrapped
 type: task
 priority: low
 created_at: 2026-12-27T19:09:22Z
-updated_at: 2026-12-28T00:12:48Z
+updated_at: 2027-01-01T10:24:51Z
 parent: pkm-1aqj
 ---
 
@@ -27,3 +27,7 @@ Two rules of `outline/ownText.ts` are too rarely decisive on a page that no outl
 - [ ] Blocks under a deleted one are gone too. Its mutant survived 1 run of 6: "the blocks under a deleted one are taken to be there"
 - [ ] A second waiting undo that puts a block back goes on from the texts since the first. Its mutant starts the record again
 - [ ] A refused make or delete, which the harness does not refuse
+
+## Reasons for Scrapping
+
+Merged into pkm-1vmm, which has its text.

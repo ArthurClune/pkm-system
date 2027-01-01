@@ -1,11 +1,11 @@
 ---
 # pkm-hb95
 title: Two property tests fall under a reach floor by chance
-status: todo
+status: scrapped
 type: bug
 priority: normal
 created_at: 2026-12-31T18:14:12Z
-updated_at: 2026-12-31T23:36:04Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 Two suites of the server property gate have each failed once on a reach floor,
@@ -39,3 +39,7 @@ examples. Other labels of `test_ops` swing as much: in 52 runs "reuse" went from
 - [ ] Make the strategies draw these two paths more evenly: a delete after a move
       into the block, and a page delete blocked by a page used as an attribute
 - [ ] Measure the floors again after that. Do not just lower them
+
+## Reasons for Scrapping
+
+Merged into pkm-yzer, which has its text.

@@ -1,11 +1,11 @@
 ---
 # pkm-p8pq
 title: After an undo the server refused, the next undo takes the edit before it
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-28T00:39:08Z
-updated_at: 2026-12-28T00:39:08Z
+updated_at: 2027-01-01T10:24:51Z
 parent: pkm-1aqj
 ---
 
@@ -23,3 +23,9 @@ history). The next undo takes the one before it.
       changed since, and a refused redo on the redo stack
 - [ ] The row in docs/architecture/contracts/frontend-editor.md, the undo model
       (web/src/props/outline/undoRun.ts) and a mutant go with it
+
+## Reasons for Scrapping
+
+Accepted. No words are lost, and redo brings everything back. It takes an undo that the server refuses.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

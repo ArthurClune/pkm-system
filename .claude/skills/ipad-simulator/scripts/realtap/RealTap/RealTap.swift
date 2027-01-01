@@ -36,6 +36,11 @@ final class RealTap: XCTestCase {
           return XCTFail("nothing on the page says \"\(arg)\"")
         }
         it.tap()
+      case "click":
+        guard let it = find(arg) else {
+          return XCTFail("nothing on the page says \"\(arg)\"")
+        }
+        it.click()
       case "type": safari.typeText(arg)
       case "wait": Thread.sleep(forTimeInterval: Double(arg)!)
       case "rotate":

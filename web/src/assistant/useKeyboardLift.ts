@@ -19,8 +19,7 @@ export function useKeyboardLift(box: RefObject<HTMLElement | null>): {
     const zoomed = (window.visualViewport?.scale ?? 1) > 1.01;
     setLift(typing && !zoomed ? Math.round(readKeyboardInset()) : 0);
   }, [box]);
-  // Nothing on blur: a press on Send blurs the box, and the button must not
-  // move from under it. The keyboard's going is a resize.
+  // Nothing on blur: the keyboard's going is a resize.
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;

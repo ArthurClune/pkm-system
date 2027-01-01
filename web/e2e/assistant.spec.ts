@@ -365,7 +365,11 @@ test("the panel rises above a keyboard that is up for its box, and no other", as
   await expect(askInput(panel)).toBeVisible();
   const rest = await foot();
 
-  await askInput(panel).click();
+  // as styles.css has it on iOS, where a press never reaches the box
+  await page.addStyleTag({ content:
+    ".assistant-box textarea:not(:focus) { pointer-events: none; }" });
+  await panel.locator(".assistant-box").click();
+  await expect(askInput(panel)).toBeFocused();
   expect(await foot()).toBe(rest);
   await openKeyboard(page);
   await expect.poll(foot).toBe(KEYBOARD + rest);

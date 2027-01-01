@@ -17,13 +17,18 @@ keeps the tabs of earlier runs.
 
 STEPS.json is a list of steps:
     ["login"]            log in on simpad's server (always the first step)
-    ["open", "/page/X"]  a path of simpad's server
+    ["open", "/page/X"]  a path of simpad's server, or a whole URL, so that
+                         one run can compare two builds
     ["tap", "words"]     the first field, button, link or text saying them.
                          One that is out of sight is scrolled to first
+    ["click", "words"]   the same with a trackpad's pointer
     ["type", "words"]    into what has the focus; "\\u001b" is Escape
     ["wait", "1.5"]      seconds
     ["rotate", "landscape"] or ["rotate", "portrait"]
     ["shot", "name"]
+
+REALTAP_DEVICE names a simulator other than simpad's. REALTAP_COLLECTOR moves
+the port that the probe reports to; set it for dist and for run.
 """
 from __future__ import annotations
 
@@ -39,7 +44,7 @@ from pathlib import Path
 
 import simpad
 
-COLLECTOR_PORT = 8980
+COLLECTOR_PORT = int(os.environ.get("REALTAP_COLLECTOR", "8980"))
 PROJECT = Path(__file__).resolve().parent / "realtap" / "RealTap.xcodeproj"
 SAY = """window.say = (words, values) => {
   if (document.visibilityState !== "visible") return;
@@ -71,7 +76,8 @@ def expand(steps: list[list[str]], port: int) -> list[list[str]]:
             full += [["open", f"{server}/login"], ["tap", "password"],
                      ["type", simpad.DEFAULT_PASSWORD + "\n"], ["wait", "1"]]
         elif step[0] == "open":
-            full.append(["open", server + step[1]])
+            full.append(["open", step[1] if "://" in step[1]
+                         else server + step[1]])
         else:
             full.append(step)
     return full
@@ -104,7 +110,8 @@ def save_shots(result: Path, out: Path) -> None:
 
 def run(steps: list[list[str]], out: Path, port: int) -> int:
     simpad.check_xcode_first_launch()
-    udid = simpad.find_booted_udid()
+    udid = simpad.find_booted_udid(
+        os.environ.get("REALTAP_DEVICE", simpad.DEFAULT_DEVICE))
     result = out / "run.xcresult"
     shutil.rmtree(result, ignore_errors=True)
     collector = ThreadingHTTPServer(("127.0.0.1", COLLECTOR_PORT), Collector)

@@ -522,7 +522,7 @@ def test_orphan_conflict_hint_naming_a_renamed_away_page_does_not_recreate_it(
     # The client's hint can be stale -- "Machine Learning" was renamed
     # away before this offline edit reached the server. The header must name
     # it without linking it (a [[link]] would make the ref indexer recreate
-    # an empty page under the old title -- exactly what replay_core.land_text
+    # an empty page under the old title -- exactly what stale_text.land_text
     # exists to prevent for live blocks).
     from pkm.server.db import open_db
 
@@ -1241,8 +1241,8 @@ def test_replayed_missing_target_batch_lands_nothing_twice(client, op):
 #
 # uid_b1's seeded text is "Tags:: #AI", so renaming the "AI" page rewrites
 # it. A device that edited the block before syncing that rename pushes the
-# old spelling with the pre-rename hash; the rename is replayed over the
-# incoming text rather than letting the old title win.
+# old spelling with the pre-rename hash; the incoming text follows the
+# rename rather than letting the old title win.
 
 STALE_BASE = "Tags:: #AI"
 STALE_EDIT = "Tags:: #AI plus offline words"
@@ -1267,7 +1267,7 @@ def _stale_push(client, base_text, text=STALE_EDIT):
     return r
 
 
-def test_stale_edit_replays_a_rename_instead_of_resurrecting_the_title(client):
+def test_stale_edit_follows_a_rename_instead_of_resurrecting_the_title(client):
     start = client.get("/api/sync/changes").json()["latest_seq"]
     _rename(client, "AI", "Artificial Intelligence")
     _stale_push(client, STALE_BASE)
@@ -1280,7 +1280,7 @@ def test_stale_edit_replays_a_rename_instead_of_resurrecting_the_title(client):
     assert {b["uid"]: b["text"] for b in feed["blocks"]}["uid_b1"] == rewritten
 
 
-def test_stale_edit_replays_a_merge_instead_of_resurrecting_the_title(client):
+def test_stale_edit_follows_a_merge_instead_of_resurrecting_the_title(client):
     _rename(client, "AI", "Paper", allow_merge=True)
     _stale_push(client, STALE_BASE)
 
@@ -1289,7 +1289,7 @@ def test_stale_edit_replays_a_merge_instead_of_resurrecting_the_title(client):
     assert client.get("/api/page/conflict").status_code == 404
 
 
-def test_stale_edit_replays_a_chain_of_renames(client):
+def test_stale_edit_follows_a_chain_of_renames(client):
     _rename(client, "AI", "Artificial Intelligence")
     _rename(client, "Artificial Intelligence", "Cognition")
     _stale_push(client, STALE_BASE)
@@ -1345,9 +1345,9 @@ def test_stale_edit_of_a_padded_link_stays_unlinked_under_plain_space(
     assert client.get("/api/page/conflict").status_code == 404
 
 
-def test_stale_edit_replays_a_rename_over_a_padded_link_under_plain_space(
+def test_stale_edit_follows_a_rename_over_a_padded_link_under_plain_space(
         client, seeded_config):
-    # The rename matched `[[ AI ]]` as the page AI; its replay must too.
+    # The rename matched `[[ AI ]]` as the page AI; a stale edit must too.
     con = connect(seeded_config.db_path)
     con.execute("UPDATE sync_meta SET value = '1'"
                 " WHERE key = 'plain_space_title_canonicalization'")
@@ -1386,7 +1386,7 @@ def test_rewrite_records_are_pruned_past_the_retention_window(
     assert rows == [("uid_b1", "AI", "Artificial Intelligence")]
 
 
-def test_stale_edit_replays_a_delete_unlink_instead_of_resurrecting_the_title(
+def test_stale_edit_follows_a_delete_unlink_instead_of_resurrecting_the_title(
         client):
     assert client.delete("/api/page/AI").status_code == 200
     _stale_push(client, STALE_BASE)
@@ -1396,18 +1396,18 @@ def test_stale_edit_replays_a_delete_unlink_instead_of_resurrecting_the_title(
     assert client.get("/api/page/conflict").status_code == 404
 
 
-# --- a replay that would carry a stale edit past a text limit -----------
+# --- bringing a stale edit up to date past a text limit -----------------
 #
-# The edit was judged when it arrived; the rename replayed over it was not
+# The edit was judged when it arrived; what the rename makes of it was not
 # sent by anyone. Stored, it could be far past the cap (each link grows by
 # the title's growth). It lands as a conflict entry instead, with the
 # renamed-away title made plain, and the block keeps its text: a 400 would
 # poison the queue over text the client never wrote.
 
-REPLAY_HEADER = "[[conflict]] [[Machine Learning]] — ((uid_b1))"
+OVER_LIMIT_HEADER = "[[conflict]] [[Machine Learning]] — ((uid_b1))"
 
 
-def _replay_over_limit(client, stale: str, landed: str):
+def _lands_over_limit(client, stale: str, landed: str):
     r = _post(client, {"op": "update_text", "uid": "uid_b1", "text": stale,
                        "base_text_hash": text_hash(STALE_BASE)})
     assert r.status_code == 200, r.text
@@ -1415,16 +1415,16 @@ def _replay_over_limit(client, stale: str, landed: str):
     assert (skip["op"], skip["uid"], skip["reason"]) == (
         "update_text", "uid_b1", "text_limit")
     assert skip["note_page"] == title_for_date(date.today())
-    assert _conflicts(client) == [(REPLAY_HEADER, [landed])]
+    assert _conflicts(client) == [(OVER_LIMIT_HEADER, [landed])]
     assert client.get("/api/page/AI").status_code == 404
 
 
-def test_stale_edit_whose_rename_replay_passes_the_length_cap_is_not_stored(
+def test_stale_edit_that_a_rename_takes_past_the_length_cap_is_not_stored(
         client):
     _rename(client, "AI", "Z" * 1000)
     renamed = _ml_texts(client)[0]
     seq = _latest_seq(client)
-    _replay_over_limit(client, "[[AI]] " * 2000, "AI " * 2000)
+    _lands_over_limit(client, "[[AI]] " * 2000, "AI " * 2000)
 
     assert _ml_texts(client)[0] == renamed
     # the block is journalled, so a replica that applied the edit drops it
@@ -1432,19 +1432,19 @@ def test_stale_edit_whose_rename_replay_passes_the_length_cap_is_not_stored(
     assert {b["uid"]: b["text"] for b in feed["blocks"]}["uid_b1"] == renamed
 
 
-def test_stale_edit_whose_rename_replay_nests_past_the_cap_is_not_stored(
+def test_stale_edit_that_a_rename_nests_past_the_cap_is_not_stored(
         client):
     _rename(client, "AI", "Artificial Intelligence")
     stale = "[[a//" * 32 + " #AI" + "]]" * 32
-    _replay_over_limit(client, stale, stale.replace("#AI", "AI"))
+    _lands_over_limit(client, stale, stale.replace("#AI", "AI"))
 
     assert _ml_texts(client)[0] == "Tags:: #[[Artificial Intelligence]]"
 
 
-def test_stale_edit_whose_delete_replay_inlines_past_the_cap_is_not_stored(
+def test_stale_edit_that_a_delete_inlines_past_the_cap_is_not_stored(
         client):
     # The page delete inlines an at-cap copy into a block holding only the
-    # ref; a stale edit adding a word to that ref replays past the cap (the
+    # ref; a stale edit adding a word to that ref goes past the cap (the
     # ops property's model, props/model.py, predicts the same).
     at_cap = "\U0001f600" * 1_000_000
     r = _post(client,
@@ -1465,7 +1465,7 @@ def test_stale_edit_whose_delete_replay_inlines_past_the_cap_is_not_stored(
         ("[[conflict]] [[Cap Ref]] — ((capref01))", [stale])]
 
 
-def test_stale_edit_whose_rename_replay_lands_at_the_cap_applies(client):
+def test_stale_edit_that_a_rename_takes_to_the_cap_applies(client):
     _rename(client, "AI", "Z" * 1000)
     grown = 900 * len("[[" + "Z" * 1000 + "]] ")
     stale = "[[AI]] " * 900 + "x" * (1_000_000 - grown)
@@ -1475,7 +1475,7 @@ def test_stale_edit_whose_rename_replay_lands_at_the_cap_applies(client):
     assert _conflicts(client) == []
 
 
-# --- chained offline edits after a replay --------------------------------
+# --- chained offline edits after one brought up to date ------------------
 #
 # The replica stamps edit N+1's base hash from its own text after edit N,
 # which still holds the old title: the server must have recorded that hash.
@@ -1520,7 +1520,7 @@ def _rewrite_rows(seeded_config):
     ({"op": "update_text", "uid": "uid_b1", "text": "[[AI]] " * 2000 + "[[Gone]]",
       "base_text_hash": text_hash(STALE_BASE)},
      "text_limit", "AI " * 2000 + "Gone", None),
-    # no rename is replayed, so the rows would lead to the text that lands
+    # no step is walked, so the rows would lead to the text that lands
     ({"op": "update_text", "uid": "uid_b1", "text": "[[Gone]] x",
       "base_text_hash": text_hash(STALE_BASE)}, "text_limit", "Gone x", 0),
     ({"op": "update_text", "uid": "ghost_rw1", "text": "[[Gone]] x"},
@@ -1532,7 +1532,7 @@ def _rewrite_rows(seeded_config):
 def test_text_parked_with_a_title_made_plain_records_no_rewrite(
         client, seeded_config, monkeypatch, op, reason, landed, budget):
     if budget is not None:
-        monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK", budget)
+        monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK", budget)
     r = _post(client, {"op": "create_page", "page_title": "Gone"})
     assert r.status_code == 200, r.text
     seen = _latest_seq(client)
@@ -1551,7 +1551,7 @@ def test_text_parked_with_a_title_made_plain_records_no_rewrite(
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
-def test_chained_edits_after_a_rename_replay_apply_clean(client, one_batch):
+def test_chained_edits_after_a_rename_apply_clean(client, one_batch):
     _rename(client, "AI", "Artificial Intelligence")
     second = STALE_EDIT + " and more"
 
@@ -1565,7 +1565,7 @@ def test_chained_edits_after_a_rename_replay_apply_clean(client, one_batch):
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
-def test_chained_edits_after_a_delete_replay_apply_clean(client, one_batch):
+def test_chained_edits_after_a_delete_apply_clean(client, one_batch):
     assert client.delete("/api/page/AI").status_code == 200
 
     _chained_push(client, STALE_BASE, STALE_EDIT, STALE_EDIT + " and more",
@@ -1575,7 +1575,7 @@ def test_chained_edits_after_a_delete_replay_apply_clean(client, one_batch):
     assert _conflicts(client) == []
 
 
-def test_chained_edits_after_a_two_step_rename_replay_apply_clean(client):
+def test_chained_edits_after_a_two_step_rename_apply_clean(client):
     _rename(client, "AI", "Artificial Intelligence")
     _rename(client, "Artificial Intelligence", "Cognition")
 
@@ -1616,7 +1616,7 @@ def test_rename_alone_records_only_its_own_rows(client, seeded_config):
         ("uid_b1", "retitle", "AI", "Artificial Intelligence")]
 
 
-def test_chained_edits_after_a_replayed_conflict_keep_the_page_renamed(client):
+def test_chained_edits_after_a_conflict_past_a_rename_keep_the_page_renamed(client):
     _rename(client, "AI", "Artificial Intelligence")
     r = _post(client, {"op": "update_text", "uid": "uid_b1",
                        "text": "Tags:: #[[Artificial Intelligence]] fresh"})
@@ -1698,7 +1698,7 @@ def test_an_edit_of_text_the_server_rewrote_and_a_user_typed_back(client):
 
 
 def test_an_edit_after_a_rename_and_its_undo_keeps_the_title_it_names(client):
-    # The rows lead from the current text round to itself, so replaying
+    # The rows lead from the current text round to itself, so walking
     # them would turn the title the user typed into the page's own. An edit
     # made before both renames looks the same, so it re-creates the page.
     _rename(client, "AI", "Machines")
@@ -1743,7 +1743,7 @@ def test_edits_made_between_a_rename_and_its_undo_take_only_the_undo(
 
 
 @pytest.mark.parametrize("one_batch", [False, True])
-def test_a_stale_edit_replays_only_as_far_as_a_middle_text_typed_back(
+def test_a_stale_edit_walks_only_as_far_as_a_middle_text_typed_back(
         client, one_batch):
     _rename(client, "AI", "Mid")
     _rename(client, "Mid", "Cognition")
@@ -1757,7 +1757,7 @@ def test_a_stale_edit_replays_only_as_far_as_a_middle_text_typed_back(
     assert client.get("/api/page/AI").status_code == 404
 
 
-def test_a_stale_edit_replays_only_the_deletes_before_the_current_text(client):
+def test_a_stale_edit_follows_only_the_deletes_before_the_current_text(client):
     both = "[[AI]] [[Paper]]"
     _type(client, both)
     assert client.delete("/api/page/AI").status_code == 200

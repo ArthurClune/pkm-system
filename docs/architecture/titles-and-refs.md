@@ -36,9 +36,9 @@ through `strip_code`, `bracket_spans`, `tag_spans` and `attribute_title_span`,
 so they cannot find a ref the index missed or splice over code. A replaced
 span hides every ref inside it: an outer `[[run]]` its nested runs, and a
 leading attribute the `#tags` in its name (`#a b::` is the attribute `#a b`
-and the tag `a`). Rename, merge and their replay match a spelling through
-`rename.spelled_or_canonical`, so `[[ Old ]]` is rewritten under plain-space
-canonicalisation too.
+and the tag `a`). Rename, merge and a stale edit that follows one match a
+spelling through `rename.spelled_or_canonical`, so `[[ Old ]]` is rewritten
+under plain-space canonicalisation too.
 
 Writes refuse a text whose runs nest past `MAX_LINK_NESTING`
 ([text limits](write-path.md#work-bounds-under-the-write-lock)), measured by

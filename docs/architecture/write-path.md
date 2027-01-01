@@ -89,7 +89,7 @@ payload.
 ## Planning
 
 `ops_apply._context_for` reads what one op needs and classifies the op once
-(`classify_skip`, and `replay_core.classify_text_edit` for a hashed edit). It
+(`classify_skip`, and `stale_text.classify_text_edit` for a hashed edit). It
 returns the context type that classification calls for, such as
 `TextConflictContext` or `StuckMoveContext`. `ops_core.plan_op` turns the op
 and that context into effect tuples, and `apply_batch` reads the ack's skip
@@ -224,7 +224,7 @@ edit's walk begins with it.
 ### The walk
 
 A hashed edit walks the block's steps from the text it was made on
-(`replay_core.RewriteHistory.walk`). If the walk ends at the text the block
+(`stale_text.RewriteHistory.walk`). If the walk ends at the text the block
 holds, the server's own rewrites lead there from the edit's text. Someone can
 still have typed in the block and [put a text back](#a-link-typed-back). The
 contract has [what each end leads to](contracts/write-path.md#conflicts), and
@@ -395,7 +395,7 @@ journal day cannot dangle.
 `apply_batch` runs on the event loop and holds the write lock until the
 commit, so its work stalls every other request. That work is linear in the
 request and in the rows and subtrees of the blocks the batch touches. What it
-derives from the server's history is charged to the batch's replay budget.
+derives from the server's history is charged to the batch's history budget.
 Each bound, its constant, where it is judged and what happens past it is a
 row in the [contract](contracts/write-path.md#work-bounds-under-the-write-lock).
 
@@ -430,7 +430,7 @@ accepts the cost: a web offline batch is
 edits, each legal alone, stack past the cap. The web refuses what it can see
 first ([frontend-editor.md](frontend-editor.md#rules-an-edit-must-not-break)).
 
-### The replay budget
+### The history budget
 
 The budget is counted in characters. A block can hold millions of rewrite
 rows, and without the budget a batch of tiny edits could hold the write lock
@@ -441,8 +441,8 @@ for minutes.
 | reading the rows from one base hash (`rewrite_log.rewrites_within`) | each row's titles in bytes, plus `ROW_CHARS`, sized before any text loads (`_CHARGED_REWRITES`) |
 | making a text's links plain (`link_moves.move_links`) | the passes it takes, times the greatest length the text has on the way |
 | renaming them | the text it reads plus the text it makes, since a longer title grows every link |
-| putting in the copies for `((ref))`s (`replay_core._fill_refs`) | each text read or built, once for each time it is gone through |
-| the [step](#bringing-a-text-up-to-date) an op leaves (`replay_core._op_step_chars`) | each row's uid and copy, plus `ROW_CHARS` |
+| putting in the copies for `((ref))`s (`stale_text._fill_refs`) | each text read or built, once for each time it is gone through |
+| the [step](#bringing-a-text-up-to-date) an op leaves (`stale_text._op_step_chars`) | each row's uid and copy, plus `ROW_CHARS` |
 | the block's text, read for [a link typed back](#a-link-typed-back) | its length |
 | finding a text's titles and following them | nothing; a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a move or delete of a large subtree, which rewrites or hashes every descendant | nothing |
@@ -451,5 +451,5 @@ for minutes.
 The uncharged costs grow with stored data, and a batch can repeat them
 ([SECURITY.md § Known limitations](../SECURITY.md#known-limitations)).
 Beyond its charge, no op's work may grow with the block's rows or a step's
-copies. The docstrings of `ops_apply.BatchReplay`, `link_moves.move_links` and
-`replay_core._fill_refs` say how each row and each pass is charged.
+copies. The docstrings of `ops_apply.BatchHistory`, `link_moves.move_links` and
+`stale_text._fill_refs` say how each row and each pass is charged.

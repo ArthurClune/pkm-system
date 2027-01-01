@@ -1,9 +1,9 @@
-"""The unlink a page delete, its preview and a stale or replayed edit run
+"""The unlink a page delete, its preview and a stale edit run
 under the write lock stays linear in the text it is given.
 
 Two shapes once broke that within every limit. A title ending in `[`
 re-forms a link to itself after each unlink (`[[a[]]` then `[a[]]`), so a
-text one level deep took one pass per link. And a delete replay could
+text one level deep took one pass per link. And a delete's copies could
 splice a stale edit into text nested to the cap around the deleted title,
 which the unlink peels one layer per pass over the whole text. Titles
 ending in `[` are refused now, the unlink stops after the passes its depth
@@ -17,15 +17,15 @@ import httpx2
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from replay_cases import classify
+from stale_text_cases import classify
 from scaling import loop_steps
 from test_text_limits_rewrites import _page_exists, _seed, _text
 
 from pkm import refs, spans, text_limits, unlink
 from pkm.contracts.ops import MAX_LINK_NESTING, BlockUid, SyncSeq, text_hash
 from pkm.refs import extract, link_nesting_depth, normalize_title
-from pkm.server import ops_core, replay_core
-from pkm.server.replay_core import BlockRewrite, TextEditOutcome
+from pkm.server import ops_core, stale_text
+from pkm.server.stale_text import BlockRewrite, TextEditOutcome
 from pkm.server.db import open_db
 from pkm.test_data.ids import (batch_id_of, canonical_title_of, client_id_of,
                                order_idx_of, seq_of, uid_of)
@@ -38,7 +38,7 @@ SRC = uid_of("ub_src_001")
 COPY_BLK = uid_of("ub_copy_01")
 OPEN_BLK = uid_of("ub_open_01")
 SHUT_BLK = uid_of("ub_shut_01")
-MODULES = (unlink, refs, spans, ops_core, replay_core, text_limits)
+MODULES = (unlink, refs, spans, ops_core, stale_text, text_limits)
 _batch_counter = 0
 
 
@@ -255,11 +255,11 @@ def test_a_stale_batch_linking_a_legacy_title_is_refused_on_arrival(
     assert not _page_exists(seeded_config, LEGACY)
 
 
-def test_a_replay_whose_splice_reforms_links_fences_what_is_left(
+def test_a_landing_whose_splice_reforms_links_fences_what_is_left(
         client, seeded_config):
     # The delete of a legacy `a[` inlined a copy of `[a[]]` x k. A stale
     # edit sent before the delete ends in `[[a[`, holding no link, so it is
-    # not refused; its replay splices the copy in after it and forms the
+    # not refused; its landing splices the copy in after it and forms the
     # chain, which the unlink would peel one link per pass.
     def run(k: int) -> tuple[int, str]:
         _forget(seeded_config, SRC, COPY_BLK)
@@ -352,9 +352,9 @@ def _work_at(m: int, run) -> tuple[int, object, int, object]:
     return deep_work, deep, shallow_work, shallow
 
 
-def test_a_replay_judges_depth_times_length_before_unlinking():
+def test_a_landing_judges_depth_times_length_before_unlinking():
     # A delete's two copies, each within the nesting cap; a stale edit
-    # citing them around m links replays into text 32 deep, which the
+    # citing them around m links lands as text 32 deep, which the
     # unlink peels in 32 passes over the whole text: one 256 KB op held
     # the lock 41 s. Judged on the spliced text first, it lands as sent.
     def run(edit: str, copies: dict[BlockUid, str]):
@@ -439,7 +439,7 @@ def test_each_rule_is_judged_against_the_text_before():
 
 
 @pytest.mark.parametrize("ops", [1, 4])
-def test_a_stale_edit_replaying_a_delete_into_deep_text_lands_as_sent(
+def test_a_stale_edit_a_delete_takes_into_deep_text_lands_as_sent(
         client, seeded_config, ops):
     # The route: the delete inlined the two copies; the stale edit cites
     # them around 1,000 links, 129,000 characters 32 deep once spliced.

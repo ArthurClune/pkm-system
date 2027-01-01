@@ -45,7 +45,7 @@ HASHED_EDIT_TEXT = "a stable line about [[Hub Alpha]] for hashed edits"
 # not an op, so it can't ride an OpBatch), plus one block that references it and
 # so picks up a `block_rewrites` row. The hashed edit/rename-replay scenario
 # sends a stale base_text_hash predating the rename, targeting this block,
-# to exercise `ops_core.replay_title_rewrites`.
+# to exercise `stale_text.land_text`.
 RENAME_SOURCE_TITLE = "Perf Rename Source"
 RENAME_TARGET_TITLE = "Perf Rename Source Renamed"
 RENAME_REF_PAGE = "Perf Rename Refs"

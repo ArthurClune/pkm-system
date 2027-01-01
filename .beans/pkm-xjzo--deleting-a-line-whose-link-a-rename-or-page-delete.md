@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: normal
 created_at: 2027-01-01T04:22:22Z
-updated_at: 2027-01-01T04:22:22Z
+updated_at: 2027-01-01T17:59:45Z
 ---
 
 A line is deleted on one device. If the server had changed its text since that
@@ -63,7 +63,7 @@ Two things a real one has to settle:
   client sent it) may be enough.
 - The steps are found from the text they start at, and here they are needed
   from the text they end at. A block can hold a great many rows, so the read
-  has to be charged to the batch's replay budget.
+  has to be charged to the batch's history budget.
 
 - [ ] Turn the pinned test round
 - [ ] The contract's paragraph, the model's `delete` and its tests, in the same

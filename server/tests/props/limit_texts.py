@@ -35,7 +35,7 @@ LIMIT_TEXTS = (*PAST_LIMIT_TEXTS, AT_NESTING_LIMIT, NEST_IN_CODE,
                EMOJI_AT_CAP)
 
 # A stored text one copy of which fits the cap and COPIES_PAST_CAP copies do
-# not, so a page delete can inline it and a replay that inlines it that many
+# not, so a page delete can inline it and an edit that inlines it that many
 # times is over the cap. Kept small because the invariants re-read every
 # stored text after every step. Not in LIMIT_TEXTS: nothing about it is at a
 # limit.

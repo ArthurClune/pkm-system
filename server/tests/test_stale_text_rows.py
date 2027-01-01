@@ -18,8 +18,8 @@ import pytest
 
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
-from replay_cases import (NO_BOUND, TYPED_SINCE, deleted, renamed, step_row,
-                          store_rewrites, walked)
+from stale_text_cases import (NO_BOUND, TYPED_SINCE, deleted, renamed, step_row,
+                              store_rewrites, walked)
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
 
@@ -27,16 +27,16 @@ from pkm import refs, spans, text_limits, unlink
 from pkm.database import connect
 from pkm.contracts.ops import (BlockUid, ClientId, RewriteKind, Sha256Hex, SyncSeq,
                                text_hash)
-from pkm.server import ops_apply, ops_core, replay_core, rewrite_log
+from pkm.server import ops_apply, ops_core, stale_text, rewrite_log
 from pkm.server.config import Config
 from pkm.server.db import open_db
-from pkm.server.replay_core import BlockRewrite
+from pkm.server.stale_text import BlockRewrite
 from pkm.server.page_events import PageEvents
 from pkm.test_data.ids import (batch_id_of, canonical_title_of, client_id_of,
                                seq_of, uid_of)
 from rawread import query_plan, trace
 
-MODULES = (unlink, refs, spans, ops_core, replay_core, ops_apply,
+MODULES = (unlink, refs, spans, ops_core, stale_text, ops_apply,
            text_limits)
 ORIGINAL = "the text the step started from"
 GONE = uid_of("rst_gone_001")
@@ -184,7 +184,7 @@ def test_a_batch_reads_a_hashs_rows_once_however_many_ops_record(
     assert _rows_of(seeded_config, uid) == 50 + 10
 
 
-def test_an_edit_replays_the_rows_its_own_batch_recorded(
+def test_an_edit_walks_the_rows_its_own_batch_recorded(
         client, seeded_config):
     # The batch keeps the rows it records in what it read: the same
     # device's next edit, hashed against the text it sent, walks them to
@@ -239,8 +239,8 @@ def test_rows_past_the_budget_cost_what_the_budget_does(
     # The edit's base hash holds more rows than the batch may read. They
     # were read whole; now the read measures what the budget could pay
     # for, stops, and the edit lands with every link plain.
-    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
-                        1_000 * replay_core.ROW_CHARS)
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK",
+                        1_000 * stale_text.ROW_CHARS)
 
     def work(k: int) -> tuple[int, list[str]]:
         uid = _titled_step(seeded_config, k)
@@ -273,10 +273,10 @@ def test_one_statement_charges_a_hashs_rows_and_reads_only_what_fits(
             return con.select(rewrite_log._CHARGED_REWRITES,
                               rewrite_log._charge_params(uid, base, allowance))
 
-        got = read(replay_core.MAX_BATCH_REPLAY_WORK)
+        got = read(stale_text.MAX_BATCH_HISTORY_WORK)
         assert got is not None
         rows, cost = got
-        each = replay_core.ROW_CHARS + len("é0".encode())
+        each = stale_text.ROW_CHARS + len("é0".encode())
         assert cost == 5 * each
         assert [r.old_text for r in rows] == [f"é{i}" for i in range(4, -1, -1)]
         assert read(cost) == got
@@ -290,7 +290,7 @@ def test_one_statement_charges_a_hashs_rows_and_reads_only_what_fits(
             con, uid, text_hash("nothing"), 0) == ((), 0)
         other = rewrite_log.rewrites_within(con, uid, text_hash("other"), each)
         assert other == ((_row("other", "after", "o"),),
-                         replay_core.ROW_CHARS + 1)
+                         stale_text.ROW_CHARS + 1)
     finally:
         con.close()
 
@@ -303,7 +303,7 @@ def test_a_row_with_no_position_costs_a_row_and_is_not_read(seeded_config):
                   after_seq=None)
     new = _row(ORIGINAL, "after", "t")
     store_rewrites(seeded_config, [(uid, old), (uid, new), (uid, old)])
-    cost = 3 * replay_core.ROW_CHARS + 1
+    cost = 3 * stale_text.ROW_CHARS + 1
     con = open_db(seeded_config.db_path)
     try:
         assert rewrite_log.rewrites_within(con, uid, base, cost) == (
@@ -312,7 +312,7 @@ def test_a_row_with_no_position_costs_a_row_and_is_not_read(seeded_config):
         # only the old
         con.execute("DELETE FROM block_rewrites WHERE base_seq IS NOT NULL")
         assert rewrite_log.rewrites_within(con, uid, base, cost) == (
-            (), 2 * replay_core.ROW_CHARS)
+            (), 2 * stale_text.ROW_CHARS)
     finally:
         con.close()
 
@@ -356,7 +356,7 @@ def test_the_charge_sizes_rows_without_reading_their_text(seeded_config):
     con = open_db(seeded_config.db_path)
     try:
         got = rewrite_log.rewrites_within(con, uid, base,
-                                         replay_core.MAX_BATCH_REPLAY_WORK)
+                                         stale_text.MAX_BATCH_HISTORY_WORK)
     finally:
         con.close()
     assert got is not None
@@ -383,8 +383,8 @@ def test_a_row_with_no_position_has_none_of_its_text_read(seeded_config):
     con = open_db(seeded_config.db_path)
     try:
         assert rewrite_log.rewrites_within(
-            con, uid, text_hash(ORIGINAL), replay_core.ROW_CHARS) == (
-            (), replay_core.ROW_CHARS)
+            con, uid, text_hash(ORIGINAL), stale_text.ROW_CHARS) == (
+            (), stale_text.ROW_CHARS)
     finally:
         con.close()
 
@@ -399,7 +399,7 @@ def test_a_negative_allowance_still_measures_at_most_one_row(seeded_config):
     con = open_db(seeded_config.db_path)
     try:
         got = rewrite_log.rewrites_within(con, uid, base,
-                                         replay_core.MAX_BATCH_REPLAY_WORK)
+                                         stale_text.MAX_BATCH_HISTORY_WORK)
         assert got is not None and got[1] % 20 == 0
         each = got[1] // 20
         for allowance in (-each - 1, -100 * each, -1):
@@ -417,8 +417,8 @@ def test_an_edit_whose_rows_cost_past_the_budget_lands_every_link_plain(
     # Rows too costly to read leave the age of the text unknown, so the
     # landing makes every link plain: any could name a deleted page, and
     # left linked it would re-create it. The block keeps its text.
-    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
-                        10 * replay_core.ROW_CHARS)
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK",
+                        10 * stale_text.ROW_CHARS)
     uid = _titled_step(seeded_config, 100)
     assert _skipped(client, _edits(uid, ["[[t0]] [[AI]] #t1 x"])) == \
         ["text_limit"]
@@ -444,8 +444,8 @@ def test_a_batch_touching_many_blocks_reads_what_its_budget_pays_for(
     # One tiny edit each on blocks whose step holds many titles: the batch
     # read every block's rows, however many blocks it touched. The reads
     # are charged now, so past the budget no more are read.
-    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
-                        5 * 2_000 * (replay_core.ROW_CHARS + 5))
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK",
+                        5 * 2_000 * (stale_text.ROW_CHARS + 5))
 
     def work(blocks: int) -> int:
         uids = [_titled_step(seeded_config, 2_000) for _ in range(blocks)]
@@ -476,7 +476,7 @@ def test_edits_past_the_budget_cost_the_same_per_op_however_many_titles(
         client, seeded_config, monkeypatch):
     # With the budget spent each edit lands with its links made plain. The
     # step's titles were canonicalised again for every op.
-    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK", 0)
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK", 0)
 
     def work(k: int, ops: int) -> int:
         uid = _titled_step(seeded_config, k)
@@ -488,7 +488,7 @@ def test_edits_past_the_budget_cost_the_same_per_op_however_many_titles(
     assert large < 1.5 * small, (small, large)
 
 
-def test_the_rows_a_batch_records_for_its_replays_fit_its_budget(
+def test_the_rows_a_batch_records_for_its_edits_fit_its_budget(
         client, seeded_config):
     # A step holds copies for many blocks. Each tiny edit citing one gets
     # it, and records every copy again, since its device's next edit can
@@ -507,9 +507,9 @@ def test_the_rows_a_batch_records_for_its_replays_fit_its_budget(
         seeded_config,
         "SELECT sum(? + length(old_title) + length(new_title)) AS n"
         " FROM block_rewrites WHERE uid = ? AND base_hash <> ?",
-        (replay_core.ROW_CHARS, uid, text_hash(ORIGINAL)))
+        (stale_text.ROW_CHARS, uid, text_hash(ORIGINAL)))
     assert isinstance(recorded, int)
-    assert 0 < recorded <= replay_core.MAX_BATCH_REPLAY_WORK, recorded
+    assert 0 < recorded <= stale_text.MAX_BATCH_HISTORY_WORK, recorded
     assert "text_limit" in skipped
 
 
@@ -575,10 +575,10 @@ _ROW = st.builds(
     st.integers(0, 2), st.integers(1, 2))
 
 
-def _steps(history: replay_core.RewriteHistory
-           ) -> dict[Sha256Hex, list[replay_core.RewriteStep]]:
+def _steps(history: stale_text.RewriteHistory
+           ) -> dict[Sha256Hex, list[stale_text.RewriteStep]]:
     """Each base hash's steps, newest first."""
-    out: dict[Sha256Hex, list[replay_core.RewriteStep]] = {}
+    out: dict[Sha256Hex, list[stale_text.RewriteStep]] = {}
     for base in _HASHES:
         taken: set[int] = set()
         while (step := history.newest(base, taken, seq_of(0))) is not None:
@@ -601,11 +601,11 @@ def test_a_batch_keeps_the_rows_it_reads_and_records_as_a_read_of_all(
     # every row makes, in the same order. One too costly to read stays so,
     # whatever is recorded.
     table = list(stored)
-    history = replay_core.RewriteHistory()
+    history = stale_text.RewriteHistory()
     for base in costly:
         history.add_too_costly(base)
 
-    def read_in(base: Sha256Hex, into: replay_core.RewriteHistory) -> None:
+    def read_in(base: Sha256Hex, into: stale_text.RewriteHistory) -> None:
         if into.needs_read(base):
             into.add_read(base, [r for r in reversed(table)
                                  if r.base_hash == base])
@@ -624,7 +624,7 @@ def test_a_batch_keeps_the_rows_it_reads_and_records_as_a_read_of_all(
                  == (first.base_hash, first.after_hash)]
         replaced |= bool(older)
         table = [r for r in table if r not in older] + rows
-    whole = replay_core.RewriteHistory()
+    whole = stale_text.RewriteHistory()
     for base in _HASHES:
         read_in(base, whole)
     read = {b for b in _HASHES if not history.needs_read(b)} - costly
@@ -640,7 +640,7 @@ def test_a_batch_keeps_the_rows_it_reads_and_records_as_a_read_of_all(
         event("some hashes never read")
 
 
-def _walked(history: replay_core.RewriteHistory, base: Sha256Hex
+def _walked(history: stale_text.RewriteHistory, base: Sha256Hex
             ) -> list[tuple[Sha256Hex, Sha256Hex | None]]:
     """Each hash a walk from `base` reaches, with the after hash of the step
     it takes there, None where it stops at rows it has not read."""
@@ -656,7 +656,7 @@ def _hop(base: Sha256Hex, after: Sha256Hex, low: int, high: int,
 def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     # The shell reads each hash the walk reaches; one too costly is marked
     # so, and the walk stops there, an over_limit edit with no link left.
-    history = replay_core.RewriteHistory()
+    history = stale_text.RewriteHistory()
     first, second = text_hash("a"), text_hash("b")
     assert history.next_unread(first, TYPED_SINCE) == first
     history.add_read(first, [_hop(first, second, 0, 1)])
@@ -666,7 +666,7 @@ def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     assert _walked(history, first) == [(first, second), (second, None)]
     walk = history.walk_to(first, TYPED_SINCE)
     assert walk.blind
-    outcome = replay_core.classify_text_edit(
+    outcome = stale_text.classify_text_edit(
         "[[z]] [[y]] #w", walk, None, PageEvents(()), "current",
         lambda raw: canonical_title_of(raw), client_id_of("me_client"),
         NO_BOUND)
@@ -707,7 +707,7 @@ def test_an_ops_step_takes_the_age_of_the_route_step_it_replaces(
     assert held is not None and history.step_to(h1, h0) is None
     copy = replace(step_row(h0, h1, low, high, GONE, "copy", "inline"),
                    copy_seq=seq_of(2), sent_by=me)
-    rows = replay_core.in_place_of(held, [_hop(h0, h1, low, high, me), copy])
+    rows = stale_text.in_place_of(held, [_hop(h0, h1, low, high, me), copy])
     assert {r.sent_by for r in rows} == {me}
     assert [(r.base_seq, r.after_seq, r.own_base_seq) for r in rows] == [
         want] * 2
@@ -730,8 +730,8 @@ def test_another_clients_step_hides_no_age_the_block_gave_the_text(
     history, walk = walked(
         [first, _hop(h0, h1, 4, 6), _hop(h0, h3, 1, 2)], h0, h2)
     assert [step.after_hash for step in walk.steps] == [h2]
-    age = replay_core.text_age(None if seen is None else seq_of(seen),
-                               walk.steps, history, me)
+    age = stale_text.text_age(None if seen is None else seq_of(seen),
+                              walk.steps, history, me)
     assert age is not None and age.since == want
 
 
@@ -748,8 +748,8 @@ def test_an_edit_is_as_old_as_the_text_its_client_sent(
     step = replace(_hop(h0, h1, 4, 8, client_id_of(f"{sender}_client")),
                    own_base_seq=seq_of(own))
     history, walk = walked([step], h0, h1)
-    age = replay_core.text_age(None if seen is None else seq_of(seen),
-                               walk.steps, history, client_id_of("me_client"))
+    age = stale_text.text_age(None if seen is None else seq_of(seen),
+                              walk.steps, history, client_id_of("me_client"))
     assert age is not None and age.since == want
 
 
@@ -757,7 +757,7 @@ def test_walk_yields_steps_newest_first_until_an_unread_hash():
     # Two steps start from h0. The walk takes the newer that is not before
     # the step it came by, and stops at h2, unread.
     h0, h1, h2 = (text_hash(f"w{i}") for i in range(3))
-    history = replay_core.RewriteHistory()
+    history = stale_text.RewriteHistory()
     history.add_read(h0, [_hop(h0, h1, 0, 1), _hop(h0, h2, 2, 3)])
     history.add_read(h1, [_hop(h1, h0, 1, 2)])
     assert _walked(history, h0) == [(h0, h1), (h1, h0), (h0, h2), (h2, None)]
@@ -780,7 +780,7 @@ def test_a_walk_goes_forward_in_time():
 
 def test_walk_ends_with_none_at_a_hash_too_costly():
     h0, h1 = text_hash("w0"), text_hash("w1")
-    history = replay_core.RewriteHistory()
+    history = stale_text.RewriteHistory()
     history.add_read(h0, [_hop(h0, h1, 0, 1)])
     history.add_too_costly(h1)
     assert _walked(history, h0) == [(h0, h1), (h1, None)]
@@ -790,9 +790,9 @@ def test_walk_stops_at_the_bound_without_none():
     # A chain past the bound: the hash the bound's last step reaches is
     # unread. The walk takes the bound's steps and stops, neither asking
     # for that hash's rows nor stopping blind.
-    n = replay_core.MAX_REPLAYED_REWRITES
+    n = stale_text.MAX_WALK_STEPS
     hashes = [text_hash(f"w{i}") for i in range(n + 1)]
-    history = replay_core.RewriteHistory()
+    history = stale_text.RewriteHistory()
     for i in range(n):
         history.add_read(hashes[i], [_hop(hashes[i], hashes[i + 1], i, i + 1)])
     walked = _walked(history, hashes[0])
@@ -925,8 +925,8 @@ def test_a_step_from_a_hash_too_costly_to_read_is_written_beside_its_rows(
         client, seeded_config, monkeypatch):
     # An edit with no hash of a text many rows start from. The batch cannot
     # pay to go through them, and the device's next edit needs its step.
-    monkeypatch.setattr(ops_apply, "MAX_BATCH_REPLAY_WORK",
-                        20 * replay_core.ROW_CHARS)
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK",
+                        20 * stale_text.ROW_CHARS)
     uid, sent = _fresh_uid(), "[[t]] x"
     _seed(seeded_config, [(uid, "Src", "current")])
     store_rewrites(seeded_config, [(uid, _row(sent, "t x", f"old {i}"))

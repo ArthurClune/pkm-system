@@ -25,11 +25,11 @@ from pkm.contracts.ops import (BlockOp, BlockUid, ClientId, MoveOp, Sha256Hex,
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.database import Db
-from pkm.server import ops_apply, ops_core, replay_core
+from pkm.server import ops_apply, ops_core, stale_text
 from pkm.server.ops_core import Effect, OpContext
 from pkm.server.page_events import Fate, PageEvents, Window
-from pkm.server.replay_core import (NO_SEQ, RewriteHistory, RewriteStep,
-                                    StepCopy, TextAge)
+from pkm.server.stale_text import (NO_SEQ, RewriteHistory, RewriteStep,
+                                   StepCopy, TextAge)
 from pkm.server.rewrite_log import SeenEvents
 from pkm.test_data.ids import seq_of
 from pkm.todo import Due, TodoState, Topic
@@ -38,7 +38,7 @@ from props.test_assistant_turn_props import TurnMachine
 from props.test_ops_state import OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
 from props.test_unlink_props import delete_rewrite_properties, scenario
-from replay_cases import TYPED_SINCE
+from stale_text_cases import TYPED_SINCE
 
 pytestmark = pytest.mark.proptest
 
@@ -148,17 +148,17 @@ def test_ops_follows_a_renamed_page(monkeypatch: pytest.MonkeyPatch
 def _walk_ends_at(monkeypatch: pytest.MonkeyPatch,
                   end: Callable[[Sha256Hex, Sha256Hex], Sha256Hex]
                   ) -> None:
-    """Every replay walk ends at `end(base, current)`, not at `current`."""
+    """Every walk ends at `end(base, current)`, not at `current`."""
     real = RewriteHistory.walk
     monkeypatch.setattr(
         RewriteHistory, "walk",
         lambda self, base, current: real(self, base, end(base, current)))
 
 
-def test_ops_replays_nothing_over_the_current_text(
+def test_ops_walks_nowhere_from_the_current_text(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A walk goes on past the text the block holds, so an edit of that
-    text replays the rewrites that start from it."""
+    text takes the rewrites that start from it."""
     _walk_ends_at(monkeypatch, lambda base, current: TYPED_SINCE)
     expect_caught(lambda: run_state_machine_as_test(OpsMachine, settings=(
         settings(TEETH, max_examples=600, stateful_step_count=30))),
@@ -167,7 +167,7 @@ def test_ops_replays_nothing_over_the_current_text(
 
 def test_typed_back_echoes_the_text_stored(monkeypatch: pytest.MonkeyPatch
                                            ) -> None:
-    """The echo of a replayed edit has the text as sent."""
+    """The echo of an edit brought up to date has the text as sent."""
     real = ops_apply._broadcast_op
 
     def as_sent(db: Db, op: BlockOp, ctx: OpContext) -> dict[str, object]:
@@ -183,7 +183,7 @@ def test_typed_back_echoes_the_text_stored(monkeypatch: pytest.MonkeyPatch
 def test_typed_back_ends_a_walk_part_way(monkeypatch: pytest.MonkeyPatch
                                          ) -> None:
     """A walk ends at the current text only when it starts there, so an
-    edit from before it replays on, past it."""
+    edit from before it walks on, past it."""
     _walk_ends_at(monkeypatch,
                   lambda base, current: current if base == current
                   else TYPED_SINCE)
@@ -327,7 +327,7 @@ def test_typed_back_puts_the_oldest_copy_in_first(
     The server then misses the links of that copy, which the block shows, and
     keeps a conflict copy of a text that lost nothing: the sender's own edit
     conflicts, or, where someone else may have typed, the copy is spurious."""
-    real_copy, real_window = replay_core._copy_of, TextAge.window
+    real_copy, real_window = stale_text._copy_of, TextAge.window
     real_deleted_at = PageEvents.deleted_at
     last = 2 ** 40
 
@@ -339,7 +339,7 @@ def test_typed_back_puts_the_oldest_copy_in_first(
         copy = real_copy(uid, steps)
         return copy and StepCopy(copy.text, seq_of(last - copy.seq))
 
-    monkeypatch.setattr(replay_core, "_copy_of", copy_of)
+    monkeypatch.setattr(stale_text, "_copy_of", copy_of)
     monkeypatch.setattr(TextAge, "window", lambda self, low: real_window(
         self, turned(low)))
     monkeypatch.setattr(PageEvents, "deleted_at", lambda self, seq:
@@ -374,7 +374,7 @@ def test_typed_back_keeps_a_link_typed_back(monkeypatch: pytest.MonkeyPatch
                                             ) -> None:
     """An edit from before a rename or delete takes out a link typed back
     since, and the text that held it is kept nowhere."""
-    monkeypatch.setattr(replay_core, "drops_typed_link", lambda *_: False)
+    monkeypatch.setattr(stale_text, "drops_typed_link", lambda *_: False)
     _caught_with_and_without_the_model(
         monkeypatch, 600, ("edit",), ("restore",), "no_link_lost_unseen")
 
@@ -383,15 +383,15 @@ def test_typed_back_makes_no_copy_for_a_moved_link(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """Every edit with a link that moved conflicts, though nobody typed in
     the block and nothing is lost."""
-    def any_moved(sent: str, _landed: replay_core.Landed, _current: str,
+    def any_moved(sent: str, _landed: stale_text.Landed, _current: str,
                   _steps: Sequence[RewriteStep], age: TextAge | None,
-                  events: PageEvents, canonical: replay_core.Canonical,
+                  events: PageEvents, canonical: stale_text.Canonical,
                   _client: ClientId) -> bool:
         return age is not None and any(
-            replay_core._fate_as_sent(title, age, events).seqs
-            for title in replay_core.titles_linked(sent, canonical))
+            stale_text._fate_as_sent(title, age, events).seqs
+            for title in stale_text.titles_linked(sent, canonical))
 
-    monkeypatch.setattr(replay_core, "drops_typed_link", any_moved)
+    monkeypatch.setattr(stale_text, "drops_typed_link", any_moved)
     _caught_with_and_without_the_model(
         monkeypatch, 600, ("edit",), ("rename",), "own_edits_never_conflict")
 
@@ -520,14 +520,14 @@ def test_planner_hashes_what_was_moved_into_a_delete(
 
 def test_unlink_keeps_other_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     """A delete unlinks every title, not only the deleted page's. Unlinking
-    `[[embed]]` changes no ref the property counts, but the replay, which
-    unlinks only the page, no longer reproduces the rewrite."""
+    `[[embed]]` changes no ref the property counts, but a stale edit, which
+    unlinks only the page, no longer lands as the rewrite."""
     real = unlink.unlink_title_refs
     monkeypatch.setattr(unlink, "unlink_title_refs",
                         lambda text, is_target: real(text, lambda raw: True))
     expect_caught(settings(TEETH, max_examples=200)(
         given(scenario())(delete_rewrite_properties)),
-        "other_refs_survive", "replay_reproduces")
+        "other_refs_survive", "a_stale_edit_lands_as")
 
 
 def test_assistant_sends_one_interrupt(monkeypatch: pytest.MonkeyPatch

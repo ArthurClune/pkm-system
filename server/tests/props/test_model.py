@@ -69,10 +69,10 @@ def test_written_out_limits_match_the_server():
     imports the server's limits and catches that."""
     from pkm.contracts.ops import MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING
     from pkm.contracts.titles import UNTITLED_PAGE_TITLE
-    from pkm.server.replay_core import MAX_REPLAYED_REWRITES
+    from pkm.server import stale_text
     from props.limit_texts import NESTING_CAP
     from props.model import MAX_WALK_STEPS, UNTITLED
-    assert MAX_WALK_STEPS == MAX_REPLAYED_REWRITES
+    assert MAX_WALK_STEPS == stale_text.MAX_WALK_STEPS
     assert UNTITLED == UNTITLED_PAGE_TITLE
     assert TEXT_CAP == MAX_BLOCK_TEXT_CHARS
     assert NESTING_CAP == MAX_LINK_NESTING
@@ -517,7 +517,7 @@ def test_unstale_text_recreates_the_page():
     assert B not in m.rewrites
 
 
-def test_chained_edit_after_a_stale_fence_replays_clean():
+def test_chained_edit_after_a_stale_fence_applies_clean():
     m = deleted(blk(B, page="Beta", text="old"))
     m.apply([{"op": "update_text", "uid": B, "text": "Alpha:: v",
               "base_text_hash": text_hash("old")}], seen_seq=seq_of(8))
@@ -533,7 +533,7 @@ def test_chained_edit_after_a_stale_fence_replays_clean():
                                        seq_of(8), seq_of(9), CLIENT, names=OP)
 
 
-def test_edit_based_on_a_page_deletes_rewrite_replays_its_inline():
+def test_edit_based_on_a_page_deletes_rewrite_gets_its_inline():
     m = model(blk(P, page="Alpha", text="copied"),
               blk(B, page="Beta", text=f"x (({P}))"))
     m.delete_page(raw_title_of("Alpha"), {}, seq_of(9))
@@ -553,9 +553,9 @@ def test_a_drawn_text_outside_the_limit_texts_must_stay_inside_the_limits(
         model().apply([create(X, 0, text=text)])
 
 
-def test_edit_whose_replayed_inline_passes_the_cap_lands_as_sent():
+def test_edit_whose_inline_passes_the_cap_lands_as_sent():
     # The delete inlined an at-cap copy into a block that held only the
-    # ref; a stale edit adding a word to that ref replays past the cap.
+    # ref; a stale edit adding a word to that ref goes past the cap.
     m = model(blk(P, page="Alpha", text=EMOJI_AT_CAP),
               blk(B, page="Beta", text=f"(({P}))"))
     m.delete_page(raw_title_of("Alpha"), {}, seq_of(9))
@@ -565,11 +565,11 @@ def test_edit_whose_replayed_inline_passes_the_cap_lands_as_sent():
                     "base_text_hash": text_hash(f"(({P}))")}])
     assert out.skipped == ((0, "update_text", B, "text_limit"),)
     assert out.kept_texts == (sent,)
-    assert out.paths == ("update_text replay: over the length cap",)
+    assert out.paths == ("update_text brought up to date: over the length cap",)
     assert m.blocks[B].text == EMOJI_AT_CAP
 
 
-def test_edit_whose_replay_passes_the_cap_lands_with_deleted_titles_plain():
+def test_edit_brought_past_the_cap_lands_with_deleted_titles_plain():
     # Landed as sent, `[[Alpha]]` would re-create the deleted page.
     m = model(blk(P, page="Alpha", text="e" * 600_000),
               blk(B, page="Beta", text=f"[[Alpha]] (({P}))"))
@@ -579,12 +579,12 @@ def test_edit_whose_replay_passes_the_cap_lands_with_deleted_titles_plain():
                     "base_text_hash": text_hash(f"[[Alpha]] (({P}))")}])
     assert out.skipped == ((0, "update_text", B, "text_limit"),)
     assert out.kept_texts == (f"Alpha (({P})) (({P}))",)
-    assert out.paths == ("update_text replay: over the length cap,"
+    assert out.paths == ("update_text brought up to date: over the length cap,"
                          " gone titles unlinked",)
     assert "Alpha" not in m.pages
 
 
-def test_an_over_cap_replay_unlinks_the_titles_of_steps_past_it():
+def test_an_over_cap_edit_unlinks_the_titles_of_steps_past_it():
     # The Alpha step goes over the cap; Gamma's, after it, must be plain too.
     m = model(blk(P, page="Alpha", text="e" * 600_000),
               blk(B, page="Beta", text=f"[[Alpha]] [[Gamma]] (({P}))"))
@@ -595,7 +595,7 @@ def test_an_over_cap_replay_unlinks_the_titles_of_steps_past_it():
                     "base_text_hash": text_hash(f"[[Alpha]] [[Gamma]] (({P}))")}])
     assert out.kept_texts == (f"Alpha Gamma (({P})) (({P}))",)
     assert out.skipped == ((0, "update_text", B, "text_limit"),)
-    assert out.paths == ("update_text replay: over the length cap,"
+    assert out.paths == ("update_text brought up to date: over the length cap,"
                          " gone titles unlinked",)
     assert "Alpha" not in m.pages and "Gamma" not in m.pages
 
@@ -617,11 +617,11 @@ def test_outcome_names_the_rewrite_paths_its_edits_took():
     m.apply([{"op": "update_text", "uid": B, "text": "online"}])
     out = m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]] x",
                     "base_text_hash": text_hash("see [[Alpha]]")}])
-    assert out.paths == ("update_text replay: conflict, edit rewritten",)
+    assert out.paths == ("update_text brought up to date: conflict, edit rewritten",)
     assert out.kept_texts == ("online",) and m.blocks[B].text == "see Alpha x"
 
 
-def test_an_edit_of_text_typed_back_to_a_rewrites_base_replays_nothing():
+def test_an_edit_of_text_typed_back_to_a_rewrites_base_walks_nowhere():
     m = deleted(blk(B, page="Beta", text="see [[Alpha]]"))
     assert m.blocks[B].text == "see Alpha"
     m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
@@ -745,7 +745,7 @@ def test_ops_on_a_page_renamed_then_deleted_are_skipped():
     assert m.pages == {"Beta", "Gamma"}
 
 
-def test_a_replay_ends_part_way_at_the_current_text():
+def test_a_walk_ends_part_way_at_the_current_text():
     m = model(blk(A), blk(B, page="Beta", text="[[Alpha]]"))
     for seq, old, new in ((3, "Alpha", "Delta"), (5, "Delta", "Alpha")):
         m.rename_page(raw_title_of(old), raw_title_of(new), seq=seq_of(seq))
@@ -753,8 +753,8 @@ def test_a_replay_ends_part_way_at_the_current_text():
     assert m.blocks[B].text == "[[Alpha]] x"
     assert out.kept_texts == () and "Delta" not in m.pages
     assert out.paths == (
-        "update_text replay: ends part-way, at the current text",
-        "update_text replay: clean, edit rewritten")
+        "update_text brought up to date: ends part-way, at the current text",
+        "update_text brought up to date: clean, edit rewritten")
 
 
 def test_a_link_typed_back_is_kept_when_the_edits_goes_plain():

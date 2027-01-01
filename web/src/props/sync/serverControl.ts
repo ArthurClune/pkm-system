@@ -77,8 +77,8 @@ export interface ServerControl {
    * re-creates a deleted page: a deliberate corruption for the oracle's
    * teeth. A reset turns it off. */
   setStaleTeeth(on: boolean): Promise<void>;
-  /** While on, a hashed edit whose replay of a rename or delete changed the
-   * text it wrote records no rewrite rows for it, so the same device's next
+  /** While on, a hashed edit whose text a rename or delete it missed
+   * changed records no rewrite rows for it, so the same device's next
    * edit of the block conflicts: a deliberate corruption for the oracle's
    * teeth. A reset turns it off. */
   setRewriteTeeth(on: boolean): Promise<void>;

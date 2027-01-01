@@ -6,8 +6,8 @@ Block texts are random mixes of links, tags, aliased links, block refs,
 embeds, code spans and a leading `Name::` attribute, over a small title and
 uid pool so that copies chain and cycle. The properties are the delete's
 anti-goals: the page is never re-derived, no source is silently skipped,
-other references survive, a second pass is inert, and the replay a stale
-offline edit gets reproduces the rewrite."""
+other references survive, a second pass is inert, and a stale offline
+edit brought up to date reads as the rewrite."""
 from __future__ import annotations
 
 import re
@@ -16,10 +16,10 @@ import pytest
 from hypothesis import given, settings, strategies as st
 
 from hostile import count, event
-from replay_cases import classify
+from stale_text_cases import classify
 from pkm.contracts.ops import BlockUid, text_hash
 from pkm.refs import extract, normalize_title, strip_code
-from pkm.server.replay_core import BlockRewrite, delete_rows
+from pkm.server.stale_text import BlockRewrite, delete_rows
 from pkm.unlink import (DeletePlan, SourceBlock, plan_page_delete,
                         unlink_stale_refs, unlink_title_refs)
 from props.harness import examples, merge_floors
@@ -193,8 +193,8 @@ def second_pass_inert(original: str, new: str) -> None:
     assert unlink_title_refs(new, is_target) == new, (original, new)
 
 
-def replay_reproduces(original: str, new: str, uid: BlockUid,
-                      plan: DeletePlan) -> None:
+def a_stale_edit_lands_as(original: str, new: str, uid: BlockUid,
+                          plan: DeletePlan) -> None:
     rows = _rows(original, new, uid, plan)
     assert {(r.base_hash, r.after_hash) for r in rows} == {
         (text_hash(original), text_hash(new))}, (original, new)
@@ -217,7 +217,7 @@ def delete_rewrite_properties(
         page_not_rederived(page_blocks, original, new)
         other_refs_survive(page_blocks, original, new)
         second_pass_inert(original, new)
-        replay_reproduces(original, new, uid, plan)
+        a_stale_edit_lands_as(original, new, uid, plan)
 
 
 # Floors: half the lowest share over 30 unseeded merge runs, 2026-11-10.

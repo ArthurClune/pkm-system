@@ -60,7 +60,7 @@ A hashed `update_text` on a live block is first brought up to date. Its
 [walk](#the-walk) leads from `base_text_hash` through the server's own rewrites
 of the block, and says [how old its text is](#how-old-a-text-is). Its links and
 `((ref))`s are then [moved](#links-in-a-stale-batch) by the events since
-(`replay_core.land_text`). `replay_core.classify_text_edit` sorts what that
+(`stale_text.land_text`). `stale_text.classify_text_edit` sorts what that
 makes, checking in this order:
 
 | Situation | Outcome |
@@ -80,21 +80,21 @@ makes, checking in this order:
 
 ### The walk
 
-`replay_core.RewriteHistory.walk` picks the steps an edit's text missed.
+`stale_text.RewriteHistory.walk` picks the steps an edit's text missed.
 [contracts/backend.md § Database](backend.md#database) has the rows each
 rewrite leaves, and their positions:
 
 | Rows, walk | Outcome | Reason |
 |---|---|---|
-| rows of the block sharing a `(base_hash, after_hash)` pair | one step, with the positions and sender of the newest row and the copies of every row that has the same ones (`replay_core._step_of`) | a batch too short of budget to read the older rows writes its own beside them |
+| rows of the block sharing a `(base_hash, after_hash)` pair | one step, with the positions and sender of the newest row and the copies of every row that has the same ones (`stale_text._step_of`) | a batch too short of budget to read the older rows writes its own beside them |
 | a row with no `base_seq` | in no step | nothing says how old its text is |
 | the walk at a hash, the edit's `base_text_hash` first | takes the newest step from that hash, of those not taken yet that start no earlier than the step before ended (`base_seq` not below its `after_seq`), then goes on from its `after_hash` | the block went through its rewrites forward in time. A page renamed from A to B, back to A and to B again leaves steps both ways, and a walk that went back would end at a text the block has left |
 | the walk at the hash of the block's current text, whether it starts there or comes to it | ends there: no row from that hash is taken, nor read for the walk. The steps before it stay | such a row is from before the block came back to that text ([write-path.md § The walk](../write-path.md#the-walk)) |
 | a step already taken | never taken again | a row is never walked twice, however the hashes cycle |
-| `MAX_REPLAYED_REWRITES` steps taken | the walk stops, and the edit is sorted by the hash it reached | past the bound the edit falls back to the ordinary conflict path |
+| `MAX_WALK_STEPS` steps taken | the walk stops, and the edit is sorted by the hash it reached | past the bound the edit falls back to the ordinary conflict path |
 | a hash with no step left | the walk ends there | |
 | a hash whose rows were over `BLOCK_REWRITE_RETENTION_MS` old when a later rename, merge, title migration or page delete ran (`rewrite_log.prune_block_rewrites`) | no step is left; the edit meets the ordinary conflict path. An op's step is as young as its batch, so it can outlive the rename or delete that changed its text: the queue's next edit then walks that step, finds no event, and lands with the old title, with no copy | no offline queue is expected to outlive the retention, and pruning bounds the table |
-| a hash whose rows were too costly to read (`ops_apply.BatchReplay._read`) | the walk stops blind; the edit lands `over_limit` | |
+| a hash whose rows were too costly to read (`ops_apply.BatchHistory._read`) | the walk stops blind; the edit lands `over_limit` | |
 
 A walk covers renames, merges, the title migration, page deletions and ops. No
 step says where a title went: only [the events](#where-a-title-went) do.
@@ -105,7 +105,7 @@ An event inside a step of the walk (`base_seq` < `seq` <= `after_seq`) rewrote
 the block if the block had the link. One outside every step did not, so the
 block had no link to the title then, and one it has now was typed since. The
 sender never saw that link go in, so a clean apply must not take it out in
-silence. `replay_core.drops_typed_link` asks of each title that the text sent
+silence. `stale_text.drops_typed_link` asks of each title that the text sent
 links, and of each that a [copy](#links-in-a-stale-batch) put in for one of its
 `((ref))`s brings, by the events after that copy's position. A copy brings the
 titles it links, and those of the links that form where it joins the text. For
@@ -159,7 +159,7 @@ rule only adds copies. One is needless where the sender took that link out.
 
 A client hashes its next edit from the text it sent. So a `create` or
 `update_text` whose own block then holds another text leaves a step from the
-one to the other (`replay_core.op_step`, written by `ops_core.rewrite_effects`):
+one to the other (`stale_text.op_step`, written by `ops_core.rewrite_effects`):
 
 | Op | Step | Reason |
 |---|---|---|
@@ -170,7 +170,7 @@ one to the other (`replay_core.op_step`, written by `ops_core.rewrite_effects`):
 | its copies | every copy the walk's steps hold, though the text sent has no `((ref))` to it, each with the position it had | the next edit can bring the `((ref))` back |
 | its positions and sender | as [backend.md § Database](backend.md#database) has them | |
 | a step of the block between the same two texts | goes, and the new one is the newest from its hash | the same edit sent again adds no rows, and the client's next edit must follow this one |
-| the same, that step a route's or one with an `own_base_seq`, and the op's text from before it ended | the new step keeps that step's `base_seq`, has the op's own in `own_base_seq`, and ends at the later of the two (`replay_core.in_place_of`). It names its own sender | the block itself held the text at that `base_seq`, so a draft on it can be that old on any device. The next edit of the op's client is as old as the op's text |
+| the same, that step a route's or one with an `own_base_seq`, and the op's text from before it ended | the new step keeps that step's `base_seq`, has the op's own in `own_base_seq`, and ends at the later of the two (`stale_text.in_place_of`). It names its own sender | the block itself held the text at that `base_seq`, so a draft on it can be that old on any device. The next edit of the op's client is as old as the op's text |
 | the same, the op's text from that step's end or later | the new step keeps its own positions and sender | its titles can mean later pages |
 | the rows from the sent text's hash too costly to read | written beside any older step, whose age it cannot keep | a step the client's next edit needs must never be dropped |
 
@@ -247,7 +247,7 @@ the journal head is from a replaced database, and reads as 0.
 ### How old a text is
 
 An op's text can be older than its device's last sync, since a draft is kept
-while renames arrive. The walk tells (`replay_core.text_age`). The events that
+while renames arrive. The walk tells (`stale_text.text_age`). The events that
 count for a title are those with `since` < `seq` <= `until`:
 
 | Batch | Walk's first step | `since` | `until` | Reason |
@@ -363,7 +363,7 @@ moved twice and two pages that swapped names swap in the text:
 | the unlink's passes leave | fenced, its title in backticks inside its brackets (``[[`a[`]]``, `` #`T` ``) | |
 
 Then the walk's copies go in for the text's `((ref))`s to deleted blocks
-(`replay_core._fill_refs`):
+(`stale_text._fill_refs`):
 
 | Copy | Outcome | Reason |
 |---|---|---|
@@ -470,13 +470,13 @@ leaves.
 | where a client's create or move puts a block | `MAX_OUTLINE_DEPTH` (`contracts/ops.py`) | `ops_core._check_depth`, from `plan_op` | the whole batch is a 400 |
 | where a conflict entry or a diverged delete's copy lands | `MAX_OUTLINE_DEPTH` | `ops_apply._conflict_landing`, `ops_core.descendant_copy_effects` | never refused; placed no deeper than the cap |
 | a conflict header or skip note naming a page | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `conflict_notes._fitted` | the name becomes `LONG_TITLE_LABEL` |
-| bringing one text up to date | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK` (`text_limits.py`) | `replay_core.land_text`, as the table below has it | [a text past a limit](#a-text-past-a-limit-or-the-budget) |
-| what a batch derives from the server's history | `MAX_BATCH_REPLAY_WORK`, `ROW_CHARS` (`replay_core.py`) | `ops_apply.BatchReplay._read` for the rows a walk reads, `replay_core._Budget` for a text's landing | the same. The text that passes it spends what is left, so the batch's later texts that need any stop too |
+| bringing one text up to date | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK` (`text_limits.py`) | `stale_text.land_text`, as the table below has it | [a text past a limit](#a-text-past-a-limit-or-the-budget) |
+| what a batch derives from the server's history | `MAX_BATCH_HISTORY_WORK`, `ROW_CHARS` (`stale_text.py`) | `ops_apply.BatchHistory._read` for the rows a walk reads, `stale_text._Budget` for a text's landing | the same. The text that passes it spends what is left, so the batch's later texts that need any stop too |
 | finding and following titles | none | | not charged: a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a route's rewrite of stored text: rename, merge, title migration, asset strip | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `text_limits.rewrite_text_limit_violation`, from `page_changes.rewrite_snapshotted_blocks` (`RewriteTextLimitError`) and `routes_assets._strip_references` | refused before any block is written: a rename or merge 422, the migration 409, the strip 409 with `blockers` ([files-and-assets.md](../files-and-assets.md#assets-and-the-file-browser)) |
 | a page delete's copies: per page block, per source, and in total | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK`; the total, `MAX_DELETE_COPY_CHARS` (`unlink.py`) | `unlink._copy_length`, then `text_limits.unlink_refused` on each copy and each source, from `unlink.plan_page_delete` in source order | the source is refused, blocker `limit`, on the delete and its preview alike |
 
-`replay_core.land_text` stops when:
+`stale_text.land_text` stops when:
 
 | Work | Stops when | Reason |
 |---|---|---|

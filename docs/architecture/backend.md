@@ -52,7 +52,7 @@ server/
 ├── auth*.py, throttle*.py, origin*.py, http_protocol.py   request gate, throttle, origin guard (request-boundary.md)
 ├── routes_*.py          Shell  the HTTP surface
 ├── ops_core.py          Core   judges, skips, contexts, effects; plan_op(), classify_skip
-├── replay_core.py       Core   what a stale text lands as: walk, age, landing, budget, classify_text_edit
+├── stale_text.py        Core   what a stale text lands as: walk, age, landing, budget, classify_text_edit
 ├── page_events.py       Core   where a title went, by the renames and deletes that count
 ├── link_moves.py        Core   the one pass that moves a text's links, or makes them plain
 ├── ops_hash.py, ops_expect.py, conflict_notes.py   Core   batch hashes, stale `expect` entries, conflict and skip text

@@ -12,9 +12,9 @@ from pkm.contracts.ops import (BlockUid, RewriteKind, Sha256Hex, SyncSeq,
 from pkm.server.config import Config
 from pkm.server.db import open_db
 from pkm.server.page_events import PageEvent, PageEvents
-from pkm.server.replay_core import (BlockRewrite, RewriteHistory,
-                                    TextEditOutcome, Walk, classify_text_edit,
-                                    text_age)
+from pkm.server.stale_text import (BlockRewrite, RewriteHistory,
+                                   TextEditOutcome, Walk, classify_text_edit,
+                                   text_age)
 from pkm.server.rewrite_log import write_steps
 from pkm.test_data.ids import canonical_title_of, client_id_of, seq_of
 

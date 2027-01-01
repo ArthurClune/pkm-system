@@ -56,8 +56,8 @@ from pkm.server.ops_apply import BatchEffects, apply_batch
 from pkm.server.ops_core import (Effect, JudgedBatch, OpTextLimitViolation,
                                  find_op_text_limit_violation, judge_batch,
                                  rewrite_effects)
-from pkm.server.replay_core import (RewriteHistory, RewriteStep, TextAge,
-                                    text_age)
+from pkm.server.stale_text import (RewriteHistory, RewriteStep, TextAge,
+                                   text_age)
 from pkm.server.run import serve as serve_as_production
 from pkm.server.rewrite_log import SeenEvents, load_events
 from pkm.text_limits import TextLimitViolation

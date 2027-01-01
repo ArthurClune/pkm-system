@@ -33,10 +33,10 @@ from pkm.unlink import block_ref_spans, linked_titles
 # block, so the bound only matters for a block renamed through a long chain
 # while one device stayed offline; past it the edit falls back to the
 # ordinary conflict path.
-MAX_REPLAYED_REWRITES = 10
+MAX_WALK_STEPS = 10
 
 # Most characters one batch may spend on bringing its texts up to date,
-# summed over its ops: the rows their walks read (`ops_apply.BatchReplay`),
+# summed over its ops: the rows their walks read (`ops_apply.BatchHistory`),
 # what a text's landing reads and builds (`land_text`), the rows an op leaves
 # (`_op_step_chars`), and the block's text read for a link typed back
 # (`classify_text_edit`). The rows, copies and titles come from the server's
@@ -46,7 +46,7 @@ MAX_REPLAYED_REWRITES = 10
 # plain. A megabyte nested two deep, at `MAX_UNLINK_WORK`, is about 5,000,000
 # reads, so this is about three such texts. Spent in full, the unlinks take
 # about 4 s for text nested to the cap, the slowest to read.
-MAX_BATCH_REPLAY_WORK: Final = 8 * MAX_UNLINK_WORK
+MAX_BATCH_HISTORY_WORK: Final = 8 * MAX_UNLINK_WORK
 
 # What a `block_rewrites` row stores beside its titles: two sha256 hashes
 # in hex. Reading or writing a row is charged this and its titles.
@@ -258,7 +258,7 @@ class RewriteHistory:
     def walk(self, base_hash: Sha256Hex,
              current: Sha256Hex) -> Iterator[WalkStep]:
         """The steps from `base_hash`, in order, at most
-        `MAX_REPLAYED_REWRITES` of them: from each hash the newest not taken
+        `MAX_WALK_STEPS` of them: from each hash the newest not taken
         yet that starts no earlier than the step before it ended (`newest`).
         The walk ends at `current`, the hash of the text the block holds,
         before it takes or reads a step: rows can lead on from there, since a
@@ -270,7 +270,7 @@ class RewriteHistory:
         too costly to read."""
         taken: set[int] = set()
         at = NO_SEQ
-        for _ in range(MAX_REPLAYED_REWRITES):
+        for _ in range(MAX_WALK_STEPS):
             if base_hash == current:
                 return
             if self.needs_read(base_hash) or self.too_costly(base_hash):
@@ -656,7 +656,7 @@ def _in_doubt(asked: Sequence[_Asked], steps: Sequence[RewriteStep],
     if first.own_base_seq is not None:
         # The events from the older age on are all here. The other is a
         # route's, from before this batch, and reading behind a batch reads
-        # every event (`BatchReplay.events_from`).
+        # every event (`BatchHistory.events_from`).
         own, blocks = map(age.window, (first.own_base_seq, first.base_seq))
         if any(_where_it_ends(one.title, own, events)
                != _where_it_ends(one.title, blocks, events) for one in sent):

@@ -1016,7 +1016,7 @@ class Model:
         if text is None:
             landed = plain_links(sent, self._lost(sent, age))
             self._paths.append(
-                "update_text replay: over the length cap"
+                "update_text brought up to date: over the length cap"
                 + (", gone titles unlinked" if landed != sent else ""))
             skip("text_limit")
             kept.append(landed)
@@ -1031,11 +1031,11 @@ class Model:
         if reached == current and any(s.base_hash == current for s in steps):
             # the walk ended here though a rewrite starts from this text
             self._paths.append(
-                "update_text replay: ends part-way, at the current text"
+                "update_text brought up to date: ends part-way, at the current text"
                 if walked else
                 "update_text: current text a rewrite starts from")
         if walked:
-            self._paths.append(f"update_text replay: {kind}"
+            self._paths.append(f"update_text brought up to date: {kind}"
                                + (", edit rewritten" if text != sent else ""))
         elif kind == "identical" and text != sent:
             self._paths.append("update_text: identical, its links moved")

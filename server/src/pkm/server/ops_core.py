@@ -34,8 +34,8 @@ from pkm.server.conflict_notes import (MOVE_CYCLE_NOTE, block_missing_note,
                                        orphan_header_text,
                                        overwritten_header_text,
                                        stale_page_move_note)
-from pkm.server.replay_core import (BlockRewrite, RewriteStep,
-                                    TextEditOutcome, op_step)
+from pkm.server.stale_text import (BlockRewrite, RewriteStep,
+                                   TextEditOutcome, op_step)
 from pkm.text_limits import (TextLimitViolation,
                               describe_text_limit, text_limit_violation)
 
@@ -499,7 +499,7 @@ class TextConflictContext:
 
 
 @dataclass(frozen=True)
-class ReplayOverLimitContext:
+class TextOverLimitContext:
     """A hashed update_text on a live block that `classify_text_edit` found
     `over_limit`: the block keeps its text, and `outcome.text` lands under a
     header naming `page_title`, the block's own page."""
@@ -510,11 +510,11 @@ class ReplayOverLimitContext:
 
 
 HashedEditContext = Union[TextEditContext, TextConflictContext,
-                          ReplayOverLimitContext]
+                          TextOverLimitContext]
 # HashedEditContext's members as a tuple, for isinstance: spelled out so
 # type checkers narrow on it, as SKIPPED_CONTEXTS is; a test pins it
 HASHED_EDIT_CONTEXTS = (TextEditContext, TextConflictContext,
-                        ReplayOverLimitContext)
+                        TextOverLimitContext)
 
 
 @dataclass(frozen=True)
@@ -567,19 +567,19 @@ SkippedContext = Union[SkipContext, LandedSkipContext, StuckMoveContext]
 SKIPPED_CONTEXTS = (SkipContext, LandedSkipContext, StuckMoveContext)
 OpContext = Union[PageContext, CreateContext, MoveContext, DeleteContext,
                   DeleteConflictContext, BlockContext, PlainEditContext,
-                  TextEditContext, TextConflictContext, ReplayOverLimitContext, SkipContext,
+                  TextEditContext, TextConflictContext, TextOverLimitContext, SkipContext,
                   LandedSkipContext, StuckMoveContext]
 
 
 def skip_report(index: int, op: BlockOp,
-                ctx: SkippedContext | ReplayOverLimitContext) -> SkippedOp:
+                ctx: SkippedContext | TextOverLimitContext) -> SkippedOp:
     """The ack's `skipped` entry for an op `classify_skip` flagged, or an
     edit that was over a limit once brought up to date: which op, which uid,
     why, and the daily page its entry landed on (None when nothing landed).
     It is the only signal a caller that sends uids unchecked (`pkm batch`)
     gets for a mistyped one."""
     assert not isinstance(op, CreatePageOp)  # never classified skipped
-    if isinstance(ctx, ReplayOverLimitContext):
+    if isinstance(ctx, TextOverLimitContext):
         return SkippedOp(index=index, op=op.op, uid=op.uid,
                          reason="text_limit",
                          note_page=ctx.landing.daily_title)
@@ -684,7 +684,7 @@ class RecordConflictHeader:
 class RecordRewrite:
     """`block_rewrites` rows for a rewrite of uid's text the client has not
     seen: one step from the text as the client sent it to the text written
-    (`replay_core.op_step`), so the client's next hashed edit walks on to the
+    (`stale_text.op_step`), so the client's next hashed edit walks on to the
     written text instead of conflicting."""
     uid: BlockUid
     rewrites: tuple[BlockRewrite, ...]
@@ -848,7 +848,7 @@ def rewrite_effects(
 ) -> tuple[Effect, ...]:
     """The step for a create / update_text that left the text `written` in
     block `uid`, where the client sent `sent`, and whose walk took `steps`
-    (`replay_core.op_step` says what the positions are). Not for text that
+    (`stale_text.op_step` says what the positions are). Not for text that
     was parked rather than written, whose block the client's next edit does
     not walk from."""
     rows = op_step(sent, written, base_seq, after_seq, steps, client_id)
@@ -942,7 +942,7 @@ def plan_op(index: int, op: BlockOp, ctx: OpContext) -> tuple[Effect, ...]:
     if isinstance(ctx, TextEditContext):
         assert isinstance(op, UpdateTextOp) and op.base_text_hash is not None
         # a conflict is a TextConflictContext, over_limit a
-        # ReplayOverLimitContext
+        # TextOverLimitContext
         assert ctx.outcome.kind in ("identical", "clean")
         if ctx.outcome.kind == "identical":
             return ()                                # identical
@@ -960,7 +960,7 @@ def plan_op(index: int, op: BlockOp, ctx: OpContext) -> tuple[Effect, ...]:
                 UpdateText(op.uid, ctx.outcome.text),
                 ReindexRefs(op.uid, ctx.outcome.text),
                 TouchPage(ctx.block.page_id))
-    if isinstance(ctx, ReplayOverLimitContext):
+    if isinstance(ctx, TextOverLimitContext):
         # the block keeps its text, and is journalled so a replica that
         # applied the edit gets its row back
         assert isinstance(op, UpdateTextOp) and op.base_text_hash is not None

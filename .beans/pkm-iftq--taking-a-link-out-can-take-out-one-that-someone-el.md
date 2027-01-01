@@ -5,7 +5,7 @@ status: todo
 type: bug
 priority: normal
 created_at: 2027-01-01T04:22:22Z
-updated_at: 2027-01-01T10:24:52Z
+updated_at: 2027-01-01T17:59:45Z
 ---
 
 An edit that takes a link out can take out a link that someone else typed in
@@ -26,7 +26,7 @@ The block reads `k`. The link typed in 3 is gone, and no copy is kept.
 
 The block holds the very text that D's edit was made on, so the edit applies
 cleanly. Its text links nothing, so no title it sends tells the two pages apart
-(`replay_core.drops_typed_link`).
+(`stale_text.drops_typed_link`).
 
 ## A fix
 

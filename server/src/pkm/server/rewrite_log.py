@@ -13,7 +13,7 @@ from pkm.database import Db
 from pkm.refs import CanonicalTitle
 from pkm.rows import Row
 from pkm.server.page_events import PageEvent
-from pkm.server.replay_core import ROW_CHARS, BlockRewrite
+from pkm.server.stale_text import ROW_CHARS, BlockRewrite
 from pkm.server.sync_meta import latest_seq
 
 # How long a rewrite, a rename and a page deletion stay on record (see
@@ -39,7 +39,7 @@ def write_steps(
     A step replaces the block's older one between the same two texts, so
     that a stale edit sent again adds no rows. `replace` false leaves the
     older rows, for a batch with no budget to go through them. A reader drops
-    them all the same (`replay_core.RewriteHistory`)."""
+    them all the same (`stale_text.RewriteHistory`)."""
     if replace:
         pairs = {(uid, r.base_hash, r.after_hash)
                  for uid, rows in steps for r in rows}
@@ -93,7 +93,7 @@ def _rewrites_of(rows: Sequence[Row]) -> tuple[BlockRewrite, ...]:
 
 # One statement both charges and reads a base hash's rows. `spent` is
 # what reading them costs: each row's `ROW_CHARS` and its titles, in bytes
-# where writing them counts characters (`replay_core.op_step`), summed over at
+# where writing them counts characters (`stale_text.op_step`), summed over at
 # most the rows `allowance` could pay for, by rowid through
 # `idx_block_rewrites_uid`, so a hash holding millions of rows costs what
 # the budget does. A row with no positions is passed over, not read, and
@@ -103,7 +103,7 @@ def _rewrites_of(rows: Sequence[Row]) -> tuple[BlockRewrite, ...]:
 # The titles load only when the sum fits: past it the join's seek key is
 # NULL and finds none. With no rows joined, one row of placeholders
 # carries `n` alone. Newest first, by rowid: the order
-# `replay_core.RewriteHistory` takes them in, and a row a batch
+# `stale_text.RewriteHistory` takes them in, and a row a batch
 # writes is always newest, as its history keeps it
 # (`RewriteHistory.record`), even after the clock steps back.
 _CHARGED_REWRITES = """

@@ -67,7 +67,7 @@ def _hash_events(model: Model, ops: list[dict],
     """How each hashed op's base hash compares with the block as the
     earlier ops in its batch leave it: matching, stale, absent, aimed at a
     block that is gone, or the base of a recorded rewrite of a text the
-    block no longer holds (a replay). A delete with `copy_unless` is not
+    block no longer holds (rewritten). A delete with `copy_unless` is not
     judged by its hash."""
     sim = copy.deepcopy(model)
     labels: list[str] = []
@@ -84,10 +84,10 @@ def _hash_events(model: Model, ops: list[dict],
                 current = (text_hash(sim.blocks[uid].text) if kind == "update_text"
                            else subtree_hash((u, sim.blocks[u].text)
                                              for u in sim.subtree(uid)))
-                replays = kind == "update_text" and any(
+                rewritten = kind == "update_text" and any(
                     r.base_hash == base for r in sim.rewrites.get(uid, ()))
                 label = ("match" if base == current
-                         else "replay" if replays else "stale")
+                         else "rewritten" if rewritten else "stale")
             labels.append(f"{kind} hash: {label}")
         sim.apply([op], seen_seq)
     return labels
@@ -426,24 +426,24 @@ class OpsMachine(RuleBasedStateMachine):
 
         - "conflict": the edit is of the text the block held before a
           recorded rewrite (a page delete's or an earlier edit's), hashed on
-          it. The replay rewrites the edit, which then conflicts with the
-          online write, and the replayed steps are recorded.
+          it. The rewrite changes the edit, which then conflicts with the
+          online write, and the steps it took are recorded.
           Then a user types that old text back, and the same edit arrives
           again. It is now of the current text, so it applies as sent and
-          nothing is replayed.
+          it takes no step.
         - "stale identical": the online write is `D w` for a deleted title
           D, and the edit, stale for every delete, is `[[D]] w` (or `#D w`,
           or `D:: w` against `` `D`:: w ``). Its unlink makes it identical
           to the block, and it still records that unlink, so the device's
-          next edit replays onto the block's text.
+          next edit lands on the block's text.
         - "queue": a stale edit links two deleted titles, which records one
           unlink of both. The device's next edit, hashed on what it sent,
           links only one, and the one after, hashed on that, both again,
-          in a batch with no `seen_seq`: the replayed rows still unlink
+          in a batch with no `seen_seq`: the rows it walks still unlink
           both, so neither page comes back.
         - "over the cap": a page delete inlines a long block into one that
           linked the page, and a device that missed it sends the old text
-          with more refs to that block, so replaying the delete's rewrite
+          with more refs to that block, so following the delete's rewrite
           passes the length cap. The edit lands as a conflict entry, and
           must land with the deleted titles plain, or it re-creates them.
 
@@ -930,14 +930,14 @@ class OpsMachine(RuleBasedStateMachine):
 #   "text: at the nesting limit"
 #   "text: nest hidden in code"
 #   "text: sent again, from later"
-#   "update_text replay: clean"
-#   "update_text replay: conflict"
-#   "update_text replay: ends part-way, at the current text"
-#   "update_text replay: identical"
-#   "update_text replay: identical, edit rewritten"
+#   "update_text brought up to date: clean"
+#   "update_text brought up to date: conflict"
+#   "update_text brought up to date: ends part-way, at the current text"
+#   "update_text brought up to date: identical"
+#   "update_text brought up to date: identical, edit rewritten"
 # No floor, a run under half the lowest share is too likely:
 #   "delete page blocker: attribute"
-#   "update_text replay: clean, edit rewritten"
+#   "update_text brought up to date: clean, edit rewritten"
 @merge_floors({
     "batch: records a rewrite": 0.348,
     "batch: stale": 0.665,
@@ -977,13 +977,13 @@ class OpsMachine(RuleBasedStateMachine):
     "text: named no page then": 0.037,
     "text: past a limit": 0.167,
     "text: sent again, as old as the route's": 0.015,
+    "update_text brought up to date: conflict, edit rewritten": 0.078,
+    "update_text brought up to date: over the length cap, gone titles unlinked": 0.083,
     "update_text hash: absent": 1.502,
     "update_text hash: block gone": 1.726,
     "update_text hash: match": 0.483,
-    "update_text hash: replay": 0.339,
+    "update_text hash: rewritten": 0.339,
     "update_text hash: stale": 0.332,
-    "update_text replay: conflict, edit rewritten": 0.078,
-    "update_text replay: over the length cap, gone titles unlinked": 0.083,
     "update_text: current text a rewrite starts from": 0.069,
     "update_text: identical, its links moved": 0.049,
 }, "example")
@@ -1424,9 +1424,9 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
 #   "text: a link that may be typed back is kept"
 #   "text: a link typed back where a copy had one is kept"
 #   "text: sent again, from later"
-#   "update_text replay: clean"
-#   "update_text replay: conflict"
-#   "update_text replay: identical"
+#   "update_text brought up to date: clean"
+#   "update_text brought up to date: conflict"
+#   "update_text brought up to date: identical"
 #   "update_text: identical, its links moved"
 @merge_floors({
     "batch: records a rewrite": 0.385,
@@ -1442,14 +1442,14 @@ def typed_back(data: st.DataObject, kinds: Sequence[str],
     "text: a rename after a user typed over the block": 0.047,
     "text: named no page then": 0.057,
     "text: sent again, as old as the route's": 0.06,
+    "update_text brought up to date: clean, edit rewritten": 0.124,
+    "update_text brought up to date: conflict, edit rewritten": 0.07,
+    "update_text brought up to date: ends part-way, at the current text": 0.054,
+    "update_text brought up to date: identical, edit rewritten": 0.187,
     "update_text hash: absent": 0.47,
     "update_text hash: match": 0.386,
-    "update_text hash: replay": 0.443,
+    "update_text hash: rewritten": 0.443,
     "update_text hash: stale": 0.03,
-    "update_text replay: clean, edit rewritten": 0.124,
-    "update_text replay: conflict, edit rewritten": 0.07,
-    "update_text replay: ends part-way, at the current text": 0.054,
-    "update_text replay: identical, edit rewritten": 0.187,
     "update_text: current text a rewrite starts from": 0.05,
 }, "example")
 def test_typed_back() -> None:

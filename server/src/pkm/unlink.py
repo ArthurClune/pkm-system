@@ -259,8 +259,8 @@ class _Passed(NamedTuple):
 
 
 def _run_passes(
-    text: str, is_target: TitleMatch, passes: int, *, fence: bool = False,
-    plain_name: PlainName = _as_written, most: int | None = None,
+    text: str, is_target: TitleMatch, passes: int, *, most: int | None,
+    fence: bool = False, plain_name: PlainName = _as_written,
 ) -> _Passed:
     """At most `passes` passes, until one changes nothing. They stop at one
     that would leave more than `most` characters, judged before it is
@@ -296,7 +296,8 @@ def unlink_settled(text: str, is_target: TitleMatch) -> tuple[str, bool]:
     # title ending in `[` re-forms a link after each one (`[[a[]]` then
     # `[a[]]`), such titles stored before they were refused still exist,
     # and a code span that moves as links go can show another link.
-    passed = _run_passes(text, is_target, unlink_passes(text))
+    # A link made plain as it is written only shortens the text.
+    passed = _run_passes(text, is_target, unlink_passes(text), most=None)
     assert passed.text is not None  # no `most` to stop it
     return passed.text, passed.settled
 

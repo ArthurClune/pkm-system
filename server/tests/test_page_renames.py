@@ -189,6 +189,25 @@ def test_a_copy_has_the_deletes_position(client, db):
             ("unlink", None), ("inline", seq)}
 
 
+def test_a_page_renamed_back_and_forth_piles_up_no_rows(client, db):
+    # A stale edit pays to read every row of its text's hash, so a repeat of
+    # a rename replaces the rows of the one before.
+    def rows() -> list[tuple[str, str]]:
+        return sorted((r["rewrite_old_text"], r["rewrite_new_text"])
+                      for r in db.select(
+            "SELECT old_title AS rewrite_old_text,"
+            " new_title AS rewrite_new_text FROM block_rewrites"
+            " WHERE uid = 'uid_b4'"))
+
+    for _ in range(4):
+        _rename(client, ML, "ML")
+        _rename(client, "ML", ML)
+        assert rows() == [("ML", ML), (ML, "ML")]
+    # the rows left are the last two renames', as a draft made now needs
+    [*_, there, back] = _event_seqs(db)
+    assert {after for _, after in _spans(db)} == {there, back}
+
+
 def test_rename_rows_past_retention_are_pruned_by_a_rename(client, db):
     db.execute("INSERT INTO page_renames(old_title, new_title, merged, seq,"
                " renamed_at) VALUES ('Old', 'Older', 0, 1, 1)")

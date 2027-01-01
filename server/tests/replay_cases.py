@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
 from pkm.contracts.ops import (BlockUid, RewriteKind, Sha256Hex, SyncSeq,
                                text_hash)
@@ -19,6 +19,9 @@ from pkm.server.rewrite_log import write_steps
 from pkm.test_data.ids import canonical_title_of, client_id_of, seq_of
 
 ME = client_id_of("me_client")
+# An allowance past the work of any text, for a test of something else: the
+# product has no call without one.
+NO_BOUND: Final = 2**62
 # Journal positions a step spans: more than any test's step has titles.
 _SPAN = 1_000_000
 
@@ -71,14 +74,14 @@ def land_rows(text: str, base_hash: Sha256Hex,
     walk = RewriteHistory(placed).walk_to(base_hash, current)
     landed = land_text(text, walk.steps, text_age(None, walk.steps, ME),
                        events, lambda raw: canonical_title_of(canonical(raw)),
-                       None)
+                       NO_BOUND)
     return Walked(landed.text, walk.end)
 
 
 def classify(text: str, base_hash: Sha256Hex, current_text: str,
              rows: Sequence[BlockRewrite],
              canonical: Callable[[str], str],
-             allowance: int | None = None,
+             allowance: int = NO_BOUND,
              seen: SyncSeq | None = None) -> TextEditOutcome:
     """Where an edit hashed on `base_hash` lands, by `rows`, newest first."""
     placed, events = rewritten(rows, canonical)

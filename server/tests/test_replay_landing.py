@@ -3,10 +3,12 @@ the events since, and the copies its block's steps hold. The steps and the
 events are written by hand."""
 from __future__ import annotations
 
+import inspect
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 
 import pytest
+from replay_cases import NO_BOUND
 from scaling import loop_steps
 
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
@@ -14,12 +16,14 @@ from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
 from pkm.contracts.titles import CanonicalTitle
 from pkm.refs import canonicalize_title
 from pkm.server import page_events, replay_core
+from pkm.server.link_moves import move_links
 from pkm.server.page_events import (END_OF_JOURNAL, PageEvent, PageEvents,
                                     Window)
 from pkm.server.replay_core import (ROW_CHARS, BlockRewrite, Landed,
                                     RewriteStep, StepCopy, TextAge, Walk,
-                                    drops_typed_link, land_text, op_step,
-                                    text_age)
+                                    classify_text_edit, drops_typed_link,
+                                    land_text, op_step, text_age)
+from pkm.server.rewrite_log import rewrites_within
 from pkm.test_data.ids import (canonical_title_of, client_id_of, seq_of,
                                uid_of)
 
@@ -60,7 +64,7 @@ def _age(seen: int | None, steps: Sequence[RewriteStep]) -> TextAge | None:
 
 
 def _land(text: str, *events: PageEvent, steps: Sequence[RewriteStep] = (),
-          seen: int | None = 0, allowance: int | None = None) -> Landed:
+          seen: int | None = 0, allowance: int = NO_BOUND) -> Landed:
     return land_text(text, steps, _age(seen, steps), PageEvents(events),
                      canonical, allowance)
 
@@ -647,7 +651,7 @@ def test_a_copy_used_many_times_is_judged_before_it_is_spliced(monkeypatch):
     monkeypatch.setattr(replay_core, "splice", noting)
     steps = [_step(3, 5, {U: ("c" * 100_000, 5)})]
     text = f"(({U})) " * 1000
-    for allowance in (None, 16 * FULL):
+    for allowance in (NO_BOUND, 16 * FULL):
         assert _land(text, steps=steps, allowance=allowance).text is None
     small = [_step(3, 5, {U: ("c" * 500, 5)})]
     assert _land(text, steps=small, allowance=FULL).text is None
@@ -716,13 +720,25 @@ def test_the_rows_charged_are_those_op_step_writes():
         ROW_CHARS + len(row.old_text) + len(row.new_text) for row in rows)
 
 
+@pytest.mark.parametrize("bounded", [
+    classify_text_edit, land_text, move_links, rewrites_within])
+def test_no_text_is_brought_up_to_date_without_a_bound(bounded):
+    # Each runs under the write lock, and a step's copies can come from
+    # thousands of positions. A call that leaves the allowance out, or says
+    # None, must not run.
+    allowance = inspect.signature(
+        bounded, eval_str=True).parameters["allowance"]
+    assert allowance.annotation is int
+    assert allowance.default is inspect.Parameter.empty
+
+
 def test_each_move_gets_what_is_left_of_the_allowance(monkeypatch):
-    given: list[int | None] = []
-    move_links = replay_core.move_links
+    given: list[int] = []
+    real = replay_core.move_links
 
     def noting(text, fate_of, canonical, allowance, only=None):
         given.append(allowance)
-        return move_links(text, fate_of, canonical, allowance, only)
+        return real(text, fate_of, canonical, allowance, only)
 
     monkeypatch.setattr(replay_core, "move_links", noting)
     steps = [_step(3, 5, {U: ("[[A]]", 5), V: ("A", 5)})]
@@ -737,11 +753,11 @@ def test_each_move_gets_what_is_left_of_the_allowance(monkeypatch):
 
 def test_copies_too_costly_to_read_are_not_read(monkeypatch):
     read: list[int] = []
-    move_links = replay_core.move_links
+    real = replay_core.move_links
 
     def noting(text, *rest, **named):
         read.append(len(text))
-        return move_links(text, *rest, **named)
+        return real(text, *rest, **named)
 
     monkeypatch.setattr(replay_core, "move_links", noting)
     text = f"(({U})) (({V}))"
@@ -772,7 +788,7 @@ def _classified(steps: Sequence[RewriteStep], sent: str,
     age, known = _age(1, steps), PageEvents(events)
     work = loop_steps([replay_core, page_events], lambda: outcome.append(
         replay_core.classify_text_edit(
-            sent, walk, age, known, "current", canonical, ME)))
+            sent, walk, age, known, "current", canonical, ME, NO_BOUND)))
     return work, outcome[0].reads
 
 
@@ -853,17 +869,18 @@ def test_an_op_steps_rows_land_again_as_the_text_stored():
     for seen in (None, 0, 6):
         age = _age(seen, steps)
         assert age is not None
-        stored = land_text(sent, steps, age, events, canonical, None).text
+        stored = land_text(sent, steps, age, events, canonical,
+                           NO_BOUND).text
         assert stored == "[[C]] D [[C]] D end"
         rows = op_step(sent, stored, age.since, seq_of(9), steps, ME)
         again = [_read_back(rows)]
         for later in (None, 9):
             assert _age(later, again) is not None
             assert land_text(sent, again, _age(later, again), events,
-                             canonical, None).text == stored
+                             canonical, NO_BOUND).text == stored
         # a line added to the text sent, with a ref to the deleted block
         assert land_text(f"(({V})) [[A]]", again, _age(9, again), events,
-                         canonical, None).text == "D end [[C]]"
+                         canonical, NO_BOUND).text == "D end [[C]]"
 
 
 def test_an_op_step_ends_where_its_text_was_brought_to():
@@ -876,12 +893,13 @@ def test_an_op_step_ends_where_its_text_was_brought_to():
         age = _age(seen, route)
         assert age is not None
         stored = land_text("[[A]] one", route, age, events, canonical,
-                           None).text
+                           NO_BOUND).text
         assert stored == ("[[B]] one" if seen is None else "[[C]] one")
         first = [_read_back(op_step("[[A]] one", stored, age.since,
                                     after_seq or age.until, route, ME))]
         age = _age(4, first)
-        landed = land_text("[[A]] two", first, age, events, canonical, None)
+        landed = land_text("[[A]] two", first, age, events, canonical,
+                           NO_BOUND)
         assert landed.text == "[[C]] two"
         return drops_typed_link("[[A]] two", landed, stored, first, age,
                                 events, canonical, ME)

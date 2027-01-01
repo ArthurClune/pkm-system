@@ -18,7 +18,8 @@ import pytest
 
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
-from replay_cases import deleted, renamed, step_row, store_rewrites
+from replay_cases import (NO_BOUND, deleted, renamed, step_row,
+                          store_rewrites)
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
 
@@ -664,7 +665,8 @@ def test_a_walk_stops_blind_at_a_hash_too_costly_to_read():
     assert walk.blind
     outcome = replay_core.classify_text_edit(
         "[[z]] [[y]] #w", walk, None, PageEvents(()), "current",
-        lambda raw: canonical_title_of(raw), client_id_of("me_client"))
+        lambda raw: canonical_title_of(raw), client_id_of("me_client"),
+        NO_BOUND)
     assert (outcome.kind, outcome.text) == ("over_limit", "z y w")
 
 

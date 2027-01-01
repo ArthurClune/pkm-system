@@ -11,6 +11,7 @@ import pytest
 from hostile import count, event, with_floors
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
+from replay_cases import NO_BOUND
 from scaling import loop_steps
 
 from pkm import refs, rename, spans, unlink
@@ -55,7 +56,7 @@ def _fates(*changes: Change, merged: Sequence[int] = ()
 
 
 def _move(text: str, *changes: Change, merged: Sequence[int] = (),
-          allowance: int | None = None,
+          allowance: int = NO_BOUND,
           only: frozenset[CanonicalTitle] | None = None) -> Moved:
     return move_links(text, _fates(*changes, merged=merged), canonical,
                       allowance, only)
@@ -311,7 +312,7 @@ def test_hostile_text_costs_no_more_than_its_charge_grows(shape, names):
     def run(n: int) -> tuple[int, Moved]:
         out: list[Moved] = []
         work = loop_steps(MODULES, lambda: out.append(move_links(
-            SHAPES[shape](n), fate_of, canonical, None)))
+            SHAPES[shape](n), fate_of, canonical, NO_BOUND)))
         return work, out[0]
 
     (small, few), (large, many) = run(600), run(2400)
@@ -337,7 +338,7 @@ WIDE = canonical_title_of("漢" * 1000)
     ("[#A]([[A]]) " * 10_000, [(A, WIDE), (WIDE, None)]),
     ((UNSETTLED + " ") * 10_000, [(OPEN, None), (C, WIDE), (WIDE, None)]),
 ], ids=["renamed", "gone", "one alias", "aliases", "fenced"])
-@pytest.mark.parametrize("allowance", [None, 16 * MAX_BLOCK_TEXT_CHARS])
+@pytest.mark.parametrize("allowance", [NO_BOUND, 16 * MAX_BLOCK_TEXT_CHARS])
 def test_a_text_too_long_to_hold_is_never_built(text, changes, allowance):
     # built, each would hold 10,000 names of 2,000 bytes
     fates = _fates(*changes)
@@ -380,7 +381,7 @@ def test_a_stop_at_the_cap_pays_for_what_the_passes_read(
     assert moved.text is None
     assert max(read) > 800_000 and sum(read[1:]) <= moved.reads
     assert moved.reads == max(passes * max(read), sum(read[1:]))
-    assert _move(text, *changes, allowance=None).reads == moved.reads
+    assert _move(text, *changes, allowance=NO_BOUND).reads == moved.reads
 
 
 def test_the_fence_is_charged_and_held_to_the_cap():
@@ -562,7 +563,7 @@ def test_one_pass_is_one_rewrite_per_event(history):
     fate_of = _follow(events)
     sent = titles_linked(text, canonical)
     fates = {title: fate_of(title) for title in sent}
-    moved = move_links(text, fate_of, canonical, None)
+    moved = move_links(text, fate_of, canonical, NO_BOUND)
     assert moved.text is not None
     assert moved.lost == {
         title for title, fate in fates.items()
@@ -604,7 +605,7 @@ def test_no_text_keeps_a_link_to_a_title_that_went(history):
     text, events = history
     count("case")
     fate_of = _follow(events)
-    moved = move_links(text, fate_of, canonical, None)
+    moved = move_links(text, fate_of, canonical, NO_BOUND)
     assert moved.text is not None
     now = {fate_of(title).title for title in _TITLES
            if fate_of(title).kind == "moved"}

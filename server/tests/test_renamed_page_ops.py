@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from pkm.contracts.daily import title_for_date
 from pkm.contracts.ops import (BlockOp, BlockUid, CreateOp, CreatePageOp,
                                DeleteOp, MoveOp, SyncSeq, UpdateTextOp,
-                               text_hash)
+                               subtree_hash, text_hash)
 from pkm.database import connect
 from pkm.server import ops_apply
 from pkm.server.config import Config
@@ -1518,3 +1518,35 @@ def test_past_an_own_step_with_two_ages_a_users_link_is_kept(
     assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=seen) == []
     assert _note_text(client) == (f"{B} x" if gone else "[[Meta]] x")
     assert _copies(client) == [B, *([f"[[{B}]]"] if by_user else [])]
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["renamed", "deleted"])
+@pytest.mark.parametrize("history", ["made", "edited", "untouched"])
+def test_a_guarded_delete_keeps_a_copy_where_the_server_moved_a_link(
+        client, post, seeded_config, history, gone):
+    # A needless copy, accepted for now: nobody else has typed. The delete's
+    # hash is of the texts as the device has them, and neither the events
+    # nor the steps are asked where its links went.
+    first, sent = f"[[{A}]] a", f"[[{A}]] ab"
+    if history == "made":
+        queue = [_create(LINE, sent, "Papers")]
+    else:
+        post(_create(LINE, first, "Papers"), seen_seq=None, device="other")
+        queue = [{"op": "update_text", "uid": LINE, "text": sent,
+                  "base_text_hash": text_hash(first)}]
+    if history == "untouched":
+        queue, sent = [], first
+    seen = _head(seeded_config)
+    if gone:
+        _delete(client, A)
+    else:
+        _rename(client, A, B)
+    assert post(*queue, {
+        "op": "delete", "uid": LINE,
+        "base_subtree_hash": subtree_hash([(LINE, sent)])},
+        seen_seq=seen) == []
+    assert _texts(client, "Papers") == []
+    landed = sent.replace(f"[[{A}]]", A if gone else f"[[{B}]]")
+    assert _notes(client) == [(
+        "[[conflict]] [[Papers]] — deleted while edited elsewhere", [landed])]
+    assert _outline(client, A) is None

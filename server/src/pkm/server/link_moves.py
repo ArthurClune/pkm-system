@@ -113,7 +113,7 @@ def _brings_brackets(text: str, spans: list[Span]) -> bool:
 
 def move_links(
     text: str, fate_of: Callable[[CanonicalTitle], Fate],
-    canonical: Canonical, allowance: int | None,
+    canonical: Canonical, allowance: int,
     only: AbstractSet[CanonicalTitle] | None = None,
 ) -> Moved:
     """`text` with each link to a page gone made plain, and each to a page
@@ -139,31 +139,27 @@ def move_links(
         or fate.kind == "moved" and fate.title != title)
 
     def stopped(reads: int) -> Moved:
-        return Moved(None, lost, False,
-                     reads if allowance is None else min(reads, allowance))
+        return Moved(None, lost, False, min(reads, allowance))
 
     longest = max(MAX_BLOCK_TEXT_CHARS, len(text))
     sent_length = len(text)
     reads = ticks = 0
     brackets = False
     if any(fates.of(title).kind == "gone" for title in linked):
-        if allowance is not None and \
-                PASSES_PAST_DEPTH * len(text) > allowance:
+        if PASSES_PAST_DEPTH * len(text) > allowance:
             return stopped(allowance)
         text = _bracket_attribute(text, fates, canonical)
         passes = unlink_passes(text)
         reads = passes * len(text)
-        if allowance is not None and reads > allowance:
+        if reads > allowance:
             return stopped(allowance)
         # the length every pass could read within the allowance
-        paid = longest if allowance is None else allowance // passes
+        paid = allowance // passes
         unlinked = unlink_stale_within(
             text, fates.is_gone, fates.plain_name, min(longest, paid))
         # a fence's passes come after those counted in `passes`
         reads = max(passes * unlinked.longest, unlinked.read)
-        if allowance is not None and (
-                reads > allowance or unlinked.text is None
-                and paid < longest):
+        if reads > allowance or unlinked.text is None and paid < longest:
             return stopped(allowance)
         if unlinked.text is None:
             return stopped(reads)
@@ -179,7 +175,7 @@ def move_links(
         if projected - ticks > longest:
             return stopped(reads + len(text))
         reads += len(text) + projected
-        if allowance is not None and reads > allowance:
+        if reads > allowance:
             return stopped(allowance)
         brackets = _brings_brackets(text, spans)
         text = splice(text, spans)

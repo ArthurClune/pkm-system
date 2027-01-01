@@ -443,21 +443,20 @@ def _copy_of(uid: BlockUid, steps: Sequence[RewriteStep]) -> StepCopy | None:
 
 
 class _Budget:
-    """What a landing has read of its `allowance`, None for no limit."""
+    """What a landing has read of its `allowance`."""
 
-    def __init__(self, allowance: int | None) -> None:
+    def __init__(self, allowance: int) -> None:
         self._allowance = allowance
         self.spent = 0
 
-    def left(self) -> int | None:
-        return (None if self._allowance is None
-                else self._allowance - self.spent)
+    def left(self) -> int:
+        return self._allowance - self.spent
 
     def pays(self, reads: int) -> bool:
         """Charges `reads`. Past the allowance the answer is no, and all of
         it is spent, so that a batch's later texts stop early too."""
         self.spent += reads
-        if self._allowance is None or self.spent <= self._allowance:
+        if self.spent <= self._allowance:
             return True
         self.spent = self._allowance
         return False
@@ -548,7 +547,7 @@ class Landed(NamedTuple):
 
 def land_text(text: str, steps: Sequence[RewriteStep], age: TextAge | None,
               events: PageEvents, canonical: Canonical,
-              allowance: int | None) -> Landed:
+              allowance: int) -> Landed:
     """`text` as it would read had it arrived when it was as old as `age`
     says: its links follow the `events` since, and then the copies `steps`
     hold go in for its refs to deleted blocks.
@@ -823,10 +822,10 @@ class TextEditOutcome:
 def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
                        events: PageEvents, current_text: str,
                        canonical: Canonical, client_id: ClientId,
-                       allowance: int | None = None) -> TextEditOutcome:
+                       allowance: int) -> TextEditOutcome:
     """Where the edit `sent` lands (`TextEditOutcome`). `allowance` is what is
-    left of the batch's budget; None, no budget, is for tests alone, since a
-    step's copies can come from thousands of positions.
+    left of the batch's budget: a step's copies can come from thousands of
+    positions.
 
     A blind walk does not know how old the text is, so any of its links could
     be to a page gone since, and all of them are made plain.

@@ -15,7 +15,7 @@ import time
 from collections.abc import Sequence
 
 import pytest
-from replay_cases import (classify, deleted, renamed, step_row,
+from replay_cases import (NO_BOUND, classify, deleted, renamed, step_row,
                           store_rewrites)
 from scaling import loop_steps
 from test_text_limits_rewrites import _scalar, _seed, _text
@@ -223,7 +223,7 @@ def test_a_batch_of_renamed_edits_stops_at_its_work_budget(
 
 
 def _charged(text: str, rows: list[replay_core.BlockRewrite],
-             allowance: int | None = None, current: str = "current"
+             allowance: int = NO_BOUND, current: str = "current"
              ) -> tuple[str, str, int]:
     """How the edit `text`, made on "a", lands on a block holding `current`,
     and what it is charged."""
@@ -236,7 +236,7 @@ def _pays(text: str, rows: list[replay_core.BlockRewrite], charge: int,
           current: str = "current") -> str:
     """The text it lands as, charged `charge` exactly: that much pays for
     it, and with less it stops and spends all there was."""
-    kind, landed, reads = _charged(text, rows, None, current)
+    kind, landed, reads = _charged(text, rows, current=current)
     assert kind != "over_limit"
     assert reads == charge
     assert _charged(text, rows, charge, current) == (kind, landed, charge)
@@ -279,7 +279,7 @@ def test_a_block_read_for_a_link_typed_back_is_charged_its_length():
     assert _pays("y", rows, len(current), current) == "y"
     # past a walk that ends elsewhere, or with nothing to lose, it is not
     assert _charged("[[A]] y", rows, landing)[0] == "conflict"
-    assert _charged("[[A]] " + "x" * 5_000, rows, None, current) == (
+    assert _charged("[[A]] " + "x" * 5_000, rows, current=current) == (
         "identical", current, len(current) * 2 - 1 + ROW_CHARS)
 
 

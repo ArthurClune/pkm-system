@@ -1,16 +1,18 @@
 ---
 # pkm-m8rc
 title: Text typed into a line after the local database dies lands behind its older text, and the page stays on Loading
-status: in-progress
+status: todo
 type: bug
 priority: normal
 created_at: 2027-01-01T14:41:08Z
-updated_at: 2027-01-01T16:03:17Z
+updated_at: 2027-01-01T16:04:44Z
 ---
 
 ## Symptom
 
 Both need the replica's worker to die while an edit it has stored is not yet on the server.
+
+Neither text is lost. **The line ends with the older text, and the newer one is kept in a conflict copy on the day's note.** Nothing on screen says so.
 
 - **Text leaves its line.** What is typed afterwards into that same line, on a page that is still open, is gone from it after the reload. The line shows the older text. The newer text is on the day's note under a `[[conflict]]` header ("edit to a block the server no longer has" for a new line, "overwritten by" for an old one). The banner says only "Your changes are still being saved to the server." A new line typed then is kept.
 - **The page does not load.** Opened from a link in the same page load, it stays on "Loading…" until the app is reloaded.
@@ -45,7 +47,7 @@ No handler in the worker throws outside a promise, and filling its JS heap in Ch
 
 When the queue finds the replica dead, it moves the batches it knows to be stored and undelivered into the lane, ahead of what is typed later. They keep their batch ids, so the rows left in the file are answered from `applied_batches` at the next page load. They keep their `seen_seq`, or one made before a rename elsewhere would make the old page again. Their tickets are then settled by the delivery, which also ends the wait on "Loading…".
 
-This changes the order in which batches are sent, so it waits for a decision.
+This changes the order in which batches are sent, so it is not built. Whether to build it or to accept the order waits for a decision.
 
 ## To settle
 

@@ -22,7 +22,7 @@ type States = typeof OutlineStates;
 type Swapped = Partial<Pick<States,
   "createOutlineState" | "readSource" | "reserveAuthoritativeRead" |
   "beginAuthoritativeRead" | "transitionOutline" | "judgeAnswer" |
-  "mayTakeTemplate" | "concerns" | "deletedBy">>;
+  "mayBeEmptied" | "mayTakeTemplate" | "concerns" | "deletedBy">>;
 const mock = vi.hoisted((): { real: States | null; swapped: Swapped } =>
   ({ real: null, swapped: {} }));
 
@@ -48,6 +48,8 @@ vi.mock("../../outline/outlineState", async (importOriginal) => {
       (mock.swapped.deletedBy ?? real.deletedBy)(...args),
     judgeAnswer: (...args: Parameters<States["judgeAnswer"]>) =>
       (mock.swapped.judgeAnswer ?? real.judgeAnswer)(...args),
+    mayBeEmptied: (...args: Parameters<States["mayBeEmptied"]>) =>
+      (mock.swapped.mayBeEmptied ?? real.mayBeEmptied)(...args),
     mayTakeTemplate: (...args: Parameters<States["mayTakeTemplate"]>) =>
       (mock.swapped.mayTakeTemplate ?? real.mayTakeTemplate)(...args),
     transitionOutline: (...args: Parameters<States["transitionOutline"]>) =>
@@ -256,6 +258,17 @@ const MUTANTS: Record<string, Mutant> = {
             state.tree !== "current" ? forget(state) : state, event),
       };
     }),
+  "an empty page is shown though a write that was left may have emptied it":
+    swap(["empty"], () => ({ mayBeEmptied: () => false })),
+  "an empty page is shown though a batch comes before its outline mounts":
+    swap(["empty"], (real) => ({
+      transitionOutline: (state, event) => {
+        const { state: next, effects } = real.transitionOutline(state, event);
+        return { state: event.type === "remote-ops" &&
+          state.tree === "current" && next.tree === "unread"
+          ? { ...next, tree: "current" } : next, effects };
+      },
+    })),
   "a page that may lack something is not read again": {
     catches: ["complete", "settled"],
     seam: { ...REAL_SEAM, pass: () => undefined },

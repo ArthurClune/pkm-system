@@ -12,7 +12,8 @@ import { acquireOutlineSession, attachActiveOutlineWriteReplay,
          isOutlineEditorActive, isOutlineSessionActive,
          peekOutlineSession,
          repairActiveOutlineSessions,
-         trackActiveOutlineWrite, trackLeftoverWrite } from "./outlineSessions";
+         trackActiveOutlineWrite, trackLeftoverWrite,
+         type OutlineLoader } from "./outlineSessions";
 import { findNode, insertSubtree, removeSubtree } from "./tree";
 
 const update = (text: string) => ({
@@ -1487,6 +1488,73 @@ describe("a write an earlier page load left", () => {
       expect(handle.getSnapshot().blocks).toEqual(OLD);
       handle.release();
     });
+
+  describe("that no read shows, as it deleted the page's only line", () => {
+    const THEIRS = [block("tuid-theirs", "theirs")];
+    const open = (name: string, behind: boolean) => {
+      const title = rawTitleOf(name);
+      const handle = acquireOutlineSession(title, null);
+      const asked = deferred<undefined>();
+      let offline = behind;
+      const load = vi.fn<OutlineLoader>(async (_source, onBehind) => {
+        await asked.promise;
+        if (offline) onBehind("offline");
+        return offline || !behind ? [] : THEIRS;
+      });
+      handle.setAuthoritativeLoader("page", load);
+      void handle.requestAuthoritative();
+      return {
+        handle, load, answer: () => { asked.resolve(undefined); },
+        reconnect: () => { offline = false; },
+        hear: () => { hearOutlineBatch({
+          client_id: clientIdOf("other"), ts: 1, ops: [{
+            op: "create", uid: uidOf("tuid-theirs"), page_title: title,
+            parent_uid: null, order_idx: orderIdxOf(0), text: "theirs" }] });
+        },
+      };
+    };
+
+    it("keeps the page loading offline if another device put one there",
+      async () => {
+        const deliver = leave(remove);
+        const page = open("Left none offline", true);
+        page.hear();
+        page.answer();
+        await vi.waitFor(() => expect(page.load).toHaveBeenCalledTimes(2));
+        await new Promise((resolve) => { setTimeout(resolve); });
+        expect(page.load).toHaveBeenCalledTimes(2);
+        expect(page.handle.getSnapshot().tree).toBe("unread");
+
+        page.reconnect();
+        await deliver();
+        await vi.waitFor(() =>
+          expect(page.handle.getSnapshot().blocks).toEqual(THEIRS));
+        page.handle.release();
+      });
+
+    it("leaves the page to be shown empty offline if none was heard of",
+      async () => {
+        leave(remove);
+        const page = open("Left none unheard", true);
+        page.answer();
+        await vi.waitFor(() => expect(page.handle.getSnapshot())
+          .toMatchObject({ tree: "behind", blocks: [] }));
+        expect(page.load).toHaveBeenCalledTimes(1);
+        page.handle.release();
+      });
+
+    it("leaves the page to be shown as empty as the server has it", async () => {
+      leave(remove);
+      const page = open("Left none at all", false);
+      page.hear();
+      page.answer();
+      await vi.waitFor(() => expect(page.handle.getSnapshot().tree)
+        .not.toBe("unread"));
+      expect(page.handle.getSnapshot().blocks).toEqual([]);
+      expect(page.handle.readSource()).toBe("server");
+      page.handle.release();
+    });
+  });
 
   it("is forgotten when the replica is gone, and its pages are the server's",
     async () => {

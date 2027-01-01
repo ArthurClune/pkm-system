@@ -1045,10 +1045,10 @@ class PageReads {
    * out. */
   private judge(ask: Ask | null, answer: boolean, outline: Outline | null,
                 before: BlockNode[]): void {
-    if (!isOutlineSessionActive(PAGE_TITLE)) {
+    // A journal keeps account of what it hears before it has the day.
+    if (!isOutlineSessionActive(PAGE_TITLE) && this.view === null) {
       for (const batch of this.lacks) batch.known = [];
-      // A journal keeps account of what it hears before it has the day.
-      if (this.view === null) this.inDoubt = false;
+      this.inDoubt = false;
     }
     this.judgeRepair(ask);
     const now = this.tree();
@@ -1099,6 +1099,12 @@ class PageReads {
     // A repair reads a page that no view shows, and this tab knows it then.
     if (!this.live && ask?.repair && !this.repair) {
       this.noteShown(ask, this.kept);
+    }
+    if (this.view && !this.live && ask?.offline &&
+        this.waiting.length > 0 &&
+        this.waiting.every(({ left, told }) => left && told) &&
+        this.givenTo(ask).length === 0 && this.knowsOfMore([], ask)) {
+      this.labels.add("a page loading, as a write left may have emptied it");
     }
     if (this.live && this.seam.judgesTemplate) {
       this.judgeTemplate(ask, !wasLive || replaced);

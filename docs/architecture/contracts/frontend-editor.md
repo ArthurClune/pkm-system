@@ -244,9 +244,12 @@ What the tab has under a title that goes:
 | a waiting write | one to the new title, in its scope, its ops and its replay |
 | the session, with views on it | out of the registry. It reads nothing more, and still shows this tab's and other devices' writes |
 | the session, with none | dropped |
-| a view with no draft open | replaced by one of the new title, with the caret and the scroll offset |
-| a view with a draft open | the same once the draft is saved, or is as the block was |
-| a view whose user has gone to another page | left where the user went |
+| a view with no draft open and no write of this tab to the page out | replaced by one of the new title, with the caret and the scroll offset |
+| a view with a draft open | the same once the draft is saved, or is as the block was, and no write is out |
+| a view with a write out, made before the move or since | the same once each is delivered, refused or discarded, and no draft is open |
+| a view with a write out that an earlier page load left | as for any other; or once the replica is gone (`forgetLeftoverWrites`) |
+| a view with a write out that is stored in a replica that is gone | stays until the page load ends, since a new view would read the page from the replica alone |
+| a view whose user has gone to another page, on screen or only in the address | left where the user went |
 | a "not found" for the old title, over a page on screen | shown after `TOLD_WITHIN_MS`, unless the page has moved by then |
 
 ## Rules an edit must not break

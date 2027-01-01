@@ -1,12 +1,14 @@
 // The views of a page that is renamed elsewhere go where it has gone.
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate,
+import { useState } from "react";
+import { BrowserRouter, Link, MemoryRouter, Route, Routes, useLocation, useNavigate,
          type NavigateFunction } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BlockNode } from "../api/payloads";
 import { EditableSidebarPanel } from "../components/EditableSidebarPanel";
 import { hearPages } from "../outline/followPages";
 import { resetKnownPages } from "../outline/knownPages";
+import { applyOps } from "../outline/tree";
 import { resetHistory } from "../outline/undoManager";
 import { SyncContext } from "../sync/SyncProvider";
 import { block, canonicalTitleOf, makeSync, pageIdOf, pagePayload, stubFetch } from "../test-helpers";
@@ -43,15 +45,17 @@ function open(served: () => [string, unknown][]) {
                         { status: hit ? 200 : 404 });
   });
   const sync = makeSync();
+  window.history.replaceState(null, "", "/start");
+  window.history.pushState(null, "", "/page/Kestrel");
   const ui = (resyncGeneration: number) => (
     <SyncContext.Provider value={{ ...sync, resyncGeneration }}>
-      <MemoryRouter initialEntries={["/start", "/page/Kestrel"]}>
+      <BrowserRouter>
         <Probe />
         <Routes>
           <Route path="/start" element={<p>start</p>} />
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-      </MemoryRouter>
+      </BrowserRouter>
     </SyncContext.Provider>);
   const view = render(ui(0));
   const readAgain = async () => {
@@ -85,7 +89,7 @@ it("takes the address and the title to the page's new one", async () => {
   expect(location.pathname).toBe("/page/Kestrel%20Hill");
   // In place of the old one, which Back would find nothing under.
   act(() => { void navigate(-1); });
-  expect(screen.getByText("start")).toBeInTheDocument();
+  expect(await screen.findByText("start")).toBeInTheDocument();
 });
 
 it("puts the caret back in the block it was in", async () => {
@@ -125,6 +129,15 @@ it("does not pull back a user who has gone on to another page", async () => {
   act(() => { void navigate("/page/Marsh"); });
   await screen.findByRole("heading", { name: OTHER });
   expect(sync.sent).toMatchObject([[{ page_title: B }]]);
+  expect(location.pathname).toBe("/page/Marsh");
+});
+
+it("does not pull back a user whose next page has yet to be drawn", async () => {
+  open(served([A, 1], [B, 1], [OTHER, 2]));
+  await screen.findByRole("heading", { name: A });
+  act(() => { void navigate("/page/Marsh"); moved([1, B]); });
+  await screen.findByRole("heading", { name: OTHER });
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   expect(location.pathname).toBe("/page/Marsh");
 });
 
@@ -202,6 +215,33 @@ it("keeps text being typed in the view when a read finds the page gone",
   expect(screen.queryByText(GONE)).toBeNull();
   expect(textarea()).toHaveValue("beta [[two");
   expect(sync.sent).toEqual([]);
+});
+
+it("leaves the caret in the line that Enter makes in a side panel", async () => {
+  const sync = makeSync();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    const name = String(input) === "/api/page/Kestrel" ? A : B;
+    return new Response(JSON.stringify(page(name, 1,
+      sync.sent.reduce((now, ops) => applyOps(now, ops, name), lines()))));
+  });
+  function Panel() {
+    const [title, setTitle] = useState(A);
+    return <><h2>{title}</h2>
+      <EditableSidebarPanel title={title} onMoved={setTitle} /></>;
+  }
+  render(
+    <SyncContext.Provider value={sync}>
+      <MemoryRouter><Panel /></MemoryRouter>
+    </SyncContext.Provider>);
+  fireEvent.click(await screen.findByText("beta"));
+  await vi.waitFor(() => { expect(textarea()).toHaveFocus(); });
+  fireEvent.change(textarea()!, { target: { value: "beta two" } });
+  act(() => moved([1, B]));
+  textarea()!.setSelectionRange(8, 8);
+  fireEvent.keyDown(textarea()!, { key: "Enter" });
+  await screen.findByRole("heading", { name: B });
+  await vi.waitFor(() => { expect(textarea()).toHaveFocus(); });
+  expect(textarea()).toHaveValue("");
 });
 
 it("tells a side panel's owner", async () => {

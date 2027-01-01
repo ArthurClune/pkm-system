@@ -160,6 +160,53 @@ test("a side panel follows, and keeps the caret", async ({ page, elsewhere }) =>
   await expect(page).toHaveURL((url) => url.pathname === pagePath(host));
 });
 
+for (const delay of [60, 150]) {
+  test(`lines typed on in a side panel stay lines, at ${delay} ms a key`,
+       async ({ page, elsewhere }) => {
+    const old = await elsewhere.make("Godwit", "first");
+    const host = await elsewhere.make("Strand", `see [[${old}]]`);
+    await page.goto(pagePath(host));
+    await page.getByRole("link", { name: old }).click({ modifiers: ["Shift"] });
+    const panel = page.locator(".sidebar-panel");
+    await panel.locator(".block-text", { hasText: "first" }).click();
+    await expect(input(panel)).toBeFocused();
+    await page.waitForLoadState("networkidle");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" one", { delay });
+    const renamed = elsewhere.rename(old, "Black Godwit");
+    await page.keyboard.type(" two three four", { delay });
+    await page.keyboard.press("Enter", { delay });
+    await page.keyboard.type("second line here", { delay });
+    await page.keyboard.press("Enter", { delay });
+    await page.keyboard.type("third line here", { delay });
+    const title = await renamed;
+    await expect.poll(() => serverTexts(elsewhere.api, title)).toEqual(
+      ["first one two three four", "second line here", "third line here"]);
+    await expect(panel.locator(".sidebar-panel-title")).toHaveText(title);
+  });
+}
+
+test("a line still on its way as the rename arrives stays, and can be typed in",
+     async ({ page, elsewhere }) => {
+  const old = await elsewhere.make("Whimbrel", "first");
+  await openAt(page, old, "first");
+  await page.waitForLoadState("networkidle");
+  await page.keyboard.press("End");
+  await page.route("**/api/ops", async (route) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await route.continue();
+  });
+  const sent = page.waitForRequest((r) => r.url().endsWith("/api/ops"));
+  await page.keyboard.press("Enter");
+  await sent;
+  const title = await elsewhere.rename(old, "Little Whimbrel");
+  await expect(page.locator("h1.page-title")).toHaveText(title);
+  await page.keyboard.type("second", { delay: 60 });
+  await expect.poll(() => serverTexts(elsewhere.api, title), { timeout: 15_000 })
+    .toEqual(["first", "second"]);
+  await expectFollowed(page, title, "second", 6);
+});
+
 test("a page merged into another is followed there", async ({ page, elsewhere }) => {
   const old = await elsewhere.make("Ruff", "from ruff");
   await elsewhere.make("Reeve", "from reeve");

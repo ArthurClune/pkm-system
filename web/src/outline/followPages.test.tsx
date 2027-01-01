@@ -12,9 +12,11 @@ import { block, canonicalTitleOf, clientIdOf, confirmYes, defer, makeSync, order
          type SyncFake } from "../test-helpers";
 import { hearPages } from "./followPages";
 import { resetKnownPages } from "./knownPages";
-import { acquireOutlineSession, hearOutlineBatch, isOutlineSessionActive,
-         peekOutlineSession,
-         trackActiveOutlineWrite, writesWaitingOn } from "./outlineSessions";
+import { acquireOutlineSession, forgetLeftoverWrites, hearOutlineBatch,
+         attachActiveOutlineWriteReplay, isOutlineSessionActive,
+         peekOutlineSession, repairActiveOutlineSessions, trackActiveOutlineWrite,
+         trackLeftoverWrite, writesWaitingOn,
+         type OutlineSessionHandle } from "./outlineSessions";
 import { nothingTo } from "./notices";
 import { historyIdle, performRedo, performUndo, registerOutlineHistory,
          resetHistory,
@@ -33,8 +35,10 @@ const row = (id: number, name: string, createdAt = id) => ({
 const windowOf = (...pages: ReturnType<typeof row>[]): PageWindow =>
   ({ pages, blocks: [], tombstones: [], atHead: true, whole: false });
 
+const opened = new Set<OutlineSessionHandle>();
 function open(title: typeof A, id: number, blocks: BlockNode[] = ab()) {
   const handle = acquireOutlineSession(title, null);
+  opened.add(handle);
   const payload = pagePayload(title, blocks);
   handle.receiveParentAuthoritative(
     handle.beginAuthoritativeRead(),
@@ -73,6 +77,9 @@ function slowWrite(title: typeof A) {
 }
 
 afterEach(() => {
+  // A test that failed has not released its own.
+  for (const handle of opened) handle.release();
+  opened.clear();
   resetHistory();
   resetKnownPages();
 });
@@ -98,6 +105,66 @@ describe("the session of a page that is renamed elsewhere", () => {
     expect(left.getSnapshot().moved).toEqual({ to: B, isHeld: true });
     left.noteDraft(false);
     expect(left.getSnapshot().moved).toEqual({ to: B, isHeld: false });
+    left.release();
+  });
+
+  const ends: [string, DeliveryOutcome][] = [
+    ["delivered", { status: "delivered" }],
+    ["refused", { status: "failed", error: "no" }],
+  ];
+  it.each(ends)("is held until a write on its way is %s", async (_, outcome) => {
+    const left = open(A, 1);
+    const { ticket, delivered } = slowWrite(A);
+    trackActiveOutlineWrite(ticket, [create(A, "tuid-c")]);
+    hearPages(windowOf(row(1, B)));
+    expect(left.getSnapshot().moved).toEqual({ to: B, isHeld: true });
+    const told = vi.fn();
+    left.subscribe(() => { told(left.getSnapshot().moved); });
+    delivered.resolve(outcome);
+    await vi.waitFor(() => {
+      expect(told).toHaveBeenLastCalledWith({ to: B, isHeld: false });
+    });
+    left.release();
+  });
+
+  it("is held by a write made to the new title since", async () => {
+    const left = open(A, 1);
+    hearPages(windowOf(row(1, B)));
+    const { ticket, delivered } = slowWrite(B);
+    trackActiveOutlineWrite(ticket, [create(B, "tuid-c")]);
+    expect(left.getSnapshot().moved?.isHeld).toBe(true);
+    delivered.resolve({ status: "delivered" });
+    await vi.waitFor(() => {
+      expect(left.getSnapshot().moved?.isHeld).toBe(false);
+    });
+    left.release();
+  });
+
+  it("is let go when the replica that has an earlier load's write is gone",
+     () => {
+    const { ticket } = slowWrite(A);
+    const left = open(A, 1);
+    trackLeftoverWrite(ticket, [create(A, "tuid-c")]);
+    hearPages(windowOf(row(1, B)));
+    expect(left.getSnapshot().moved?.isHeld).toBe(true);
+    forgetLeftoverWrites();
+    expect(left.getSnapshot().moved?.isHeld).toBe(false);
+    left.release();
+  });
+
+  it("is held when the replica that has this load's write is gone, since a "
+     + "new view would have nothing to read the page from", async () => {
+    const left = open(A, 1);
+    const { ticket, delivered } = slowWrite(A);
+    trackActiveOutlineWrite(ticket, [create(A, "tuid-c")]);
+    await ticket.settled;
+    hearPages(windowOf(row(1, B)));
+    forgetLeftoverWrites();
+    expect(left.getSnapshot().moved?.isHeld).toBe(true);
+    const next = acquireOutlineSession(B, null);
+    await vi.waitFor(() => { expect(next.readSource()).toBe("replica"); });
+    next.release();
+    delivered.resolve({ status: "delivered" });
     left.release();
   });
 
@@ -163,6 +230,69 @@ describe("the session of a page that is renamed elsewhere", () => {
     left.release();
   });
 
+  it("hands on the replay captured with a write", () => {
+    const left = open(A, 1);
+    const { ticket, delivered } = slowWrite(A);
+    trackActiveOutlineWrite(ticket, [create(A, "tuid-c")]);
+    attachActiveOutlineWriteReplay(
+      ticket, A, [{ type: "ops", ops: [create(A, "tuid-captured")] }]);
+    hearPages(windowOf(row(1, B)));
+    const [write] = writesWaitingOn([B]);
+    expect(write.putOn(B, []).map(({ uid }) => uid)).toEqual(["tuid-captured"]);
+    delivered.resolve({ status: "delivered" });
+    left.release();
+  });
+
+  it("hands on a write that an earlier page load left", async () => {
+    open(A, 1).release();
+    const { ticket, delivered } = slowWrite(A);
+    trackLeftoverWrite(ticket, [create(A, "tuid-c")]);
+    hearPages(windowOf(row(1, B)));
+    const next = acquireOutlineSession(B, null);
+    expect(next.readSource()).toBe("replica");
+    const other = acquireOutlineSession(A, null);
+    expect(other.readSource()).toBe("server");
+    const [write] = writesWaitingOn([B]);
+    expect(write.putOn(B, []).map(({ uid }) => uid)).toEqual(["tuid-c"]);
+    delivered.resolve({ status: "delivered" });
+    await vi.waitFor(() => { expect(writesWaitingOn([B])).toEqual([]); });
+    next.release();
+    other.release();
+  });
+
+  it("has an open page that it is merged into read again once the write that "
+     + "waited is delivered", async () => {
+    const source = open(A, 1, [block("tuid-a", "alpha")]);
+    const target = open(B, 2, [block("tuid-b", "beta")]);
+    const load = vi.fn(async () => []);
+    target.setAuthoritativeLoader("page", load);
+    const { ticket, delivered } = slowWrite(A);
+    trackActiveOutlineWrite(ticket, [create(A, "tuid-c")]);
+    hearPages({ ...windowOf(row(2, B)),
+                blocks: [{ uid: uidOf("tuid-a"), page_id: pageIdOf(2) }],
+                tombstones: [{ kind: "page", entity_id: "1" }] });
+    delivered.resolve({ status: "delivered" });
+    await vi.waitFor(() => { expect(load).toHaveBeenCalled(); });
+    source.release();
+    target.release();
+  });
+
+  it("does not fail a repair whose read found nothing under the old title",
+     async () => {
+    const left = open(A, 1);
+    const answer = defer<BlockNode[]>();
+    const load = vi.fn(() => answer.promise);
+    left.setAuthoritativeLoader("page", load);
+    const onStable = vi.fn();
+    const repair = repairActiveOutlineSessions(onStable);
+    await vi.waitFor(() => { expect(load).toHaveBeenCalled(); });
+    hearPages(windowOf(row(1, B)));
+    answer.reject(new Error("page not found"));
+    await repair;
+    expect(onStable).toHaveBeenCalledTimes(1);
+    left.release();
+  });
+
   it("is found under the new title until its views have left", () => {
     const left = open(A, 1);
     hearPages(windowOf(row(1, B)));
@@ -178,8 +308,12 @@ describe("an outline still up after its page was renamed elsewhere", () => {
   const sentTitles = (sync: SyncFake) => sync.sent.flat()
     .flatMap((op) => "page_title" in op ? [op.page_title] : []);
 
-  it("sends what is typed to the new title, and then lets go", () => {
+  it("sends what is typed to the new title, and then lets go", async () => {
+    const delivered = defer<DeliveryOutcome>();
     const sync = makeSync();
+    const { enqueue } = sync;
+    sync.enqueue = (...args) =>
+      Object.assign(enqueue(...args), { delivered: delivered.promise });
     const reading = open(A, 1);
     const { outline } = mount(sync);
     act(() => { typeInto(outline(), uidOf("tuid-a"), "alpha two"); });
@@ -189,6 +323,8 @@ describe("an outline still up after its page was renamed elsewhere", () => {
     expect(sentTitles(sync)).toEqual([B]);
     expect(sync.tickets[0].scope).toEqual(["page", B]);
     expect(outline().blocks[0].text).toBe("alpha two");
+    expect(reading.getSnapshot().moved).toEqual({ to: B, isHeld: true });
+    await act(async () => { delivered.resolve({ status: "delivered" }); });
     expect(reading.getSnapshot().moved).toEqual({ to: B, isHeld: false });
     reading.release();
   });

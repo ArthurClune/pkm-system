@@ -258,7 +258,7 @@ sequenceDiagram
     Note over S: waiting writes get the new title,<br/>the session is out of the registry
     S-->>V: snapshot.moved
     F->>W: applyChanges(window)
-    V->>V: no draft open: keepCaret, replace the address
+    V->>V: no draft open, no write out: keepCaret, replace the address
     V->>S: loads the new title as a link to it would
 ```
 
@@ -269,6 +269,13 @@ after the rename means a new page to the server
 would make the old page again. `movePages` is one synchronous call for the same
 reason: from when it returns, no write names the old title, though the old view
 is still up.
+
+Until the worker has the window too, a batch has the new title and a seq from
+before the rename. The server then asks which page had the new title at that
+seq. If another page had it, the line goes to where that page went, or to the
+daily note if it was deleted. The gap is short, except when the worker refuses
+the window (`pending-changed`) and the pull asks for it again. Nothing guards
+against this.
 
 A page is its `id` and its `created_at`, because the server gives an id again
 once its page is deleted. Its title alone would take a new page of the old title
@@ -284,9 +291,20 @@ by an outline that has gone. The mark is what tells a page that had the title
 then from one that has it now. New code that holds a title across an await
 needs one.
 
-The view waits while a draft is open (`moved.isHeld`), so the text box is not
-taken away in mid-word. The draft is saved to the new title. A rename made in
-this tab takes the same way (`followRename`), ahead of the feed.
+**The view waits while a draft is open or a write of this tab is out**
+(`moved.isHeld`). With a draft open, the text box would go in mid-word. With a
+write out, the new view would lack it: the replica files a batch under the title
+it was made with until the server answers. The old view stays usable meanwhile,
+and what it sends goes to the new title.
+
+So the wait may be long, as offline or behind a repair, and ends with the
+delivery, the refusal or the discard. One case ends only with the page load: a
+write stored in a replica that has died gets no answer. The view stays then too,
+because a new one could read the page from nowhere
+([sources](contracts/frontend-editor.md#per-title-outline-sessions)).
+
+A rename made in this tab takes the same way (`followRename`), ahead of the
+feed.
 
 The server has nothing under the old title from the rename on, and the tab may
 read the page before the feed has told of it. So over a page that is on screen

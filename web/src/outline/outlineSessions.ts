@@ -319,18 +319,27 @@ function maybeDeleteSession(session: Session): void {
 const readsOut = (session: Session): RequestId[] =>
   [...session.heldReads].flatMap(([id, held]) => held === "out" ? [id] : []);
 
+/** Its views wait to leave. While a write is out the new title's page may lack
+ * it: the replica files it under the old title until the server answers. */
+const isHeld = ({ drafts, state }: Session): boolean =>
+  drafts.size > 0 || state.waiting.size > 0;
+
 const snapshotOf = (session: Session): SharedOutlineSnapshot => ({
   blocks: session.state.blocks,
   revision: session.state.revision,
   tree: session.state.tree,
   readError: session.readError,
-  moved: session.movedTo &&
-    { to: session.movedTo, isHeld: session.drafts.size > 0 },
+  moved: session.movedTo && { to: session.movedTo, isHeld: isHeld(session) },
 });
 
 function publish(session: Session): void {
   session.snapshot = snapshotOf(session);
   for (const listener of session.listeners) listener();
+}
+
+function publishHold(session: Session): void {
+  const { moved } = session.snapshot;
+  if (moved && moved.isHeld !== isHeld(session)) publish(session);
 }
 
 const hasOutline = (session: Session): boolean =>
@@ -394,6 +403,7 @@ function applyTransition(
   if (prior.blocks !== session.state.blocks ||
       prior.tree !== session.state.tree ||
       prior.revision !== session.state.revision) publish(session);
+  else publishHold(session);
   if (arrived) grantEditor(session);
   // A view that was waiting reads the page, so the session need not.
   const due = takeReaders(session);
@@ -620,7 +630,7 @@ function requestAuthoritative(
 function repairTargetFor(sessionOf: () => Session): RepairTarget {
   return {
     currentState: () => sessionOf().state,
-    isActive: () => sessionOf().handles > 0 && !isOut(sessionOf()),
+    isActive: () => sessionOf().handles > 0,
     settle: () => { maybeDeleteSession(sessionOf()); },
     repairRead: (overtaken) => {
       const session = sessionOf();
@@ -1054,7 +1064,7 @@ function openHandle(session: Session): OutlineSessionHandle {
       if (released || session.drafts.has(handleId) === isOpen) return;
       if (isOpen) session.drafts.add(handleId);
       else session.drafts.delete(handleId);
-      if (isOut(session)) publish(session);
+      publishHold(session);
     },
     requestAuthoritative: (load) => requestAuthoritative(session, load),
     release: () => {
@@ -1069,7 +1079,8 @@ function openHandle(session: Session): OutlineSessionHandle {
       for (const remove of [...parentControllers]) remove();
       parentControllers.clear();
       session.election.releaseWaiters(handleId);
-      if (session.drafts.delete(handleId) && isOut(session)) publish(session);
+      session.drafts.delete(handleId);
+      publishHold(session);
       session.handles -= 1;
       if (session.handles === 0) noteOutlineLeft(session);
       scheduleRetry(session);
@@ -1214,7 +1225,7 @@ export function forgetLeftoverWrites(): void {
   leftovers.clear();
   for (const leftover of forgotten) {
     leftover.ended = "refused";
-    for (const session of [...sessions.values()]) {
+    for (const session of [...sessions.values(), ...departed]) {
       // A read that is out may bring the page with it.
       if (session.leftovers.delete(leftover)) {
         passLeftover(session, leftover, true);

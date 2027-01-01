@@ -29,8 +29,10 @@ export function PageView() {
   const title = titleFromPathname(pathname);
   // In place of the old address, which Back would find nothing under.
   const follow = useCallback((to: CanonicalTitle) => {
+    // A link just followed is in the address before it is on screen.
+    if (titleFromPathname(window.location.pathname) !== title) return;
     void navigate(pagePath(to) + hash, { replace: true, state: keepScroll() });
-  }, [navigate, hash]);
+  }, [navigate, hash, title]);
   const { payload, error, movedTo, reload } =
     useOutlinePageLoad(title, substituteMissingDaily, follow);
   const titleRef = useRef<HTMLHeadingElement>(null);

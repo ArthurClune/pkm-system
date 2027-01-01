@@ -984,6 +984,12 @@ button.external-media-placeholder:focus-visible { outline: 2px solid var(--color
   font-size: 13px; }
 .pdf-page-indicator { color: var(--color-text-muted); }
 .pdf-download { display: inline-block; font-size: 13px; }
+/* a file name can be one long word: `break-word` would leave its box as wide
+ * as the word, and the page then moves sideways */
+.pdf-download, .pdf-overlay-title { overflow-wrap: anywhere; }
+/* the name alone gives way */
+.pdf-footer > :not(.pdf-download),
+.pdf-overlay-bar > :not(.pdf-overlay-title) { flex: none; }
 .pdf-open { margin-left: 12px; }
 /* GoodLinks copies: a link-styled button; the reader overlay opens on click */
 .goodlinks-link { background: none; border: 0; padding: 0; margin: 0; font: inherit;

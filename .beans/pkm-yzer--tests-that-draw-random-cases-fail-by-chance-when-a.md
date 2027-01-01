@@ -134,8 +134,8 @@ where the test counts.
 | `test_batch_marks` | after a move into it | .0226, .0471 | .1123, .1633 | 120, 120 | .013 to .056 |
 | `test_ops` | used_as_attribute | .195, .379 | .306, .558 | 52, 54 | .049 to .153 |
 | `test_ops` | another client wrote in it | no label | .203, .308 | 54 | new, .101 |
-| queue property | discard of a failed mark | .0008, .0014 | .0047, .0064 | 59, 69 | .0004 to .002 |
-| queue property | retryMarks | .0005, .0014 | .0048, .0066 | 59, 69 | .0003 to .002 |
+| queue property | discard of a failed mark | .0008, .0014 | .0053, .0066 | 59, 39 | .0004 to .002 |
+| queue property | retryMarks | .0005, .0014 | .0055, .0063 | 59, 39 | .0003 to .002 |
 | surrogate pairs | caret in a pair, of 600 | 115, 134 | 167, 195 | 52, 200 | 100, kept |
 | `validateOutlineFocus` | midPair, of 500 | 9, 17 | 42, 56 | 52, 200 | 8 to 15 |
 | `visibleUids` | hiddenFocus, of 300 | 16, 33 | 38, 59 | 52, 200 | 12 to 15 |
@@ -171,12 +171,21 @@ not measured, and `draft` and `pageRead` only on three seeds.
 
 ### Failures found on the way, not about reach
 
-The survey met three. The queue's order failure became pkm-goj1, and the undo
-property's `copy: none of` became pkm-6lxk. One was open when this was done, and
-whether the product or the model is wrong was not settled here:
+Four came up. Three are settled: the queue's order failure (pkm-goj1), the undo
+property's `copy: none of` (pkm-6lxk) and the queue's poison hold (pkm-7ygk).
+One is open, and whether the product or the model is wrong is not settled:
 
-- **The queue's poison hold never lifts.** `not quiescent after 60 rounds: ...
-  held poison`. Six commands given to `runQueueExample` show it each time:
-  edit(ok, bad, mark fails); recoveryStart; resetEnd; edit(ok, bad);
-  recoveryStart; recoveryFlush. 1 of 70 seeds of the new generator, and the six
-  commands also fail on a tree without it.
+`put back: load 1 is stored, uncalled`, with `put back: sent nothing, and the
+claims hold` and `the lock of load 1 is held, left`, from the queue property in
+1 of 40 seeds. These nine commands given to `runQueueExample` show it each time,
+with or without this change, and none can be left out:
+
+    {"t":"past","loads":[{"replica":true,"sent":0,"fate":"ok","edits":[{"kind":"batch","stored":true,"heard":false,"bad":false},{"kind":"batch","stored":false,"heard":false,"bad":true}]}],"unusable":false,"slow":true}
+    {"t":"tabEdit","tab":1,"kind":"refused","bad":true}
+    {"t":"tabEdit","tab":0,"kind":"refused","bad":true}
+    {"t":"tabDies","tab":1,"fate":"ok"}
+    {"t":"retryTimer"}
+    {"t":"tabDies","tab":0,"fate":"ok"}
+    {"t":"edit","persist":"lostReply","refusal":"none","bad":true,"mark":"unmatched","full":true}
+    {"t":"respond","kind":"ack"}
+    {"t":"recoveryStart"}

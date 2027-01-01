@@ -3,9 +3,9 @@
 title: A quoted attribute line is recorded as a reference to a page named with its > mark
 status: todo
 type: bug
-priority: low
+priority: normal
 created_at: 2026-12-26T23:19:47Z
-updated_at: 2026-12-26T23:19:47Z
+updated_at: 2027-01-01T10:29:12Z
 ---
 
 ## Symptom

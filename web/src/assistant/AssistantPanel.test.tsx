@@ -1065,3 +1065,14 @@ describe("ConfirmCard: Allow waits until the whole card has been in view", () =>
     expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
   });
 });
+
+// On an iPad the browser answers a plain focus by scrolling the page under
+// the fixed panel, to centre the field.
+test("a press takes the focus to the box without a scroll", () => {
+  render(<AssistantPanel open onClose={() => {}} />);
+  const box = screen.getByPlaceholderText(/ask about your notes/i);
+  const focus = vi.spyOn(box, "focus");
+  fireEvent.mouseDown(box);
+  expect(box).toHaveFocus();
+  expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+});

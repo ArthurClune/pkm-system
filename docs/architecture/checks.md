@@ -202,6 +202,24 @@ sized to the quiet-machine time and the limit sits at about three times it,
 because other suites sharing the machine stretch a run several times over.
 An overrun reports as a budget problem, never as a finding.
 
+Each server test runs in a process of its own, `DEFAULT_JOBS` of them at once
+(`proptest/server_side.py`), and takes the next free place in collection order.
+
+- **A test's draws depend on its seed and nothing else**, so the command the
+  gate prints for a failure repeats it alone. In a shared process they could
+  also depend on the tests before it: Hypothesis draws some values from the
+  constants of every loaded module, and keeps a state machine class's rules
+  once it has run.
+- The gate gives every test one seed, its own choice without `--seed`.
+  Hypothesis names no seed when a floor fails, and under a given seed it
+  neither reads nor writes its example database.
+- A test is never split, because its floors are shares of its whole run. So
+  a run is never shorter than its longest test.
+- No timings are kept to order the tests by. How long a teeth test takes
+  depends mostly on the seed.
+- No server property has a time limit, so load makes a run slower and fails
+  nothing. A new one would have to hold beside `DEFAULT_JOBS - 1` others.
+
 Web suite files run one at a time, each in a fresh process
 (`vitest.props.config.ts`). In one shared process, a file's leftovers broke
 the files after it. A poll still running put its timers on a later file's

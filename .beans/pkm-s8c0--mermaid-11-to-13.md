@@ -18,3 +18,5 @@ Not taken in the 2026-12 refresh (pkm-5pg6): it was days old, and web/src/compon
 - [ ] external-media.spec's diagram probes fetch nothing
 - [ ] The katex override is still needed, or goes
 - [ ] Budgets and perf frontend
+
+Re-checked 2027-01-01: 13.0.0 is still the only release, and `pnpm audit --prod` is clean. Still deferred.

@@ -1,11 +1,11 @@
 ---
 # pkm-0zh1
 title: A line added offline to a renamed page makes the old page again
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-30T12:25:51Z
-updated_at: 2027-01-01T03:30:03Z
+updated_at: 2027-01-01T10:16:07Z
 ---
 
 A device adds a top-level line to page A, or moves a block onto it, while offline. Another device renames A to B meanwhile. When the first device syncs, page A exists again, holding only that line, and B never gets it. If B was deleted since, A comes back all the same. A new line that links [[A]] makes A again, empty.

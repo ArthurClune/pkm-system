@@ -1,11 +1,11 @@
 ---
 # pkm-qyw6
 title: A link taken out and put back in queued edits misses a rename
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T15:15:59Z
-updated_at: 2027-01-01T03:30:03Z
+updated_at: 2027-01-01T10:16:07Z
 ---
 
 A device takes a link out of a block offline and puts it back in a later queued edit, for example by undo. If the page was renamed meanwhile, the link comes back with the old title, and the page with it, empty.

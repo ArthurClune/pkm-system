@@ -1,11 +1,11 @@
 ---
 # pkm-7h9s
 title: A stale edit brings back a renamed page's old title
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T17:37:24Z
-updated_at: 2027-01-01T03:30:03Z
+updated_at: 2027-01-01T10:16:07Z
 ---
 
 A user types in a block, and a page it links is then renamed. An offline device's edit of the older text puts the old title back in the link, and with it an empty page of that name. If another page has taken the old title, the link opens that one instead.

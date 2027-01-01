@@ -1,11 +1,11 @@
 ---
 # pkm-tjfz
 title: A stale edit re-creates a page renamed and then deleted
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T15:15:59Z
-updated_at: 2027-01-01T03:30:03Z
+updated_at: 2027-01-01T10:16:07Z
 ---
 
 An offline device's edit can bring back a deleted page, empty, under the name it had been renamed to.

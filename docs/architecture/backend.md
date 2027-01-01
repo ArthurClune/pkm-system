@@ -433,6 +433,7 @@ failing step. Add a new dump to that table; `test_regen.py` enforces it.
 | `shared/fixtures/todo_parity.json` | `test_todo_parity_fixture.py`; `todo.test.ts` and `todoTopic.test.ts` replay it | `todo.parse_marker`, `with_state`, `with_due`, `with_topic`, `topic_value`, to the web's `todoOf`, `withTodoState`, `withDue`, `topicOf`, `withTopic`, `topicValue` |
 | `shared/fixtures/todo_topics.json` | `test_todo_topics.py`; `topics.test.ts` replays it | `todo_topics.line_topic`, `topic_key`, `topics_of`, to the web's `lineTopic`, `topicKey`, `topicsOf` |
 | `shared/fixtures/shim_parity.json` | `test_shim_parity_fixture.py` | the offline shim (`replica/localApi/`) to the read routes' JSON |
+| `shared/fixtures/edit_landings.json` | `test_edit_landings_fixture.py`; `editLandings.test.ts` replays it | the sync property's model of a block (`props/sync/ownCopies.ts`) to the text and the copy the server leaves for each edit, by [the write-path contract](contracts/write-path.md#the-walk) |
 | `shared/fixtures/text_hash_parity.json` | `textHashParity.test.ts` | `text_hash`, `subtree_hash`, `well_formed` |
 | `shared/fixtures/local_links_parity.json` | `localLinksParity.test.ts` | `local_docs.extract_local_hrefs` |
 | `shared/fixtures/upload_links_parity.json` | `assetsParity.test.ts` | `assets_core.strip_asset_tokens` |

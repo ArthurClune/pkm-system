@@ -1070,24 +1070,28 @@ def test_the_check_on_a_link_lost_unseen(sent, was, now, misread, passes):
             no_link_lost_unseen(edit, was, now, [], misread)
 
 
-def test_an_own_link_goes_plain_only_where_its_text_is_read_as_newer():
+@pytest.mark.parametrize("after,titles,dated,passes", [
+    ({COPIED: "[[Beta]] k"}, ["Alpha"], False, True),
+    ({}, ["Alpha"], False, False),                      # not kept
+    ({COPIED: "[[Beta]] k"}, ["Beta"], False, False),   # another's title
+    ({COPIED: "[[Beta]] k"}, ["Alpha"], True, False),
+])
+def test_an_own_link_goes_plain_only_where_its_title_is_read_two_ways(
+        after, titles, dated, passes):
     edit, was = Edit("[[Alpha]] k", "[[Alpha]] k x", None), "[[Beta]] k"
-    for after, newer, passes in (({COPIED: was}, True, True),
-                                 ({}, True, False),
-                                 ({COPIED: was}, False, False)):
-        with nullcontext() if passes else pytest.raises(AssertionError):
-            own_edits_never_conflict({}, after, edit, was, "Beta k x",
-                                     aged_by_a_route=newer)
+    with nullcontext() if passes else pytest.raises(AssertionError):
+        own_edits_never_conflict({}, after, edit, was, "Beta k x",
+                                 read_two_ways=titles, dated=dated)
 
 
 def test_a_needless_copy_is_let_pass_only_where_a_link_goes():
     edit, was = Edit("[[Alpha]] k", "[[Alpha]] k x", None), "[[Alpha]] k"
     for now, passes in (("[[Gamma]] k x", True), ("[[Alpha]] k x", False)):
-        for since, newer in ((["Alpha"], False), ([], True)):
+        for since, two_ways in ((["Alpha"], []), ([], ["Alpha"])):
             with nullcontext() if passes else pytest.raises(AssertionError):
                 own_edits_never_conflict(
                     {}, {COPIED: was}, edit, was, now, taken_since=since,
-                    aged_by_a_route=newer)
+                    read_two_ways=two_ways)
 
 
 @pytest.mark.parametrize("edit,was,now", [

@@ -623,42 +623,60 @@ def _walked(steps: Sequence[RewriteStep],
 
 
 class _Asked(NamedTuple):
-    """A title that the text to land links, and the events that count for
-    it. `copied` is the position of the copy that brought it, None for one
-    of the text sent."""
+    """A title that the text to land links, the events that count for it and
+    what became of it by them. `copied` is the position of the copy that
+    brought it, None for one of the text sent."""
     title: CanonicalTitle
     window: Window
+    fate: Fate
     copied: SyncSeq | None
 
 
 def _titles_asked(sent: str, landed: Landed, age: TextAge, events: PageEvents,
                   canonical: Canonical) -> list[_Asked]:
-    """Those an event moved or took. The others stay as they were sent."""
-    asked = [_Asked(title, _window_as_sent(title, age, events), None)
-             for title in titles_linked(sent, canonical)]
-    asked += [_Asked(title, age.window(seq), seq)
-              for title, seq in landed.brought]
-    return [one for one in asked if events.follow(one.title, one.window).seqs]
+    """Each title of the text sent, and each that a copy brought."""
+    counted = [(title, _window_as_sent(title, age, events), None)
+               for title in titles_linked(sent, canonical)]
+    counted += [(title, age.window(seq), seq) for title, seq in landed.brought]
+    return [_Asked(title, window, events.follow(title, window), copied)
+            for title, window, copied in counted]
+
+
+def _where_it_ends(title: CanonicalTitle, window: Window, events: PageEvents
+                   ) -> tuple[str, CanonicalTitle | SyncSeq]:
+    """Equal for two windows by which a link to `title` ends at one page. Two
+    pages can both be gone under one name, but not by one delete."""
+    fate = events.follow(title, window)
+    if fate.kind == "gone":
+        return fate.kind, fate.seqs[-1]
+    return "unnamed" if fate.kind == "unnamed" else "", fate.title
 
 
 def _in_doubt(asked: Sequence[_Asked], steps: Sequence[RewriteStep],
-              age: TextAge, client_id: ClientId, unnamed: bool) -> bool:
+              age: TextAge, events: PageEvents, client_id: ClientId) -> bool:
     """Whether the walk's events may not be what the block's links went
-    through (`drops_typed_link`). `unnamed`: no page had some title of the
-    text sent when it was written, and one has taken it since. The block can
-    have been through a link to that page."""
+    through (`drops_typed_link`)."""
     if not steps:
         return False
-    if unnamed or any(step.sent_by is not None for step in steps[1:]):
+    sent = [one for one in asked if one.copied is None]
+    if (any(one.fate.kind == "unnamed" for one in sent)
+            or any(step.sent_by is not None for step in steps[1:])):
         return True
-    if steps[0].sent_by is None:
+    first = steps[0]
+    if first.sent_by is None:
         return False
-    if age.seen is None and steps[0].own_base_seq is not None:
-        # the text can be older than `text_age` takes it to be
+    if first.sent_by != client_id:
         return True
+    if first.own_base_seq is not None:
+        # The events from the older age on are all here. The other is a
+        # route's, from before this batch, and reading behind a batch reads
+        # every event (`BatchReplay.events_from`).
+        own, blocks = map(age.window, (first.own_base_seq, first.base_seq))
+        if any(_where_it_ends(one.title, own, events)
+               != _where_it_ends(one.title, blocks, events) for one in sent):
+            return True
     as_of_age = age.window(age.since)
-    return steps[0].sent_by != client_id or any(
-        one.copied is None and one.window != as_of_age for one in asked)
+    return any(one.fate.seqs and one.window != as_of_age for one in sent)
 
 
 def drops_typed_link(
@@ -682,8 +700,9 @@ def drops_typed_link(
     sent, and they can be to other pages. Only the walk's first can be
     trusted, and only if it is this client's: `sent` is as old as that text,
     but for a title looked up again from `seen`, since the client can have
-    synced in between. With no `seen`, not past a step with an
-    `own_base_seq` either.
+    synced in between. A step with an `own_base_seq` has the age of the
+    block's text, and is trusted only where that and the client's own lead
+    each title to one page.
 
     A title that no page had, and one has taken since, stays as sent, so no
     event tells where the block's link to that page went.
@@ -697,15 +716,14 @@ def drops_typed_link(
     walked = {copied: _walked(steps, copied)
               for copied in {one.copied for one in asked}}
     typed: set[CanonicalTitle] = set()
-    for title, window, copied in asked:
-        fate = events.follow(title, window)
+    for title, window, fate, copied in asked:
+        if not fate.seqs:
+            continue
         left = events.follow(title, window.meet(walked[copied]))
         if left.kind in ("same", "moved") and (
                 fate.kind == "gone" or fate.title != left.title):
             typed.add(left.title)
-    doubt = _in_doubt(asked, steps, age, client_id, any(
-        events.follow(title, _window_as_sent(title, age, events)).kind
-        == "unnamed" for title in titles_linked(sent, canonical)))
+    doubt = _in_doubt(asked, steps, age, events, client_id)
     if not typed and not doubt:
         return False
     had = Counter(map(canonical, linked_titles(current_text)))

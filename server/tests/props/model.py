@@ -610,6 +610,15 @@ class Model:
             return None
         return move_links(joined, formed)
 
+    def _leads_to(self, name: str, since: SyncSeq, age: Age
+                  ) -> tuple[str, str | SyncSeq]:
+        """The page a title as of `since` is to, by the events that count:
+        one that is gone is told by the delete that took it."""
+        went = follow(name, self._counted(since, age))
+        if went.kind == "gone":
+            return "gone", went.by[-1].seq
+        return "unnamed" if went.kind == "unnamed" else "lives", went.name
+
     def _in_doubt(self, sent: str, age: Age, steps: Sequence[Rewrite]
                   ) -> bool:
         """contracts/write-path.md § Conflicts, A link typed back: whether
@@ -619,8 +628,11 @@ class Model:
         if any(self._went(name, age).kind == "unnamed"
                for name in titles_in(sent)):
             return True
-        if (age.seen is None and steps[0].sent_by == self._client
-                and steps[0].own_base_seq is not None):
+        own = steps[0].own_base_seq
+        if own is not None and steps[0].sent_by == self._client and any(
+                self._leads_to(name, own, age)
+                != self._leads_to(name, steps[0].base_seq, age)
+                for name in titles_in(sent)):
             return True
         return any(
             step.sent_by not in ((None, self._client) if first else (None,))

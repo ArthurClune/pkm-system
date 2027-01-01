@@ -232,13 +232,21 @@ AHEAD: tuple[Step, ...] = (
     ("type", "k"), ("read", D), ("page", "Aa"), ("rename", "Aa", "Bb"),
     ("send", D, "k", "k [[Bb]]"))
 AHEAD_NEXT: Step = ("send", D, "k [[Bb]]", "k [[Bb]] x")
-# The same with no `seen_seq`, and words the block held for a later page.
-UNDATED: tuple[Step, ...] = (
+# A later edit, its text sent again by another device.
+SENT_AGAIN: tuple[Step, ...] = (
+    ("type", "k [[Aa]]"), ("read", "d1"), ("rename", "Aa", "Bb"),
+    ("read", D), ("page", "Ee"),
+    ("send", "d1", "k [[Aa]]", "k [[Aa]]"), ("rename", "Bb", "Cc"),
+    ("type", "k [[Aa]]"), ("type", "over"), ("rename", "Aa", "Bb"),
+    ("send", D, "k [[Bb]]", "k [[Aa]]", "k [[Aa]] x"))
+# An edit back to words that the block held for a later page, whose rename
+# left the text that the edit's own page's does.
+TWO_AGES: tuple[Step, ...] = (
     ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Cc"),
     ("page", "Aa"), ("type", "[[Aa]]"), ("rename", "Aa", "Bb"),
     ("delete", "Bb"), ("type", "[[Cc]] k"), ("rename", "Cc", "Bb"),
     ("send", D, "[[Aa]] k", "[[Aa]]"))
-UNDATED_NEXT: Step = ("send", D, "[[Aa]]", "[[Aa]] x")
+TWO_AGES_NEXT: Step = ("send", D, "[[Aa]]", "[[Aa]] x")
 # contracts/write-path.md § How old a text is has a row for each. The gate's
 # own runs seldom draw some and cannot draw others, so an allowance that
 # nothing needs any more would not show there.
@@ -316,13 +324,23 @@ LIMITS = {
         ("rename", "Cc", "Bb"), ("send", D, BOTH, BOTH, f"{BOTH} x")),
         "[[Aa]] [[Dd]] x", ["[[Aa]] [[Dd]] river", BOTH], "_later_edit",
         kept_draft=True),
-    "a later edit, its text sent again by another device": Limit((
-        ("type", "k [[Aa]]"), ("read", "d1"), ("rename", "Aa", "Bb"),
-        ("read", D), ("page", "Ee"),
-        ("send", "d1", "k [[Aa]]", "k [[Aa]]"), ("rename", "Bb", "Cc"),
-        ("type", "k [[Aa]]"), ("type", "over"), ("rename", "Aa", "Bb"),
-        ("send", D, "k [[Bb]]", "k [[Aa]]", "k [[Aa]] x")),
-        "k [[Cc]] x", ["over"], "_step_outlasts_the_sync"),
+    "a later edit, its text sent again by another device": Limit(
+        SENT_AGAIN,
+        "k [[Cc]] x", ["over", "k [[Bb]]"], "_step_outlasts_the_sync"),
+    "a needless copy, by the same later edit": Limit(
+        SENT_AGAIN,
+        "k [[Cc]] x", ["over", "k [[Bb]]"], "read_two_ways"),
+    "a link goes plain, a draft's page back and the other gone": Limit((
+        ("type", BOTH), ("read", D), ("rename", "Aa", "Dd"),
+        ("rename", "Bb", "Aa"), ("sync", D), ("rename", "Aa", "Bb"),
+        ("rename", "Dd", "Aa"), ("delete", "Bb"),
+        ("send", D, BOTH, f"{BOTH} x")),
+        "Bb [[Bb]] x", ["[[Aa]] Bb"], "came_back", kept_draft=True),
+    "the same, its page merged into the title's next one": Limit((
+        ("type", BOTH), ("read", D), ("rename", "Aa", "Dd"), ("sync", D),
+        ("page", "Aa"), ("delete", "Aa"), ("page", "Aa"),
+        ("rename", "Dd", "Aa"), ("send", D, BOTH, f"{BOTH} x")),
+        "Aa [[Bb]] x", [BOTH], "came_back", kept_draft=True),
     "a link taken out, a title taken between two syncs": Limit((
         ("type", "k [[Aa]]"), ("page", "Cc"), ("read", D),
         ("rename", "Aa", "Bb"), ("rename", "Cc", "Dd"), ("read", "d2@2"),
@@ -348,27 +366,24 @@ LIMITS = {
         ("page", "Aa"), ("type", "[[Aa]]"), ("rename", "Aa", "Bb"),
         ("delete", "Bb"), ("type", "[[Cc]] k"), ("rename", "Cc", "Bb"),
         ("send", D, "[[Aa]] k", "[[Aa]]", "[[Aa]] x")),
-        "Bb x", ["[[Bb]]"], "aged_by_a_route", dated=False),
+        "Bb x", ["[[Bb]]"], "read_two_ways", dated=False),
     "a link added to such a title, then another taken out": Limit((
         ("type", "[[Aa]] [[Cc]]"), ("read", D), ("rename", "Aa", "Bb"),
         ("send", D, "[[Aa]] [[Cc]]", "[[Aa]] [[Cc]] [[Bb]]",
          "[[Aa]] [[Bb]]")),
         "[[Bb]] [[Bb]]", ["[[Bb]] [[Cc]] [[Bb]]"], "taken_since"),
-    "no sync position, sent again, then a link taken out": Limit((
-        ("type", "[[Aa]] [[Cc]]"), ("read", D), ("rename", "Aa", "Bb"),
-        ("send", D, "[[Aa]] [[Cc]]", "[[Aa]] [[Cc]]", "[[Aa]]")),
-        "[[Bb]]", ["[[Bb]] [[Cc]]"], "aged_by_a_route", dated=False),
-    "the same, typed and undone": Limit((
-        ("type", "[[Aa]] [[Cc]]"), ("read", D), ("rename", "Aa", "Bb"),
-        ("send", D, "[[Aa]] [[Cc]]", "[[Aa]] [[Cc]] x", "[[Aa]] [[Cc]]",
-         "[[Aa]]")),
-        "[[Bb]]", ["[[Bb]] [[Cc]]"], "aged_by_a_route", dated=False),
+    "the same words for a later page, then another link taken out": Limit((
+        ("type", "[[Aa]] [[Dd]] k"), ("read", D), ("rename", "Aa", "Cc"),
+        ("type", "[[Aa]] [[Dd]]"), ("rename", "Aa", "Bb"),
+        ("delete", "Bb"), ("rename", "Cc", "Bb"),
+        ("send", D, "[[Aa]] [[Dd]] k", "[[Aa]] [[Dd]]", "[[Aa]]")),
+        "[[Bb]]", ["Bb [[Dd]]", "[[Bb]] [[Dd]]"], "read_two_ways"),
     "no sync position, the page meant deleted too": Limit((
         ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Cc"),
         ("type", "[[Aa]]"), ("rename", "Aa", "Bb"), ("delete", "Bb"),
         ("type", "[[Cc]] k"), ("rename", "Cc", "Bb"), ("type", "over"),
         ("delete", "Bb"), ("send", D, "[[Aa]] k", "[[Aa]]", "[[Aa]] x")),
-        "Bb x", ["over", "[[Bb]]"], "aged_by_a_route", dated=False),
+        "Bb x", ["over", "[[Bb]]"], "read_two_ways", dated=False),
     "a link added, a page merged into its title": Limit((
         ("type", "[[Aa]] k"), ("page", "Bb"), ("read", D), ("delete", "Bb"),
         ("page", "Bb"), ("rename", "Aa", "Bb"),
@@ -415,12 +430,18 @@ TYPED_BY_A_USER: dict[str, tuple[tuple[Step, ...], str, str, bool]] = {
         *AHEAD, ("rename", "Bb", "Cc"), ("delete", "Cc"),
         ("type", "k [[Cc]]"), AHEAD_NEXT),
         "k [[Bb]] x", "k [[Cc]]", True),
+    "the same words for a later page, then renamed": ((
+        *TWO_AGES, ("rename", "Bb", "Ee"), ("type", "[[Bb]]"),
+        TWO_AGES_NEXT), "[[Ee]] x", "[[Bb]]", True),
+    "the same words for a later page, both pages deleted": ((
+        *TWO_AGES, ("delete", "Bb"), ("type", "[[Bb]]"), TWO_AGES_NEXT),
+        "Bb x", "[[Bb]]", True),
     "no sync position": ((
-        *UNDATED, ("type", "over"), ("type", "[[Bb]]"), UNDATED_NEXT),
+        *TWO_AGES, ("type", "over"), ("type", "[[Bb]]"), TWO_AGES_NEXT),
         "Bb x", "[[Bb]]", False),
     "no sync position, the link to another page": ((
-        *UNDATED, ("type", "over"), ("rename", "Bb", "Ee"), ("page", "Bb"),
-        ("type", "[[Bb]]"), UNDATED_NEXT),
+        *TWO_AGES, ("type", "over"), ("rename", "Bb", "Ee"), ("page", "Bb"),
+        ("type", "[[Bb]]"), TWO_AGES_NEXT),
         "Bb x", "[[Bb]]", False),
 }
 JUDGED_IN = {"reopened": "own_edits_never_conflict",
@@ -429,7 +450,7 @@ JUDGED_IN = {"reopened": "own_edits_never_conflict",
              "taken_between": "own_edits_never_conflict",
              "came_with_a_copy": "own_edits_never_conflict",
              "taken_since": "own_edits_never_conflict",
-             "aged_by_a_route": "own_edits_never_conflict"}
+             "read_two_ways": "own_edits_never_conflict"}
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -492,7 +513,8 @@ def test_a_link_a_user_typed_where_the_senders_is_unsure_is_kept(
     """Without the condition that keeps it, the check sees it go."""
     steps, now, kept, dated = TYPED_BY_A_USER[name]
     assert _play(steps, dated=dated) == (now, [kept])
-    _trusting(monkeypatch, "unnamed" if dated else "own_base_seq")
+    _trusting(monkeypatch, "unnamed" if "[[Bb]]" in steps[-1][2]
+              else "own_base_seq")
     expect_caught(lambda: _play(steps, dated=dated), "no_link_lost_unseen")
 
 
@@ -503,12 +525,13 @@ def _trusting(monkeypatch: pytest.MonkeyPatch,
 
     def in_doubt(asked: Sequence[replay_core._Asked],
                  steps: Sequence[replay_core.RewriteStep],
-                 age: replay_core.TextAge, client_id: ClientId,
-                 unnamed: bool) -> bool:
+                 age: replay_core.TextAge, events: PageEvents,
+                 client_id: ClientId) -> bool:
         if what == "unnamed":
-            return real(asked, steps, age, client_id, False)
-        return real(asked, [replace(step, own_base_seq=None)
-                            for step in steps], age, client_id, unnamed)
+            asked = [one for one in asked if one.fate.kind != "unnamed"]
+        else:
+            steps = [replace(step, own_base_seq=None) for step in steps]
+        return real(asked, steps, age, events, client_id)
 
     monkeypatch.setattr(replay_core, "_in_doubt", in_doubt)
 

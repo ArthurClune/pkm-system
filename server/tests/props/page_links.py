@@ -118,22 +118,28 @@ class PageLinks:
         moved = self.moments[at].moved
         return moved is not None and moved[1] == name
 
-    def _title(self, name: str, start: int, end: int) -> str | None:
-        """What a link to `name` written at the moment `start` is called at
-        `end`: the title of the page it opened then, None for one deleted
-        since. One that opened no page keeps `name`, unless the next page of
-        that name was made, not renamed to it: then it was written for that
-        page, for all that anyone can tell."""
+    def _page(self, name: str, start: int, end: int) -> int | None:
+        """The page that a link to `name` written at the moment `start` is to
+        at `end`, or was to when it died. None for one that opened no page,
+        unless the next page of that name was made, not renamed to it: then
+        it was written for that page, for all that anyone can tell."""
         at = self._first_opened(name, start, end)
         if at is None or self._renamed_to(name, start, end):
-            return name
+            return None
         page = self.moments[at].opens[name]
         for i in range(at + 1, end + 1):
             moved = self.moments[i].moved
             if moved and self.moments[i - 1].opens.get(moved[0]) == page:
                 page = self.moments[i].opens[moved[1]]
-        return next((title for title, opened in self.moments[end].opens.items()
-                     if opened == page), None)
+        return page
+
+    def _title(self, name: str, start: int, end: int) -> str | None:
+        """What that link is called at `end`: its page's title, None for a
+        page deleted since. One that opened no page keeps `name`."""
+        page = self._page(name, start, end)
+        return name if page is None else next(
+            (title for title, opened in self.moments[end].opens.items()
+             if opened == page), None)
 
     def meant(self, name: str, at: int) -> str | None:
         """What a link to `name` written at the moment `at` is called now."""
@@ -251,12 +257,11 @@ class PageLinks:
 
     def came_back(self, name: str, read: int, synced: int) -> bool:
         """The page `name` opened at `read` was renamed by `synced`, and has
-        the name again, a page made under it in between having been
-        deleted."""
+        the name again, or was merged into the page that has it. The page
+        `name` opened at `synced`, or the next made under it, was deleted."""
         return (self.reopened(name, read, synced)
-                and self.moments[-1].opens.get(name)
-                == self.moments[read].opens[name]
-                and any(m.died == name for m in self.moments[synced + 1:]))
+                and self.meant(name, read) == name
+                and self.meant(name, synced) is None)
 
     def merged_into(self, name: str, synced: int) -> bool:
         """The page `name` opened at `synced` has left the name. One the block
@@ -299,41 +304,63 @@ class PageLinks:
                 and self.moments[found[0]].opens.get(name) is None
                 and self.moments[-1].opens.get(name) != page)
 
+    def _last_counted(self, dated: bool) -> int:
+        """The last moment an edit now can know of: one that is not `dated`
+        knows nothing past the block's last change."""
+        end = len(self.moments) - 1
+        while not dated and self.moments[end].text == self.moments[
+                end - 1].text:
+            end -= 1
+        return end
+
     def taken_since(self, name: str, base: str, client: ClientId,
                     synced: int, dated: bool) -> bool:
         """An edit made on `base`, a text the server has changed since, links
         `name`. No page had that title at the sync, nor when the block last
-        held `base`, and the next to have it was renamed to it. An edit that
-        is not `dated` knows nothing past the block's last change."""
+        held `base`, and the next to have it was renamed to it."""
         draft = Draft(client, (base,), synced, synced, len(self.moments),
                       dated)
         start = self.taken_from(draft)
         if start is None or self._newest_rewrite(draft) is None:
             return False
-        end = len(self.moments) - 1
-        while not dated and self.moments[end].text == self.moments[
-                end - 1].text:
-            end -= 1
-        return all(self._renamed_to(name, at, end)
+        return all(self._renamed_to(name, at, self._last_counted(dated))
                    for at in ({start, synced} if dated else {start}))
 
-    def aged_by_a_route(self, base: str, client: ClientId) -> bool:
+    def _two_ages(self, base: str, client: ClientId
+                  ) -> tuple[int, int] | None:
         """The last change of the text `base` was to an edit of `client`, and
         a rename or delete had made the same change to the block's. The edit
         was from before that one, or from before such an edit in between. So
-        its step has the age of the block's text, and not of the client's."""
+        its step has two ages: the moments the client's text is from, and the
+        block's."""
+        if self.moments[-1].text == base:
+            return None
         rewrites = list(self._rewrites(base, len(self.moments)))
-        if not rewrites:
-            return False
-        last = rewrites[-1][0]
-        ended: int | None = None
+        if not rewrites or self.moments[rewrites[-1][0]].by != client:
+            return None
+        left = self._left(base, rewrites[-1][0])
+        blocks = ended = None
         for at, start in rewrites:
-            if self._left(base, at) != self._left(base, last):
+            if self._left(base, at) != left:
                 continue
-            aged = ended is not None and start < ended
-            ended = at if aged or not self.moments[at].sent else None
-        return (ended is not None and bool(self.moments[last].sent)
-                and self.moments[last].by == client)
+            if not self.moments[at].sent:
+                blocks, ended = start, at
+            elif ended is not None and start < ended:
+                ended = at
+            else:
+                blocks = ended = None
+        return None if blocks is None else (rewrites[-1][1], blocks)
+
+    def read_two_ways(self, name: str, base: str, client: ClientId,
+                      dated: bool) -> bool:
+        """`name` is to one page in the text `base` as `client` sent it, and
+        to another, or none, in the same words as the block held them."""
+        ages = self._two_ages(base, client)
+        if ages is None:
+            return False
+        own, blocks = (self._page(name, at, self._last_counted(dated))
+                       for at in ages)
+        return own != blocks
 
     def outlasted(self, base: str, client: ClientId, synced: int
                   ) -> list[int]:

@@ -1236,13 +1236,12 @@ KEEP_BOTH = f"see [[{A}]] [[{AI}]]"
     ids=["sent again", "typed and undone"])
 @pytest.mark.parametrize("other", ["none", "before", "between"])
 @pytest.mark.parametrize("dated", [True, False])
-def test_a_devices_own_queue_takes_a_link_out(
+def test_a_devices_own_queue_takes_a_link_out_with_no_copy(
         client, post, typed, texts, other, dated):
     """One device, offline while a page it links is renamed, and another page
     too. Its first edits change nothing, so the step they leave has the age
-    of the rename's own and covers both renames. With no `seen_seq` nothing
-    tells how old the last edit's text is. So nothing tells whose link goes,
-    and the text that had it is kept."""
+    of the rename's own and covers both renames. Each title is to one page by
+    that age and by the device's, with a `seen_seq` or none."""
     post(_make(C), seen_seq=None)
     head = typed(KEEP_BOTH)
     seen = head if dated else None
@@ -1254,7 +1253,7 @@ def test_a_devices_own_queue_takes_a_link_out(
         _rename(client, C, "Meta")
     assert post(_edit(KEEP_BOTH, SEE_A), seen_seq=seen) == []
     assert _note_text(client) == f"see [[{B}]]"
-    assert _copies(client) == ([] if dated else [f"see [[{B}]] [[{AI}]]"])
+    assert _copies(client) == []
 
 
 def test_a_link_taken_out_after_one_typed_ahead_is_kept(
@@ -1462,3 +1461,32 @@ def test_with_no_seen_seq_a_rename_inside_a_queue_moves_its_link(
     else:
         assert _note_text(client) == f"[[{B}]] k y z"
         assert _copies(client) == []
+
+
+@pytest.mark.parametrize("gone", [False, True],
+                         ids=["their page renamed", "their page deleted"])
+@pytest.mark.parametrize("by_user", [False, True],
+                         ids=["the device alone", "a user's link there"])
+def test_past_an_own_step_with_two_ages_a_users_link_is_kept(
+        client, post, typed, gone, by_user):
+    """The device's step has the age of a later page's rename, and its text
+    meant an earlier page. The walk tells what became of the later one, so it
+    cannot tell a link that a user typed since."""
+    seen = typed(f"[[{A}]] k")
+    _rename(client, A, C)
+    typed(f"[[{A}]]")
+    _rename(client, A, B)
+    _delete(client, B)
+    _rename(client, C, B)
+    post(_edit(f"[[{A}]] k", f"[[{A}]]"), seen_seq=seen)
+    assert _note_text(client) == f"[[{B}]]"
+    assert _copies(client) == [B]
+    if gone:
+        _delete(client, B)
+    else:
+        _rename(client, B, "Meta")
+    if by_user:
+        typed(f"[[{B}]]")
+    assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=seen) == []
+    assert _note_text(client) == (f"{B} x" if gone else "[[Meta]] x")
+    assert _copies(client) == [B, *([f"[[{B}]]"] if by_user else [])]

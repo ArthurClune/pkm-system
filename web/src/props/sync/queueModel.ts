@@ -15,7 +15,9 @@
 //               poison    from a durable rejection until the repair deletes
 //                         the row; a discard or a marking round that finds no
 //                         row releases it at once when no repair runs, and
-//                         leaves it to the running repair's end otherwise
+//                         leaves it to the running repair's end otherwise. Of
+//                         several, one whose mark finds no row has nothing to
+//                         repair, and the rest hold it
 //               lane      from a lane entry's rejection until the next
 //                         outline repair turns stable
 //             A rejection claims its owner whichever POST met it: the
@@ -271,6 +273,12 @@ export function noteRepairDelete(m: QueueModel, batchId: BatchId): void {
     m.poison.clear();
     m.releaseWithRepair = false;
   }
+}
+
+/** `batchId`'s mark found no row. Alone, it waits for its round's end
+ * (notePoisonRelease). */
+export function noteNoRow(m: QueueModel, batchId: BatchId): void {
+  if (m.poison.size > 1) m.poison.delete(batchId);
 }
 
 /** A discard of the retained mark intents, or a marking round that matched

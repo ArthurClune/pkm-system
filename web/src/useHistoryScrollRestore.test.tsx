@@ -3,7 +3,7 @@ import { useRef } from "react";
 import { BrowserRouter, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
-  RESTORE_GIVE_UP_MS, resetHistoryScroll, useHistoryScrollRestore, useRestoresHistoryScroll,
+  keepScroll, RESTORE_GIVE_UP_MS, resetHistoryScroll, useHistoryScrollRestore, useRestoresHistoryScroll,
 } from "./useHistoryScrollRestore";
 import { PIN_QUIET_MS } from "./useScrollFlashTarget";
 
@@ -205,4 +205,16 @@ it("shows a banner to a reader who was at the top", () => {
   banner = 28;
   popTo(a, "/a");
   expect(y).toBe(0);
+});
+
+it("keeps the offset when an entry is replaced by the same page's new address",
+   () => {
+  mount();
+  userScroll(640);
+  const state = keepScroll();
+  act(() => { void navigate("/b", { replace: true, state }); });
+  expect(restores).toBe(true);
+  expect(y).toBe(640);
+  act(() => { void navigate("/c", { replace: true }); });
+  expect(restores).toBe(false);
 });

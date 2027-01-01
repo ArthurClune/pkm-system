@@ -4,12 +4,13 @@
 // taken, so ask (same in-app confirm dialog as Delete page) and
 // retry with allow_merge=true. Daily notes are not editable (server
 // rejects them too). The server is atomic, so any failure = clean revert.
+// The page's views go to its new title by themselves, as they do for a rename
+// made elsewhere.
 import { useRef, useState, type RefObject } from "react";
-import { useNavigate } from "react-router";
 import { ApiError } from "../api/client";
 import { apiPost } from "../api/typedClient";
 import type { CanonicalTitle, RawTitle } from "../api/brands";
-import { pagePath } from "../paths";
+import { followRename } from "../outline/followPages";
 import { asRawTitle } from "../replica/titles";
 import { dateForTitle } from "../replica/daily";
 import { useConfirm } from "./ConfirmDialog";
@@ -22,23 +23,25 @@ export function PageTitle({ title, headingRef }: {
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cancelledRef = useRef(false);
-  const navigate = useNavigate();
+  // The title can change under the editor, with a rename made elsewhere.
+  const editedRef = useRef(title);
   const editable = dateForTitle(title) === null;
   const { confirm, dialog } = useConfirm();
 
-  const rename = (newTitle: RawTitle, allowMerge: boolean) =>
-    apiPost("/api/page/{title}/rename", {
+  const rename = async (newTitle: RawTitle, allowMerge: boolean) => {
+    const r = await apiPost("/api/page/{title}/rename", {
       path: { title },
       body: { new_title: newTitle, allow_merge: allowMerge },
     });
+    followRename(title, r.title, r.result === "merged");
+  };
 
   const commit = async (value: string) => {
     setEditing(false);
     const newTitle = asRawTitle(value.trim());
-    if (!newTitle || newTitle === title) return;
+    if (!newTitle || newTitle === editedRef.current) return;
     try {
-      const r = await rename(newTitle, false);
-      void navigate(pagePath(r.title));
+      await rename(newTitle, false);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         const ok = await confirm(
@@ -46,8 +49,7 @@ export function PageTitle({ title, headingRef }: {
           { confirmLabel: "Merge" });
         if (!ok) return;
         try {
-          const r = await rename(newTitle, true);
-          void navigate(pagePath(r.title));
+          await rename(newTitle, true);
         } catch (retryError) {
           setError(String(retryError));
         }
@@ -60,6 +62,7 @@ export function PageTitle({ title, headingRef }: {
   if (!editing) {
     const startEditing = () => {
       cancelledRef.current = false;
+      editedRef.current = title;
       setError(null);
       setEditing(true);
     };

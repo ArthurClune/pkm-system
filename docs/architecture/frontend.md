@@ -242,6 +242,10 @@ mints one there. A view that scrolls to a target of its own on arrival checks
 `useRestoresHistoryScroll()` first, as PageView does for a `#uid`. Otherwise
 its jump overrides the restored offset.
 
+A navigation that replaces the address of what is on screen, as when its page is
+renamed, passes `keepScroll()` as its state. The offset is then restored as on a
+back.
+
 The hook also records the outgoing offset at `popstate`, because a scroll
 made in the same frame as a back has not yet fired its event. That listener
 must run before react-router's: `BrowserRouter` updates the location in a
@@ -495,6 +499,7 @@ until the budget runs out.
 | The installed app has no browser find | `FindBar` binds Cmd-F/Cmd-G only under `display-mode: standalone`, painting with the CSS Custom Highlight API so the DOM React owns is never wrapped | `find/FindBar.tsx` |
 | The iPhone keyboard has no Tab key | `BlockInput` renders `KeyboardBar`. `isPhoneUserAgent` decides, not width, so an iPad or narrow desktop never gets it | `outline/keyboardBar.ts` |
 | iOS Safari does not shrink the layout viewport for the keyboard | the bar sits `keyboardInset` above its bottom, tracked from `visualViewport`; popovers and [the editor's popups](frontend-editor.md#popups-beside-the-block) are placed in what is left | `KeyboardBar.tsx`, `visibleArea.ts` |
+| iOS scrolls the page to centre a field that takes the focus near or behind the keyboard, or an iPad's floating keyboard bar. A field in a fixed panel does not move with the page | the browser never focuses the assistant's box by itself. Until the box has the focus, `pointer-events: none` sends a press to its wrapper, whose `click` focuses it with `preventScroll`. A handler on the box would be too late: with a trackpad, iOS can focus a field before the page hears `mousedown`. iOS then shows nothing by itself, so the panel rises above the keyboard. A new field in a fixed panel needs both | `AssistantPanel.tsx`, `.assistant-box` in `styles.css`, `useKeyboardLift.ts` |
 | iOS Safari scrolls to a caret without regard to `scroll-padding` | `useEditorPlacement` scrolls the line clear of the bar ([why](frontend-editor.md#popups-beside-the-block)) | `useEditorPlacement.ts` |
 | Safari zooms into a focused field under 16px; `.block-input` is 15px | on an iPhone `main.tsx` adds `maximum-scale=1`, or the zoom pans the bar off screen | `phoneViewportContent` |
 | The iOS 26 Safari tab's floating address pill is outside the visual viewport | the bar sits one pill higher, the lowest position where every key can be tapped | `keyboardInset` |

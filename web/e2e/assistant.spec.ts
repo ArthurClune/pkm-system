@@ -5,6 +5,7 @@ import type { components } from "../src/api/types";
 import { rawTitleOf, uidOf } from "../src/test-mint";
 import { askAssistant } from "./askAssistant";
 import { expect, test } from "./fixtures";
+import { KEYBOARD, openKeyboard } from "./footOfPage";
 import { waitForServerText } from "./server-state";
 import { serverJson } from "./wireJson";
 
@@ -351,4 +352,42 @@ test("the panel shows a refused Allow whatever the reply says", async ({ page })
   await expect(line.locator(".assistant-tool-failed")).toContainText(
     /changed after the approval card showed it/);
   await expect.poll(() => serverPageTexts(page, title)).not.toContain("Replaced.");
+});
+
+test("the panel rises above a keyboard that is up for its box, and no other", async ({ page }) => {
+  const panel = await openPanel(page);
+  const close = panel.getByRole("button", { name: "Close assistant" });
+  const windowHeight = page.viewportSize()!.height;
+  const foot = async () => {
+    const { y, height } = (await panel.boundingBox())!;
+    return windowHeight - y - height;
+  };
+  await expect(askInput(panel)).toBeVisible();
+  const rest = await foot();
+
+  // as styles.css has it on iOS, where a press never reaches the box
+  await page.addStyleTag({ content:
+    ".assistant-box textarea:not(:focus) { pointer-events: none; }" });
+  await panel.locator(".assistant-box").click();
+  await expect(askInput(panel)).toBeFocused();
+  expect(await foot()).toBe(rest);
+  await openKeyboard(page);
+  await expect.poll(foot).toBe(KEYBOARD + rest);
+  // what is left of the window is lower than the panel, which keeps its head
+  expect((await close.boundingBox())!.y).toBeGreaterThan(0);
+  await expect(askInput(panel)).toBeInViewport({ ratio: 1 });
+
+  // as the keyboard goes
+  await askInput(panel).blur();
+  await openKeyboard(page, 0);
+  await expect.poll(foot).toBe(rest);
+
+  // typing somewhere else, whose keyboard is not the panel's
+  await page.getByRole("textbox", { name: "Search" }).focus();
+  await openKeyboard(page);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  expect(await foot()).toBe(rest);
+  // and a keyboard that is already up as the box takes the focus
+  await askInput(panel).focus();
+  await expect.poll(foot).toBe(KEYBOARD + rest);
 });

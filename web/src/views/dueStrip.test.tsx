@@ -247,7 +247,7 @@ describe("on a page of its own", () => {
   it("a sidebar panel has none", async () => {
     const sync = makeSync();
     serve(sync);
-    await mount(<EditableSidebarPanel title={TODAY} />, sync);
+    await mount(<EditableSidebarPanel onMoved={vi.fn()} title={TODAY} />, sync);
     expect(blockRow("now")).toBeInTheDocument();
     expect(strips()).toEqual([]);
   });

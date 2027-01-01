@@ -984,6 +984,12 @@ button.external-media-placeholder:focus-visible { outline: 2px solid var(--color
   font-size: 13px; }
 .pdf-page-indicator { color: var(--color-text-muted); }
 .pdf-download { display: inline-block; font-size: 13px; }
+/* a file name can be one long word: `break-word` would leave its box as wide
+ * as the word, and the page then moves sideways */
+.pdf-download, .pdf-overlay-title { overflow-wrap: anywhere; }
+/* the name alone gives way */
+.pdf-footer > :not(.pdf-download),
+.pdf-overlay-bar > :not(.pdf-overlay-title) { flex: none; }
 .pdf-open { margin-left: 12px; }
 /* GoodLinks copies: a link-styled button; the reader overlay opens on click */
 .goodlinks-link { background: none; border: 0; padding: 0; margin: 0; font: inherit;
@@ -1478,12 +1484,14 @@ p.settings-note { font-size: 13px; color: var(--color-text-muted); margin-top: 6
 .assistant-panel {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: calc(16px + var(--keyboard-lift, 0px));
   z-index: var(--z-assistant);
   display: flex;
   flex-direction: column;
   width: min(420px, calc(100vw - 32px));
   height: min(560px, calc(100vh - 32px));
+  /* of the window without a phone browser's bars, which 100vh counts in */
+  max-height: calc(100% - 32px - var(--keyboard-lift, 0px));
   background: var(--color-bg-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-panel);
@@ -1549,7 +1557,15 @@ p.settings-note { font-size: 13px; color: var(--color-text-muted); margin-top: 6
 .assistant-confirm-actions { display: flex; gap: 8px; }
 .assistant-error { color: var(--color-error); font-size: 0.9em; }
 .assistant-input { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--color-border); }
+.assistant-box { flex: 1; display: flex; cursor: text; }
 .assistant-input textarea { flex: 1; resize: none; padding: 6px 8px; }
+/* iOS alone. It can focus a pressed field before the page hears of the press,
+ * and then scrolls the page to centre it, though this panel is fixed. So until
+ * the box has the focus, a press goes to .assistant-box, whose click focuses
+ * the box without a scroll. */
+@supports (-webkit-touch-callout: none) {
+  .assistant-input textarea:not(:focus) { pointer-events: none; }
+}
 /* .assistant-input is a flex row with the default align-items: stretch, so
  * Send would grow to the textarea's height and the pill would read as a tall
  * lozenge */

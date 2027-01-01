@@ -186,7 +186,9 @@ function PageViewStub({ outlineRef, refetchRef, seam }: {
   refetchRef: { current: () => void };
 }) {
   const { payload, reload } =
-    useOutlinePageLoad(PAGE_TITLE, substituteMissingDaily);
+    useOutlinePageLoad(PAGE_TITLE, substituteMissingDaily, () => {
+      throw new Error("no page is renamed in this suite");
+    });
   // React may render this again without its child.
   if (payload === null) outlineRef.current = null;
   refetchRef.current = reload;

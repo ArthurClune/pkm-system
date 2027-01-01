@@ -362,8 +362,10 @@ does one with a deleted block's text copied in.
 
 `made_by` and `placed_by` differ because an undone delete puts back whatever
 was there, another device's words included. The redo may take those again:
-whoever deleted the block had seen its words or had a copy kept. The undo of
-the block's create may not, since the words are still another device's.
+whoever deleted the block had seen its words or had a copy kept. It may also
+take a word that this client replaced and then put back, as a notice's Undo
+does, since its user had that word on screen. The undo of the block's create may
+take neither, since the words are still another device's.
 
 A `client_id` lasts as long as a page load, and so does the undo history that
 sends these deletes. A new tab is another client, whoever holds it.

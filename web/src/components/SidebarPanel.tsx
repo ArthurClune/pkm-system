@@ -1,11 +1,15 @@
 // pattern: Imperative Shell
-import type { BlockUid, RawTitle } from "../api/brands";
+import type { BlockUid, CanonicalTitle, RawTitle } from "../api/brands";
 import { EditableSidebarPanel } from "./EditableSidebarPanel";
 import { PageLink } from "./PageLink";
 
-export function SidebarPanel({ title, uid, seedTemplate, onSeedTemplateHandled, onClose }: {
+export function SidebarPanel({ title, uid, seedTemplate, onSeedTemplateHandled,
+                               onMoved, onClose }: {
   title: RawTitle; uid?: BlockUid; seedTemplate?: boolean;
-  onSeedTemplateHandled?: () => void; onClose: () => void;
+  onSeedTemplateHandled?: () => void;
+  /** The page has another title now. */
+  onMoved: (to: CanonicalTitle) => void;
+  onClose: () => void;
 }) {
   return (
     <section className="sidebar-panel" aria-label={`sidebar: ${title}`}>
@@ -16,7 +20,8 @@ export function SidebarPanel({ title, uid, seedTemplate, onSeedTemplateHandled, 
         </button>
       </header>
       <EditableSidebarPanel title={title} uid={uid} seedTemplate={seedTemplate}
-                            onSeedTemplateHandled={onSeedTemplateHandled} />
+                            onSeedTemplateHandled={onSeedTemplateHandled}
+                            onMoved={onMoved} />
     </section>
   );
 }

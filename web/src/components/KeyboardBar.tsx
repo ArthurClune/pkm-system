@@ -5,25 +5,19 @@
 import { useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { setKeyboardRoom, takeKeyboardRoom } from "../keyboardRoom";
-import { KEYBOARD_BAR_KEYS, keyboardInset,
-         type KeyboardBarKey } from "../outline/keyboardBar";
-
-function readInset(): number {
-  const vv = window.visualViewport;
-  return vv ? keyboardInset(document.documentElement.clientHeight,
-                            vv.height, vv.offsetTop) : 0;
-}
+import { KEYBOARD_BAR_KEYS, type KeyboardBarKey } from "../outline/keyboardBar";
+import { readKeyboardInset } from "../visibleArea";
 
 /** The keyboard's height over the layout viewport, tracked live: the visual
  * viewport resizes as the keyboard opens and closes, and scrolls when iOS
  * pans the page to keep the caret in view. 0 where there is no
  * visualViewport (jsdom), which pins the bar to the bottom edge. */
 function useKeyboardInset(): number {
-  const [inset, setInset] = useState(readInset);
+  const [inset, setInset] = useState(readKeyboardInset);
   useLayoutEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
-    const update = () => setInset(readInset());
+    const update = () => setInset(readKeyboardInset());
     update();
     vv.addEventListener("resize", update);
     vv.addEventListener("scroll", update);

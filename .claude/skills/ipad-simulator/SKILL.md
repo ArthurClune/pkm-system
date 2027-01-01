@@ -1,13 +1,20 @@
 ---
 name: ipad-simulator
-description: Use when a change needs verifying on real iPadOS Safari/WebKit rather than desktop Chromium — touch or drag-handle behaviour, textarea auto-grow, popover placement, PWA layout, "does this work on the iPad?" — or when someone reaches for the iOS Simulator, safaridriver, or `xcrun simctl`.
+description: Use when a change needs verifying on real iPadOS Safari/WebKit rather than desktop Chromium — touch or drag-handle behaviour, the on-screen keyboard, a page that jumps when a field is tapped, textarea auto-grow, popover placement, PWA layout, "does this work on the iPad?" — or when someone reaches for the iOS Simulator, safaridriver, or `xcrun simctl`.
 ---
 
 # iPad simulator verification
 
 ## Overview
 
-Playwright covers Chromium only. The iOS Simulator on this Mac (iPad Air 11-inch M4, iOS 26.5 runtime, Xcode 27) runs the real WebKit, driven through selenium + `/usr/bin/safaridriver`. Xcode 27 has no Simulator.app: `simctl` boots and screenshots the device, and safaridriver opens it through DeviceHub.app on its own. Everything in the browser is done with `execute_script`; the page is mutated through the API, never the UI. `scripts/simpad.py` holds the plumbing — do not re-derive it.
+Playwright covers Chromium only. The iOS Simulator on this Mac (iPad Air 11-inch M4, iOS 26.5 runtime, Xcode 27) runs the real WebKit, driven through selenium + `/usr/bin/safaridriver`. Xcode 27 has no Simulator.app: `simctl` boots and screenshots the device, and safaridriver opens it through DeviceHub.app on its own. There are two ways to drive it, and the check decides which:
+
+| The check needs | Use |
+|---|---|
+| layout, a handler's effect, text, JS errors | `scripts/simpad.py`: `execute_script`, with the page mutated through the API, never the UI |
+| a real tap, real typing, the keyboard, or what iOS does when a field takes the focus | `scripts/realtap.py` ([Real taps](#real-taps-and-the-keyboard)) |
+
+The scripts hold the plumbing — do not re-derive it.
 
 ## Quick reference
 
@@ -35,15 +42,65 @@ Import the same file from a check script (run it with `uv run --with selenium py
 
 ## What the simulator can and cannot prove
 
-- **Can**: real WebKit layout, CSS support (`CSS.supports`), React handlers for click/focus/input/drag (via synthetic events), popover geometry, JS errors during an action.
-- **Cannot**: UIKit's own touch pipeline. W3C touch actions fire `dragstart` but UIKit swallows every later move, so `dragover`/`drop` never arrive from a real gesture. Report that limit on the bean; a physical iPad is the only closure.
-- **Cannot**: the on-screen keyboard. The simulator reports a hardware keyboard, and turning `AutomaticMinimizationEnabled` off and rebooting did not change that. A layout or focus check that involves the keyboard needs a physical iPad.
+- **Can, with simpad**: real WebKit layout, CSS support (`CSS.supports`), React handlers for click/focus/input/drag (via synthetic events), popover geometry, JS errors during an action.
+- **Can, with realtap**: taps and pointer clicks through UIKit, the on-screen keyboard and the floating keyboard bar, the scroll iOS makes to show a focused field, rotation.
+- **Cannot, with simpad**: anything iOS does on a user's own press. A WebDriver tap gives the page `pointerdown` and nothing more, and `el.focus()` from a script opens no keyboard, so a pass there says nothing about either.
+- **Not shown either way**: a real drag. W3C touch actions fire `dragstart` but UIKit swallows every later move, so `dragover`/`drop` never arrive. realtap has no drag step. Report that limit on the bean; a physical iPad closes it.
+- **Not covered**: the installed app (PWA) and an iPhone. Say so when you report.
+
+## Real taps and the keyboard
+
+```bash
+D=.claude/skills/ipad-simulator/scripts; OUT=<scratchpad>/realtap; mkdir -p $OUT
+(cd web && pnpm build)                                         # if web/src is newer than web/dist
+python3 $D/realtap.py dist $OUT/probe.js $OUT                  # a copy of web/dist with the probe
+E2E_WEB_DIST=$OUT/dist uv run --with selenium python $D/simpad.py up --no-build
+# seed pages with simpad.Api, as in the example below
+python3 $D/realtap.py run $OUT/steps.json $OUT                 # prints what the probe says; shots in $OUT
+uv run --with selenium python $D/simpad.py down --shutdown-sim
+```
+
+When another session's server has 8979, give `up` and `down` a free `--port`, `simpad.Api` the same port, and `run` that port as its last argument.
+
+`probe.js` runs on every page of the app and reports with `say(words, values)`. Poll and report each change, so that the order of events shows. There is no step for a scroll, so the probe also scrolls the page to where the check starts:
+
+```js
+let last = "";
+setTimeout(() => scrollTo(0, 1000), 2000);   // once the page's blocks are there
+setInterval(() => {
+  const now = JSON.stringify({ y: Math.round(scrollY), seen: Math.round(visualViewport.height),
+                               focus: document.activeElement.className });
+  if (now !== last) say("now", JSON.parse(last = now));
+}, 100);
+```
+
+`steps.json` (the script's docstring lists every step):
+
+```json
+[["login"], ["open", "/page/Sim%20Test"], ["wait", "3"], ["tap", "line 40"], ["type", "hi"], ["wait", "2"], ["shot", "typed"]]
+```
+
+Tap only what is in sight where the page stands. The test scrolls to anything else before it taps, and that scroll looks like the app's.
+
+A finger and a pointer are different presses to iOS. With a `click`, the field can take the focus before the page hears `mousedown`; with a `tap` it does not. An iPad with a trackpad sends clicks, so test a press with both, and repeat each one: what iOS does on a click varies from one to the next.
+
+A `click` sometimes sends a stray `mousedown` at `clientX` -1, which takes the focus away. That is the test's pointer and not the app. Log the coordinates, and leave such a press out of the count.
+
+Which keyboard is up depends on what came before. Read `visualViewport.height` to know which one you tested, and judge what is covered from a shot, since `offsetTop` can say the view has moved when the screen shows that it has not:
+
+| After | Keyboard |
+|---|---|
+| `open`, then a tap in a field | none: the simulator takes it that a hardware keyboard is attached |
+| `type` | the full on-screen keyboard |
+| `type`, then a tap outside the field or `["type", "\u001b"]` (Escape), then a tap in a field | the floating bar that an iPad with a hardware keyboard shows |
+
+To show that a fix works, run the same steps on a `dist` built without it and see them fail.
 
 ## Hard rules (each one has bitten)
 
 | Rule | Why |
 |---|---|
-| `element.click()` / `send_keys` never | click starts text selection or crashes the session (`InvalidSessionIdException`); send_keys types nothing. Use `dispatch_click` / `set_textarea`. |
+| `element.click()` / `send_keys` never | click starts text selection or crashes the session (`InvalidSessionIdException`); send_keys types nothing. Use `dispatch_click` / `set_textarea`, or realtap. |
 | Seed via `Api.post_ops`, not the `pkm` CLI | the CLI is logged in to **prod**; the throwaway server has a different DB and password. |
 | Op uids 6–32 chars | server `UID_RE`; `seed_page` enforces it. |
 | `driver.get_log` does not exist | capture with `install_error_capture` **before** the action. |

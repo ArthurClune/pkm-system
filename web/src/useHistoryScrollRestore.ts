@@ -39,7 +39,8 @@
 // given a key of its own. A reload keeps history.state, and the offsets are
 // saved to sessionStorage on pagehide, so a reload restores too.
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { useLocation, useNavigationType, type NavigationType } from "react-router";
+import { useLocation, useNavigationType, type Location,
+         type NavigationType } from "react-router";
 import { parseScrollOffsets, serializeScrollOffsets } from "./historyScroll";
 import { PIN_QUIET_MS, READER_INPUT } from "./useScrollFlashTarget";
 
@@ -94,6 +95,25 @@ function record(key: string, y: number): void {
   map.set(key, y);
 }
 
+/** State for a navigation that replaces the present entry with another
+ * address of what it shows, which stays where it was scrolled to. */
+export const keepScroll = (): { scrollOf: string } =>
+  ({ scrollOf: ensureEntryKey() });
+
+/** The offset that the navigation to `location` restores, if it does. */
+function keptOffset(location: Location,
+                    navigationType: NavigationType): number | undefined {
+  if (navigationType === "POP") {
+    const key = entryKey();
+    return key === null ? undefined : store().get(key);
+  }
+  const state: unknown = location.state;
+  if (navigationType !== "REPLACE" || typeof state !== "object" ||
+      state === null || !("scrollOf" in state)) return undefined;
+  const { scrollOf } = state;
+  return typeof scrollOf === "string" ? store().get(scrollOf) ?? 0 : undefined;
+}
+
 const heightOf = (el: RefObject<HTMLElement | null>): number =>
   el.current?.getBoundingClientRect().height ?? 0;
 
@@ -111,17 +131,15 @@ export function useRestoresHistoryScroll(): boolean {
   const location = useLocation();
   const navigationType = useNavigationType();
   const [decision, setDecision] =
-    useState(() => ({ location, restores: restores(navigationType) }));
+    useState(() => ({ location, restores: restores(location, navigationType) }));
   if (decision.location === location) return decision.restores;
-  const next = { location, restores: restores(navigationType) };
+  const next = { location, restores: restores(location, navigationType) };
   setDecision(next);
   return next.restores;
 }
 
-function restores(navigationType: NavigationType): boolean {
-  const key = entryKey();
-  return navigationType === "POP" && key !== null && store().has(key);
-}
+const restores = (location: Location, navigationType: NavigationType): boolean =>
+  keptOffset(location, navigationType) !== undefined;
 
 export function useHistoryScrollRestore(
   content: RefObject<HTMLElement | null>, banners: RefObject<HTMLElement | null>,
@@ -154,7 +172,7 @@ export function useHistoryScrollRestore(
   useLayoutEffect(() => {
     const key = ensureEntryKey();
     current.current = key;
-    const kept = navigationType === "POP" ? store().get(key) : undefined;
+    const kept = keptOffset(location, navigationType);
     const pane = content.current;
     if (kept === undefined || !pane) return;
 

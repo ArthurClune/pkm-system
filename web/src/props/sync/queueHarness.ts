@@ -7,8 +7,10 @@
 // is a part of the app's surroundings, never of the code under test:
 //   worker    a FIFO of replica calls behind a gate, as the replica worker's
 //             recovery gate runs them; a held gate keeps every later call
-//             waiting, a timed-out enqueue's write included. It can die once,
-//             which fails every waiting call and every later one
+//             waiting, a timed-out enqueue's write included. A call times out
+//             only after the drain's reads sent before it, as they share one
+//             limit. It can die once, which fails every waiting call and
+//             every later one
 //   server    one POST in flight at a time, answered by a command; a batch
 //             drawn bad is rejected with a 400 whenever it is posted
 //   repairs   the poison repair's snapshot (replicaSync.rebaseAuthoritative)
@@ -55,7 +57,7 @@ import { batchIdOf, clientIdOf, fakeUnstoredEnv, pendingRowIdOf, seqOf,
          uidOf } from "../../test-helpers";
 import { behindProblems, claimProblems, copyProblems, deliveryProblems, followsLane, heardProblems, heldBy,
          holders, initialModel, keepsUpProblems, keptProblems, laneProblems, lockProblems,
-         noteApplied, notePoisonRelease, notePost, noteRead, noteRepairDelete, noteSafe,
+         noteApplied, noteNoRow, notePoisonRelease, notePost, noteRead, noteRepairDelete, noteSafe,
          passedInLane, releaseProblems,
          ticketProblem, unloadProblems, waitingProblems, type BatchInfo, type Fate, type Mark,
          type Owner, type Persist, type Refusal } from "./queueModel";
@@ -164,8 +166,9 @@ export async function runQueueExample(
   const fifo: { run: () => void; die: () => void }[] = [];
   /** A call of this page load has been told that there is no replica. */
   let toldNoReplica = false;
-  /** The drain's nextBatch calls the worker has not answered: reach only. */
-  let reading = 0;
+  /** The drain's nextBatch calls that wait for the worker, each by what ends
+   * the wait. */
+  const reading = new Set<() => void>();
   let recoveryHold = false;
   let extraHold = false;
   const gateHeld = (): boolean => !model.dead && (recoveryHold || extraHold);
@@ -176,8 +179,10 @@ export async function runQueueExample(
       else call.run();
     }
   };
-  const work = <T>(fn: () => T, onDeath?: () => void): Promise<T> =>
+  const work = <T>(fn: () => T, onDeath?: () => void,
+                   onSent?: (reject: (error: unknown) => void) => void): Promise<T> =>
     new Promise<T>((resolve, reject) => {
+      onSent?.(reject);
       fifo.push({
         run: () => {
           try { resolve(fn()); } catch (error: unknown) { reject(error); }
@@ -191,6 +196,17 @@ export async function runQueueExample(
       });
       pump();
     });
+  const timedOut = (method: string): RpcLifecycleError =>
+    new RpcLifecycleError("timeout", `replica RPC ${method} timed out`);
+  /** The page gives up on a call that the worker still runs. Every queue call
+   * has the same time limit, so it has given up on a read sent earlier too:
+   * one answered after this would tell of a queue from before the call. */
+  const loseReply = (method: string, answer: Promise<unknown>): Promise<never> => {
+    answer.catch(() => undefined);
+    if (reading.size > 0) count("lost reply: the drain's read has timed out before it");
+    for (const giveUp of [...reading]) giveUp();
+    return Promise.reject(timedOut(method));
+  };
   const live = (): number => rows.filter((r) => !r.poisoned).length;
   /** Edits made while the gate was held: reach only. */
   const heldEdits = new Set<number>();
@@ -280,8 +296,7 @@ export async function runQueueExample(
         }
       });
       if (!lost) return stored;
-      stored.catch(() => undefined);
-      return Promise.reject(new RpcLifecycleError("timeout", "replica RPC enqueue timed out"));
+      return loseReply("enqueue", stored);
     },
     putBack: (batches) => {
       const call = past.calling(batches);
@@ -303,16 +318,20 @@ export async function runQueueExample(
         else call?.failed();
       });
       if (call?.fate !== "lostReply" || model.dead) return stored;
-      stored.catch(() => undefined);
-      return Promise.reject(new RpcLifecycleError("timeout", "replica RPC putBack timed out"));
+      return loseReply("putBack", stored);
     },
     pendingBatches: () => work(() => rows.map((r) => ({ ...r }))),
     nextBatch: () => {
-      reading += 1;
-      return work(() => {
-        reading -= 1;
-        return handOut();
-      }, () => { reading -= 1; });
+      let giveUp!: () => void;
+      return work(() => reading.delete(giveUp) ? handOut() : null,
+        () => { reading.delete(giveUp); },
+        (reject) => {
+          giveUp = () => {
+            reading.delete(giveUp);
+            reject(timedOut("nextBatch"));
+          };
+          reading.add(giveUp);
+        });
     },
     deleteBatch: (id, batchId) => work(() => {
       const at = rows.findIndex((r) => r.id === id && r.batch_id === batchId);
@@ -342,6 +361,7 @@ export async function runQueueExample(
         }
         const row = rows.find((r) => r.id === id && r.batch_id === batchId);
         if (row) row.poisoned = true;
+        else noteNoRow(model, batchId);
         return { pending: live(), matched: row !== undefined };
       });
     },
@@ -783,7 +803,7 @@ export async function runQueueExample(
         if (model.dead || startingUp) return false;
         const blocker = holders(model).length > 0 ? "an owner holds"
           : model.offline ? "offline" : null;
-        if (reading > 0 && blocker !== null && unsent > 0) {
+        if (reading.size > 0 && blocker !== null && unsent > 0) {
           count(`worker dies under the drain's read, the lane waiting: ${blocker}`);
         }
         model.dead = true;
@@ -885,7 +905,7 @@ export async function runQueueExample(
       findings.push(`not quiescent after ${QUIESCE_ROUNDS} rounds: ` +
         `in flight ${inFlight.map((p) => p.batchId).join(" ") || "none"}, ` +
         `rebases ${rebases.length}, reads ${reads.length}, rows ${rows.length}, ` +
-        `lane ${unsent}, held ${holders(model).join(", ") || "none"}`);
+        `lane ${unsent}, held by the model ${holders(model).join(", ") || "none"}`);
       findings.push(...past.unclaimed().map((l) => `put back: load ${l.at} never is`));
     }
     const next = await past.notTakenNext();

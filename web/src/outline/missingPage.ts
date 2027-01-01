@@ -14,6 +14,10 @@ const MISSING_PAGE_ID = 0 as PageId;
  * since. */
 export const madeHere = ({ page }: PagePayload): boolean => page.id < 0;
 
+/** Whether it stands in for a page that is not there. */
+export const isStandIn = ({ page }: PagePayload): boolean =>
+  page.id === MISSING_PAGE_ID;
+
 /** Decides what a failed page read means. `status` is the HTTP status the
  * read failed with, or null when the failure was not an HTTP error at all
  * (transport, offline). A returned payload is delivered exactly as a

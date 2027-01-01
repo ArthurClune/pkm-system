@@ -1,4 +1,4 @@
-import { createEvent, fireEvent, render, screen,
+import { act, createEvent, fireEvent, render, screen,
          waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -1755,6 +1755,73 @@ describe("the phone keyboard bar", () => {
     asPhone();
     mount(handlers(), 0, true);
     expect(bar()).toBeNull();
+  });
+
+  // The bar and the scroll to the line both answer the visual viewport's
+  // resize, and the scroll goes by where the bar is.
+  describe("has moved before the line is scrolled to", () => {
+    const WINDOW = 800;
+    const BAR = 50;
+    const LINE = 20;
+    const realScrollIntoView = Element.prototype.scrollIntoView;
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      Element.prototype.scrollIntoView = realScrollIntoView;
+    });
+
+    /** A window with the line at its foot. `keyboard` opens one of a height;
+     * `insets` has the bar's at each scroll to the line, which puts the line
+     * just above it. */
+    function phoneWindow() {
+      asPhone();
+      const vv = Object.assign(new EventTarget(),
+        { height: WINDOW, width: 390, offsetTop: 0, offsetLeft: 0, scale: 1 });
+      vi.stubGlobal("visualViewport", vv);
+      const inset = () => parseFloat(bar()?.style.bottom ?? "0");
+      const insets: number[] = [];
+      let top = WINDOW - BAR - LINE - 10;
+      vi.spyOn(document.documentElement, "clientHeight", "get")
+        .mockReturnValue(WINDOW);
+      vi.spyOn(HTMLTextAreaElement.prototype, "clientHeight", "get")
+        .mockReturnValue(LINE);
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get")
+        .mockReturnValue(BAR);
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: HTMLElement) {
+          return this.className === "keyboard-bar"
+            ? new DOMRect(0, WINDOW - inset() - BAR, 390, BAR)
+            : new DOMRect(0, top, 390, LINE);
+        });
+      Element.prototype.scrollIntoView = () => {
+        insets.push(inset());
+        top = WINDOW - inset() - BAR - LINE - 10;
+      };
+      return {
+        insets,
+        keyboard: (height: number) => {
+          focusedTextarea().style.lineHeight = `${LINE}px`;
+          vv.height = WINDOW - height;
+          act(() => { vv.dispatchEvent(new Event("resize")); });
+        },
+      };
+    }
+
+    test("as the keyboard comes up, and as it grows", () => {
+      const { insets, keyboard } = phoneWindow();
+      mount(handlers());
+      keyboard(300);
+      keyboard(345);
+      expect(insets).toEqual([300, 345]);
+    });
+
+    test("when the outline was read-only as the editor opened", () => {
+      const { insets, keyboard } = phoneWindow();
+      const h = handlers();
+      const { rerender } = mount(h, 0, true);
+      rerender(inputElement(h));
+      keyboard(300);
+      expect(insets).toEqual([300]);
+    });
   });
 
   test("→ and ← indent and outdent the block, like Tab and Shift-Tab", () => {

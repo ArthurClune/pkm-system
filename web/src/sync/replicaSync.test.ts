@@ -11,7 +11,7 @@ import { createRecoveryLease } from "../replica/recoveryLease";
 import { LEASE_EXPIRED } from "../replica/recoveryLease";
 import { ReplicaError, ReplicaUnusableError, RpcLifecycleError } from "../replica/errors";
 import {
-  uidOf, clientIdOf, batchIdOf, seqOf, pendingRowIdOf, sentBatchId, sentBody, bodyBatchId,
+  uidOf, canonicalTitleOf, clientIdOf, batchIdOf, pageIdOf, seqOf, pendingRowIdOf, sentBatchId, sentBody, bodyBatchId,
   ANY_STRING, defer,
 } from "../test-helpers";
 import { idleQueue, memReplica } from "./memReplica";
@@ -3866,5 +3866,67 @@ describe("the position the replica is at", () => {
     await sync.start();
     expect(noted).toEqual([{ cursor: 5, generation: "gen-1" }]);
     sync.stop();
+  });
+});
+
+describe("the pages a window tells of", () => {
+  const PAGE = { id: pageIdOf(1), title: canonicalTitleOf("B"),
+                 created_at: 1, updated_at: 2 };
+  function rig(answers: unknown[], init: Partial<ReplicaInit> = {}) {
+    const log: string[] = [];
+    const replica = fakeReplica({
+      applyChanges: async (f) => {
+        log.push("applyChanges");
+        return f.generation === "gen-1" && !f.reset
+          ? { status: "applied", cursor: f.next_since }
+          : { status: "needs-bootstrap" };
+      },
+      applySnapshot: async () => {
+        log.push("applySnapshot");
+        return { status: "applied" };
+      },
+      commitRecovery: async () => { log.push("commitRecovery"); },
+    }, init);
+    const sync = createReplicaSync({
+      replica, onState: () => undefined,
+      fetchJson: async () => answers.shift() ?? feed({ generation: "gen-2" }),
+      hearPages: (window) => {
+        log.push(window === null ? "forget"
+          : `${window.whole ? "whole" : "window"} ${window.pages.length}` +
+            (window.atHead ? " at head" : ""));
+      },
+    });
+    return { sync, log };
+  }
+
+  test("are told before the window reaches the worker", async () => {
+    const { sync, log } = rig([
+      feed({ next_since: seqOf(6), latest_seq: seqOf(7), pages: [PAGE] }),
+      feed({ next_since: seqOf(7), latest_seq: seqOf(7) })]);
+    await sync.start();
+    expect(log).toEqual(["window 1", "applyChanges",
+                         "window 0 at head", "applyChanges"]);
+  });
+
+  test("are told from a first snapshot", async () => {
+    const { sync, log } = rig([{ ...SNAP, pages: [PAGE] }, EMPTY_FEED],
+                              { empty: true, generation: null });
+    await sync.start();
+    expect(log.slice(0, 2)).toEqual(["whole 1 at head", "applySnapshot"]);
+  });
+
+  test("are told from the snapshot after a reset, not from the reset",
+  async () => {
+    const { sync, log } = rig([feed({ reset: true }), { ...SNAP, pages: [PAGE] }]);
+    await sync.start();
+    expect(log).toEqual(["applyChanges", "whole 1 at head", "commitRecovery"]);
+  });
+
+  test("are forgotten when the database is another one", async () => {
+    const { sync, log } = rig([
+      feed({ generation: "gen-2", pages: [PAGE] }),
+      { ...SNAP, generation: "gen-2", pages: [PAGE] }]);
+    await sync.start();
+    expect(log).toEqual(["applyChanges", "forget", "commitRecovery"]);
   });
 });

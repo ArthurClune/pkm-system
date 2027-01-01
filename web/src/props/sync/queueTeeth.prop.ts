@@ -22,6 +22,9 @@
 //                        still unmarked (claim, barrier)
 //   unmatched keeps      a marking round that matched no row keeps the
 //                        claim (release)
+//   part unmatched keeps the repair after a round that matched some rows and
+//                        not others keeps the claim (release). Too seldom
+//                        drawn to rely on, so it has an example of its own
 //   lane ahead skipped   a leased flush posts its batch before the lane
 //                        entries it follows (order)
 //   lane ahead unasked   a leased flush asks about poison only once every
@@ -74,6 +77,8 @@
 //                        follows it (order)
 //   late put first       a missing batch goes ahead of the whole queue
 //                        (order)
+//   timed out missed     the drain's read misses a batch stored after its
+//                        put-back timed out, so the lane goes first (order)
 //   gone on failure      a put-back that failed drops the copies (kept)
 //   gone unshown         a refused draft's copy goes with its claim (kept)
 //   lock outstays        a claim that is left keeps its lock (lock)
@@ -87,7 +92,7 @@
 //                        use (lock)
 //   live tab's taken     a lock is taken for granted whoever holds it (put
 //                        back)
-import { afterEach, beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BatchId } from "../../api/brands";
 import type { ClientRuntimeDeps } from "../../sync/clientRuntime";
 import type { BarrierOwner } from "../../sync/queueState";
@@ -109,6 +114,9 @@ const mutants = vi.hoisted(() => ({
   discardKeeps: false,
   markFailureFrees: false,
   unmatchedKeeps: false,
+  partUnmatchedKeeps: false,
+  /** What the marks since the last round that matched nothing have found. */
+  marksFound: new Set<boolean>(),
   skipLaneAhead: false,
   laneAheadUnasked: false,
   leasedNotTerminal: false,
@@ -135,6 +143,7 @@ const mutants = vi.hoisted(() => ({
   placeNotKept: false,
   atTheEnd: false,
   latePutFirst: false,
+  timedOutMissed: false,
   goneOnFailure: false,
   goneUnshown: false,
   lockOutstays: false,
@@ -277,6 +286,7 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         ended.add(id);
         if (putOff.delete(id)) store?.remove(id);
       };
+      const unheard = new Set<BatchId>();
       const read: typeof replica = {
         ...replica,
         enqueue: async (ops, id, ahead) => {
@@ -299,11 +309,20 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
           }
           return stored;
         },
+        markPoisoned: async (...args) => {
+          const marked = await replica.markPoisoned(...args);
+          mutants.marksFound.add(marked.matched);
+          return marked;
+        },
         putBack: (batches) => replica.putBack(batches).catch((error: unknown) => {
           if (mutants.goneOnFailure) batches.forEach((b) => { store?.remove(b.batchId); });
+          batches.forEach((b) => { unheard.add(b.batchId); });
           throw error;
         }),
-        nextBatch: () => replica.nextBatch().catch((error: unknown) => {
+        nextBatch: () => replica.nextBatch().then((row) =>
+          mutants.timedOutMissed && row !== null && laneAll > 0 && unheard.has(row.batch_id)
+            ? null : row,
+        (error: unknown) => {
           mutants.readThrew = mutants.thrownReadUnasked;
           throw error;
         }),
@@ -432,12 +451,17 @@ vi.mock("../../sync/clientRuntime", async (importOriginal) => {
         ...deps,
         queue: {
           ...deps.queue,
-          resume: (o) => { if (!(mutants.keepPoison && o === "poison")) deps.queue.resume(o); },
+          resume: (o) => {
+            const kept = mutants.keepPoison ||
+              (mutants.partUnmatchedKeeps && mutants.marksFound.size > 1);
+            if (!(kept && o === "poison")) deps.queue.resume(o);
+          },
           onPoisonMarkFailed: (fn) => deps.queue.onPoisonMarkFailed((failure) => {
             fn(failure);
             if (mutants.markFailureFrees) deps.queue.resume("poison");
           }),
           onPoisonMarkUnmatched: (fn) => deps.queue.onPoisonMarkUnmatched(() => {
+            mutants.marksFound.clear();
             if (!mutants.unmatchedKeeps) fn();
           }),
         },
@@ -474,6 +498,8 @@ const disarm = (): void => {
   mutants.discardKeeps = false;
   mutants.markFailureFrees = false;
   mutants.unmatchedKeeps = false;
+  mutants.partUnmatchedKeeps = false;
+  mutants.marksFound.clear();
   mutants.skipLaneAhead = false;
   mutants.laneAheadUnasked = false;
   mutants.leasedNotTerminal = false;
@@ -500,6 +526,8 @@ const disarm = (): void => {
   mutants.startupUnlimited = false;
   mutants.placeNotKept = false;
   mutants.atTheEnd = false;
+  mutants.latePutFirst = false;
+  mutants.timedOutMissed = false;
   mutants.goneOnFailure = false;
   mutants.goneUnshown = false;
   mutants.lockOutstays = false;
@@ -653,6 +681,10 @@ expectMutantsCaught({
       catches: ["order"], disarm,
       arm: () => { mutants.latePutFirst = true; },
     },
+    "a read that misses a put-back that timed out breaks the order": {
+      catches: ["order"], disarm,
+      arm: () => { mutants.timedOutMissed = true; },
+    },
     "a put-back that fails and drops the copies loses them": {
       catches: ["kept"], disarm,
       arm: () => { mutants.goneOnFailure = true; },
@@ -705,4 +737,29 @@ expectMutantsCaught({
   arbs: [queueCommands],
   problems: async (_, cmds: QueueCmd[]) => runQueueExample(cmds, () => undefined),
   numRuns: NUM_RUNS, limitMs: TIME_LIMIT_MS,
+});
+
+// The first refusal's row is gone before its mark, which fails, so the next
+// round marks it beside the second's.
+const refused = (mark: "ok" | "fails"): QueueCmd =>
+  ({ t: "edit", persist: "ok", refusal: "none", bad: true, mark, full: false });
+const ONE_ROW_OF_TWO: readonly QueueCmd[] = [
+  refused("fails"), { t: "recoveryStart" }, { t: "resetEnd" },
+  refused("ok"), { t: "recoveryStart" }, { t: "recoveryFlush" },
+];
+
+test("the repair of one refused batch frees another that has no row", async () => {
+  disarm();
+  expect(await runQueueExample(ONE_ROW_OF_TWO, () => undefined)).toEqual([]);
+});
+
+test("a claim kept after such a repair breaks the release", async () => {
+  disarm();
+  mutants.partUnmatchedKeeps = true;
+  try {
+    expect(await runQueueExample(ONE_ROW_OF_TWO, () => undefined))
+      .toEqual(["release: poison still held by the queue"]);
+  } finally {
+    disarm();
+  }
 });

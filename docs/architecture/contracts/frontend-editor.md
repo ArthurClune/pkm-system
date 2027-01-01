@@ -10,6 +10,7 @@ behaviour edits the row here and the models together:
 | Model | Checks |
 |---|---|
 | `web/src/props/outline/pageRead.ts`, `pageReadHarness.tsx` (`pageRead.prop.ts`) | the sessions, the page loader and `useOutline` |
+| `web/src/props/sync/pageMovesRun.ts`, `pageMovesServer.ts` (`pageMoves.prop.ts`) | the record of known pages, `sync/pageMoves.ts` |
 | `web/src/props/outline/visibleTree.ts`, the row model (`web/src/outline/visibleUids.props.test.tsx`) | `visibleUids`, `selectableUids` and `EditableBlockTree` |
 | `web/src/outline/validateOutlineFocus.props.test.ts`, with that row model | `validateOutlineFocus` |
 | `deleteSubtrees` in `web/src/props/outline/model.ts` (`outline.prop.ts`) | `deleteSelection` |
@@ -210,6 +211,47 @@ What the page shows:
 | `current` and empty | "Click to start writing…" | yes |
 | `current` | its blocks | yes |
 
+## A page renamed elsewhere
+
+Where the tab takes what it has under a title to, as each window of the feed
+comes. "Had" blocks are those the tab last read the page with and those the feed
+has put on it since. "At the head" is a window with nothing after it:
+
+| Case | The title goes | Reason |
+|---|---|---|
+| the page's row comes with another title, and the same `id` and `created_at` | there | |
+| it was renamed several times within the window | to the last | |
+| it was renamed and is back at the title the tab has | nowhere | |
+| a row comes with its `id` and another `created_at` | as for a page that is gone | the id was given again |
+| the page is gone, and more than half of the blocks it had are on one other page | to that page | a merge moves every block, and the page may have lost a few before |
+| the page is gone, and its blocks are not, or are on several pages with no more than half on any | nowhere | it was deleted |
+| the page is gone and had no blocks | nowhere | nothing tells a merge from a deletion |
+| a day's page, whatever became of it | nowhere | a day cannot be renamed |
+| a merge is cut in two by a window's end, in either order | to the page it went to, once both parts are told | |
+| another page comes under the title, and the tab's page has left it | with the tab's page; the new one is not followed from there until the tab reads it | |
+| two pages swap titles | each to the other's, in one step | |
+| the new title is that of another page the tab has, and the feed is not at the head | once that page has left it, or at the head | the feed has yet to say where that one went |
+| a page this tab made and has not heard of from the server | with the row that first has its title | |
+| a read of the page has a title the feed has not told of | there, for what was read under both | |
+| a page is renamed in this tab | there at once; the feed's row for it moves nothing | |
+| a snapshot of the same database comes | as for a window at the head, and a page that it lacks is gone | |
+| the database is another one | nowhere, and every page is forgotten | its ids are of other pages |
+
+What the tab has under a title that goes:
+
+| Of it | Becomes |
+|---|---|
+| a waiting write | one to the new title, in its scope, its ops and its replay |
+| the session, with views on it | out of the registry. It reads nothing more, and still shows this tab's and other devices' writes |
+| the session, with none | dropped |
+| a view with no draft open and no write of this tab to the page out | replaced by one of the new title, with the caret and the scroll offset |
+| a view with a draft open | the same once the draft is saved, or is as the block was, and no write is out |
+| a view with a write out, made before the move or since | the same once each is delivered, refused or discarded, and no draft is open |
+| a view with a write out that an earlier page load left | as for any other; or once the replica is gone (`forgetLeftoverWrites`) |
+| a view with a write out that is stored in a replica that is gone | stays until the page load ends, since a new view would read the page from the replica alone |
+| a view whose user has gone to another page, on screen or only in the address | left where the user went |
+| a "not found" for the old title, over a page on screen | shown after `TOLD_WITHIN_MS`, unless the page has moved by then |
+
 ## Rules an edit must not break
 
 `hidesChildren` (`outline/tree.ts`) decides what hides, for
@@ -383,6 +425,8 @@ writes are this tab's, to the page and not yet delivered or refused:
 | One that creates, moves or deletes is delivered while the server is asked, after that time | read again |
 | Such a write is still waiting when the server answers | put on the answer. If the server had it and had not said so, blocks after the one it places may be one place off |
 | A write is made while the page is read, or waited for, even if it is delivered by then | read again |
+| The page is renamed elsewhere since the edit was made, or while the replay waits | under its new title, and so are the writes waiting for it, the replay, and what it says |
+| The page is renamed while it is read, even if it has the title back by the answer | read again |
 
 What an outline edit's replay does to a block's text. Words are as `carryEdit`
 splits them:

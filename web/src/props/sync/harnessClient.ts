@@ -1091,6 +1091,7 @@ export async function startClient(
         hear: () => undefined,
         forgetLeftovers: () => undefined,
         retryPutOffReads: () => undefined,
+        hearPages: () => undefined,
         attachReplay: () => undefined,
         repairSessions: async (onStable) => {
           await doors.fetchJson(`/api/block/${BAD_UID}`);

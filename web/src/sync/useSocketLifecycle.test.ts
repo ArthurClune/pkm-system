@@ -21,6 +21,7 @@ function startedSession(): SyncSession {
       hear: () => undefined,
       forgetLeftovers: () => undefined,
       retryPutOffReads: () => undefined,
+      hearPages: () => undefined,
       attachReplay: () => undefined,
       repairSessions: async () => undefined,
     },

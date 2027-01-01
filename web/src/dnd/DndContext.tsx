@@ -141,7 +141,9 @@ export function DndProvider({ children }: { children: ReactNode }) {
         }
       } else {
         const dst = outlinesRef.current.get(target.page_title)?.api;
-        const plan = planCrossPageDrop(uids, target);
+        const from = src?.title() ?? d.pageTitle;
+        const to = dst?.title() ?? target.page_title;
+        const plan = planCrossPageDrop(uids, { ...target, page_title: to });
         const refusal = editRefusal(null, plan.ops, []);
         if (refusal !== null) {
           (dst ?? src)?.refuse(refusal);
@@ -162,11 +164,11 @@ export function DndProvider({ children }: { children: ReactNode }) {
           if (dst && node) dst.insertSubtreeLocal(node, slot.target);
         }
         const ticket = sync.enqueue(
-          plan.ops, ["page", d.pageTitle, target.page_title],
+          plan.ops, ["page", from, to],
         );
         const replays = crossPageReplays(plan.slots, removed);
         if (replays.length > 0) {
-          sync.attachOutlineReplay(ticket, target.page_title, replays);
+          sync.attachOutlineReplay(ticket, to, replays);
         }
       }
       setDrag(null);

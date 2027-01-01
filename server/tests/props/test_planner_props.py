@@ -525,11 +525,12 @@ def batch_marks(data: st.DataObject) -> None:
         event(label)
 
 
-# Floors: half the lowest share over 32 unseeded merge runs, 2026-12-24. The
-# three labels for a delete after a move the server skips have none: each
-# fell under ten events in some run. test_client_workflows.py pins them.
+# Floors: half the lowest share over 32 unseeded merge runs, 2026-12-24, and
+# that of a delete after a move into it over 120 seeds, 2027-01-01. The three
+# labels for a delete after a move the server skips have none: each fell
+# under ten events in some run. test_client_workflows.py pins them.
 @merge_floors({
-    "delete: after a move into it": 0.013,
+    "delete: after a move into it": 0.056,
     "delete: of a marked block": 0.012,
     "mark: after its block was deleted": 0.032,
     "mark: after mark": 0.05,

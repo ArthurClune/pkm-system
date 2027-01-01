@@ -71,9 +71,12 @@ def with_floors(floors: dict[str, float], per: str):
     down to three decimals;
     `PKM_FLOOR_LOG` collects every label's count in each run, so `{}`
     floors measure a property that has none yet. Shares are heavy-tailed
-    because a run's examples are correlated: a label fell under a
-    twentieth of its median in one run of sixty, so a floor near the
-    typical share, or set from a few runs, fails with nothing wrong. A
+    because a run's examples are correlated. Hypothesis runs up to six
+    variants of each example it draws, so a run of a thousand holds fewer
+    than two hundred separate ones. It also turns each rule of a state
+    machine off for whole examples, half of them on average. A label fell
+    under a twentieth of its median in one run of sixty, so a floor near
+    the typical share, or set from a few runs, fails with nothing wrong. A
     label whose lowest count was under about ten events has no floor,
     since half of so few is noise: one whose lowest was nine fell to two
     in a gate run. Nor does a label whose lowest run sits far below the

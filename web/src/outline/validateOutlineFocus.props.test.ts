@@ -15,25 +15,31 @@ const insidePair = (text: string, at: number): boolean =>
   && text.charCodeAt(at - 1) >= 0xd800 && text.charCodeAt(at - 1) <= 0xdbff
   && text.charCodeAt(at) >= 0xdc00 && text.charCodeAt(at) <= 0xdfff;
 
+// At most half the lowest count of every label over 200 runs.
+const FLOOR = 15;
+const PAIR = /[\uD800-\uDBFF][\uDC00-\uDFFF]/;
+
 const caseArb = fc.record({
   tree: treeArb,
   pick: fc.nat(),
   gone: fc.integer({ min: 0, max: 9 }).map((n) => n === 0),
   cursor: fc.oneof(fc.nat({ max: 12 }), fc.constant(0)),
-  mid: fc.boolean(),
+  where: fc.constantFrom("drawn", "mid pair", "past the end"),
 });
 
 describe("validateOutlineFocus", () => {
   test("names a visible block with the caret inside its text", async () => {
     const tally = { gone: 0, hidden: 0, past: 0, midPair: 0, kept: 0, tableCell: 0 };
-    await fc.assert(fc.property(caseArb, ({ tree, pick, gone, cursor: drawn, mid }) => {
+    await fc.assert(fc.property(caseArb, ({ tree, pick, gone, cursor: drawn, where }) => {
       const nodes = allNodes(tree);
-      const target = gone ? uidOf("tuid-missing") : nodes[pick % nodes.length].uid;
-      // Half the draws put the caret inside a surrogate pair when the block
-      // holds one, the offset an undo restores onto changed text.
+      // A caret inside a surrogate pair, or past the end, is the offset an
+      // undo restores onto changed text.
+      const paired = where === "mid pair" ? nodes.filter((n) => PAIR.test(n.text)) : [];
+      const from = paired.length > 0 ? paired : nodes;
+      const target = gone ? uidOf("tuid-missing") : from[pick % from.length].uid;
       const own = nodes.find((n) => n.uid === target)?.text ?? "";
-      const inside = [...own].length === own.length ? -1 : own.search(/[\uD800-\uDBFF][\uDC00-\uDFFF]/) + 1;
-      const cursor = mid && inside > 0 ? inside : drawn;
+      const cursor = paired.length > 0 && !gone ? own.search(PAIR) + 1
+        : where === "past the end" ? own.length + 1 + drawn : drawn;
       const focus = { uid: target, cursor };
       const result = validateOutlineFocus(focus, tree);
       const visible = visibleUids(tree);
@@ -83,9 +89,7 @@ describe("validateOutlineFocus", () => {
       }
     }), { numRuns: 500 });
     for (const [name, count] of Object.entries(tally)) {
-      // midPair's floor is about half its lowest count over 26 runs (17);
-      // the others sit well above 15, and 15 is under half of their lowest.
-      expect(count, name).toBeGreaterThan(name === "midPair" ? 8 : 15);
+      expect(count, name).toBeGreaterThan(FLOOR);
     }
   });
 });

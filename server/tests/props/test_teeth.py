@@ -72,9 +72,9 @@ def _typed_back(count: int, kinds: Sequence[str],
 
 
 class SubmitsOnly(OpsMachine):
-    """`OpsMachine` with one rule, for a mutant that `submit` alone shows:
-    drawing the others only costs time. An override that is no rule takes
-    the rule away."""
+    """`OpsMachine` with one rule, for a mutant that `submit` or a planned
+    scene shows: drawing the others only costs time. An override that is no
+    rule takes the rule away."""
     def _never(self, data: st.DataObject) -> None:
         raise AssertionError("not a rule here")
 
@@ -321,7 +321,10 @@ def test_typed_back_sees_the_blocks_step_past_another_clients(
 def test_typed_back_puts_the_oldest_copy_in_first(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """Copies go in newest first, so one that an older copy has the
-    `((ref))` for never goes in. Each copy's links are still as old as it."""
+    `((ref))` for never goes in. Each copy's links are still as old as it.
+    The server then misses the links of that copy, which the block shows, and
+    keeps a conflict copy of a text that lost nothing: the sender's own edit
+    conflicts, or, where someone else may have typed, the copy is spurious."""
     real_copy, real_window = replay_core._copy_of, TextAge.window
     real_deleted_at = PageEvents.deleted_at
     last = 2 ** 40
@@ -341,7 +344,7 @@ def test_typed_back_puts_the_oldest_copy_in_first(
                         real_deleted_at(self, turned(seq)))
     expect_caught(_typed_back(1500, ("edit",), ("delete",) * 2),
                   "model_agrees", "deletes_agree", "own_edits_never_conflict",
-                  "no_link_lost_unseen")
+                  "no_spurious_copy", "no_link_lost_unseen")
 
 
 def test_typed_back_leaves_a_title_that_named_no_page(
@@ -500,8 +503,7 @@ def test_the_card_follows_a_batchs_updates(monkeypatch: pytest.MonkeyPatch
 def test_planner_hashes_what_was_moved_into_a_delete(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A block moved under one the batch deletes is left out of the
-    delete's hash. As few as one example in forty reaches it, hence the
-    count."""
+    delete's hash."""
     real = batch._BlockModel.apply
 
     def no_moves_in(self: batch._BlockModel, op: BlockOp) -> None:
@@ -509,7 +511,7 @@ def test_planner_hashes_what_was_moved_into_a_delete(
             real(self, op)
 
     monkeypatch.setattr(batch._BlockModel, "apply", no_moves_in)
-    expect_caught(settings(TEETH, max_examples=1000)(
+    expect_caught(settings(TEETH, max_examples=200)(
         given(st.data())(batch_marks)),
         "every_delete_is_guarded")
 

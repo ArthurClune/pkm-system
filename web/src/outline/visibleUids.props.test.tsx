@@ -29,7 +29,12 @@ function renderedRows(blocks: BlockNode[], focus: BlockUid | null): BlockUid[] {
   return rows;
 }
 
-const caseArb = fc.record({ tree: treeArb, pick: fc.nat(), focused: fc.boolean() });
+const FLOOR = 15;
+
+const caseArb = fc.record({
+  tree: treeArb, pick: fc.nat(),
+  focus: fc.constantFrom("none", "none", "any", "any", "hidden"),
+});
 
 describe("visibleUids", () => {
   test("is the block rows the editor renders, in order", async () => {
@@ -37,7 +42,7 @@ describe("visibleUids", () => {
       collapsedTable: 0, collapsedPlain: 0, invalidMacro: 0, tableFocus: 0,
       hiddenFocus: 0, noFocus: 0, nested: 0, heading: 0, numbered: 0, direct: 0,
     };
-    await fc.assert(fc.property(caseArb, ({ tree, pick, focused }) => {
+    await fc.assert(fc.property(caseArb, ({ tree, pick, focus }) => {
       const nodes = allNodes(tree);
       const uids = nodes.map((n) => n.uid);
       const everything = modelRows(tree, () => true);
@@ -51,9 +56,15 @@ describe("visibleUids", () => {
       expect(selectableUids(tree)).toEqual(none);
 
       // With focus f, the tables on f's ancestor path show their cells.
-      const f = focused ? uids[pick % uids.length] : null;
+      const rowsAt = (at: BlockUid): BlockUid[] => {
+        const path = new Set(pathTo(tree, at));
+        return modelRows(tree, (uid) => path.has(uid));
+      };
+      const hidden = focus === "hidden" ? uids.filter((u) => !rowsAt(u).includes(u)) : [];
+      const from = hidden.length > 0 ? hidden : uids;
+      const f = focus === "none" ? null : from[pick % from.length];
       const chain = new Set(f ? pathTo(tree, f) : []);
-      const expected = modelRows(tree, (uid) => chain.has(uid));
+      const expected = f ? rowsAt(f) : none;
       expect(renderedRows(tree, f)).toEqual(expected);
 
       // The direct oracle: focus the one table there is and the render is
@@ -82,9 +93,8 @@ describe("visibleUids", () => {
       }
     }), { numRuns: 300 });
     for (const [name, count] of Object.entries(tally)) {
-      // hiddenFocus is the scarcest label: its floor is about half its
-      // lowest count over 26 runs (26). The rest sit far above 15.
-      expect(count, name).toBeGreaterThan(name === "hiddenFocus" ? 12 : 15);
+      // At most half the lowest count of every label over 200 runs.
+      expect(count, name).toBeGreaterThan(FLOOR);
     }
   }, 60_000);
 });

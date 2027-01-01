@@ -295,6 +295,12 @@ Rules a change to the gate must keep:
   a `Reach` (`props/reach.ts`) after a passing run. The `with_floors`
   docstring owns the recipe for setting a floor (`PKM_FLOOR_LOG`, or
   `PROPTEST_REACH_LOG` on the web).
+- **A case with a floor is built by the generator in a share of the
+  examples**, with the draws around it left free. A run holds far fewer
+  separate examples than its count says, so a case left to chance misses its
+  floor now and then with nothing wrong. In a state machine no single rule may
+  own such a case, because Hypothesis turns rules off for whole examples:
+  `OpsMachine` plans its scenes for turns (`_plays_a_scene`).
 - A generator draws only from Hypothesis or fast-check. A draw steered by
   other state, such as the reach tally, no longer replays from its seed.
 - Each web suite prints one `fault warnings` line, and an `UNEXPECTED` entry

@@ -446,7 +446,7 @@ def todo_tree(draw: st.DrawFn, uids: Sequence[BlockUid]) -> list[MBlock]:
 
 @st.composite
 def mark_batch(draw: st.DrawFn, blocks: list[MBlock], page: str) -> list[dict]:
-    """2-10 `pkm batch` items (`create`, `todo`, `update`, `mark`, `move`,
+    """2-12 `pkm batch` items (`create`, `todo`, `update`, `mark`, `move`,
     `delete`) over the stored `blocks`, creates and moves landing on `page`.
     Every create has an alias, and half the commands go back to a block the
     batch has written, so a mark often follows an update, a create or a
@@ -455,7 +455,11 @@ def mark_batch(draw: st.DrawFn, blocks: list[MBlock], page: str) -> list[dict]:
     or above the place it named, or above a block that stayed put, so a
     delete's subtree often holds what a move changed or failed to change.
     Some moves are cycles, name no block, or go under a deleted one: the
-    server skips those, and a create under a deleted block."""
+    server skips those, and a create under a deleted block.
+
+    One batch in four also has two items added for a delete that takes a
+    block moved into its subtree, with what is drawn before, between and
+    after them: free draws seldom give both on blocks that fit."""
     # each block's parent, by the spec a command would name the block with
     parents: dict[str, str | None] = {b.uid: b.parent for b in blocks}
     on_page = {b.uid for b in blocks if b.page == page}
@@ -494,9 +498,46 @@ def mark_batch(draw: st.DrawFn, blocks: list[MBlock], page: str) -> list[dict]:
         kids = [k for k, parent in parents.items() if parent == key]
         return [key, *(u for kid in kids for u in under(kid))]
 
+    def moves_in() -> list[tuple[str, str]]:
+        """Each block that can move, with each block it can move under
+        that is neither above it nor below it."""
+        return [(key, nest) for nest in parents
+                if nest in on_page or nest.startswith("{{")
+                for key in parents
+                if nest not in above(key) and key not in above(nest)]
+
     items: list[dict] = []
-    for i in range(draw(st.integers(2, 10))):
+
+    def delete(key: str) -> None:
+        items.append({"command": "delete", "params": {"uid": key}})
+        for gone in under(key):
+            del parents[gone]
+            dead.append(gone)
+
+    steps = ["drawn"] * draw(st.integers(2, 10))
+    if draw(st.integers(0, 3)) == 3:
+        first = draw(st.integers(0, len(steps)))
+        steps.insert(draw(st.integers(first, len(steps))), "delete")
+        steps.insert(first, "move in")
+    # the block moved, and those that were not above it and now are
+    taken: tuple[str, list[str]] | None = None
+    for i, step in enumerate(steps):
         named = bool(parents or dead)
+        if step == "move in" and (pairs := moves_in()):
+            key, nest = draw(st.sampled_from(pairs))
+            was_above = above(key)
+            taken = key, [k for k in above(nest) if k not in was_above]
+            destinations.append(nest)
+            parents[key] = nest
+            items.append({"command": "move", "params": {
+                "uid": key, "page": page, "parent": spec(nest)}})
+            continue
+        if step == "delete" and taken is not None:
+            hosts = [k for k in taken[1]
+                     if k in parents and taken[0] in under(k)]
+            if hosts:
+                delete(draw(st.sampled_from(hosts)))
+                continue
         command = _weighted(draw, [
             (2, "create"), (1, "todo"), (3 if named else 0, "update"),
             (5 if named else 0, "mark"), (4 if parents else 0, "move"),
@@ -532,12 +573,9 @@ def mark_batch(draw: st.DrawFn, blocks: list[MBlock], page: str) -> list[dict]:
         elif command == "delete":
             hosts = [k for d in destinations if d in parents
                      for k in above(d)]
-            key = draw(st.sampled_from(_weighted(draw, [
-                (2 if hosts else 0, hosts), (1, list(parents))])))
-            params = {"uid": key}
-            for gone in under(key):
-                del parents[gone]
-                dead.append(gone)
+            delete(draw(st.sampled_from(_weighted(draw, [
+                (2 if hosts else 0, hosts), (1, list(parents))]))))
+            continue
         else:
             key = target()
             written.append(key)

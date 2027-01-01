@@ -1,23 +1,23 @@
 ---
 # pkm-m8rc
 title: Text typed into a line after the local database dies lands behind its older text, and the page stays on Loading
-status: todo
+status: scrapped
 type: bug
 priority: normal
 created_at: 2027-01-01T14:41:08Z
-updated_at: 2027-01-01T16:04:44Z
+updated_at: 2027-01-01T17:16:40Z
 ---
 
 ## Symptom
 
 Both need the replica's worker to die while an edit it has stored is not yet on the server.
 
-Neither text is lost. **The line ends with the older text, and the newer one is kept in a conflict copy on the day's note.** Nothing on screen says so.
+Both texts reach the server, save in the case at the end of this section. **The line ends with the older text, and the newer one is kept in a conflict copy on the day's note.** Nothing on screen says so.
 
 - **Text leaves its line.** What is typed afterwards into that same line, on a page that is still open, is gone from it after the reload. The line shows the older text. The newer text is on the day's note under a `[[conflict]]` header ("edit to a block the server no longer has" for a new line, "overwritten by" for an old one). The banner says only "Your changes are still being saved to the server." A new line typed then is kept.
 - **The page does not load.** Opened from a link in the same page load, it stays on "Loading…" until the app is reloaded.
 
-Where the edit was stored by an earlier page load, its text also goes from the open page as the worker dies, and keys typed into a line that goes with it are lost.
+**Words can be lost in one narrow case.** Where the edit was stored by an earlier page load, its text goes from the open page as the worker dies. If that edit made the line, the line goes too, and keys typed into it after that are neither sent nor kept on the device.
 
 ## Cause
 
@@ -43,17 +43,19 @@ In Chromium, with the worker ended by hand:
 
 No handler in the worker throws outside a promise, and filling its JS heap in Chromium ended the whole page. So no ordinary way to the `error` event in mid-session is known. Not tried on WebKit.
 
-## Proposed fix, to be decided
+## The fix that was not built
 
-When the queue finds the replica dead, it moves the batches it knows to be stored and undelivered into the lane, ahead of what is typed later. They keep their batch ids, so the rows left in the file are answered from `applied_batches` at the next page load. They keep their `seen_seq`, or one made before a rename elsewhere would make the old page again. Their tickets are then settled by the delivery, which also ends the wait on "Loading…".
+On finding the replica dead, the queue could move the batches it knows to be stored into the lane, ahead of what is typed later, under the ids and with the `seen_seq` they have. Their delivery would also end the wait on "Loading…".
 
-This changes the order in which batches are sent, so it is not built. Whether to build it or to accept the order waits for a decision.
+## Reasons for Scrapping
 
-## To settle
+Accepted as it is (Arthur, 2027-01-01). Nothing was built.
 
-- [x] Why a later edit to the stored line is lost, when a new line is kept
-- [ ] Whether stored batches go out from memory, ahead of the lane, once the replica is dead
-- [ ] Whether those an earlier page load left go too. `forgetLeftoverWrites` takes them off the page today
-- [ ] Contract and doc rows, with the property exemptions above taken out and a mutant that leaves the rows behind
-- [ ] Whether the page should be read from the server with those writes put on it, as is done for a query. Needed only where delivery stays held: a `poison` or `startup` claim, or a server that refuses for a time
-- [ ] A view whose page was renamed elsewhere is held until the reload in this case. With delivery the hold ends by itself: docs/architecture/contracts/frontend-editor.md, A page renamed elsewhere
+- **What happens to each text.** The line ends with the older text. The newer one is in a conflict copy on the day's note, unless it had put the line back to the text the older one started from. Keys typed into a new line that an earlier page load left, and that goes as the worker dies, are lost.
+- **The page that stays on "Loading…"** has the same cause, and is accepted with it. A reload ends it and sends the edit.
+- **No ordinary way for the worker to end in mid-session was found.** Tried in Chromium only. Safari, and an iPad after sleep, are untested.
+- **The fix would change the order in which batches are sent**, which is too much for a fault not seen in use.
+
+The limit is stated in docs/architecture/sync-recovery.md, Rows left in a replica that died. The hold on a view whose page was renamed elsewhere stays (`isHeld`, web/src/outline/outlineSessions.ts).
+
+**Reopen it on a sighting in real use:** the banner "Working online only — offline editing is unavailable for now" in the middle of a session, followed by a line that went back to older text after a reload, a `[[conflict]]` copy of words just typed, or a page that stayed on "Loading…".

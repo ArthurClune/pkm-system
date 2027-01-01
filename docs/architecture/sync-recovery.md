@@ -103,6 +103,27 @@ goes. WebKit can end the worker first, and a worker blocked for seconds can lose
 a draft in any browser. The header of `sync/unloadGuard.ts` gives the guard's
 limits, including the iOS standalone PWA, where it does not hold.
 
+### Rows left in a replica that died
+
+Once the replica is gone for the session, the lane goes out without the rows
+stored before. Those wait for the next page load
+([contract](contracts/sync-recovery.md#a-local-write-fails)). This order is an
+accepted limit. Sending the rows from memory instead would change the order of
+sending, for a death that no ordinary cause is known to bring about.
+
+| Typed after the death, into | After the reload |
+|---|---|
+| an old line whose row waits | [the older text has the line](contracts/sync-recovery.md#an-older-text-that-lands-last) |
+| a new line whose row waits | the older text has the line. The newer is on the day's note, since the server had no such block to edit |
+| another new line | the line is kept |
+| an old line whose row an earlier page load left | as the first row. The page showed the line without that row's text, so the newer text was typed onto what it had before |
+| a new line whose row an earlier page load left | **the keys are lost**: the line leaves the page with the replica, and they are neither queued nor copied to the device |
+
+In the last two the page is read from the server as the replica goes
+(`forgetLeftoverWrites`), and the server has not had those rows. A page with a
+row of this page load's own cannot be opened again before the reload
+([why](frontend-editor.md#per-title-outline-sessions)).
+
 ## When the replica cannot be opened
 
 Both failure paths are races between an outgoing worker and its replacement.

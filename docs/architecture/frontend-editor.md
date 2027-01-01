@@ -311,6 +311,10 @@ read the page before the feed has told of it. So over a page that is on screen
 "not found" waits for `TOLD_WITHIN_MS` (`useOutlinePageLoad.ts`): shown at once
 it would take the outline away, with its caret.
 
+Two limits, neither of which loses text. Two renames told before the first is
+drawn end on "Could not load". A click whose press ends the draft can miss its
+target, because the view goes before the button is released.
+
 A tab with no replica reads the feed for this alone (`sync/pageFeed.ts`). Its
 batches have no `seen_seq`, so a line it sends before it is told still makes the
 old page again.

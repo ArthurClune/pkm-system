@@ -230,6 +230,16 @@ describe("keeps a copy of another device's words", () => {
     expect(deleteBy(performUndo)).toEqual(["goat milk", "tea"]);
   });
 
+  it("when it writes beside one that a notice's Undo put back", () => {
+    elsewhere(create(N, "goat milk"));
+    aside(update(N, "oat milk"));
+    edit(remove(N));
+    performUndo(sync);
+    aside(update(N, "goat milk"));
+    elsewhere(update(N, "goat milk and tea"));
+    expect(deleteBy(performRedo)).toEqual(["goat milk and tea"]);
+  });
+
   it("in a line that a redo puts back, and moved away with them since", () => {
     edit(create(N, "list"));
     elsewhere(create(B, "tea", 0, N));
@@ -331,6 +341,16 @@ describe("keeps no copy", () => {
     edit(remove(N));
     performUndo(sync);
     aside(update(B, "oat milk"));
+    expect(deleteBy(performRedo)).toEqual([]);
+  });
+
+  it("of a word cut here that a notice's Undo put back before the redo", () => {
+    elsewhere(create(N, "goat milk"));
+    aside(update(N, "oat milk"));
+    edit(remove(N));
+    performUndo(sync);
+    aside(update(N, "goat milk"));
+    expect(live().map((b) => b.text)).toEqual(["first", "goat milk"]);
     expect(deleteBy(performRedo)).toEqual([]);
   });
 

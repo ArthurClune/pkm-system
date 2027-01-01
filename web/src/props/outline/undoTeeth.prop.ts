@@ -159,6 +159,20 @@ const MUTANTS: Record<string, MutantCase> = {
     (op, before) => (op.op === "create" ? [] : before)),
   "a write leaves the block to who made it": serverMutant(
     (op, before, after) => (op.op === "update_text" ? after : before)),
+  "a word put back here counts as the other device's": historyMutant(() => {
+    const others = new WeakMap<BlockAuthors, Set<string>>();
+    vi.spyOn(BlockAuthors.prototype, "take").mockImplementation(
+      function mutated(this: BlockAuthors, op, by, before, after) {
+        const texts = others.get(this) ?? new Set<string>();
+        others.set(this, texts);
+        const keeps = take.call(this, op, by, before, after);
+        if (op.op !== "update_text" || after.length === 0) return keeps;
+        const text = after[0][1];
+        if (this.of(op.uid).placed_by !== by) texts.add(text);
+        else if (texts.has(text)) this.copiedIn(op.uid);
+        return keeps;
+      });
+  }, "copy"),
   "a delete asks about the block alone, not those under it": serverMutant(
     (op, before) => (op.op === "delete" ? before.slice(0, 1) : before)),
   "a text goes to a block that is not on the page without a hash":

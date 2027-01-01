@@ -31,8 +31,9 @@ const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 180 unseeded runs, 2026-12-28, and over
   // 31 for those of blocks deleted and put back. Over 18 on 2027-01-01 for
-  // those of a page renamed.
+  // those of a page renamed, and over 44 for those of a word put back here.
   floors: {
+    "a delete's redo takes a word put back here": 0.019,
     "a delete's redo takes another device's words": 0.032,
     "a delete's redo takes nothing of another device's": 0.053,
     "a move delivered while the page is read": 0.059,
@@ -57,6 +58,7 @@ const REACH: Reach = {
     "made in a text with a word twice": 0.027,
     "made over a waiting write the server lacks": 0.24,
     "nothing to reverse": 0.019,
+    "one put back here, its block written in since": 0.0094,
     "one that another device wrote in there": 0.0065,
     "pressed while a replay is out": 0.17,
     "redo beside another change": 0.0068,
@@ -115,6 +117,33 @@ test.each([
       .toContain("redo puts back another device's words with a block");
     expect(reached)
       .toContain("a delete's redo takes nothing of another device's");
+  }
+});
+
+// A word of another device's that this tab cut and put back itself: its user
+// had it on screen both times.
+const cutHere = { ...newest, at: 1, how: "swap" };
+const theirWord = [step("make", newest), ...TAKEN, step("other", cutHere)];
+const cutAndGone = [...theirWord, step("write", cutHere),
+  step("remove", newest)];
+const unwrite = step("unwrite", newest);
+test.each([
+  ["a notice's Undo put it back while the redo waited", [false],
+   [...cutAndGone, step("undo"), step("redo"), ...TAKEN,
+    step("answer", { late: true }), unwrite]],
+  ["a notice's Undo put it back before the redo", [false, true],
+   [...cutAndGone, ...TAKEN, ...pressed("undo"), unwrite, ...TAKEN,
+    ...pressed("redo")]],
+  ["an undo put it back, and the redo of that was refused", [false, true],
+   [...theirWord, step("edit", { ...cutHere, with: null }), ...TAKEN,
+    step("remove", newest), ...TAKEN, ...pressed("undo"), ...pressed("undo"),
+    ...pressed("redo", step("refuse")), ...pressed("redo")]],
+])("a redone delete owes no copy of a word cut here: %s",
+   async (_, replicas, steps) => {
+  for (const replica of replicas) {
+    const { problems, reached } = await runUndo({ replica, steps });
+    expect(problems).toEqual([]);
+    expect(reached).toContain("a delete's redo takes a word put back here");
   }
 });
 

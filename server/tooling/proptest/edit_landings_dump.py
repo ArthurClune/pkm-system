@@ -66,6 +66,13 @@ AWAY = (Rename("Second", "Third"), Rename("Third", "Second"))
 SENT_AGAIN = (TYPED, *AWAY, Rename("Second", "Fourth"),
               Edit(0, ONE, MORE), Edit(0, MORE, ONE))
 
+# TWO was the block's text while another page had the title, and then a device
+# that had the first page sends it. Both pages are deleted by then.
+TWO = "[[Second]] [[Gamma]]"
+TWO_PAGES = (Edit(0, SEED, TWO), Delete("Second"), Rename("Beta", "Second"),
+             Edit(2, None, TWO), Delete("Second"),
+             Edit(0, "Second [[Gamma]]", "z"), Edit(0, "z", TWO))
+
 WALK: dict[str, tuple[Turn, ...]] = {
     "a renamed page: one step": (
         TYPED, Rename("Second", "Fourth"), Edit(0, ONE, MORE)),
@@ -165,9 +172,25 @@ TYPED_BACK: dict[str, tuple[Turn, ...]] = {
         TYPED, Rename("Second", "Fourth"), Edit(0, ONE, "[[Fifth]] x")),
     "the same, taken since, and no step": (
         TYPED, Rename("Beta", "Fifth"), Edit(0, ONE, "[[Fifth]] x")),
-    "no seen_seq, the client's own step with the block's age": (
+    "the client's own step with two ages, both to one page, no seen_seq": (
         *SENT_AGAIN, Edit(None, ONE, "one")),
     "the same step, with a seen_seq": (*SENT_AGAIN, Edit(0, ONE, "one")),
+    "two ages, a title gone by another delete": (
+        *TWO_PAGES, Edit(0, TWO, "[[Second]] x")),
+    "the same, no seen_seq": (*TWO_PAGES, Edit(None, TWO, "[[Second]] x")),
+    "two ages, a title gone by the same delete": (
+        Edit(0, SEED, TWO), Rename("Beta", "Fifth"), Delete("Second"),
+        Edit(0, "Second [[Gamma]]", "z"), Edit(0, "z", TWO),
+        Edit(0, TWO, "[[Second]] x")),
+    "two ages, a title gone by one, and a page's by the other": (
+        Edit(0, SEED, "[[Gamma]]"), Delete("Second"),
+        Rename("Beta", "Second"), Rename("Gamma", "Fifth"),
+        Edit(0, "[[Fifth]]", "z"), Edit(0, "z", "[[Gamma]]"),
+        Edit(3, "[[Gamma]]", "[[Second]] x")),
+    "two ages, a title that a page took between them": (
+        *SENT_AGAIN, Edit(3, ONE, "[[Third]] x")),
+    "two ages, a title that no page took": (
+        *SENT_AGAIN, Edit(3, ONE, "[[Fifth]] x")),
     "no seen_seq, the client's own step with its own age": (
         TYPED, Rename("Second", "Fourth"), Edit(0, ONE, MORE),
         Edit(None, MORE, "one")),
@@ -246,6 +269,12 @@ class _Run:
     def _snapshot(self) -> dict:
         return self._get("/api/sync/snapshot")
 
+    def _copies(self) -> int:
+        """The blocks the server made itself. The headers would not do: a
+        second copy about one block goes under the first one's."""
+        return sum(not b["uid"].startswith("pt_")
+                   for b in self._snapshot()["blocks"])
+
     def _post(self, load: str, synced: int | None, op: dict) -> str:
         batch = f"batch_case_{len(self.committed):02}"
         body: dict[str, object] = {
@@ -263,14 +292,14 @@ class _Run:
         elif isinstance(turn, Edit):
             hashed = ({} if turn.base is None
                       else {"base_text_hash": text_hash(turn.base)})
+            before = self._copies()
             batch = self._post(turn.load, turn.synced, {
                 "op": "update_text", "uid": FIXTURE_UIDS[0],
                 "text": turn.text, **hashed})
             text = next(b["text"] for b in self._snapshot()["blocks"]
                         if b["uid"] == FIXTURE_UIDS[0])
-            copied = any(c["batch_id"] == batch
-                         for c in self._get("/__proptest/conflicts"))
-            self.edits.append({"batch": batch, "text": text, "copy": copied})
+            self.edits.append({"batch": batch, "text": text,
+                               "copy": self._copies() > before})
         elif isinstance(turn, Create):
             self._post("a", turn.synced, {
                 "op": "create", "uid": f"pt_case_{len(self.committed)}",

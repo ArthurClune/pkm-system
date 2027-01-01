@@ -92,6 +92,13 @@ export function follow(title: CanonicalTitle, events: readonly PageEvent[]): Fat
   return { kind: seqs.length > 0 ? "moved" : "same", title: at, seqs };
 }
 
+/** Whether two readings of one title end at one page. Two pages can both be
+ * gone under one name, but not by one delete. */
+export const samePage = (a: Fate, b: Fate): boolean =>
+  a.kind === "gone" || b.kind === "gone"
+    ? a.seqs.at(-1) === b.seqs.at(-1)
+    : (a.kind === "unnamed") === (b.kind === "unnamed") && a.title === b.title;
+
 /** How old a sent text is: the events after `since`, up to `until`, count for
  * its titles. `seen` is its batch's seen_seq. */
 export interface TextAge { since: number; until: number; seen?: number }

@@ -9,8 +9,8 @@
 //     and has left it since;
 //   - no page had one of the edit's titles at its sync, and one has taken it
 //     since;
-//   - the edit has no seen_seq, and the edit before sent a text again that
-//     the block once had;
+//   - the edit before sent a text again that the block once had, and one of
+//     this one's titles was another page's by then;
 //   - the edit before left the block with the text sent, so nothing says that
 //     this one's is older than its sync, and a page has left one of its
 //     titles since then.
@@ -22,8 +22,8 @@ import type { BatchId, BlockUid, CanonicalTitle, ClientId, Sha256Hex } from "../
 import { isRefTitle, scanGrammar } from "../../grammar/scan";
 import { sha256Hex } from "../../replica/sha256";
 import { canonicalTitleOf, clientIdOf, shaOf, uidOf } from "../../test-helpers";
-import { asSynced, counting, type Fate, firstAfter, follow, type PageEvent, readAgain,
-         RECORD_RETENTION_MS, standingAt, type TextAge } from "./pageEvents";
+import { asSynced, counting, eventsAfter, type Fate, firstAfter, follow, type PageEvent, readAgain,
+         RECORD_RETENTION_MS, samePage, standingAt, type TextAge } from "./pageEvents";
 import type { AppliedRecord } from "./serverControl";
 import { record } from "./wire";
 
@@ -186,11 +186,15 @@ class Block {
       return (left.kind === "same" || left.kind === "moved") && had.includes(left.title) &&
         (fate.kind === "gone" || fate.title !== left.title);
     });
+    const asOf = (title: CanonicalTitle, since: number): Fate =>
+      follow(title, eventsAfter(standing, since).filter((e) => e.seq <= age.until));
+    const twoPages = first?.own !== undefined && linksOf(write.text).some((t) =>
+      !samePage(asOf(t, first.own ?? first.low), asOf(t, first.low)));
     const inDoubt = first !== undefined && (
       linksOf(write.text).some((t) => follow(t, eventsFor(t)).kind === "unnamed") ||
       steps.slice(1).some((s) => s.by !== null) ||
       (first.by !== null && (
-        (write.seen === undefined && first.own !== undefined) || first.by !== write.load ||
+        twoPages || first.by !== write.load ||
         moved.some((t) => readAgain(t, standing, age)))));
     const takesOut = had.some((title) => countOf(has, title) < countOf(had, title));
     const copy = write.base === undefined || lands === this.text ? null

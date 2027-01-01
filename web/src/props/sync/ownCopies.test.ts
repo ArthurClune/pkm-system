@@ -195,10 +195,11 @@ describe("a text the block held, or was sent, more than once", () => {
 
   test("the age the block gave it counts too, where that is lower", () => {
     // Second is Fourth's page until 40, then another one that takes its name.
+    // To the sixth edit it is either, by the two ages of the step before it.
     expect(copies(typed, ["Second", "Fourth"], ["Beta", "Third"], ...undone(0),
                   edit(15, text, "two"), ["Fourth", "Proptest"], ["Second", "Fourth"],
                   edit(15, "two", text), edit(45, text, more),
-                  edit(45, more, "[[Fourth]]", SECOND))).toEqual([6]);
+                  edit(45, more, "[[Fourth]]", SECOND))).toEqual([5, 6]);
   });
 
   // In the next two, a link read as of the last edit's sync would open a new
@@ -235,14 +236,15 @@ describe("a text the block held, or was sent, more than once", () => {
 
   test("a text sent again is as of its batch, not of the last event before it", () => {
     // Synced at 13, the fifth edit comes after the rename and before the third
-    // edit, whose age it takes: the sixth follows Second from 10, to Fourth.
+    // edit, whose age it takes: the sixth follows Second from 10, to Fourth,
+    // and keeps a copy, since from 13 it goes to Third.
     const turns = (then: string): number[] => copies(
       typed, ["Second", "Third"], beganAt(13, edit(0, text, more)),
       beganAt(15, edit(0, more, text)), ["Third", "Fourth"], ["Second", "Third"],
       edit(13, text, "two"), edit(13, "two", text), edit(13, text, more),
       edit(13, more, then, SECOND));
-    expect(turns("[[Second]]")).toEqual([6]);
-    expect(turns("[[Fourth]]")).toEqual([]);
+    expect(turns("[[Second]]")).toEqual([5, 6]);
+    expect(turns("[[Fourth]]")).toEqual([5]);
   });
 
   test("a text the block came back to is walked from the last time", () => {

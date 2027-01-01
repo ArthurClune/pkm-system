@@ -1,7 +1,8 @@
 // pattern: Imperative Shell
 // Floating assistant chat panel (bottom-right overlay; not a route).
 
-import { useEffect, useRef, useState, type Ref, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type Ref,
+         type RefObject } from "react";
 import { BlockRefProvider } from "../components/BlockRefProvider";
 import { InlineSegments } from "../components/InlineSegments";
 import { UntrustedContentContext } from "../contexts";
@@ -12,6 +13,7 @@ import { elapsedLabel } from "./elapsed";
 import { stripCaretBlockRefs } from "./normalizeRefs";
 import { replyBlocks } from "./replyBlocks";
 import { useAssistant, type PendingConfirm } from "./useAssistant";
+import { useKeyboardLift } from "./useKeyboardLift";
 import {
   formatTarget, quoteValue, type CurrentBlock, type PreviewOp, type WritePreview,
 } from "./writePreview";
@@ -310,6 +312,8 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   const assistant = useAssistant();
   const [draft, setDraft] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const { lift, onFocus } = useKeyboardLift(boxRef);
 
   // ticks the busy line's elapsed clock; idle/confirm renders no
   // clock, so no interval runs then
@@ -349,6 +353,7 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
   return (
     <section
       className="assistant-panel"
+      style={{ "--keyboard-lift": `${lift}px` } as CSSProperties}
       aria-label="Assistant"
       onKeyDown={(e) => {
         if (e.key === "Escape") {
@@ -445,7 +450,12 @@ export function AssistantPanel({ open, onClose }: { open: boolean; onClose: () =
           placeholder="Ask about your notes…"
           value={draft}
           rows={2}
+          ref={boxRef}
           onChange={(e) => setDraft(e.target.value)}
+          onFocus={onFocus}
+          // Before the browser's own focus, to which an iPad adds a scroll of
+          // the page. The press still places the caret.
+          onMouseDown={(e) => e.currentTarget.focus({ preventScroll: true })}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();

@@ -1484,12 +1484,14 @@ p.settings-note { font-size: 13px; color: var(--color-text-muted); margin-top: 6
 .assistant-panel {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: calc(16px + var(--keyboard-lift, 0px));
   z-index: var(--z-assistant);
   display: flex;
   flex-direction: column;
   width: min(420px, calc(100vw - 32px));
   height: min(560px, calc(100vh - 32px));
+  /* of the window without a phone browser's bars, which 100vh counts in */
+  max-height: calc(100% - 32px - var(--keyboard-lift, 0px));
   background: var(--color-bg-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-panel);

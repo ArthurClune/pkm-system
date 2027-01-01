@@ -1,11 +1,11 @@
 ---
 # pkm-do1o
 title: A tab left open on a renamed page makes the old page again when a line is added
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2027-01-01T03:29:35Z
-updated_at: 2027-01-01T10:40:11Z
+updated_at: 2027-01-01T13:45:17Z
 ---
 
 A tab stays on `/page/<old title>` after another device renames the page. It

@@ -217,7 +217,7 @@ async function page(name: string, options: PageOptions = {}) {
   session.actions.subscribeLocal((batch) => { told.push(batch); });
   const end = () => { session.dispose(); void real.dispose(); };
   ends.push(end);
-  return { session, calls, told, reported, outlines, unstored,
+  return { session, replica, calls, told, reported, outlines, unstored,
            die: () => { env.kill(owner); end(); } };
 }
 
@@ -743,6 +743,51 @@ describe("a draft with a title the server refuses", () => {
     expect(locksBut("next")).toEqual([]);
     expect(kept()).toEqual(["d1"]);
   });
+});
+
+/** Two tabs that end, the first of which has to let the second go ahead: a
+ * poison claim comes while it is in line behind an edit. */
+async function firstLosesItsTurn(
+  ...writes: [(store: UnstoredStore) => void, (store: UnstoredStore) => void]
+) {
+  const first = await otherPage("first", writes[0]);
+  const second = await otherPage("second", writes[1]);
+  const stored = defer<void>();
+  const next = await page("next");
+  const { enqueue } = next.replica;
+  next.replica.enqueue = async (...args) => {
+    await stored.promise;
+    return enqueue(...args);
+  };
+  await next.session.startup();
+  await next.session.onSocketStatus(true);
+  next.session.actions.enqueue([typed(OTHER, "two more", "two")]);
+  first.die();
+  await turn();
+  next.session.queue.pause("poison");
+  second.die();
+  await turn();
+  stored.resolve();
+  await turn();
+  await turn();
+  expect(next.calls).toEqual([]);
+  next.session.queue.resume("poison");
+  await vi.waitFor(() => { expect(next.calls).toHaveLength(2); });
+  await turn();
+  return next;
+}
+
+test("two tabs' refused drafts are both shown, whichever is put back first",
+async () => {
+  const next = await firstLosesItsTurn(refusedDraft("d1"), refusedDraft("d2"));
+  const shown = next.outlines.showRefused.mock.calls;
+  expect(shown.map(([draft]) => draft.id)).toEqual(["d2", "d1"]);
+  expect(kept()).toEqual(["d1", "d2"]);
+  expect(locksBut("next").sort()).toEqual(["first", "second"]);
+  shown.forEach(([, forget]) => { forget(); });
+  await turn();
+  expect(kept()).toEqual([]);
+  expect(locksBut("next")).toEqual([]);
 });
 
 describe("one of two drafts that cannot be shown", () => {

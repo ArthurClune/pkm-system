@@ -113,8 +113,9 @@ uses others' only for live views. An ordinary pull refetches no view
 row delete, so a pull already in flight can accept its window
 ([below](#windows-and-the-pending-queue)).
 
-`seen_seq` is the replica's cursor at enqueue, which the server uses to drop
-edits that predate a page delete
+`seen_seq` is the replica's cursor at enqueue. The server reads the batch's
+titles as of it, so that an edit from before a page's rename or delete follows
+the page
 ([write-path.md § Stale batches](write-path.md#stale-batches)). `enqueueBatch`
 records it in `pending_seen` only when the replica has a generation. A batch
 with no row, such as a carried one, posts without it and counts as current. A

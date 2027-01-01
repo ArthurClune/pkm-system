@@ -30,7 +30,7 @@ from pkm.importer.report import ImportReport, render
 from pkm.importer.rows import Rows, to_rows
 from pkm.importer.titles import sanitize_export_titles
 from pkm.schema import DDL
-from pkm.server.store import RewriteTextLimitError
+from pkm.server.page_changes import RewriteTextLimitError
 from pkm.server.title_migration import (
     BlockedTitleMigration,
     apply_title_migration,

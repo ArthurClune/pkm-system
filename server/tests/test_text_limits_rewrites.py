@@ -267,7 +267,7 @@ def test_title_migration_maps_the_error(client, seeded_config, monkeypatch):
     assert audit.status_code == 200, audit.text
     over = TextLimitViolation("length", 1_000_001, 1_000_000)
     monkeypatch.setattr(
-        "pkm.server.store.rewrite_text_limit_violation",
+        "pkm.server.page_changes.rewrite_text_limit_violation",
         lambda before, after: over if after == "see [[Acme]]" else None)
     r = client.post("/api/migrations/title-canonicalization",
                     json={"audit_digest": audit.json()["digest"]})

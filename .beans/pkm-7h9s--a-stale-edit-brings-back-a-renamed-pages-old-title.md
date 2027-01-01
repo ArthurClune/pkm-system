@@ -1,11 +1,11 @@
 ---
 # pkm-7h9s
 title: A stale edit brings back a renamed page's old title
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T17:37:24Z
-updated_at: 2026-12-27T20:00:39Z
+updated_at: 2027-01-01T10:16:07Z
 ---
 
 A user types in a block, and a page it links is then renamed. An offline device's edit of the older text puts the old title back in the link, and with it an empty page of that name. If another page has taken the old title, the link opens that one instead.
@@ -48,3 +48,21 @@ One form of the first case is worse than before pkm-qjel, which made the edit's 
 4. The device sends `see [[A]] x` with its old `seen_seq`.
 
 The block then reads `see [[D]] x` and opens the page that was F. Plain text was the safer wrong answer; the right one is `[[E]]`. The overwritten text is kept either way. If the block has no other link that ends up as `[[D]]`, the edit's link goes plain, as before (`replay_core.stale_unlink_titles`).
+
+## Summary of Changes
+
+**Seen as:** an offline device syncs, and a renamed page's old title is back in a
+link, with an empty page of that name, or the link opens another page that has
+taken the title.
+
+**Cause:** two. A rename was noted against the text the block held, so an edit of
+a text that someone had typed over, or one that added the link, found no note.
+And the walk through the block's notes could go back in time, from the third of
+three renames to the second.
+
+**Fix:** the record of renames and deletes says where a title went, whatever the
+block held (pkm-tjfz). The notes carry journal positions, and the walk takes a
+step only if it starts no earlier than the last one ended.
+
+**The rule:** `docs/architecture/write-path.md`, Bringing a text up to date, and
+The walk. The case under "After another page's delete" is followed the same way.

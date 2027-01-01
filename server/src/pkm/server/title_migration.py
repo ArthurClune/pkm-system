@@ -23,13 +23,14 @@ from pkm.title_migration_core import (
     noncanonical_titles,
 )
 from pkm.server.db import open_db, read_txn, write_txn
-from pkm.server.store import (
+from pkm.server.page_changes import (
     append_page_without_rewrite,
     retitle_page_without_rewrite,
     retitle_sidebar_entry,
     rewrite_snapshotted_blocks,
 )
 from pkm.server.sync_meta import (
+    latest_seq,
     plain_space_title_canonicalization_active,
     rotate_database_generation,
     set_plain_space_title_canonicalization,
@@ -172,7 +173,7 @@ def apply_title_migration(
 ) -> TitleMigrationApplyResponse:
     """Re-audit, migrate, activate, and rotate generation in one write
     transaction. A rewritten block over a text limit raises
-    store.RewriteTextLimitError and rolls the whole transaction back."""
+    page_changes.RewriteTextLimitError and rolls the whole transaction back."""
     if db.in_transaction:
         raise RuntimeError("title migration apply cannot run inside a caller transaction")
 
@@ -213,6 +214,7 @@ def apply_title_migration(
             old: new for old, new in plan.replacements.items()
         }
 
+        base_seq = latest_seq(db)
         pages_retitled = 0
         for group in plan.groups:
             if not group.has_clean_twin:
@@ -248,7 +250,8 @@ def apply_title_migration(
             retitle_sidebar_entry(db, retitle.title, retitle.canonical_title)
 
         blocks_rewritten = rewrite_snapshotted_blocks(
-            db, snapshots, replacements, now_ms, title_reader(db)
+            db, snapshots, replacements, now_ms, title_reader(db),
+            base_seq=base_seq, after_seq=None
         )
         set_plain_space_title_canonicalization(db, active=True)
         generation = rotate_database_generation(db)

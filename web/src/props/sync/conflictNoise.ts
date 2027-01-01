@@ -28,12 +28,15 @@
 // delete only while that record lasts (contracts/write-path.md
 // § Conflicts); past the retention it meets the ordinary conflict path.
 // CrossMidnight can move the clock that far while an edit is on its way.
+//
+// Nor is one that a device's own edits leave where the server cannot tell a
+// link the device takes out from one typed since (ownCopies.ts).
 import type { BatchId, BlockUid, CanonicalTitle, ClientId } from "../../api/brands";
 import { extractRefs } from "../../grammar/refs";
 import { uidOf } from "../../test-helpers";
-import { RECORD_RETENTION_MS } from "./deleteWins";
-import type { ConflictRecord, DeleteRecord, RenameRecord } from "./serverControl";
-import { record } from "./wire";
+import { type BlockWrite, blockWrites, ownCopies } from "./ownCopies";
+import { pageEvents, RECORD_RETENTION_MS } from "./pageEvents";
+import type { AppliedRecord, ConflictRecord, DeleteRecord, RenameRecord } from "./serverControl";
 
 const OVERWRITTEN = / — overwritten by \(\(([^()\s]+)\)\)$/;
 
@@ -46,7 +49,7 @@ export function overwrittenTarget(header: string): BlockUid | null {
 
 export interface ConflictNoiseRun {
   /** applied_batches in commit order, each with the clock it ran at. */
-  applied: readonly { batch_id: BatchId; applied_at: number }[];
+  applied: readonly AppliedRecord[];
   /** Client name -> the request bodies its transport committed, by batch. */
   committedBy: ReadonlyMap<string, ReadonlyMap<BatchId, string>>;
   /** Batches sent from a client's in-memory lane after a failed local write. */
@@ -58,23 +61,21 @@ export interface ConflictNoiseRun {
   deletes: readonly DeleteRecord[];
 }
 
-/** One applied batch's text writes: its client and, for each uid it
- * created or update_text'ed, the texts it sent. */
-interface TextWrite { batch: BatchId; client: string; texts: Map<BlockUid, string[]> }
+/** One applied batch's text writes: its client and, for each uid it created or
+ * update_text'ed, what it sent. */
+interface TextWrite {
+  batch: BatchId;
+  client: string;
+  texts: Map<BlockUid, BlockWrite[]>;
+}
 
 function textWrites(run: Pick<ConflictNoiseRun, "applied" | "committedBy">): TextWrite[] {
   return run.applied.flatMap(({ batch_id }) => [...run.committedBy].flatMap(([client, committed]) => {
     const body = committed.get(batch_id);
     if (body === undefined) return [];
-    const parsed = record(JSON.parse(body), "committed body");
-    const ops: unknown[] = Array.isArray(parsed.ops) ? parsed.ops : [];
-    const texts = new Map<BlockUid, string[]>();
-    for (const raw of ops) {
-      const op = record(raw, "committed op");
-      if ((op.op !== "create" && op.op !== "update_text") || typeof op.uid !== "string" ||
-          typeof op.text !== "string") continue;
-      const uid = uidOf(op.uid);
-      texts.set(uid, [...texts.get(uid) ?? [], op.text]);
+    const texts: TextWrite["texts"] = new Map();
+    for (const { uid, write } of blockWrites(batch_id, body)) {
+      texts.set(uid, [...texts.get(uid) ?? [], write]);
     }
     return [{ batch: batch_id, client, texts }];
   }));
@@ -175,7 +176,7 @@ function rewriteExpired(run: ConflictNoiseRun, writes: readonly TextWrite[],
   const sent = writes.flatMap((w) => {
     const row = at.get(w.batch) ?? landed;
     return row < landed ? (w.texts.get(uid) ?? [])
-      .map((text) => ({ text, ms: run.applied[row].applied_at })) : [];
+      .map(({ text }) => ({ text, ms: run.applied[row].applied_at })) : [];
   });
   const base = sent.at(-1)?.text;
   const basedAt = sent.find((s) => s.text === base)?.ms ?? Infinity;
@@ -193,21 +194,49 @@ function rewriteExpired(run: ConflictNoiseRun, writes: readonly TextWrite[],
     p.ord > r.ord && p.at > r.at + RECORD_RETENTION_MS));
 }
 
-/** One finding per overwritten header about a block fewer than two clients
- * wrote, unless a lane write of its client caused it or the rewrite its
- * edit missed had expired. */
-export function conflictNoise(run: ConflictNoiseRun): string[] {
+/** Whether the contract has the server keep a copy where `batch` edits
+ * `uid`, a block that only one device writes. Where the batch edits it twice,
+ * a copy due at either edit excuses one at the other: the header log does not
+ * say which edit wrote it. */
+function ownEditsCopy(run: ConflictNoiseRun, writes: readonly TextWrite[],
+                      batch: BatchId, uid: BlockUid): boolean {
+  const mine = writes.flatMap((w) => w.texts.get(uid) ?? []);
+  return ownCopies(mine, pageEvents(run.renames, run.deletes), run.applied).has(batch);
+}
+
+type Excuse = "two editors" | "lane" | "expired" | "own edits";
+
+/** Each overwritten header of the run, the block it is about, who wrote that
+ * block's text, and why it is no noise, null where it is. */
+function judged(run: ConflictNoiseRun):
+    { conflict: ConflictRecord; target: BlockUid; who: string[]; excuse: Excuse | null }[] {
   const writes = textWrites(run);
   const editors = textEditors(run);
-  return run.conflicts.flatMap((c) => {
-    const target = overwrittenTarget(c.text);
+  return run.conflicts.flatMap((conflict) => {
+    const target = overwrittenTarget(conflict.text);
     if (target === null) return [];
     const who = [...(editors.get(target) ?? [])].sort();
-    if (who.length >= 2) return [];
-    if (c.batch_id !== null && (laneCaused(writes, run.lane, c.batch_id, target) ||
-                                rewriteExpired(run, writes, c.batch_id, target))) return [];
-    return [`${c.batch_id ?? "an unrecorded batch"} overwrote ${target} as a conflict` +
-            ` (header ${c.header_uid}),` +
-            ` but ${who.length === 0 ? "no client" : `only ${who[0]}`} wrote its text`];
+    const batch = conflict.batch_id;
+    const excuse = who.length >= 2 ? "two editors"
+      : batch === null ? null
+        : laneCaused(writes, run.lane, batch, target) ? "lane"
+          : rewriteExpired(run, writes, batch, target) ? "expired"
+            : ownEditsCopy(run, writes, batch, target) ? "own edits" : null;
+    return [{ conflict, target, who, excuse }];
   });
+}
+
+/** How many overwritten headers of the run nothing but `excuse` allows, for
+ * the tally. */
+export const excusedBy = (run: ConflictNoiseRun, excuse: Excuse): number =>
+  judged(run).filter((c) => c.excuse === excuse).length;
+
+/** One finding per overwritten header about a block fewer than two clients
+ * wrote, unless a lane write of its client caused it, the rewrite its edit
+ * missed had expired, or the contract has the client's own edits leave it. */
+export function conflictNoise(run: ConflictNoiseRun): string[] {
+  return judged(run).filter((c) => c.excuse === null).map(({ conflict: c, target, who }) =>
+    `${c.batch_id ?? "an unrecorded batch"} overwrote ${target} as a conflict` +
+    ` (header ${c.header_uid}),` +
+    ` but ${who.length === 0 ? "no client" : `only ${who[0]}`} wrote its text`);
 }

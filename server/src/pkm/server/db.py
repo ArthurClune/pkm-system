@@ -41,6 +41,11 @@ def _ensure_schema_migrations(con: Db) -> None:
         con.execute(
             "ALTER TABLE block_rewrites ADD COLUMN kind TEXT NOT NULL"
             " DEFAULT 'retitle' CHECK(kind IN ('retitle','unlink','inline'))")
+    for col, decl in (("base_seq", "INTEGER"), ("after_seq", "INTEGER"),
+                      ("copy_seq", "INTEGER"), ("sent_by", "TEXT"),
+                      ("own_base_seq", "INTEGER")):
+        if col not in rewrite_columns:
+            con.execute(f"ALTER TABLE block_rewrites ADD COLUMN {col} {decl}")
     _ensure_changes_page_id(con)
     _ensure_todo_index(con)
 

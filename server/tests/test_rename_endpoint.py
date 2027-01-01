@@ -5,13 +5,14 @@ import pytest
 
 from rawread import read
 from pkm.server.db import open_db
-from pkm.server.store import (
+from pkm.server.page_changes import (
     append_page_without_rewrite,
     retitle_page_without_rewrite,
     rewrite_snapshotted_blocks,
 )
 from pkm.server.sync_meta import title_reader
-from pkm.test_data.ids import canonical_title_of, page_id_of, raw_title_of, uid_of
+from pkm.test_data.ids import (canonical_title_of, page_id_of, raw_title_of,
+                               seq_of, uid_of)
 from pkm.contracts.ops import PageId
 from pkm.database import connect
 
@@ -123,6 +124,19 @@ def test_rename_to_unspellable_title_422(client, title_text):
     assert r.status_code == 422
     assert "unsupported page-title syntax" in r.json()["detail"]
     assert client.get("/api/page/AI").status_code == 200
+
+
+def test_a_merge_into_an_old_page_with_a_backtick_is_refused(
+        client, seeded_config):
+    con = open_db(seeded_config.db_path)
+    try:
+        con.execute("INSERT INTO pages(title) VALUES ('a`b')")
+        con.commit()
+    finally:
+        con.close()
+    r = _rename(client, "AI", "a`b", allow_merge=True)
+    assert r.status_code == 422
+    assert "unsupported page-title syntax" in r.json()["detail"]
 
 
 def test_rename_follows_a_padded_ref_once_plain_space_titles_are_active(
@@ -350,9 +364,9 @@ def test_rename_holds_the_write_lock_from_its_snapshot_on(
     blocks and its UPDATE would be ordered before the rename yet never have
     its [[link]] rewritten. The route must hold the write lock across the
     snapshot, so that second writer is refused until the rename commits."""
-    from pkm.server import store
+    from pkm.server import page_changes
 
-    real_snapshot = store._snapshot_referencing_blocks
+    real_snapshot = page_changes._snapshot_referencing_blocks
     outcome = {}
 
     def racing(db, page_id: PageId):
@@ -370,7 +384,7 @@ def test_rename_holds_the_write_lock_from_its_snapshot_on(
             con2.close()
         return snapshots
 
-    monkeypatch.setattr(store, "_snapshot_referencing_blocks", racing)
+    monkeypatch.setattr(page_changes, "_snapshot_referencing_blocks", racing)
     r = _rename(client, "Machine Learning", "ML Stuff")
     assert r.status_code == 200
     assert outcome == {"locked": True}
@@ -485,6 +499,8 @@ def test_rewrite_snapshots_updates_and_reindexes_each_block_once(seeded_config):
          "Paper": raw_title_of("Machine Learning")},
         9_003,
         title_reader(db),
+        base_seq=seq_of(0),
+        after_seq=None,
     )
 
     assert rewritten == 1

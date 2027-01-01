@@ -1,14 +1,12 @@
-"""page_deletions: user page deletes leave a title + journal seq record that
-stale_titles reads back; daily pages and the journal cleanup record nothing."""
+"""page_deletions: a user's page delete leaves its title and journal seq;
+daily pages and the journal cleanup record nothing. `test_page_events.py` has
+the load that reads them back."""
 from __future__ import annotations
 
 from datetime import date, timedelta
 
 from pkm.contracts.daily import title_for_date
 from pkm.database import connect
-from pkm.schema import DDL
-from pkm.server.store import stale_titles
-from pkm.test_data.ids import seq_of
 
 
 def _rows(config, sql, params=()):
@@ -66,16 +64,3 @@ def test_rename_leaves_old_rows_for_the_delete_path(client, seeded_config):
     titles = [r[0] for r in _rows(seeded_config,
                                   "SELECT title FROM page_deletions")]
     assert titles == ["Old"]
-
-
-def test_stale_titles():
-    db = connect(":memory:")
-    db.executescript(DDL)
-    db.executemany("INSERT INTO page_deletions VALUES (?,?,0)",
-                   [("A", 10), ("B", 20)])
-    db.execute("INSERT INTO changes(seq, kind, entity_id) VALUES (25,'page','x')")
-    assert stale_titles(db, None) == frozenset()
-    assert stale_titles(db, seq_of(10)) == {"B"}
-    assert stale_titles(db, seq_of(9)) == {"A", "B"}
-    assert stale_titles(db, seq_of(20)) == frozenset()
-    assert stale_titles(db, seq_of(26)) == {"A", "B"}

@@ -81,12 +81,22 @@ class Row(TypedDict, total=False):
     rewrite_old_text: str
     rewrite_new_text: str
     rewrite_created_at: int
+    base_seq: SyncSeq | None
+    after_seq: SyncSeq | None
+    copy_seq: SyncSeq | None
+    sent_by: ClientId | None
+    own_base_seq: SyncSeq | None
     # conflict_headers
     target_uid: BlockUid
     day: str
     header_uid: BlockUid
     # page_deletions
     deleted_at: int
+    # page_renames
+    old_title: CanonicalTitle
+    new_title: CanonicalTitle
+    merged: int
+    renamed_at: int
     # block_authors
     made_by: ClientId | None
     placed_by: ClientId | None
@@ -104,6 +114,12 @@ class Row(TypedDict, total=False):
     attribute_title: CanonicalTitle | None
     next_sidebar_order_idx: SidebarOrderIdx
     latest_seq: SyncSeq
+    # A rename, merge or delete of a page, whichever table holds it. All NULL
+    # on the row that gives the journal head alone, and `event_to` on a delete
+    event_seq: SyncSeq | None
+    event_from: CanonicalTitle | None
+    event_to: CanonicalTitle | None
+    event_merged: int | None
     # The proptest sync server's own logs (tooling/proptest/sync_server.py)
     applied_rowid: int
     after_batch_rowid: int

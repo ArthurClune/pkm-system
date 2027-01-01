@@ -4,9 +4,12 @@
 // run and a correctly handled bad batch must pass. If a broken scenario passes,
 // the oracle is blind and the gate fails before the property runs.
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import type { BatchId } from "../../api/brands";
+import type { BatchId, SyncSeq } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
+import { sha256Hex } from "../../replica/sha256";
 import { FIXTURE_PAGE } from "./arbitraries";
+import { conflictNoise } from "./conflictNoise";
+import { deleteWins } from "./deleteWins";
 import { newDevice, startClient, type HarnessClient,
          type StartOptions } from "./harnessClient";
 import { checkQuiescent, CursorWatch, OracleError, type Expectation,
@@ -229,6 +232,160 @@ test("a rename replayed after the wrong batch trips serial replay", async () => 
   expect(await failures("misplaced rename", checkQuiescent(
     [a, b], server, exp, { committed, renames: [{ ...rename, after_batch_id: a2 }] })))
     .toContain("serial replay");
+});
+
+test("a replay that ignores the rename record's seqs trips serial replay", async () => {
+  // Past every batch's seen_seq, so in the replay A's create has not seen the
+  // rename, and follows it to Third.
+  const { a, b, exp, committed } = await renameScenario();
+  const renames = (await server.renames()).map((r) => ({ ...r, seq: seqOf(r.seq + 1000) }));
+  expect(await failures("shifted rename seqs",
+                        checkQuiescent([a, b], server, exp, { committed, renames })))
+    .toContain("serial replay");
+});
+
+/** Batches posted as page loads would send them, for a history whose order no
+ * timing may change. `findings` takes them as one device's. */
+class Posted {
+  readonly committed = new Map<BatchId, string>();
+
+  async post(load: string, seen: SyncSeq, op: BlockOp): Promise<void> {
+    const id = batchIdOf(`batch_posted_${this.committed.size}`);
+    const body = JSON.stringify({ client_id: load, batch_id: id, ops: [op], seen_seq: seen });
+    this.committed.set(id, body);
+    const res = await server.postRaw(body);
+    expect(res.status, await res.text()).toBe(200);
+  }
+
+  /** An edit of pt_seed_6, whose page nothing renames or deletes. */
+  edit(load: string, seen: SyncSeq, base: string, text: string): Promise<void> {
+    return this.post(load, seen, { op: "update_text", uid: uidOf("pt_seed_6"), text,
+                                   base_text_hash: sha256Hex(base) });
+  }
+
+  /** What the checks that need no client say of it. */
+  async findings(): Promise<string[]> {
+    const run = {
+      applied: await server.applied(), committed: this.committed,
+      renames: await server.renames(), deletes: await server.deletes(),
+    };
+    const found = [
+      ...deleteWins({ ...run, snapshot: await server.snapshot() }),
+      ...conflictNoise({ ...run, conflicts: await server.conflicts(), lane: new Set(),
+                         committedBy: new Map([["A", this.committed]]) }),
+    ];
+    const replayed = await failures("posted", checkQuiescent(
+      [], server, { good: new Map(), bad: new Set() },
+      { committed: this.committed, only: ["serial replay"] }));
+    return [...found, ...replayed];
+  }
+}
+
+const renamePage = async (from: string, to: string): Promise<SyncSeq> => {
+  expect((await server.postRename(rawTitleOf(from), rawTitleOf(to))).status).toBe(200);
+  return server.latestSeq();
+};
+
+const deletePage = async (named: string): Promise<void> => {
+  expect((await server.postDelete(rawTitleOf(named))).status).toBe(200);
+};
+
+test("a stale batch may make a page whose title was only lent to one deleted", async () => {
+  const seen = await server.latestSeq();
+  await renamePage("Second", "Fourth");
+  await deletePage("Fourth");
+  const device = new Posted();
+  await device.post("load-1", seen, {
+    op: "create", uid: uidOf("pt_A_1"), page_title: rawTitleOf("Fourth"), parent_uid: null,
+    order_idx: orderIdxOf(0), text: "on a page of its own" });
+  expect(await pageTitles()).toContain("Fourth");
+  expect(await device.findings()).toEqual([]);
+});
+
+/** A device links Second, syncs once the page is deleted, and types on in that
+ * text after another page had the title and was deleted under it. By its sync
+ * the title was only lent, and by the text it is a deleted page's. */
+async function olderThanItsSync(): Promise<Posted> {
+  const device = new Posted();
+  await device.edit("load-1", await server.latestSeq(), "fixture 1", "[[Second]] a");
+  await deletePage("Second");
+  const seen = await server.latestSeq();
+  await renamePage("Proptest", "Second");
+  await deletePage("Second");
+  await device.edit("load-1", seen, "[[Second]] a", "[[Second]] b");
+  return device;
+}
+
+test("an edit of a text from before a delete leaves the page deleted", async () => {
+  const device = await olderThanItsSync();
+  expect(await pageTitles()).not.toContain("Second");
+  expect(await device.findings()).toEqual([]);
+});
+
+test("one read as of its sync, the page back, trips delete wins", async () => {
+  await server.setAgeTeeth(true);
+  const device = await olderThanItsSync();
+  expect(await pageTitles()).toContain("Second");
+  expect((await device.findings())[0]).toMatch(/^Second was deleted .* and exists/);
+});
+
+/** The copies a device's own edits leave by the contract (ownCopies.ts), drawn
+ * too seldom to rely on. */
+const OWN_COPIES: Record<string, (device: Posted, seen: SyncSeq) => Promise<string>> = {
+  "a link taken out of a text an earlier page load sent": async (device, seen) => {
+    await renamePage("Second", "Third");
+    await device.edit("load-1", seen, "fixture 1", "[[Second]] one");
+    await device.edit("load-2", seen, "[[Second]] one", "one");
+    return "one";
+  },
+  "a link taken out beside a title taken between two syncs": async (device, seen) => {
+    await renamePage("Second", "Third");
+    const later = await renamePage("Proptest", "Fourth");
+    await deletePage("Fourth");
+    await device.edit("load-1", seen, "fixture 1", "[[Second]] [[Fourth]]");
+    await device.edit("load-1", later, "[[Second]] [[Fourth]]", "[[Fourth]] x");
+    return "Fourth x";
+  },
+  "a link read as of the sync, the edit before stored as sent": async (device, seen) => {
+    const later = await renamePage("Second", "Fourth");
+    await renamePage("Fourth", "Third");
+    await device.edit("load-1", seen, "fixture 1", "[[Fourth]] one");
+    await device.edit("load-1", later, "[[Fourth]] one", "[[Fourth]] two");
+    return "[[Third]] two";
+  },
+};
+
+test.each(Object.entries(OWN_COPIES))("%s leaves a copy that is no noise", async (_, history) => {
+  const device = new Posted();
+  const ends = await history(device, await server.latestSeq());
+  const edited = (await server.snapshot()).blocks.find((blk) => blk.uid === "pt_seed_6");
+  expect(edited?.text).toBe(ends);
+  expect((await server.conflicts()).map((c) => c.batch_id)).toEqual(["batch_posted_1"]);
+  expect(await device.findings()).toEqual([]);
+});
+
+test("a batch that had seen another device's write, but no later rename, replays clean", async () => {
+  // The third load sends again the text the first's stale edit left, so the
+  // first's own next edit is followed through both, and the server compares
+  // the third's seen_seq with the place of that stale edit. The create had
+  // seen the rename, so its Second is a new page.
+  const devices = new Posted();
+  await devices.edit("load-1", await server.latestSeq(), "fixture 1", "[[Second]] a");
+  const beforeRename = await server.latestSeq();
+  const renamed = await renamePage("Second", "Third");
+  await devices.post("load-2", renamed, {
+    op: "create", uid: uidOf("pt_B_1"), page_title: rawTitleOf("Second"), parent_uid: null,
+    order_idx: orderIdxOf(0), text: "on a new Second" });
+  await devices.edit("load-1", beforeRename, "[[Second]] a", "[[Second]] x");
+  const seen = await server.latestSeq();
+  await devices.edit("load-2", seen, "[[Third]] x", "over");
+  await renamePage("Third", "Fourth");
+  await devices.edit("load-3", seen, "over", "[[Third]] x");
+  await devices.edit("load-1", beforeRename, "[[Second]] x", "[[Second]] y");
+  const edited = (await server.snapshot()).blocks.find((blk) => blk.uid === "pt_seed_6");
+  expect(edited?.text).toBe("[[Fourth]] y");
+  expect(await server.conflicts()).toEqual([]);
+  expect(await devices.findings()).toEqual([]);
 });
 
 /** B deletes Second while A, offline, has two batches made before it: a

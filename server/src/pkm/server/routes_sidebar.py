@@ -20,7 +20,7 @@ from pkm.server import notify
 from pkm.server.auth import require_auth
 from pkm.server.db import get_db, write_txn
 from pkm.server.sidebar_core import next_order_idx, reorder_is_valid
-from pkm.server.store import insert_sidebar_entry
+from pkm.server.page_changes import insert_sidebar_entry
 from pkm.server.sync_meta import read_title
 
 router = APIRouter(dependencies=[Depends(require_auth)])

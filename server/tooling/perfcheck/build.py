@@ -21,7 +21,7 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Generator, Iterable
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,12 +29,14 @@ from typing import TYPE_CHECKING
 from pydantic import TypeAdapter
 
 import pkm
-from pkm.contracts.ops import BatchId, BlockOp, ClientId, OpBatch
+from pkm.contracts.ops import BatchId, BlockOp, ClientId, OpBatch, PageId
+from pkm.database import Db
+from pkm.refs import CanonicalTitle
 from pkm.schema import DDL
 from pkm.server.db import init_db, open_db
 from pkm.server import ops_core
 from pkm.server.ops_apply import apply_batch
-from pkm.server.store import fetch_page, rename_page_rows
+from pkm.server.store import fetch_page
 from pkm.server.sync_meta import title_reader
 
 if TYPE_CHECKING:
@@ -103,6 +105,22 @@ def _judged(batch: OpBatch) -> JudgedBatch:
     return judge(batch)
 
 
+def _rename_page(db: Db, page_id: PageId, old_title: CanonicalTitle,
+                 new_title: CanonicalTitle, now_ms: int,
+                 canonical: Callable[[str], str]) -> None:
+    """`rename_page_rows`, wherever this `pkm` keeps it. The merge-base run
+    imports this harness with the base's `pkm`, and a base from before
+    `page_changes` has the function in `store`."""
+    try:
+        from pkm.server.page_changes import rename_page_rows
+    except ModuleNotFoundError as missing:
+        if missing.name != "pkm.server.page_changes":
+            raise
+        from pkm.server import store
+        rename_page_rows = getattr(store, "rename_page_rows")
+    rename_page_rows(db, page_id, old_title, new_title, now_ms, canonical)
+
+
 def fixture_hash() -> str:
     return hashlib.sha256(_FIXTURE_SRC).hexdigest()[:16]
 
@@ -149,8 +167,8 @@ def build(dest: Path, seed: int = 1, scale: float = 1.0) -> None:
             con.commit()
         # Seeded once, directly through the store function a real rename
         # uses (rename is a route, not an op batch): leaves a block_rewrites
-        # row for ops/edit-rename-replay (perfcheck.backend) to exercise
-        # replay_core.replay.
+        # row for ops/edit-rename-replay (perfcheck.backend) to walk, and
+        # a page_renames row to follow.
         canonical = title_reader(con)
         rename_source_title = canonical(RENAME_SOURCE_TITLE)
         rename_target_title = canonical(RENAME_TARGET_TITLE)
@@ -158,9 +176,9 @@ def build(dest: Path, seed: int = 1, scale: float = 1.0) -> None:
         if source is None:
             raise RuntimeError(
                 f"perf fixture: {RENAME_SOURCE_TITLE!r} missing before its seeded rename")
-        rename_page_rows(con, source["page_id"], rename_source_title,
-                         rename_target_title, RENAME_APPLIED_AT_MS,
-                         title_reader(con))
+        _rename_page(con, source["page_id"], rename_source_title,
+                     rename_target_title, RENAME_APPLIED_AT_MS,
+                     title_reader(con))
         con.commit()
         con.executemany(
             "INSERT INTO assets(sha256, filename, mime, size, created_at, description)"

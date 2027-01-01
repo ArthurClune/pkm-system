@@ -352,8 +352,9 @@ def test_an_over_limit_replay_unlinks_titles_past_the_step_it_stopped_at(
 def test_an_over_limit_replay_judges_the_nesting_its_copies_join(client):
     # The delete inlined two copies that each hold half the nesting cap:
     # one opens its runs, the other closes them. The stale edit refers to
-    # each twice, so its replay would nest past the cap before the unlink
-    # peels it: judged there, it lands as sent with the title unlinked.
+    # each three times, so with the copies in it would nest past the cap,
+    # and it lands with its refs and the title unlinked. Twice each just
+    # fits, since the title is plain before the copies go in.
     _page(client)
     half = MAX_LINK_NESTING // 2
     opens, closes = uid_of("rp_open_001"), uid_of("rp_close_01")
@@ -370,13 +371,20 @@ def test_an_over_limit_replay_judges_the_nesting_its_copies_join(client):
     assert client.delete("/api/page/RpNest").status_code == 200
     stored = _block_text(client, referrer)
 
-    stale = f"(({opens}))" * 2 + "[[RpNest]]" + f"(({closes}))" * 2
+    stale = f"(({opens}))" * 3 + "[[RpNest]]" + f"(({closes}))" * 3
     _replay_skipped_over_limit(client, referrer, original, stale)
 
     assert client.get("/api/page/RpNest").status_code == 404
     assert _block_text(client, referrer) == stored
     [(_, [landed])] = _today_conflicts(client)
-    assert landed == f"(({opens}))" * 2 + "RpNest" + f"(({closes}))" * 2
+    assert landed == f"(({opens}))" * 3 + "RpNest" + f"(({closes}))" * 3
+
+    fits = f"(({opens}))" * 2 + "[[RpNest]]" + f"(({closes}))" * 2
+    r = _post(client, {"op": "update_text", "uid": referrer, "text": fits,
+                       "base_text_hash": text_hash(original)})
+    assert r.json()["skipped"] == []
+    # each link the copies form is to the page deleted
+    assert _block_text(client, referrer) == "RpNest"
 
 
 def _plain_space_titles(config) -> None:

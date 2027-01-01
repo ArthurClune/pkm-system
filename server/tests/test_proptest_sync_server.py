@@ -75,8 +75,8 @@ def test_seed_is_ordered_and_has_refs_consistent_with_the_journal(client: TestCl
 def test_clock_sets_applied_at(client: TestClient) -> None:
     assert client.post("/__proptest/clock", json={"ms": START_MS + 5000}).json() == {"ms": START_MS + 5000}
     _post(client, uid_of("pt_extra_1"), batch_id_of("batch_extra_01"))
-    assert client.get("/__proptest/applied").json() == [
-        {"batch_id": "batch_extra_01", "applied_at": START_MS + 5000}]
+    [row] = client.get("/__proptest/applied").json()
+    assert (row["batch_id"], row["applied_at"]) == ("batch_extra_01", START_MS + 5000)
 
 
 def test_reset_restores_the_start_clock(client: TestClient) -> None:
@@ -99,6 +99,28 @@ def test_applied_is_in_commit_order(client: TestClient) -> None:
     for i, bid in enumerate(ids):
         _post(client, uid_of(f"pt_extra_{i}"), batch_id_of(bid))
     assert [a["batch_id"] for a in client.get("/__proptest/applied").json()] == ids
+
+
+def test_applied_has_the_journal_head_each_batch_began_at(client: TestClient) -> None:
+    def head() -> int:
+        return client.get("/api/sync/changes?since=0").json()["latest_seq"]
+
+    first = _create(uid_of("pt_extra_1"), batch_id_of("batch_extra_01"))
+    heads = [head()]
+    assert client.post("/api/ops", json=first).status_code == 200
+    # past the rename's own seq: its other rows come after that one
+    assert client.post("/api/page/Second/rename",
+                       json={"new_title": "Third", "allow_merge": False}).status_code == 200
+    # neither a batch refused nor one sent again counts
+    refused = {**first, "batch_id": "batch_extra_02"}
+    assert client.post("/api/ops", json=refused).status_code == 400
+    assert client.post("/api/ops", json=first).status_code == 200
+    heads.append(head())
+    dated = {**_create(uid_of("pt_extra_3"), batch_id_of("batch_extra_03")), "seen_seq": 0}
+    assert client.post("/api/ops", json=dated).status_code == 200
+    assert heads[0] < client.get("/__proptest/renames").json()[0]["seq"] <= heads[1] < head()
+    assert [(a["batch_id"], a["head"]) for a in client.get("/__proptest/applied").json()] == [
+        ("batch_extra_01", heads[0]), ("batch_extra_03", heads[1])]
 
 
 def test_session_survives_reset_and_clock_moves(client: TestClient) -> None:
@@ -157,11 +179,14 @@ def test_renames_are_logged_after_the_last_applied_batch_at_the_server_clock(
     assert _rename(client, "Nowhere", "Fourth") == 404
     assert read(con, "SELECT after_batch FROM proptest_renames ORDER BY rowid").fetchall() == [
         (0,), (read(con, "SELECT MAX(rowid) FROM applied_batches").fetchone()[0],)]
+    first, second = [row["seq"] for row in con.select(
+        "SELECT seq FROM page_renames ORDER BY rowid")]
+    assert first < second
     assert client.get("/__proptest/renames").json() == [
-        {"old_title": "Second", "new_title": "Third", "after_batch_id": None,
-         "at": START_MS + 1000, "ord": 1},
-        {"old_title": "Third", "new_title": "Second", "after_batch_id": "batch_extra_02",
-         "at": START_MS + 2000, "ord": 2},
+        {"old_title": "Second", "new_title": "Third", "seq": first,
+         "after_batch_id": None, "at": START_MS + 1000, "ord": 1},
+        {"old_title": "Third", "new_title": "Second", "seq": second,
+         "after_batch_id": "batch_extra_02", "at": START_MS + 2000, "ord": 2},
     ]
     # The log is the harness's own: the snapshot the oracle compares has no
     # trace of it, and a reset empties it.
@@ -302,6 +327,19 @@ def test_stale_teeth_make_every_batch_fresh_until_reset(client: TestClient) -> N
     assert "Second" not in _titles(client)
 
 
+def test_stale_teeth_hide_a_rename_until_reset(client: TestClient) -> None:
+    try:
+        assert client.post("/__proptest/stale/teeth", json={"empty": True}).status_code == 200
+        assert _rename(client, "Second", "Third") == 200
+        assert client.post("/api/ops", json=_stale_create(batch_id_of("batch_stale_01"))).status_code == 200
+        assert {"Second", "Third"} <= _titles(client)
+    finally:
+        client.post("/__proptest/reset")
+    assert _rename(client, "Second", "Third") == 200
+    assert client.post("/api/ops", json=_stale_create(batch_id_of("batch_stale_02"))).status_code == 200
+    assert "Second" not in _titles(client)
+
+
 def test_stale_teeth_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
     with TestClient(build_app(tmp_path, clock)) as anon:
         assert anon.post("/__proptest/stale/teeth", json={"empty": True}).status_code == 401
@@ -377,6 +415,44 @@ def test_rewrite_teeth_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
     with TestClient(build_app(tmp_path, clock)) as anon:
         assert anon.post("/__proptest/rewrites/teeth",
                          json={"drop_replayed": True}).status_code == 401
+
+
+def _edit_older_than_its_sync(client: TestClient) -> None:
+    """A device links Second, syncs after the page's delete, and edits that
+    text once another page has had the title and been deleted under it."""
+    def send(batch_id: BatchId, base: str, text: str) -> None:
+        body = {**_batch(batch_id, [{"op": "update_text", "uid": FIXTURE_UIDS[0],
+                                     "text": text, "base_text_hash": text_hash(base)}]),
+                "seen_seq": seen}
+        assert client.post("/api/ops", json=body).status_code == 200
+
+    def head() -> int:
+        return client.get("/api/sync/snapshot").json()["seq"]
+
+    seen = head()
+    send(batch_id_of("batch_age_01"), "fixture 1", "[[Second]] a")
+    assert _delete(client, "Second") == 200
+    seen = head()
+    assert _rename(client, "Proptest", "Second") == 200
+    assert _delete(client, "Second") == 200
+    send(batch_id_of("batch_age_02"), "[[Second]] a", "[[Second]] b")
+
+
+def test_age_teeth_read_an_edit_as_of_its_sync_until_reset(client: TestClient) -> None:
+    try:
+        assert client.post("/__proptest/age/teeth", json={"as_synced": True}).status_code == 200
+        _edit_older_than_its_sync(client)
+        assert "Second" in _titles(client)
+    finally:
+        client.post("/__proptest/reset")
+    _edit_older_than_its_sync(client)
+    assert "Second" not in _titles(client)
+    assert _text_of(client, uid_of(FIXTURE_UIDS[0])) == "Second b"
+
+
+def test_age_teeth_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
+    with TestClient(build_app(tmp_path, clock)) as anon:
+        assert anon.post("/__proptest/age/teeth", json={"as_synced": True}).status_code == 401
 
 
 def _nest(depth: int) -> str:

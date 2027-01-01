@@ -10,9 +10,7 @@ contract every client builds against, so they must not sit behind
 `pkm.server`."""
 from __future__ import annotations
 
-from collections.abc import (Callable, Iterator, Mapping,
-                             Sequence)
-from collections.abc import Set as AbstractSet
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, Union
 
@@ -21,8 +19,8 @@ from pkm.contracts.ops import (MAX_OUTLINE_DEPTH,
                                CreateOp, CreatePageOp, DeleteOp, MoveOp,
                                OpBatch, OrderIdx, PageId,
                                SetCollapsedOp, SetHeadingOp,
-                               SetViewTypeOp, Sha256Hex, UID_RE, UpdateTextOp,
-                               ViewType, subtree_hash)
+                               SetViewTypeOp, Sha256Hex, SyncSeq, UID_RE,
+                               UpdateTextOp, ViewType, subtree_hash)
 from pkm.contracts.responses import SkipReason, SkippedOp
 from pkm.contracts.titles import RawTitle
 from pkm.refs import (CanonicalTitle, TitleRefusal, describe_title_length,
@@ -36,8 +34,8 @@ from pkm.server.conflict_notes import (MOVE_CYCLE_NOTE, block_missing_note,
                                        orphan_header_text,
                                        overwritten_header_text,
                                        stale_page_move_note)
-from pkm.server.replay_core import (BlockRewrite, RewriteStep, StepKey,
-                                    TextEditOutcome, rewrite_chain)
+from pkm.server.replay_core import (BlockRewrite, RewriteStep,
+                                    TextEditOutcome, op_step)
 from pkm.text_limits import (TextLimitViolation,
                               describe_text_limit, text_limit_violation)
 
@@ -151,6 +149,42 @@ def judge_batch(batch: OpBatch) -> JudgedBatch:
     return JudgedBatch(batch)
 
 
+def placing_title(op: BlockOp) -> RawTitle | None:
+    """The title that says which page `op` makes or puts a block on; None
+    for an op that names none. A child goes on its parent's page, whatever
+    its page_title says."""
+    if isinstance(op, CreatePageOp):
+        return op.page_title
+    if isinstance(op, (CreateOp, MoveOp)) and op.parent_uid is None:
+        return op.page_title
+    return None
+
+
+def placed_on(op: BlockOp, title: CanonicalTitle) -> BlockOp:
+    """`op`, one `placing_title` gives a title for, naming `title`."""
+    if isinstance(op, CreatePageOp):
+        return CreatePageOp(op=op.op, page_title=title)
+    if isinstance(op, MoveOp):
+        return MoveOp(op=op.op, uid=op.uid, parent_uid=op.parent_uid,
+                      order_idx=op.order_idx, page_title=title)
+    assert isinstance(op, CreateOp)
+    return CreateOp(op=op.op, uid=op.uid, page_title=title,
+                    parent_uid=op.parent_uid, order_idx=op.order_idx,
+                    text=op.text, heading=op.heading, view_type=op.view_type)
+
+
+def with_text(op: CreateOp | UpdateTextOp,
+              text: str) -> CreateOp | UpdateTextOp:
+    """`op` with `text` in place of its own."""
+    if isinstance(op, CreateOp):
+        return CreateOp(op=op.op, uid=op.uid, page_title=op.page_title,
+                        parent_uid=op.parent_uid, order_idx=op.order_idx,
+                        text=text, heading=op.heading, view_type=op.view_type)
+    return UpdateTextOp(op=op.op, uid=op.uid, text=text,
+                        base_text_hash=op.base_text_hash,
+                        page_title=op.page_title)
+
+
 SkipKind = Literal["noop", "orphan_structural", "orphan_edit",
                    "diverted_create", "move_parent_missing", "move_cycle",
                    "stale_create", "stale_move"]
@@ -175,9 +209,9 @@ class Skip:
     - move_cycle: block and target both exist, but the target is the block
       or one of its descendants (two devices moved blocks under each other
       concurrently); it stays put and a note says why
-    - stale_create: a top-level create whose page was deleted before the
-      sending device saw the delete (`page_stale`); it is not applied and
-      its text lands
+    - stale_create: a top-level create whose page was deleted, renamed
+      first or not, before the sending device saw the delete
+      (`page_stale`); it is not applied and its text lands
     - stale_move: a top-level move to such a page; the block stays put and
       a note says why
 
@@ -204,8 +238,8 @@ def classify_skip(
     a create/move's parent_uid does (ignored when parent_uid is None);
     `parent_chain` a move's target parent and its ancestors (read only for
     a move whose block and parent both exist); `page_stale` whether the
-    page_title of a top-level create / move (parent_uid None) is a page
-    deleted since the batch's `seen_seq`."""
+    page that had the page_title of a top-level create / move (parent_uid
+    None) at the batch's `seen_seq` has been deleted since."""
     if isinstance(op, CreatePageOp):
         return None
     if isinstance(op, CreateOp):
@@ -454,7 +488,7 @@ class TextEditContext:
 @dataclass(frozen=True)
 class TextConflictContext:
     """A hashed update_text on a live block that `classify_text_edit` found
-    a conflict: `outcome.text`, the edit with rewrites replayed, wins, and
+    a conflict: `outcome.text`, the edit brought up to date, wins, and
     `held.text` lands under a header naming `page_title`, the block's own
     page."""
     block: BlockInfo
@@ -496,8 +530,9 @@ class SkipContext:
 class LandedSkipContext:
     """An orphan_edit, diverted_create, stale_create or orphan_structural
     with an entry to land. `hint_page` is the stored title of the page
-    op.page_title, the client's hint, names now, or None; it picks the
-    header's link-vs-code-span label (`conflict_notes.conflict_label`).
+    op.page_title, the client's hint, means, whatever it is titled now, or
+    None; it picks the header's link-vs-code-span label
+    (`conflict_notes.conflict_label`).
 
     `siblings`: the live blocks of an orphan move's destination sibling
     group, which the client's optimistic apply shifted and the server did
@@ -539,10 +574,10 @@ OpContext = Union[PageContext, CreateContext, MoveContext, DeleteContext,
 def skip_report(index: int, op: BlockOp,
                 ctx: SkippedContext | ReplayOverLimitContext) -> SkippedOp:
     """The ack's `skipped` entry for an op `classify_skip` flagged, or an
-    edit whose replay was over a limit: which op, which uid, why, and the
-    daily page its entry landed on (None when nothing landed). It is the
-    only signal a caller that sends uids unchecked (`pkm batch`) gets for a
-    mistyped one."""
+    edit that was over a limit once brought up to date: which op, which uid,
+    why, and the daily page its entry landed on (None when nothing landed).
+    It is the only signal a caller that sends uids unchecked (`pkm batch`)
+    gets for a mistyped one."""
     assert not isinstance(op, CreatePageOp)  # never classified skipped
     if isinstance(ctx, ReplayOverLimitContext):
         return SkippedOp(index=index, op=op.op, uid=op.uid,
@@ -648,11 +683,9 @@ class RecordConflictHeader:
 @dataclass(frozen=True)
 class RecordRewrite:
     """`block_rewrites` rows for a rewrite of uid's text the client has not
-    seen -- a stale unlink, a replayed rename or delete, or both. The rows
-    of one pass share its hashes, and the passes chain from the text as the
-    client sent it to the text written (`replay_core.rewrite_chain`), so the
-    client's next hashed edit replays onto the written text instead of
-    conflicting."""
+    seen: one step from the text as the client sent it to the text written
+    (`replay_core.op_step`), so the client's next hashed edit walks on to the
+    written text instead of conflicting."""
     uid: BlockUid
     rewrites: tuple[BlockRewrite, ...]
 
@@ -810,21 +843,15 @@ def _plan_skip_own(op: BlockOp, ctx: SkippedContext) -> tuple[Effect, ...]:
 
 
 def rewrite_effects(
-    uid: BlockUid, sent: str, written: str,
-    unlinked: AbstractSet[CanonicalTitle], canonical: Callable[[str], str],
-    replayed: Sequence[RewriteStep] = (),
-    known: Mapping[StepKey, str] | None = None,
+    uid: BlockUid, sent: str, written: str, base_seq: SyncSeq,
+    after_seq: SyncSeq, steps: Sequence[RewriteStep], client_id: ClientId,
 ) -> tuple[Effect, ...]:
-    """The rewrite rows for a create / update_text that left the text
-    `written` in block `uid`, where the client sent `sent`: `unlinked` the
-    deleted titles whose links in it the stale unlink made plain, `replayed`
-    the steps a hashed update_text's replay took, and `known` what that
-    replay made of them (`rewrite_chain`). Not for text that was parked
-    rather than written, whose block the client's next edit does not
-    replay from."""
-    if not (unlinked or replayed) or written == sent:
-        return ()
-    rows = rewrite_chain(sent, written, unlinked, replayed, canonical, known)
+    """The step for a create / update_text that left the text `written` in
+    block `uid`, where the client sent `sent`, and whose walk took `steps`
+    (`replay_core.op_step` says what the positions are). Not for text that
+    was parked rather than written, whose block the client's next edit does
+    not walk from."""
+    rows = op_step(sent, written, base_seq, after_seq, steps, client_id)
     return (RecordRewrite(uid, rows),) if rows else ()
 
 
@@ -833,8 +860,8 @@ def author_effects(op: BlockOp, ctx: OpContext, planned: tuple[Effect, ...],
     """The change to the record of whose words op.uid holds, from `planned`,
     the effects of the op as applied; none when the record stays as it is.
     An op that writes no text to its own uid (a skip, an `over_limit` edit)
-    changes none. A replay that copies a deleted block's text in leaves the
-    block nobody's, as the page's delete did."""
+    changes none. An edit whose walk holds a copy of a deleted block's text
+    leaves the block nobody's, as the page's delete did."""
     if isinstance(ctx, CreateContext):
         assert isinstance(op, CreateOp)
         before, after = ctx.authors, when_created(ctx.authors, client_id)
@@ -846,7 +873,7 @@ def author_effects(op: BlockOp, ctx: OpContext, planned: tuple[Effect, ...],
             return ()
         before = ctx.held.authors
         copies_in = (not isinstance(ctx, PlainEditContext)
-                     and any(step.inlines for step in ctx.outcome.replayed))
+                     and any(step.copies for step in ctx.outcome.steps))
         after = NOBODY if copies_in else when_written(before, client_id)
     else:
         return ()

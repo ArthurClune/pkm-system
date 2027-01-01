@@ -1,41 +1,40 @@
 // pattern: Functional Core
-// Page deletes in the sync oracle. A batch is stale for a title when a
-// recorded deletion of it has a journal seq past the batch's seen_seq, and
-// the server keeps a stale batch from re-creating the page. Two things
-// follow here:
+// Page deletes in the sync oracle. A batch is stale for a title when, by the
+// renames and deletes past its seen_seq (pageEvents.ts), the title's page was
+// renamed or deleted, and the server keeps a stale batch from making the page
+// again. Two things follow here:
 //   - the seen_seq a recorded body is replayed with: the replay's journal
 //     need not number its rows as the faulted run's did, so a seen_seq is
-//     moved to the same place among the deletes, and the batch is stale in
-//     the replay for exactly the titles it was stale for in the faulted run;
+//     moved to the same place among the renames, deletes and batches, and the
+//     replay reads the batch against the same ones as the faulted run did;
 //   - the "delete wins" invariant over the faulted run's final state.
 import type { BatchId, BlockUid, CanonicalTitle, PageId } from "../../api/brands";
 import { extractRefs } from "../../grammar/refs";
-import type { DeleteRecord, RenameRecord } from "./serverControl";
+import { canonicalTitleOf } from "../../test-helpers";
+import { type BlockWrite, blockWrites, landings } from "./ownCopies";
+import { asSynced, counting, type Fate, firstAfter, follow, type PageEvent, pageEvents,
+         standingAt, type TextAge } from "./pageEvents";
+import type { AppliedRecord, DeleteRecord, RenameRecord } from "./serverControl";
 import { record } from "./wire";
 
 /** Past any journal: the server treats a seen_seq beyond its journal's head
  * as coming from a replaced database, stale for every recorded title. */
 export const BEYOND_ANY_SEQ = Number.MAX_SAFE_INTEGER;
 
-/** The server prunes a record of a page delete, or of what a rename or
- * delete did to a block's text, this long after it was made
- * (BLOCK_REWRITE_RETENTION_MS). Only a later page delete prunes the first
- * kind; a later rename prunes the second as well. */
-export const RECORD_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-
-/** The seen_seq to replay `seen` with. `faulted` and `replayed` are the
- * journal seqs of the same deletes, in commit order, in the faulted run and
- * so far in the replay. It maps to the replay's seq of the last delete
- * whose faulted seq `seen` had reached (0 before any), so exactly the
- * deletes after that one are newer than it in both runs. Null when the
- * replay has not made that delete. */
+/** The seen_seq to replay `seen` with. `faulted` and `replayed` are the same
+ * journal marks (journalMarks) in the faulted run and so far in the replay.
+ * It maps to the replay's mark for the last one `seen` had reached (0 before
+ * any), so exactly those after it are newer than it in both runs. Null when
+ * the replay has not made that one; of several at one seq the first counts,
+ * since a batch that wrote no row leaves its head to batches still to come. */
 export function replaySeenSeq(seen: number, faulted: readonly number[],
                               replayed: readonly number[],
                               faultedLatest: number): number | null {
   if (seen > faultedLatest) return BEYOND_ANY_SEQ;
-  const passed = faulted.filter((at) => at <= seen).length;
-  if (passed === 0) return 0;
-  return replayed[passed - 1] ?? null;
+  const next = faulted.findIndex((at) => at > seen);
+  const reached = next === -1 ? faulted : faulted.slice(0, next);
+  const last = reached.at(-1);
+  return last === undefined ? 0 : replayed[reached.indexOf(last)] ?? null;
 }
 
 /** `body` with its seen_seq put through `map`: the same string when it
@@ -50,7 +49,7 @@ export function withSeenSeq(body: string,
 
 export interface DeleteWinsRun {
   /** applied_batches in commit order. */
-  applied: readonly { batch_id: BatchId; applied_at: number }[];
+  applied: readonly AppliedRecord[];
   committed: ReadonlyMap<BatchId, string>;
   renames: readonly RenameRecord[];
   deletes: readonly DeleteRecord[];
@@ -71,19 +70,79 @@ const parse = (body: string | undefined): ParsedBody => {
   };
 };
 
-/** Whether an op names `title` where it could make the page: its
- * page_title, or a link, tag or attribute in its text. */
+/** The titles an op's text links: as a link, a tag or an attribute. */
+const linked = (op: Record<string, unknown>): CanonicalTitle[] =>
+  typeof op.text === "string" ? extractRefs(op.text).refs.map((r) => canonicalTitleOf(r.title)) : [];
+
+/** Whether an op names `title`: as its page_title, or in its text. */
 const names = (op: Record<string, unknown>,
                 canonicalTitle: CanonicalTitle): boolean =>
-  op.page_title === canonicalTitle ||
-  (typeof op.text === "string" && extractRefs(op.text).refs.some((r) => r.title === canonicalTitle));
+  op.page_title === canonicalTitle || linked(op).includes(canonicalTitle);
+
+/** A title that an applied batch sent, with the ages the server can have read
+ * it at: one, unless the run does not tell. */
+interface Sent { at: number; title: CanonicalTitle; ages: readonly TextAge[] }
+
+/** Every title that the applied batches sent. A page_title and the text of a
+ * create or of an edit with no hash are as old as the batch's sync, and a
+ * hashed edit's text as the steps of its block say (ownCopies.ts), whoever
+ * wrote those. Two things the run does not tell, and a page that came back by
+ * such an edit can go unseen:
+ *   - whether a block that is gone by the end, and that no later page delete
+ *     took, was there still. If not, the text was parked and is as old as the
+ *     sync, so that age is allowed for too;
+ *   - what became of a text with a ((ref)), since deleting what it points to
+ *     rewrites the text in a way that is not followed here. Any age up to the
+ *     sync is allowed for. */
+function sentTitles(run: DeleteWinsRun, events: readonly PageEvent[]): Sent[] {
+  const place = firstAfter(run.applied);
+  const alive = new Set(run.snapshot.blocks.map((b) => b.uid));
+  const writes = new Map<BlockUid, BlockWrite[]>();
+  for (const { batch_id } of run.applied) {
+    for (const { uid, write } of blockWrites(batch_id, run.committed.get(batch_id) ?? "{}")) {
+      writes.set(uid, [...writes.get(uid) ?? [], write]);
+    }
+  }
+  const at = new Map(run.applied.map((r, i) => [r.batch_id, i]));
+  const bounds = [0, ...events.map((e) => e.seq), Infinity];
+  const anyAge = (seen: number | undefined): TextAge[] =>
+    seen !== undefined
+      ? [...bounds.filter((n) => n < seen), seen].map((since) => ({ since, until: Infinity, seen }))
+      : bounds.flatMap((since) => bounds.filter((n) => n >= since)
+        .map((until) => ({ since, until })));
+  const ofTexts = [...writes].flatMap(([uid, all]) => {
+    const hadRef = all.some((w) => extractRefs(w.text).block_refs.length > 0);
+    const taken = run.deletes.filter((d) => d.uids.includes(uid)).map(place);
+    return landings(all, events, run.applied).flatMap(({ write, age }) => {
+      const row = at.get(write.batch) ?? 0;
+      const there = alive.has(uid) || taken.some((after) => after > row);
+      const ages = write.base === undefined ? [age]
+        : hadRef ? anyAge(write.seen)
+        : there ? [age] : [age, asSynced(write.seen)];
+      return linked({ text: write.text }).map((title): Sent => ({ at: row, title, ages }));
+    });
+  });
+  const ofPlaces = run.applied.flatMap(({ batch_id }, i) => {
+    const { seen, ops } = parse(run.committed.get(batch_id));
+    return ops.flatMap((op): Sent[] => typeof op.page_title === "string"
+      ? [{ at: i, title: canonicalTitleOf(op.page_title), ages: [asSynced(seen)] }] : []);
+  });
+  return [...ofTexts, ...ofPlaces];
+}
+
+/** What can have become of a title sent, by the events the server held then. */
+const fates = ({ title, ages }: Sent, standing: readonly PageEvent[]): Fate[] =>
+  ages.map((age) => follow(title, counting(title, standing, age)));
+
+/** Whether a batch that sent a title can make the page `title` by it: the
+ * title sent is followed there, and no delete met on the way counts. */
+const canMake = (title: CanonicalTitle, sent: Sent, standing: readonly PageEvent[]): boolean =>
+  fates(sent, standing).some((fate) => fate.kind !== "gone" && fate.title === title);
 
 /** Delete wins, on the faulted run's final state: no block a page held
  * when it was deleted is alive, and a deleted title exists at quiescence
- * only when, after its last delete, a rename made it, or a batch named it
- * that was not stale for it: one without seen_seq, one that had seen the
- * delete, or one applied once the deletion record may have been pruned
- * (any rename, delete or batch since ran at a clock past the retention). */
+ * only when, after its last delete, a rename made it, or a batch could
+ * (canMake). */
 export function deleteWins(run: DeleteWinsRun): string[] {
   const out: string[] = [];
   const titleOf = new Map(run.snapshot.pages.map((p) => [p.id, p.title]));
@@ -99,56 +158,56 @@ export function deleteWins(run: DeleteWinsRun): string[] {
       }
     }
   }
-  const index = new Map(run.applied.map((r, i) => [r.batch_id, i]));
-  // The first applied batch that came after the event. One after a batch
-  // that never applied is serial replay's finding; here every batch counts.
-  const firstAfter = (e: { after_batch_id: BatchId | null }): number =>
-    e.after_batch_id === null ? 0 : (index.get(e.after_batch_id) ?? -1) + 1;
+  const place = firstAfter(run.applied);
+  const events = pageEvents(run.renames, run.deletes);
+  const sent = sentTitles(run, events);
   const lastDelete = new Map<CanonicalTitle, DeleteRecord>();
   for (const d of [...run.deletes].sort((a, b) => a.ord - b.ord)) lastDelete.set(d.title, d);
   const existing = new Set<CanonicalTitle>(run.snapshot.pages.map((p) => p.title));
   for (const [title, d] of lastDelete) {
     if (!existing.has(title)) continue;
     if (run.renames.some((r) => r.new_title === title && r.ord > d.ord)) continue;
-    const from = firstAfter(d);
-    // The latest clock any later delete ran at, up to and including batch i:
-    // only a delete prunes, so past d.at plus the retention d's row may be
-    // gone.
-    const laterDeletes = run.deletes.filter((e) => e.ord > d.ord);
-    let clock = d.at;
-    const stale: string[] = [];
-    let fresh = false;
-    for (let i = from; i < run.applied.length && !fresh; i++) {
-      const row = run.applied[i];
-      clock = Math.max(clock,
-                       ...laterDeletes.filter((e) => firstAfter(e) <= i).map((e) => e.at));
-      const body = parse(run.committed.get(row.batch_id));
-      if (!body.ops.some((op) => names(op, title))) continue;
-      if (body.seen === undefined || body.seen >= d.seq ||
-          clock > d.at + RECORD_RETENTION_MS) {
-        fresh = true;
-      } else {
-        stale.push(`${row.batch_id} (seen_seq ${body.seen})`);
-      }
-    }
-    if (!fresh) {
-      out.push(`${title} was ${where(d)} and exists at quiescence, but no rename made` +
-               ` it since and no batch since named it without being stale for it` +
-               (stale.length > 0 ? `; stale batches naming it: ${stale.join(", ")}` : ""));
-    }
+    const since = sent.filter((t) => t.at >= place(d));
+    if (since.some((t) => canMake(title, t, standingAt(events, run.applied, t.at)))) continue;
+    const stale = [...new Set(since.filter((t) => t.title === title).map((t) => t.at))].map((i) => {
+      const { batch_id } = run.applied[i];
+      return `${batch_id} (seen_seq ${parse(run.committed.get(batch_id)).seen})`;
+    });
+    out.push(`${title} was ${where(d)} and exists at quiescence, but no rename made` +
+             ` it since and no batch since sent a title that leads to it` +
+             (stale.length > 0 ? `; stale batches naming it: ${stale.join(", ")}` : ""));
   }
   return out;
 }
 
+/** The applied batches that named a title after a delete of it that they had
+ * not seen. */
+function unseenNamers(run: Pick<DeleteWinsRun, "applied" | "committed" | "deletes">):
+    { batch: BatchId; at: number; title: CanonicalTitle }[] {
+  const place = firstAfter(run.applied);
+  return run.applied.flatMap(({ batch_id }, at) => {
+    const { seen, ops } = parse(run.committed.get(batch_id));
+    if (seen === undefined) return [];
+    const titles = new Set(run.deletes
+      .filter((d) => place(d) <= at && seen < d.seq && ops.some((op) => names(op, d.title)))
+      .map((d) => d.title));
+    return [...titles].map((title) => ({ batch: batch_id, at, title }));
+  });
+}
+
 /** The applied batches that named a title after its delete while stale for
  * it: the race the delete commands exist to draw, for the tally. */
-export function staleNamers(run: Pick<DeleteWinsRun, "applied" | "committed" | "deletes">):
-    BatchId[] {
-  const index = new Map(run.applied.map((r, i) => [r.batch_id, i]));
-  return run.applied.filter((row, i) => {
-    const { seen, ops } = parse(run.committed.get(row.batch_id));
-    return seen !== undefined && run.deletes.some((d) =>
-      i > (d.after_batch_id === null ? -1 : index.get(d.after_batch_id) ?? i) &&
-      seen < d.seq && ops.some((op) => names(op, d.title)));
-  }).map((row) => row.batch_id);
+export const staleNamers = (
+  run: Pick<DeleteWinsRun, "applied" | "committed" | "deletes">,
+): BatchId[] => [...new Set(unseenNamers(run).map((n) => n.batch))];
+
+/** Those that could make the page all the same, for the tally: the page
+ * deleted had the title only after the text that names it. */
+export function lentNamers(run: DeleteWinsRun): BatchId[] {
+  const events = pageEvents(run.renames, run.deletes);
+  const sent = sentTitles(run, events);
+  return [...new Set(unseenNamers(run)
+    .filter((n) => sent.some((t) => t.at === n.at && t.title === n.title &&
+      fates(t, standingAt(events, run.applied, n.at)).some((f) => f.kind === "unnamed")))
+    .map((n) => n.batch))];
 }

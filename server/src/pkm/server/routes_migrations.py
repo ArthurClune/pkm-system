@@ -15,7 +15,7 @@ from pkm.database import Db
 from pkm.server import notify
 from pkm.server.auth import require_auth
 from pkm.server.db import get_db
-from pkm.server.store import RewriteTextLimitError
+from pkm.server.page_changes import RewriteTextLimitError
 from pkm.server.title_migration import (
     AlreadyActiveTitleMigration,
     BlockedTitleMigration,

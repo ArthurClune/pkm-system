@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Final
 
 # `octet_length`, which the rewrite rows' charge sizes a title with from
-# its record header alone (`ops_apply._CHARGED_REWRITES`), came in 3.43.0.
+# its record header alone (`rewrite_log._CHARGED_REWRITES`), came in 3.43.0.
 MIN_SQLITE_VERSION: Final = (3, 43, 0)
 
 

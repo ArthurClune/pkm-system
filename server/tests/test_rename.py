@@ -7,6 +7,7 @@ from pkm import rename
 from pkm import refs
 from pkm.refs import normalize_title
 from pkm.rename import rewrite_title_refs_map as _rewrite_map
+from pkm.spans import splice
 from pkm.test_data.ids import normalized_title_of, raw_title_of
 
 GRAMMAR_FIXTURE = (
@@ -376,3 +377,32 @@ def test_a_padded_ref_is_rewritten_when_the_normalizer_canonicalises_it():
     out = _map("Old :: v [[ Old ]] #[[ Old ]]", {"Old": "New"},
                normalize=lambda t: t.strip(" "))
     assert out == "New:: v [[New]] #[[New]]"
+
+
+@pytest.mark.parametrize("text,way,expected", [
+    ("#Old", ["New"], "#New"),
+    ("#Old", ["Two words", "New"], "#[[New]]"),
+    ("#Old [[Old]]", ["Two words", "New"], "#[[New]] [[New]]"),
+    ("#[[Old]]", ["Two words", "New"], "#[[New]]"),
+    ("Old:: v", ["Two words", "New"], "New:: v"),
+    ("Old:: v #Old", ["a: b", "New"], "[[New]] v #[[New]]"),
+    ("  Old :: v", ["a: b", "New"], "  [[New]] v"),
+    ("#Old:: v", ["Two words", "New"], "#[[New]]:: v"),
+])
+def test_a_link_keeps_brackets_a_name_on_its_way_needed(text, way, expected):
+    replacements = {"Old": raw_title_of("New")}
+    via = {"Old": [raw_title_of(name) for name in way]}
+    spans = rename.title_ref_spans(text, replacements, via=via)
+    assert splice(text, spans) == expected
+    # and the same as each rename in turn
+    for old, new in zip(["Old", *way], way):
+        text = _rewrite(text, old, new)
+    assert text == expected
+
+
+def test_names_on_the_way_are_each_links_own():
+    replacements = {"a": raw_title_of("New"), "b": raw_title_of("New")}
+    text = "#a #b #a"
+    spans = rename.title_ref_spans(
+        text, replacements, via={"a": [raw_title_of("Two words")]})
+    assert splice(text, spans) == "#[[New]] #New #[[New]]"

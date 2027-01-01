@@ -27,8 +27,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from collections.abc import Set as AbstractSet
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from types import FrameType
@@ -45,21 +44,21 @@ from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING, BatchId, 
 from pkm.contracts.strict import StrictModel
 from pkm.database import Db
 from pkm.contracts.titles import RawTitle
-from pkm.refs import CanonicalTitle, link_nesting_depth
-from pkm.server import ops_apply, ops_core, sync_meta
+from pkm.refs import link_nesting_depth
+from pkm.server import ops_apply, ops_core, routes_ops, sync_meta
 from pkm.server.app import create_app
 from pkm.server.auth import require_auth
 from pkm.server.auth_core import hash_password
 from pkm.server.config import Config
 from pkm.server.db import init_db, open_db
 from pkm.server.notify import Frame, OpsFrame
-from pkm.server.ops_apply import apply_batch
-from pkm.server.ops_core import (Effect, OpTextLimitViolation,
+from pkm.server.ops_apply import BatchEffects, apply_batch
+from pkm.server.ops_core import (Effect, JudgedBatch, OpTextLimitViolation,
                                  find_op_text_limit_violation, judge_batch,
                                  rewrite_effects)
-from pkm.server.replay_core import RewriteStep, StepKey
+from pkm.server.replay_core import RewriteStep, TextAge, text_age
 from pkm.server.run import serve as serve_as_production
-from pkm.server.store import stale_titles
+from pkm.server.rewrite_log import SeenEvents, load_events
 from pkm.text_limits import TextLimitViolation
 
 PORT = int(os.environ.get("PROPTEST_PORT", "8978"))
@@ -77,30 +76,31 @@ FIXTURE_UIDS = ("pt_seed_6",)
 SECOND_PAGE = "Second"
 SECOND_UIDS = tuple(f"pt_sec_{i}" for i in range(1, 4))
 
-# Harness-only: every page retitle, in commit order, with the applied batch
-# it followed. A rename is a route of its own, not a batch, so the serial
-# replay could not otherwise put it back between the right two batches.
-# The trigger runs inside the rename's own write transaction, so the
+# Harness-only: every page rename (a page_renames insert), in commit order,
+# with the applied batch it followed. A rename is a route of its own, not a
+# batch, so the serial replay could not otherwise put it back between the
+# right two batches. The log outlives the 30 days the product keeps its own
+# rows. The trigger runs inside the rename's own write transaction, so the
 # highest applied_batches rowid it reads is exactly the last batch that
 # committed before it (no applied_batches row is ever deleted). `at` is the
-# page's new updated_at: the rename route stamps it with the server clock
-# it ran at, the same now_ms its block rewrites carry, so a replay with the
-# clock set there reproduces every timestamp the rename wrote. Only the
-# rename route retitles a page while the harness runs (the title migration
-# route is never called), and nothing the oracle compares reads this table.
+# server clock the route ran at, the same now_ms it stamps the page and its
+# block rewrites with, so a replay with the clock set there reproduces every
+# timestamp the rename wrote. No suite draws a merge; the replay posts each
+# row as a plain rename, which the server would refuse for one. Nothing the
+# oracle compares reads this table.
 RENAME_LOG_DDL = """
 CREATE TABLE proptest_renames(
   old_title   TEXT NOT NULL,
   new_title   TEXT NOT NULL,
+  seq         INTEGER NOT NULL,
   after_batch INTEGER NOT NULL,
   at          INTEGER NOT NULL,
   ord         INTEGER NOT NULL
 );
-CREATE TRIGGER proptest_renames_au AFTER UPDATE OF title ON pages
-WHEN OLD.title IS NOT NEW.title BEGIN
-  INSERT INTO proptest_renames(old_title, new_title, after_batch, at, ord)
-  VALUES (OLD.title, NEW.title,
-          (SELECT COALESCE(MAX(rowid), 0) FROM applied_batches), NEW.updated_at,
+CREATE TRIGGER proptest_renames_ai AFTER INSERT ON page_renames BEGIN
+  INSERT INTO proptest_renames(old_title, new_title, seq, after_batch, at, ord)
+  VALUES (NEW.old_title, NEW.new_title, NEW.seq,
+          (SELECT COALESCE(MAX(rowid), 0) FROM applied_batches), NEW.renamed_at,
           MAX(COALESCE((SELECT MAX(ord) FROM proptest_renames), 0),
               COALESCE((SELECT MAX(ord) FROM proptest_deletes), 0)) + 1);
 END;
@@ -164,6 +164,12 @@ WHEN NEW.parent_uid IS NULL AND NEW.text LIKE '[[conflict]] %' BEGIN
           (SELECT COALESCE(MAX(rowid), 0) FROM applied_batches));
 END;
 """
+
+# Harness-only: the journal's latest seq as each applied batch began, one row
+# a batch, in commit order. The server gives a stale edit's rewrite of its
+# block this place, and compares a later batch's seen_seq with it, so a
+# replay needs it to send that seen_seq as of the same place.
+HEAD_LOG_DDL = "CREATE TABLE proptest_heads(latest_seq INTEGER NOT NULL);"
 START_MS = int(datetime(2026, 3, 1, 12, 0, 0, tzinfo=ZoneInfo("Europe/London")).timestamp() * 1000)
 
 logger = logging.getLogger("pkm.proptest_server")
@@ -188,9 +194,10 @@ def build_template(path: Path) -> None:
     """A fresh DB holding page "Proptest" with five top-level blocks, page
     "Second" with three and page "Fixture" with one, written through the real
     op pipeline so the change journal and refs are as a client's creates would
-    leave them, plus the rename, delete and conflict logs (RENAME_LOG_DDL,
-    DELETE_LOG_DDL, CONFLICT_LOG_DDL). The app's schema setup is all IF NOT
-    EXISTS and leaves a table and trigger it does not know alone."""
+    leave them, plus the rename, delete, conflict and head logs
+    (RENAME_LOG_DDL, DELETE_LOG_DDL, CONFLICT_LOG_DDL, HEAD_LOG_DDL). The
+    app's schema setup is all IF NOT EXISTS and leaves a table and trigger it
+    does not know alone."""
     init_db(path)
     con = open_db(path)
     try:
@@ -206,46 +213,70 @@ def build_template(path: Path) -> None:
         con.execute("BEGIN IMMEDIATE")
         apply_batch(con, judge_batch(batch), START_MS)
         con.commit()
-        con.executescript(RENAME_LOG_DDL + DELETE_LOG_DDL + CONFLICT_LOG_DDL)
+        con.executescript(RENAME_LOG_DDL + DELETE_LOG_DDL + CONFLICT_LOG_DDL + HEAD_LOG_DDL)
     finally:
         con.close()
 
 
-# Harness-only teeth for the sync oracle's "delete wins": while armed, every
-# batch is stale for no title, as before stale batches existed, so a stale
-# create or link re-creates a deleted page. ops_apply reads stale_titles
+def _apply_batch_logging_head(db: Db, judged: JudgedBatch, now_ms: int) -> BatchEffects:
+    """apply_batch for POST /api/ops, which runs it once for each batch it
+    applies, inside the batch's transaction: a refused batch's row goes with
+    the rest of it. build_app points the route's module global here, for the
+    life of the process, so in a test run it also meets the product's own
+    databases, which have no such log."""
+    [logs] = db.select("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'proptest_heads'")
+    if logs["n"] > 0:
+        db.execute("INSERT INTO proptest_heads VALUES (?)", (sync_meta.latest_seq(db),))
+    return apply_batch(db, judged, now_ms)
+
+
+# Harness-only teeth for the sync oracle's "delete wins": while armed, no
+# batch learns of a rename, merge or delete since its seen_seq, so a stale
+# create or link re-creates a deleted page. ops_apply reads load_events
 # through its module global, which build_app points here; disarmed, it is
 # the real function. Module state, not per app: one harness app serves at a
 # time, and build_app and every reset disarm it.
 _stale_teeth = {"empty": False}
 
 
-def _stale_titles_with_teeth(db: Db,
-                             seen_seq: SyncSeq | None) -> frozenset[CanonicalTitle]:
-    return frozenset() if _stale_teeth["empty"] else stale_titles(db, seen_seq)
+def _load_events_with_teeth(db: Db, seen_seq: SyncSeq) -> SeenEvents:
+    seen = load_events(db, seen_seq)
+    return seen._replace(events=()) if _stale_teeth["empty"] else seen
 
 
 # Harness-only teeth for the sync oracle's "conflict noise": while armed, a
-# hashed edit whose replay of a rename or delete changed the text it wrote
-# records no rewrite rows for that replay, as before such rows existed, so
-# the same device's next edit of the block, hashed against its own previous
-# text, matches nothing and lands a conflict. Stale-unlink rows are kept.
-# ops_apply reads rewrite_effects through its module global, which build_app
-# points here; disarmed, it is the real function. Reset disarms it, as it
-# does _stale_teeth.
+# hashed edit whose walk took a step records none of its own, as before such
+# steps existed, so the same device's next edit of the block, hashed against
+# its own previous text, matches nothing and lands a conflict. The step of an
+# edit whose walk took none is kept. ops_apply reads rewrite_effects through
+# its module global, which build_app points here; disarmed, it is the real
+# function. Reset disarms it, as it does _stale_teeth.
 _rewrite_teeth = {"drop_replayed": False}
 
 
-def _rewrite_effects_with_teeth(uid: BlockUid, sent: str, written: str,
-                                unlinked: AbstractSet[CanonicalTitle],
-                                canonical: Callable[[str], str],
-                                replayed: Sequence[RewriteStep] = (),
-                                known: Mapping[StepKey, str] | None = None,
-                                ) -> tuple[Effect, ...]:
-    if _rewrite_teeth["drop_replayed"]:
-        replayed = ()
-    return rewrite_effects(uid, sent, written, unlinked, canonical, replayed,
-                           known)
+def _rewrite_effects_with_teeth(
+        uid: BlockUid, sent: str, written: str, base_seq: SyncSeq,
+        after_seq: SyncSeq, steps: Sequence[RewriteStep],
+        client_id: ClientId) -> tuple[Effect, ...]:
+    if _rewrite_teeth["drop_replayed"] and steps:
+        return ()
+    return rewrite_effects(uid, sent, written, base_seq, after_seq, steps,
+                           client_id)
+
+
+# Harness-only teeth for "delete wins" again: while armed, an edit's text is as
+# old as its batch's sync, whatever its walk says, so an edit of an older text
+# can bring a deleted page back. ops_apply reads text_age through its module
+# global, which build_app points here; disarmed, it is the real function.
+# Reset disarms it, as it does _stale_teeth.
+_age_teeth = {"as_synced": False}
+
+
+def _text_age_with_teeth(seen: SyncSeq | None, steps: Sequence[RewriteStep],
+                         client_id: ClientId, route: RewriteStep | None = None
+                         ) -> TextAge | None:
+    blind = _age_teeth["as_synced"] and seen is not None
+    return text_age(seen, () if blind else steps, client_id, route)
 
 
 # Harness-only teeth for the ops property's "rejection" check. With "off",
@@ -297,6 +328,10 @@ class _StaleTeethBody(StrictModel):
 
 class _RewriteTeethBody(StrictModel):
     drop_replayed: bool
+
+
+class _AgeTeethBody(StrictModel):
+    as_synced: bool
 
 
 class _LimitTeethBody(StrictModel):
@@ -367,10 +402,13 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         await broadcast(message)
 
     app.state.hub.broadcast = recording_broadcast
-    ops_apply.stale_titles = _stale_titles_with_teeth
+    routes_ops.apply_batch = _apply_batch_logging_head
+    ops_apply.load_events = _load_events_with_teeth
     _stale_teeth["empty"] = False
     ops_apply.rewrite_effects = _rewrite_effects_with_teeth
     _rewrite_teeth["drop_replayed"] = False
+    ops_apply.text_age = _text_age_with_teeth
+    _age_teeth["as_synced"] = False
     ops_core.find_op_text_limit_violation = _find_op_text_limit_violation_with_teeth
     _limit_teeth["off"] = _limit_teeth["at_limit"] = False
 
@@ -390,6 +428,7 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         echo["drop_cross_page_title"] = False
         _stale_teeth["empty"] = False
         _rewrite_teeth["drop_replayed"] = False
+        _age_teeth["as_synced"] = False
         _limit_teeth["off"] = _limit_teeth["at_limit"] = False
         return {"db_path": str(db_path)}
 
@@ -414,9 +453,11 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         try:
             rows = con.select(
                 "SELECT batch_id, applied_at FROM applied_batches ORDER BY rowid")
+            heads = con.select("SELECT latest_seq FROM proptest_heads ORDER BY rowid")
         finally:
             con.close()
-        return [{"batch_id": r["batch_id"], "applied_at": r["applied_at"]} for r in rows]
+        return [{"batch_id": r["batch_id"], "applied_at": r["applied_at"], "head": h["latest_seq"]}
+                for r, h in zip(rows, heads, strict=True)]
 
     @app.get("/__proptest/renames", dependencies=[Depends(require_auth)])
     def renames(request: Request) -> list[dict]:
@@ -427,13 +468,14 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
             # preceded.
             rows = con.select(
                 "SELECT old_title AS log_old_title,"
-                " new_title AS log_new_title, at AS log_at, ord AS log_ord"
+                " new_title AS log_new_title, seq, at AS log_at,"
+                " ord AS log_ord"
                 " FROM proptest_renames ORDER BY rowid")
             after = _after_batches(con, "proptest_renames", _batch_lookup(con))
         finally:
             con.close()
         return [{"old_title": r["log_old_title"],
-                 "new_title": r["log_new_title"],
+                 "new_title": r["log_new_title"], "seq": r["seq"],
                  "after_batch_id": batch_id,
                  "at": r["log_at"], "ord": r["log_ord"]}
                 for r, batch_id in zip(rows, after, strict=True)]
@@ -496,6 +538,11 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
     def rewrite_teeth(body: _RewriteTeethBody) -> dict:
         _rewrite_teeth["drop_replayed"] = body.drop_replayed
         return {"drop_replayed": body.drop_replayed}
+
+    @app.post("/__proptest/age/teeth", dependencies=[Depends(require_auth)])
+    def age_teeth(body: _AgeTeethBody) -> dict:
+        _age_teeth["as_synced"] = body.as_synced
+        return {"as_synced": body.as_synced}
 
     @app.post("/__proptest/limits/teeth", dependencies=[Depends(require_auth)])
     def limit_teeth(body: _LimitTeethBody) -> dict:

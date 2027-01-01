@@ -496,6 +496,78 @@ def test_an_unlink_pass_is_linear_in_the_links_it_removes(unit):
     assert out == unit.replace("[[T]]", "T").replace("[a](T)", "a") * 40_000
 
 
+class _CountedText(str):
+    """A text that adds up the characters copied out of it, by a slice or
+    a join with `+`, and out of each text so made."""
+    copied = 0
+
+    def _made(self, text: str) -> "_CountedText":
+        _CountedText.copied += len(text)
+        return _CountedText(text)
+
+    def __getitem__(self, key) -> "_CountedText":
+        return self._made(super().__getitem__(key))
+
+    def __add__(self, other: str) -> "_CountedText":
+        return self._made(super().__add__(other))
+
+
+def test_an_alias_label_full_of_tags_is_unlinked_in_one_splice():
+    # Each tag once copied the whole label: 300,000 of them took 8 s. The
+    # copies are made in C, so they are counted by the text itself.
+    text = _CountedText("[" + "#T " * 2_000 + "]([[T]])")
+    _CountedText.copied = 0
+    assert unlink_title_refs(text, is_t) == "T " * 2_000
+    assert len(text) / 2 < _CountedText.copied < 10 * len(text)
+
+
+# -- another name for the plain text --------------------------------------
+
+@pytest.mark.parametrize("text,expected", [
+    ("[[T]] #T #[[T]]", "Last Last Last"),
+    ("[label]([[T]])", "label"),
+    ("[a #T b]([[T]])", "a Last b"),
+    ("T:: v [[T]]", "`Last`:: v Last"),
+    ("##[[T]]", "#Last"),
+    ("[[[[T]]]]", "[[Last]]"),
+    ("[[Other]] `[[T]]`", "[[Other]] `[[T]]`"),
+])
+def test_a_link_may_be_made_plain_under_another_name(text, expected):
+    assert unlink_stale_refs(text, is_t, lambda _raw: "Last") == expected
+
+
+def test_a_link_fenced_since_it_did_not_settle_takes_the_other_name():
+    # four passes for a text one level deep, and the fifth link shows
+    text = "[[a[]]" + "[a[]]" * 3 + "[c]]"
+
+    def is_target(raw: str) -> bool:
+        return raw in ("a[", "c")
+
+    assert unlink_stale_refs(text, is_target) == "aaaa[[`c`]]"
+    assert unlink_stale_refs(
+        text, is_target, lambda raw: "Last" if raw == "c" else raw
+    ) == "aaaa[[`Last`]]"
+
+
+def test_a_fence_is_held_to_the_length_without_its_backticks():
+    # The text sent has 25 characters, and what is left to fence 8 and the
+    # name. The first pass reads the most, or the one that finds the fence.
+    text = "[[a[]]" + "[a[]]" * 3 + "[c]]"
+
+    def within(name: str, most: int | None) -> unlink.Unlinked:
+        return unlink.unlink_stale_within(
+            text, lambda raw: raw in ("a[", "c"),
+            lambda raw: name if raw == "c" else raw, most)
+
+    before = 25 + 21 + 17 + 13 + 9
+    assert within("Last", 25) == unlink.Unlinked(
+        "aaaa[[`Last`]]", longest=25, ticks=2, read=before + 14)
+    assert within("L" * 20, 28) == unlink.Unlinked(
+        "aaaa[[`" + "L" * 20 + "`]]", longest=28, ticks=2, read=before + 30)
+    assert within("L" * 20, 27) == unlink.Unlinked(
+        None, longest=25, ticks=0, read=before)
+
+
 # The alias label as the prefix search found it, kept as the oracle.
 _PREFIX_ALIAS = re.compile(r"\[([^\[\]\n]*)\]\(\Z")
 

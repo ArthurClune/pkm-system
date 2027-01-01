@@ -12,7 +12,8 @@ import type { BatchId } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import type { OpsAck } from "../../api/payloads";
 import { parsePendingOps } from "../../replica/pendingOps";
-import type { ConflictRecord, DeleteRecord, RenameRecord } from "./serverControl";
+import type { AppliedRecord, ConflictRecord, DeleteRecord,
+              RenameRecord } from "./serverControl";
 
 type Json = Record<string, unknown>;
 type Reader<T> = (raw: unknown, at: string) => T;
@@ -206,6 +207,7 @@ const readRename: Reader<RenameRecord> = (raw, at) => {
   return {
     old_title: canonicalTitleOf(field(r, "old_title", text, at)),
     new_title: canonicalTitleOf(field(r, "new_title", text, at)),
+    seq: seqOf(field(r, "seq", count, at)),
     after_batch_id: after === null ? null : batchIdOf(after),
     at: field(r, "at", num, at),
     ord: field(r, "ord", count, at),
@@ -244,11 +246,12 @@ export const parseDeletes = (raw: unknown): DeleteRecord[] =>
 export const parseConflicts = (raw: unknown): ConflictRecord[] =>
   list(readConflict)(raw, "conflicts");
 
-export const parseAppliedLog = (raw: unknown): { batch_id: BatchId; applied_at: number }[] =>
+export const parseAppliedLog = (raw: unknown): AppliedRecord[] =>
   list((item, at) => {
     const r = record(item, at);
     return { batch_id: batchIdOf(field(r, "batch_id", text, at)),
-             applied_at: field(r, "applied_at", num, at) };
+             applied_at: field(r, "applied_at", num, at),
+             head: seqOf(field(r, "head", count, at)) };
   })(raw, "applied");
 
 /** The ops of an echo frame as the proptest server records them (its own

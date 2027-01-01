@@ -41,8 +41,8 @@ HASHED_EDIT_PAGE = "Perf Hashed Edits"
 HASHED_EDIT_TEXT = "a stable line about [[Hub Alpha]] for hashed edits"
 
 # A page renamed once, deterministically, while the fixture is built
-# (build.py calls store.rename_page_rows directly -- rename is a route, not
-# an op, so it can't ride an OpBatch), plus one block that references it and
+# (build.py calls page_changes.rename_page_rows directly -- rename is a route,
+# not an op, so it can't ride an OpBatch), plus one block that references it and
 # so picks up a `block_rewrites` row. The hashed edit/rename-replay scenario
 # sends a stale base_text_hash predating the rename, targeting this block,
 # to exercise `ops_core.replay_title_rewrites`.

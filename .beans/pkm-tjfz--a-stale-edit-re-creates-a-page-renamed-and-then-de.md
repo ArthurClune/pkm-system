@@ -1,11 +1,11 @@
 ---
 # pkm-tjfz
 title: A stale edit re-creates a page renamed and then deleted
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2026-12-27T15:15:59Z
-updated_at: 2026-12-27T18:20:16Z
+updated_at: 2027-01-01T10:16:07Z
 ---
 
 An offline device's edit can bring back a deleted page, empty, under the name it had been renamed to.
@@ -37,3 +37,22 @@ One fix could serve all three. Record each page's renames and merges with their 
 The same record would end a cost of the present rule. When a user typed over the block and the title was deleted since, the stale unlink cannot tell a page renamed away and back from another that took the name, so a link to a live page can go plain (docs/architecture/contracts/write-path.md, Conflicts).
 
 `PageLinks.judge` in server/tests/props/page_links.py allows this case. A fix takes it out.
+
+## Summary of Changes
+
+**Seen as:** an offline device syncs, and a deleted page is back, empty, under
+the name it had been renamed to.
+
+**Cause:** a rename was noted only on the blocks whose text it changed, and a
+delete was looked up by the title as sent. Nothing led from the old title to the
+page's last name.
+
+**Fix:** the server records every rename and merge (`page_renames`) beside its
+record of deletes. A title in a stale edit is followed through both, so the link
+goes plain under the last name the page had. What a block's own rewrites say is
+now only how old an edit's text is, and the copies for refs to deleted blocks.
+
+**The rule:** `docs/architecture/write-path.md`, Bringing a text up to date, and
+Where a title went; the cases are in `contracts/write-path.md` under the same
+names. The allowance in `PageLinks.judge` is gone for an edit that says when its
+device synced. What is still accepted is listed in How old a text is.

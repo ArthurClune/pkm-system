@@ -55,6 +55,8 @@ STEPS = (
          target="shared/fixtures/todo_topics.json"),
     Step("shim-parity", "pkm.server.shim_parity_dump",
          target="shared/fixtures/shim_parity.json"),
+    Step("edit-landings", "tooling.proptest.edit_landings_dump",
+         target="shared/fixtures/edit_landings.json"),
     Step("text-hash-parity",
          command=("pnpm", "vitest", "run", "src/replica/textHashParity.test.ts"),
          env="UPDATE_TEXT_HASH_FIXTURE"),

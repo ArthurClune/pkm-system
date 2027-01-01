@@ -82,7 +82,7 @@ loaded it afresh when another page had asked for the lock meanwhile.
 | A page load without a replica leaves the entries of one that had it | such a batch can build on rows that wait in that replica, which this page can neither see nor send. The text would reach the server before the line it is in |
 | Entries go back in the order the edits were made, among the rows already stored | a stored batch can follow one that was only in the lane, so `putBackBatches` cannot append |
 | A put-back batch keeps the guards it was made with, and `enqueueBatch` is not used | `enqueueBatch` fills a missing base hash from the replica's text, which can be newer than what the user saw. The server would then overwrite it with no conflict copy |
-| A batch with no position of the replica's own generation goes out without `seen_seq` | a wrong position could make the server drop a good edit. The cost is that such a batch can bring back a page deleted since |
+| A batch with no position of the replica's own generation goes out without `seen_seq` | a wrong position could make the server drop a good edit. The cost is that such a batch can bring back a page renamed or deleted since |
 | Startup's put-back runs after the retained poison marks and before discovery | it gives stored rows new ids, and both name rows by id |
 | Startup waits for the locks no longer than `CLAIM_LIMIT_MS` | every edit of this page load waits behind the put-back |
 

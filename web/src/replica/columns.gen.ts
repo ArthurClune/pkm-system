@@ -45,10 +45,19 @@ export interface Columns {
   rewrite_old_text: string;
   rewrite_new_text: string;
   rewrite_created_at: number;
+  base_seq: SyncSeq | null;
+  after_seq: SyncSeq | null;
+  copy_seq: SyncSeq | null;
+  sent_by: ClientId | null;
+  own_base_seq: SyncSeq | null;
   target_uid: BlockUid;
   day: string;
   header_uid: BlockUid;
   deleted_at: number;
+  old_title: CanonicalTitle;
+  new_title: CanonicalTitle;
+  merged: number;
+  renamed_at: number;
   made_by: ClientId | null;
   placed_by: ClientId | null;
   sync_meta_key: string;
@@ -62,6 +71,10 @@ export interface Columns {
   attribute_title: CanonicalTitle | null;
   next_sidebar_order_idx: SidebarOrderIdx;
   latest_seq: SyncSeq;
+  event_seq: SyncSeq | null;
+  event_from: CanonicalTitle | null;
+  event_to: CanonicalTitle | null;
+  event_merged: number | null;
   applied_rowid: number;
   after_batch_rowid: number;
   log_at: number;
@@ -140,10 +153,19 @@ export const COLUMN_META: { readonly [K in keyof Columns]: ColumnMeta } = {
   rewrite_old_text: { brand: null, base: "text", nullable: false, literals: null },
   rewrite_new_text: { brand: null, base: "text", nullable: false, literals: null },
   rewrite_created_at: { brand: null, base: "int", nullable: false, literals: null },
+  base_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
+  after_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
+  copy_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
+  sent_by: { brand: "ClientId", base: "text", nullable: true, literals: null },
+  own_base_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
   target_uid: { brand: "BlockUid", base: "text", nullable: false, literals: null },
   day: { brand: null, base: "text", nullable: false, literals: null },
   header_uid: { brand: "BlockUid", base: "text", nullable: false, literals: null },
   deleted_at: { brand: null, base: "int", nullable: false, literals: null },
+  old_title: { brand: "CanonicalTitle", base: "text", nullable: false, literals: null },
+  new_title: { brand: "CanonicalTitle", base: "text", nullable: false, literals: null },
+  merged: { brand: null, base: "int", nullable: false, literals: null },
+  renamed_at: { brand: null, base: "int", nullable: false, literals: null },
   made_by: { brand: "ClientId", base: "text", nullable: true, literals: null },
   placed_by: { brand: "ClientId", base: "text", nullable: true, literals: null },
   sync_meta_key: { brand: null, base: "text", nullable: false, literals: null },
@@ -157,6 +179,10 @@ export const COLUMN_META: { readonly [K in keyof Columns]: ColumnMeta } = {
   attribute_title: { brand: "CanonicalTitle", base: "text", nullable: true, literals: null },
   next_sidebar_order_idx: { brand: "SidebarOrderIdx", base: "int", nullable: false, literals: null },
   latest_seq: { brand: "SyncSeq", base: "int", nullable: false, literals: null },
+  event_seq: { brand: "SyncSeq", base: "int", nullable: true, literals: null },
+  event_from: { brand: "CanonicalTitle", base: "text", nullable: true, literals: null },
+  event_to: { brand: "CanonicalTitle", base: "text", nullable: true, literals: null },
+  event_merged: { brand: null, base: "int", nullable: true, literals: null },
   applied_rowid: { brand: null, base: "int", nullable: false, literals: null },
   after_batch_rowid: { brand: null, base: "int", nullable: false, literals: null },
   log_at: { brand: null, base: "int", nullable: false, literals: null },

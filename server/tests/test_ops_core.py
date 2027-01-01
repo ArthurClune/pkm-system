@@ -1,7 +1,6 @@
 import json
 import tracemalloc
 from collections.abc import Callable
-from collections.abc import Set as AbstractSet
 from pathlib import Path
 
 import pytest
@@ -9,14 +8,14 @@ from pydantic import TypeAdapter, ValidationError
 from scaling import loop_steps
 
 from rawread import read
-from replay_cases import classify, replay_rows
+from replay_cases import ME, classify, land_rows, rewritten
 from pkm import refs, spans, unlink
 from pkm.server import ops_core, replay_core
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING,
                                MAX_OUTLINE_DEPTH, BlockOp, BlockUid, CreateOp, CreatePageOp,
                                DeleteOp, MoveOp, OpBatch, PageId, SetCollapsedOp,
                                SetHeadingOp,
-                               SetViewTypeOp, Sha256Hex, UpdateTextOp,
+                               SetViewTypeOp, UpdateTextOp,
                                subtree_hash, text_hash)
 from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.refs import normalize_title
@@ -29,10 +28,7 @@ from pkm.server.db import init_db, open_db
 from pkm.server.ops_apply import apply_batch
 from pkm.server.ops_core import judge_batch
 from pkm.server.replay_core import (BlockRewrite, MAX_REPLAYED_REWRITES,
-                                    Ownership, RewriteHistory, SentText,
-                                    TextEditKind, TextEditOutcome,
-                                    classify_text_edit, sent_text,
-                                    unlink_stale_text)
+                                    TextEditKind, TextEditOutcome)
 from pkm.server.ops_core import (BlockContext, BlockInfo, ConflictLanding,
                                  CreateContext, DeleteBlocks,
                                  DeleteConflictContext, DeleteContext,
@@ -49,12 +45,12 @@ from pkm.server.ops_core import (BlockContext, BlockInfo, ConflictLanding,
                                  TouchPage, UpdateText, classify_skip,
                                  conflict_entry_effects,
                                  descendant_copy_effects, delete_diverged,
-                                 plan_op, skip_report, rewrite_effects)
+                                 plan_op, skip_report, rewrite_effects,
+                                 with_text)
 from pkm.text_limits import text_limit_violation
-from pkm.unlink import names_one_of
 from pkm.test_data.ids import (
     batch_id_of, canonical_title_of, client_id_of, malformed_uid, order_idx_of, page_id_of,
-    raw_title_of, sha_of, uid_of)
+    raw_title_of, seq_of, sha_of, uid_of)
 
 B = BlockInfo(uid=uid_of("uid_b3"), page_id=page_id_of(1),
              parent_uid=uid_of("uid_b2"))
@@ -102,7 +98,7 @@ def _held(text: str) -> Held:
 
 def _outcome(kind: TextEditKind, text: str) -> TextEditOutcome:
     """An outcome of `kind` landing `text`, after no replay."""
-    return TextEditOutcome(kind, text, (), {}, 0, frozenset())
+    return TextEditOutcome(kind, text, (), None, 0)
 
 
 def test_batch_parses_discriminated_ops():
@@ -763,7 +759,7 @@ def test_classify_text_edit_of_the_current_text_replays_nothing():
     for edit, kind in ((t0 + " plus comment", "clean"), (t0, "identical")):
         outcome = classify(edit, text_hash(t0), t0, rewrites,
                            normalize_title)
-        assert (outcome.kind, outcome.text, outcome.replayed) == (
+        assert (outcome.kind, outcome.text, outcome.steps) == (
             kind, edit, ())
 
 
@@ -777,12 +773,14 @@ def test_classify_text_edit_replays_only_as_far_as_the_current_text():
     outcome = classify("[[A]] x", text_hash(a), b, rewrites,
                        normalize_title)
     assert (outcome.kind, outcome.text) == ("clean", "[[B]] x")
-    assert [s.after_hash for s in outcome.replayed] == [text_hash(b)]
-    # an edit of any other text replays the chain to its end
+    assert [s.after_hash for s in outcome.steps] == [text_hash(b)]
+    # an edit of any other text goes on to the chain's end. No page was
+    # called C when it was made, so its link to one is not to the page that
+    # had the name for a while.
     whole = classify("[[A]] [[C]]", text_hash(a), "other", rewrites,
                      normalize_title)
-    assert (whole.kind, whole.text) == ("conflict", "[[B]] [[B]]")
-    assert len(whole.replayed) == 3
+    assert (whole.kind, whole.text) == ("conflict", "[[B]] [[C]]")
+    assert len(whole.steps) == 3
 
 
 # --- a replay that would carry an edit past a text limit ------------------
@@ -1390,7 +1388,7 @@ def test_skip_report_names_the_op_and_where_its_note_landed(op, ctx,
 def test_replay_applies_an_unlink_step():
     t0, t1 = "Tags:: #AI", "Tags:: AI"
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "AI", "", "unlink"),)
-    replayed = replay_rows(
+    replayed = land_rows(
         "Tags:: #AI plus", text_hash(t0), rewrites, normalize_title, current=None)
     assert replayed.text == "Tags:: AI plus"
     assert replayed.end == text_hash(t1)
@@ -1401,9 +1399,9 @@ def test_replay_unlink_matches_through_the_given_canonicaliser():
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "AI", "", "unlink"),)
     stale = "x [[ AI ]] y offline"
     # plain normalize_title matching leaves the padded link
-    assert replay_rows(
+    assert land_rows(
         stale, text_hash(t0), rewrites, normalize_title, current=None).text == stale
-    replayed = replay_rows(
+    replayed = land_rows(
         stale, text_hash(t0), rewrites,
         canonical=lambda title: title.strip(" "), current=None)
     text, base = replayed.text, replayed.end
@@ -1411,30 +1409,11 @@ def test_replay_unlink_matches_through_the_given_canonicaliser():
     assert base == text_hash(t1)
 
 
-def test_replay_unlink_normalizes_the_stored_title():
-    t0, t1 = "see [[A I]]", "see A I"
-    rewrites = (
-        BlockRewrite(text_hash(t0), text_hash(t1), "A\tI", "", "unlink"),)
-    text = replay_rows(
-        "see [[A I]] more", text_hash(t0), rewrites, normalize_title, current=None).text
-    assert text == "see A I more"
-
-
-def test_replay_skips_a_row_of_unknown_kind():
-    t0, t1 = "see [[Old]]", "see [[New]]"
-    # an unknown kind on purpose: asserting the replay skips it
-    rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "Old", "New",
-                             "bogus"),)  # pyrefly: ignore[bad-argument-type]
-    text = replay_rows(
-        "see [[Old]] more", text_hash(t0), rewrites, normalize_title, current=None).text
-    assert text == "see [[Old]] more"
-
-
 def test_replay_applies_an_inline_step():
     t0, t1 = "see ((uid_p1))", "see copied"
     rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "uid_p1", "copied",
                              "inline"),)
-    replayed = replay_rows(
+    replayed = land_rows(
         "see ((uid_p1)) more", text_hash(t0), rewrites, normalize_title, current=None)
     assert replayed.text == "see copied more"
     assert replayed.end == text_hash(t1)
@@ -1446,7 +1425,7 @@ def test_replay_chains_unlink_then_retitle():
         BlockRewrite(text_hash(t1), text_hash(t2), "Paper", "Papers"),
         BlockRewrite(text_hash(t0), text_hash(t1), "AI", "", "unlink"),
     )
-    replayed = replay_rows(
+    replayed = land_rows(
         "#AI [[Paper]] x", text_hash(t0), rewrites, normalize_title, current=None)
     assert replayed.text == "AI [[Papers]] x"
     assert replayed.end == text_hash(t2)
@@ -1464,31 +1443,7 @@ def _top_move(title_text: str) -> MoveOp:
                   parent_uid=None, order_idx=order_idx_of(0))
 
 
-def test_unlink_stale_text_rewrites_create_and_update_text_only():
-    def is_x(raw: str) -> bool:
-        return normalize_title(raw) == "X"
-    create = _top_create("P", "see [[X]] and #X")
-    unlinked_create = unlink_stale_text(create, is_x)
-    assert isinstance(unlinked_create, CreateOp)
-    assert unlinked_create.text == "see X and X"
-    clean = _top_create("P", "see [[Y]]")
-    assert unlink_stale_text(clean, is_x) is clean
-    upd = UpdateTextOp(op="update_text", uid=uid_of("uid_u0000001"), text="[[X]]")
-    unlinked_upd = unlink_stale_text(upd, is_x)
-    assert isinstance(unlinked_upd, UpdateTextOp)
-    assert unlinked_upd.text == "X"
-    upd_clean = UpdateTextOp(op="update_text", uid=uid_of("uid_u0000001"),
-                             text="[[Y]]")
-    assert unlink_stale_text(upd_clean, is_x) is upd_clean
-    move = _top_move("X")
-    assert unlink_stale_text(move, is_x) is move
-    delete = DeleteOp(op="delete", uid=uid_of("uid_d0000001"))
-    assert unlink_stale_text(delete, is_x) is delete
-
-
-def test_unlink_stale_text_keeps_every_field_but_the_text():
-    def is_x(raw: str) -> bool:
-        return normalize_title(raw) == "X"
+def test_with_text_keeps_every_field_but_the_text():
     create = CreateOp(op="create", uid=uid_of("uid_c0000001"),
                       page_title=raw_title_of("P"),
                       parent_uid=uid_of("uid_p0000001"),
@@ -1500,7 +1455,7 @@ def test_unlink_stale_text_keeps_every_field_but_the_text():
     for op in (create, upd):
         # a new field on the op fails here until this fixture sets it
         assert op.model_fields_set == set(type(op).model_fields)
-        out = unlink_stale_text(op, is_x)
+        out = with_text(op, "see X")
         assert type(out) is type(op)
         assert out.text == "see X"
         assert out.model_dump(exclude={"text"}) == op.model_dump(exclude={"text"})
@@ -1581,152 +1536,62 @@ def test_skip_report_stale_page_reason(op):
         "reason": "page_deleted", "note_page": _DAY}
 
 
-def _sent(text: str, stale: AbstractSet[CanonicalTitle],
-          base: Sha256Hex | None = None) -> SentText:
-    """An edit's text as `apply_batch` has it, sent with links to the titles
-    of `stale` deleted since."""
-    op = UpdateTextOp(op="update_text", uid=_U1, text=text,
-                      base_text_hash=base)
-    sent = sent_text(op, unlink_stale_text(
-        op, names_one_of(stale, normalize_title)), stale, normalize_title)
-    assert sent is not None
-    return sent
-
-
-def test_sent_text_names_the_deleted_titles_it_links():
-    stale = {canonical_title_of(t) for t in "XZW"}
-    text = "[[X]] and [[Z]] and [[Y]]"
-    assert _sent(text, stale) == SentText(
-        text, "X and Z and [[Y]]", frozenset(
-            canonical_title_of(t) for t in "XZ"))
-    assert _sent("[[Y]]", stale) == SentText("[[Y]]", "[[Y]]", frozenset())
-    move = _top_move("X")
-    assert sent_text(move, move, stale, normalize_title) is None
-
-
 def test_a_deleted_title_inside_a_deleted_titles_link_goes_plain_too():
     # the outer title reads as one only once the inner link is plain, so the
     # sent text does not name it
-    sent = _sent("[[x [[In]] y]]", {canonical_title_of("In"),
-                                    canonical_title_of("x In y")})
-    assert sent.linked == {canonical_title_of("In")}
-    outcome = classify_text_edit(
-        sent, Ownership(sent.linked),
-        RewriteHistory().walk_to(text_hash("old"), text_hash("old")), "old",
-        normalize_title)
+    rewrites = [BlockRewrite(text_hash("old"), text_hash("new"), t, "",
+                             "unlink") for t in ("In", "x In y")]
+    outcome = classify("[[x [[In]] y]]", text_hash("old"), "new", rewrites,
+                       normalize_title)
     assert (outcome.kind, outcome.text) == ("clean", "x In y")
 
 
-def test_rewrite_effects_record_one_row_per_unlinked_title():
-    sent = _sent("[[X]] and [[Z]] and [[Y]]",
-                 {canonical_title_of(t) for t in "XZW"})
-    [eff] = rewrite_effects(_U1, sent.sent, sent.plain, sent.linked,
-                            normalize_title)
-    after = text_hash("X and Z and [[Y]]")
-    assert eff == RecordRewrite(_U1, tuple(
-        BlockRewrite(text_hash(sent.sent), after, t, "", "unlink")
-        for t in "XZ"))
+_U1 = uid_of("uid_u0000001")
+_SINCE, _HEAD = seq_of(3), seq_of(9)
 
 
 def test_rewrite_effects_skip_unchanged_text():
-    sent = _sent("[[Y]]", {canonical_title_of("X")})
-    assert rewrite_effects(_U1, sent.sent, sent.plain, sent.linked,
-                           normalize_title) == ()
+    assert rewrite_effects(_U1, "[[Y]]", "[[Y]]", _SINCE, _HEAD, (), ME) == ()
 
 
-_U1 = uid_of("uid_u0000001")
+def test_rewrite_effects_record_one_step_naming_no_title():
+    sent, written = "[[X]] and [[Z]] and [[Y]]", "X and Z and [[Y]]"
+    assert rewrite_effects(_U1, sent, written, _SINCE, _HEAD, (), ME) == (
+        RecordRewrite(_U1, (BlockRewrite(
+            text_hash(sent), text_hash(written), "", "", "retitle",
+            _SINCE, _HEAD, None, ME),)),)
 
 
-def _replay_effects(sent_as, base_text, rewrites, current,
-                    stale=frozenset()):
-    sent = _sent(sent_as, stale, text_hash(base_text))
-    walk = RewriteHistory(rewrites).walk_to(text_hash(base_text),
-                                            text_hash(current))
-    outcome = classify_text_edit(sent, Ownership(sent.linked), walk, current,
-                                 normalize_title)
-    return rewrite_effects(_U1, sent.sent, outcome.text, outcome.unlinked,
-                           normalize_title, outcome.replayed, outcome.known)
+def test_rewrite_effects_record_the_copies_of_the_walk():
+    ref, t0, t1 = "uid_u0000002", "x ((uid_u0000002)) y", "x text y"
+    rows, _ = rewritten([BlockRewrite(text_hash(t0), text_hash(t1), ref,
+                                      "text", "inline")], normalize_title)
+    walk = replay_core.RewriteHistory(rows).walk_to(text_hash(t0),
+                                                    text_hash(t1))
+    pair = text_hash(t0 + "!"), text_hash(t1 + "!")
+    assert rewrite_effects(_U1, t0 + "!", t1 + "!", _SINCE, _HEAD, walk.steps,
+                           ME) == (RecordRewrite(_U1, (
+        BlockRewrite(*pair, "", "", "retitle", _SINCE, _HEAD, None, ME),
+        BlockRewrite(*pair, ref, "text", "inline", _SINCE, _HEAD,
+                     rows[0].copy_seq, ME))),)
 
 
-def test_rewrite_effects_chain_each_replayed_step_from_the_sent_text():
-    t0, t1, t2 = "[[A]]", "[[B]]", "[[C d]]"
-    rewrites = (BlockRewrite(text_hash(t1), text_hash(t2), "B", "C d"),
-                BlockRewrite(text_hash(t0), text_hash(t1), "A", "B"))
-    [eff] = _replay_effects("[[A]] x", t0, rewrites, t2)
-    assert eff == RecordRewrite(_U1, (
-        BlockRewrite(text_hash("[[A]] x"), text_hash("[[B]] x"), "A", "B"),
-        BlockRewrite(text_hash("[[B]] x"), text_hash("[[C d]] x"),
-                     "B", "C d")))
-
-
-def test_rewrite_effects_cover_an_identical_replay_and_inlines():
-    t0, t1 = "x ((uid_u0000002)) y", "x text y"
-    ref = "uid_u0000002"
-    rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), ref, "text",
-                             "inline"),)
-    [eff] = _replay_effects("x ((uid_u0000002)) y!", t0, rewrites,
-                            "x text y!")
-    assert eff == RecordRewrite(_U1, (BlockRewrite(
-        text_hash("x ((uid_u0000002)) y!"), text_hash("x text y!"), ref,
-        "text", "inline"),))
-
-
-def test_rewrite_effects_cover_a_stale_unlink_before_a_replayed_rename():
-    t0, t1 = "[[A]]", "[[B]]"
-    rewrites = (BlockRewrite(text_hash(t0), text_hash(t1), "A", "B"),)
-    stale = {canonical_title_of("Z")}
-    [eff] = _replay_effects("[[A]] [[Z]]", t0, rewrites, t1, stale)
-    assert eff == RecordRewrite(_U1, (
-        BlockRewrite(text_hash("[[A]] [[Z]]"), text_hash("[[A]] Z"), "Z", "",
-                     "unlink"),
-        BlockRewrite(text_hash("[[A]] Z"), text_hash("[[B]] Z"), "A", "B")))
-
-
-def test_rewrite_effects_record_nothing_for_plain_clean_or_conflicting_edits():
-    t0 = "[[A]]"
-    assert _replay_effects("[[A]] x", t0, (), t0) == ()
-
-
-def test_rewrite_effects_record_a_conflicting_replay_from_its_written_text():
-    t0 = "[[A]]"
-    rewrites = (BlockRewrite(text_hash(t0), text_hash("[[B]]"), "A", "B"),)
-    [eff] = _replay_effects("[[A]] x", t0, rewrites, "[[B]] other")
-    assert eff == RecordRewrite(_U1, (BlockRewrite(
-        text_hash("[[A]] x"), text_hash("[[B]] x"), "A", "B"),))
-
-
-def test_rewrite_effects_record_a_stale_unlink_that_is_identical_to_current():
-    [eff] = _replay_effects("[[Z]] x", "old", (), "Z x",
-                            {canonical_title_of("Z")})
-    assert eff == RecordRewrite(_U1, (BlockRewrite(
-        text_hash("[[Z]] x"), text_hash("Z x"), "Z", "", "unlink"),))
-
-
-def test_rewrite_effects_record_nothing_when_the_chain_misses_written():
-    t0 = "[[A]]"
-    rewrites = (BlockRewrite(text_hash(t0), text_hash("[[B]]"), "A", "B"),)
-    outcome = classify("[[A]] x", text_hash(t0), "[[B]] x", rewrites,
-                       normalize_title)
-    assert rewrite_effects(_U1, "[[A]] x", "[[B]] elsewhere", frozenset(),
-                           normalize_title, outcome.replayed) == ()
-
-
-def test_rewrite_effects_record_nothing_when_the_chain_outruns_the_replay_cap():
-    texts = [f"[[A{i}]]" for i in range(MAX_REPLAYED_REWRITES + 1)]
-    rewrites = tuple(
-        BlockRewrite(text_hash(a), text_hash(b), a[2:-2], b[2:-2])
-        for a, b in zip(texts, texts[1:]))[::-1]
-    stale = {canonical_title_of("Z")}
-    # the stale unlink plus ten replayed renames is an 11-step chain, one more
-    # than a later replay of the recorded rows can walk
-    assert _replay_effects(f"{texts[0]} [[Z]]", texts[0], rewrites,
-                           texts[-1], stale) == ()
+def test_an_edit_through_more_renames_than_the_bound_conflicts():
+    texts = [f"[[A{i}]]" for i in range(MAX_REPLAYED_REWRITES + 2)]
+    rewrites = [BlockRewrite(text_hash(a), text_hash(b), a[2:-2], b[2:-2])
+                for a, b in zip(texts, texts[1:])][::-1]
+    within = classify(f"{texts[1]} x", text_hash(texts[1]), texts[-1],
+                      rewrites, normalize_title)
+    assert (within.kind, within.text) == ("clean", f"{texts[-1]} x")
+    past = classify(f"{texts[0]} x", text_hash(texts[0]), texts[-1],
+                    rewrites, normalize_title)
+    assert past.kind == "conflict"
 
 
 def test_replay_of_a_real_delete_unlink_row_fences_a_leading_attribute():
     t0 = "old"
     rewrites = (BlockRewrite(text_hash(t0), text_hash("new"), "X", "",
                              "unlink"),)
-    text = replay_rows(
+    text = land_rows(
         "X:: v see [[X]]", text_hash(t0), rewrites, normalize_title, current=None).text
     assert text == "`X`:: v see X"

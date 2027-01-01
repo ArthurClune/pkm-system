@@ -1,9 +1,9 @@
 {
-  "commit": "fb7cd41e",
+  "commit": "3ef3d5e",
   "env": {
     "chromium": "161.0.8219.4"
   },
-  "fixture_hash": "37204a284003e70d",
+  "fixture_hash": "ada97a5530622b0c",
   "scenarios": {
     "A/idle-big": {
       "fetches": {
@@ -73,7 +73,7 @@
       },
       "replica_ready_ms": {
         "class": "timing",
-        "value": 3547
+        "value": 3479
       },
       "requests": {
         "class": "exact",
@@ -122,7 +122,7 @@
       },
       "handler_ms": {
         "class": "timing",
-        "value": 50.5
+        "value": 51.4
       },
       "not_prevented": {
         "class": "exact",
@@ -142,7 +142,7 @@
       },
       "handler_ms": {
         "class": "timing",
-        "value": 15.3
+        "value": 14
       },
       "not_prevented": {
         "class": "exact",
@@ -245,7 +245,7 @@
       },
       "results_ms": {
         "class": "timing",
-        "value": 168
+        "value": 169
       },
       "search_requests": {
         "class": "exact",
@@ -259,7 +259,7 @@
       },
       "first_outline_ms": {
         "class": "timing",
-        "value": 224
+        "value": 226
       },
       "requests": {
         "class": "exact",

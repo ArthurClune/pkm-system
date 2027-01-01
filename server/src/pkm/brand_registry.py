@@ -40,7 +40,13 @@ NAMES: dict[str, tuple[str, ...]] = {
     # Sync
     "seq": ("SyncSeq",),
     "seen_seq": ("SyncSeq",),
+    "base_seq": ("SyncSeq",),
+    "after_seq": ("SyncSeq",),
+    "copy_seq": ("SyncSeq",),
+    "own_base_seq": ("SyncSeq",),
+    "event_seq": ("SyncSeq",),
     "client_id": ("ClientId",),
+    "sent_by": ("ClientId",),
     "made_by": ("ClientId",),
     "placed_by": ("ClientId",),
     "batch_id": ("BatchId",),
@@ -182,7 +188,9 @@ MINT_SITES: dict[str, tuple[str, ...]] = {
                   _WEB_ROWS, _WEB_WIRE, _WEB_PENDING_OPS, _WEB_POISON,
                   _WEB_UNSTORED),
     # `parseSyncSeq` reads a cursor out of an untrusted value.
-    "SyncSeq": (_CONTRACTS, "web/src/ids.ts", _WEB_ROWS, _WEB_WIRE),
+    # `END_OF_JOURNAL` is a bound above every journal position.
+    "SyncSeq": (_CONTRACTS, "server/src/pkm/server/page_events.py",
+                "web/src/ids.ts", _WEB_ROWS, _WEB_WIRE),
     # A fresh random id per assistant conversation.
     "ConversationId": (_CONTRACTS, "server/src/pkm/assistant/service.py"),
     # A process-local counter keys each pending confirm; the web narrows the
@@ -372,7 +380,8 @@ COLUMN_KEYS: dict[str, dict[str, str]] = {
                         "order_idx": "sidebar_order_idx"},
     # Nullable here, NOT NULL in blocks.
     "changes": {"page_id": "change_page_id", "kind": "change_kind"},
-    # NOT NULL here, nullable in pages, blocks and assets.
+    # created_at is NOT NULL here, nullable in pages, blocks and assets. The
+    # titles can hold a uid or a text, where page_renames' are page titles.
     "block_rewrites": {"created_at": "rewrite_created_at",
                        "kind": "rewrite_kind",
                        "old_title": "rewrite_old_text",

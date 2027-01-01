@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { parseChanges, parseEcho, parseOpsAck, parseSnapshot, readBatchHead } from "./wire";
+import { parseAppliedLog, parseChanges, parseEcho, parseOpsAck, parseRenames, parseSnapshot,
+         readBatchHead } from "./wire";
 
 const rawBlock = {
   uid: "pt_seed_1", page_id: 1, parent_uid: null, order_idx: 0, text: "one",
@@ -92,5 +93,28 @@ describe("parseEcho", () => {
     expect(parseEcho({ ops: null })).toBeNull();
     const ops = [{ op: "delete", uid: "pt_seed_1" }];
     expect(parseEcho({ ops })).toEqual(ops);
+  });
+});
+
+describe("parseAppliedLog", () => {
+  test("reads each batch with the journal head it began at", () => {
+    const raw = { batch_id: "b-1", applied_at: 5, head: 12 };
+    expect(parseAppliedLog([raw])).toEqual([raw]);
+    expect(() => parseAppliedLog([{ ...raw, head: null }]))
+      .toThrow(/applied\[0\]\.head is not an integer/);
+  });
+});
+
+describe("parseRenames", () => {
+  const raw = { old_title: "Second", new_title: "Third", seq: 22, after_batch_id: null,
+                at: 1000, ord: 1 };
+
+  test("reads the rename log, each with its place in the journal", () => {
+    expect(parseRenames([raw])).toEqual([raw]);
+  });
+
+  test("refuses one with no seq", () => {
+    expect(() => parseRenames([{ ...raw, seq: undefined }]))
+      .toThrow(/renames\[0\]\.seq is not an integer/);
   });
 });

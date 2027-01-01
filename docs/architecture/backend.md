@@ -52,11 +52,15 @@ server/
 ├── auth*.py, throttle*.py, origin*.py, http_protocol.py   request gate, throttle, origin guard (request-boundary.md)
 ├── routes_*.py          Shell  the HTTP surface
 ├── ops_core.py          Core   judges, skips, contexts, effects; plan_op(), classify_skip
-├── replay_core.py       Core   the rewrite replay: walk, steps, budget charges, classify_text_edit
+├── replay_core.py       Core   what a stale text lands as: walk, age, landing, budget, classify_text_edit
+├── page_events.py       Core   where a title went, by the renames and deletes that count
+├── link_moves.py        Core   the one pass that moves a text's links, or makes them plain
 ├── ops_hash.py, ops_expect.py, conflict_notes.py   Core   batch hashes, stale `expect` entries, conflict and skip text
 ├── block_authors.py     Core   whose words a block holds
 ├── ops_apply.py         Shell  apply_batch: read context, plan, execute effects
-├── store.py             Shell  page create, delete, rename, merge; never commits
+├── store.py             Shell  page find and create, refs, block authors; never commits
+├── page_changes.py      Shell  page rename, merge, delete, the sidebar rows; never commits
+├── rewrite_log.py       Shell  block_rewrites, page_renames, page_deletions: writes, charged read, prunes, loads
 ├── sync_meta.py         Shell  flag and generation; read_title, title_reader
 ├── sync_core.py         Core   change-feed windows and hydration order
 └── ws.py, notify.py     Shell  WebSocket Hub; post-commit nudges
@@ -150,8 +154,9 @@ tables kept in step by triggers. `blocks_fts` is keyed by implicit rowid, so
 |---|---|---|
 | `changes` | The append-only journal: `seq`, `kind`, `entity_id`, `deleted`, `page_id` | Triggers on `blocks`, `pages` and `sidebar_entries`, so a new write path is journalled automatically; also `JournalBlock` ([Missing targets](write-path.md#missing-targets)) |
 | `applied_batches` | Each batch's request hash and stored ack | `post_ops` |
-| `block_rewrites` | What a rename, merge, title migration or page delete did to one block's text, replayed over a stale edit ([Conflicts](write-path.md#conflicts)); `schema.py` says what each `kind` stores, and [contracts/backend.md](contracts/backend.md#database) the rows each write leaves. Pruned after `BLOCK_REWRITE_RETENTION_MS` | `store.insert_block_rewrites` only, which the store's rewrites and a planned `RecordRewrite` effect both call |
-| `page_deletions` | Each user-deleted page's title and the journal head after it ([Stale batches](write-path.md#stale-batches)). Pruned on the same window | `store.delete_page_unlinking` only |
+| `block_rewrites` | Each time a rename, merge, title migration, page delete or op brought one block's text up to date, which a stale edit walks for its age and its copies ([Conflicts](write-path.md#conflicts)); `schema.py` says what each `kind` stores, and [contracts/backend.md](contracts/backend.md#database) the rows each write leaves. Pruned after `BLOCK_REWRITE_RETENTION_MS` | `rewrite_log.write_steps` only, which `page_changes`' rewrites and a planned `RecordRewrite` effect both call |
+| `page_deletions` | Each user-deleted page's title and the journal head after it ([Stale batches](write-path.md#stale-batches)). Pruned on the same window | `rewrite_log.record_deletion` only, from `page_changes.delete_page_unlinking` |
+| `page_renames` | Each rename and merge: both titles, and the journal head once the page's row was retitled or removed ([Stale batches](write-path.md#stale-batches)). Pruned on the same window | `rewrite_log.record_rename` only, from `page_changes.rename_page_rows` and `merge_page_rows` |
 | `block_authors` | Which client made each block and which last put it back, while no other has written in it ([Block authors](write-path.md#block-authors)). Never pruned | `store.set_block_authors`, and a trigger on a `blocks` delete |
 | `conflict_headers` | Today's conflict header per block; a new header deletes other days' rows | `ops_apply._execute` |
 | `sync_meta` | `db_generation` (a rebuilt or restored database gets a new one and clients rebootstrap) and the `plain_space_title_canonicalization` flag | startup, title migration apply, `pkm.backup.restore` |
@@ -174,6 +179,7 @@ Shapes a read can still meet:
 | `blocks.heading` 0, Roam's "no heading", from older imports | `Row.heading` is `StoredHeadingLevel`, so the row check admits it; `rows.heading_level` and `StoredHeading` read it as `None`, so the wire never carries it. A SQL `NULLIF` would cost VM steps on every block row |
 | a journal without `changes.page_id` | `db._ensure_changes_page_id`; old rows stay NULL |
 | `block_rewrites` rows without `kind` | the column default, `retitle` |
+| `block_rewrites` rows without journal positions | NULL; a walk passes over them (`rewrite_log.rewrites_within`) |
 | `applied_batches` rows holding the strict `batch_request_hash` | `post_ops` accepts either that or `batch_replay_hash` |
 | acks stored before `seq` or `skipped` | replayed through `OpsAck` as `seq: null` (unknown) and `skipped: []` |
 | asset links with an unencoded filename | `/assets/{sha256}/{filename}` ignores the name segment |
@@ -429,6 +435,7 @@ failing step. Add a new dump to that table; `test_regen.py` enforces it.
 | `shared/fixtures/todo_parity.json` | `test_todo_parity_fixture.py`; `todo.test.ts` and `todoTopic.test.ts` replay it | `todo.parse_marker`, `with_state`, `with_due`, `with_topic`, `topic_value`, to the web's `todoOf`, `withTodoState`, `withDue`, `topicOf`, `withTopic`, `topicValue` |
 | `shared/fixtures/todo_topics.json` | `test_todo_topics.py`; `topics.test.ts` replays it | `todo_topics.line_topic`, `topic_key`, `topics_of`, to the web's `lineTopic`, `topicKey`, `topicsOf` |
 | `shared/fixtures/shim_parity.json` | `test_shim_parity_fixture.py` | the offline shim (`replica/localApi/`) to the read routes' JSON |
+| `shared/fixtures/edit_landings.json` | `test_edit_landings_fixture.py`; `editLandings.test.ts` replays it | the sync property's model of a block (`props/sync/ownCopies.ts`) to the text and the copy the server leaves for each edit, by [the write-path contract](contracts/write-path.md#the-walk) |
 | `shared/fixtures/text_hash_parity.json` | `textHashParity.test.ts` | `text_hash`, `subtree_hash`, `well_formed` |
 | `shared/fixtures/local_links_parity.json` | `localLinksParity.test.ts` | `local_docs.extract_local_hrefs` |
 | `shared/fixtures/upload_links_parity.json` | `assetsParity.test.ts` | `assets_core.strip_asset_tokens` |

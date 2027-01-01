@@ -107,10 +107,46 @@
     "seenSeq": [
       "SyncSeq"
     ],
+    "base_seq": [
+      "SyncSeq"
+    ],
+    "baseSeq": [
+      "SyncSeq"
+    ],
+    "after_seq": [
+      "SyncSeq"
+    ],
+    "afterSeq": [
+      "SyncSeq"
+    ],
+    "copy_seq": [
+      "SyncSeq"
+    ],
+    "copySeq": [
+      "SyncSeq"
+    ],
+    "own_base_seq": [
+      "SyncSeq"
+    ],
+    "ownBaseSeq": [
+      "SyncSeq"
+    ],
+    "event_seq": [
+      "SyncSeq"
+    ],
+    "eventSeq": [
+      "SyncSeq"
+    ],
     "client_id": [
       "ClientId"
     ],
     "clientId": [
+      "ClientId"
+    ],
+    "sent_by": [
+      "ClientId"
+    ],
+    "sentBy": [
       "ClientId"
     ],
     "made_by": [
@@ -393,6 +429,7 @@
     ],
     "SyncSeq": [
       "server/src/pkm/contracts/",
+      "server/src/pkm/server/page_events.py",
       "web/src/ids.ts",
       "web/src/replica/db.ts",
       "web/src/sync/wire.ts"

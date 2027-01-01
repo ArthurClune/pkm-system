@@ -11,11 +11,13 @@ import {
   parseSnapshot,
 } from "./wire";
 
-/** One page retitle, in commit order: the batch it followed (null: before
- * every batch) and the server clock it ran at. */
+/** One page rename, in commit order: the journal seq the server recorded it
+ * at, the batch it followed (null: before every batch) and the server clock it
+ * ran at. */
 export interface RenameRecord {
   old_title: CanonicalTitle;
   new_title: CanonicalTitle;
+  seq: SyncSeq;
   after_batch_id: BatchId | null;
   at: number;
   /** Position among renames and deletes together, in commit order. */
@@ -34,6 +36,13 @@ export interface DeleteRecord {
   uids: BlockUid[];
 }
 
+/** One applied batch: `head` is the journal's latest seq as it began. */
+export interface AppliedRecord {
+  batch_id: BatchId;
+  applied_at: number;
+  head: SyncSeq;
+}
+
 /** One daily-note conflict header the run wrote, in commit order: its uid,
  * its text as written (before any later rewrite of it), and the batch that
  * wrote it (null when no applied batch followed the write, which only a
@@ -50,8 +59,8 @@ export interface ServerControl {
   setClock(ms: number): Promise<void>;
   rotateGeneration(): Promise<void>;
   /** applied_batches in commit order. */
-  applied(): Promise<{ batch_id: BatchId; applied_at: number }[]>;
-  /** Every page retitle, in commit order. */
+  applied(): Promise<AppliedRecord[]>;
+  /** Every page rename, in commit order. */
   renames(): Promise<RenameRecord[]>;
   /** Every recorded page delete, in commit order. */
   deletes(): Promise<DeleteRecord[]>;
@@ -73,6 +82,10 @@ export interface ServerControl {
    * edit of the block conflicts: a deliberate corruption for the oracle's
    * teeth. A reset turns it off. */
   setRewriteTeeth(on: boolean): Promise<void>;
+  /** While on, an edit's text is as old as its batch's sync, whatever text it
+   * was made on, so it can bring a page deleted before that sync back: a
+   * deliberate corruption for the oracle's teeth. A reset turns it off. */
+  setAgeTeeth(on: boolean): Promise<void>;
   /** With `off`, POST /api/ops judges no text against the length and
    * nesting limits, so it stores a text enqueueBatch refuses: a deliberate
    * corruption for the ops suite's teeth. A reset turns the limits back
@@ -152,6 +165,7 @@ function control(cookie: string, signal?: AbortSignal): ServerControl {
     setRewriteTeeth: async (on) => {
       await post("/__proptest/rewrites/teeth", { drop_replayed: on });
     },
+    setAgeTeeth: async (on) => { await post("/__proptest/age/teeth", { as_synced: on }); },
     setLimitTeeth: async (off) => { await post("/__proptest/limits/teeth", { off }); },
     setStrictLimitTeeth: async (on) => { await post("/__proptest/limits/strict", { on }); },
     changes: async (since) =>

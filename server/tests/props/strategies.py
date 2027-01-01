@@ -27,6 +27,9 @@ T = TypeVar("T")
 # where the server lands conflict headers: ops there would interleave with
 # them and break the model's agreement with the server.
 PAGES = ("Alpha", "Beta", "Gamma")
+# A title pages get only by a rename, or from an op that names it after one.
+RENAMED = "Delta"
+TITLES = (*PAGES, RENAMED)
 
 # Fails UID_RE (space, "!"), so an op carrying it is a 400.
 INVALID_UID = "not a uid!"
@@ -141,8 +144,8 @@ def _stale(text: str) -> str:
 def _text_hash_field(draw: st.DrawFn, model: Model, uid: BlockUid) -> dict:
     """base_text_hash: correct, stale (the hash of a different text),
     absent, or the base of a rewrite recorded for the block (the hash of a
-    text the client sent before a page delete or a stale unlink rewrote
-    it, which the server replays). A missing block has no current text;
+    text the client sent before a page delete or an edit's step rewrote
+    it, which the server walks from). A missing block has no current text;
     "correct" there hashes ""."""
     current = model.blocks[uid].text if uid in model.blocks else ""
     rewritten = [r.base_hash for r in model.rewrites.get(uid, ())]
@@ -169,33 +172,33 @@ def _subtree_hash_field(draw: st.DrawFn, model: Model, uid: BlockUid) -> dict:
 
 
 def _edit_text(draw: st.DrawFn, model: Model, uid: BlockUid,
-               uids: Sequence[BlockUid], stale: Sequence[str]) -> str:
+               uids: Sequence[BlockUid], moved: Sequence[str]) -> str:
     """An update_text's text: usually a fresh one, but for a block with
     recorded rewrites sometimes the text a device that missed the rewrite
     still holds (`Rewrite.before`), as is or extended. Re-sent with a
-    rewritten base hash, the replay rewrites it and, if the block was
-    written since, conflicts; re-sent stale, its unlink can land on the
-    block's current text, an identical edit that still records a row."""
+    rewritten base hash, it is brought up to date and, if the block was
+    written since, conflicts; re-sent stale, it can land on the block's
+    current text, an identical edit that still records a step."""
     befores = [r.before for r in model.rewrites.get(uid, ())]
     choice = _weighted(draw, [(3, "fresh"), (1 if befores else 0, "before"),
                               (1 if befores else 0, "extended")])
     if choice == "fresh":
-        return draw(texts(uids, stale, limits=True))
+        return draw(texts(uids, moved, limits=True))
     before = draw(st.sampled_from(befores))
     return before if choice == "before" else f"{before} {draw(st.sampled_from(_WORDS))}"
 
 
-def _page(draw: st.DrawFn, stale: Sequence[str]) -> str:
-    """A page title; in a stale batch, half the time one of its deleted
-    `stale` titles, so its creates and moves reach the stale-page rows.
-    Its texts link them too (`texts`' `linked`)."""
-    if stale and draw(st.booleans()):
-        return draw(st.sampled_from(stale))
+def _page(draw: st.DrawFn, moved: Sequence[str]) -> str:
+    """A page title; in a stale batch, half the time one of `moved`, the
+    titles a page has lost or taken since, so its creates and moves reach
+    every row of where a title went."""
+    if moved and draw(st.booleans()):
+        return draw(st.sampled_from(moved))
     return draw(st.sampled_from(PAGES))
 
 
 def _create_op(draw: st.DrawFn, model: Model, uids: Sequence[BlockUid],
-               stale: Sequence[str]) -> dict:
+               moved: Sequence[str]) -> dict:
     """A create of a uid that is not live (1 in 40 is live, a 400), at top
     level or under a live, deleted or never-existed parent."""
     free = [u for u in uids if u not in model.blocks]
@@ -204,11 +207,11 @@ def _create_op(draw: st.DrawFn, model: Model, uids: Sequence[BlockUid],
         draw, [(39 if free else 0, free), (1 if taken else 0, taken)])))
     parent = _weighted(draw, [(3, None), (7, "target")])
     return {"op": "create", "uid": uid,
-            "page_title": _page(draw, stale),
+            "page_title": _page(draw, moved),
             "parent_uid": (None if parent is None
                            else _target(draw, model, uids)),
             "order_idx": _order_idx(draw, model),
-            "text": draw(texts(uids, stale, limits=True)),
+            "text": draw(texts(uids, moved, limits=True)),
             "heading": draw(_HEADINGS), "view_type": draw(_VIEW_TYPES)}
 
 
@@ -227,23 +230,24 @@ def _move_parent(draw: st.DrawFn, model: Model, uids: Sequence[BlockUid],
 
 @st.composite
 def op_for(draw: st.DrawFn, model: Model, uids: list[BlockUid],
-           stale: Sequence[str] = ()) -> dict:
-    """One op of the eight kinds, in the wire shape of pkm.contracts.ops,
-    drawn against `model` as it stands. `create` is drawn less often than
-    the rest: the uid pool is only 8-12 wide, so a uniform draw exhausts
-    it (every later create hits an already-live uid, a 400) well before a
-    batch runs out of ops. About 1 in 150 ops carries an invalid uid, so
-    the 400 path is reached that way too."""
+           moved: Sequence[str] = ()) -> dict:
+    """One op of the eight kinds, in the wire shape of pkm.contracts.ops, drawn
+    against `model` as it stands. Its text can link the `moved` titles, and its
+    page_title be one (`_page`). `create` is drawn less
+    often than the rest: the uid pool is only 8-12 wide, so a uniform draw
+    exhausts it (every later create hits an already-live uid, a 400) well
+    before a batch runs out of ops. About 1 in 150 ops carries an invalid uid,
+    so the 400 path is reached that way too."""
     kind = _weighted(draw, [*((4, k) for k in _KINDS[1:]), (1, "create")])
     if kind == "create_page":
-        return {"op": "create_page", "page_title": _page(draw, stale)}
+        return {"op": "create_page", "page_title": _page(draw, moved)}
     if kind == "create":
-        op = _create_op(draw, model, uids, stale)
+        op = _create_op(draw, model, uids, moved)
     else:
         uid = _target(draw, model, uids)
         op: dict[str, Any] = {"op": kind, "uid": uid}
         if kind == "update_text":
-            op["text"] = _edit_text(draw, model, uid, uids, stale)
+            op["text"] = _edit_text(draw, model, uid, uids, moved)
             op.update(_text_hash_field(draw, model, uid))
             hint = draw(st.none() | st.sampled_from(PAGES))
             if hint is not None:
@@ -251,7 +255,7 @@ def op_for(draw: st.DrawFn, model: Model, uids: list[BlockUid],
         elif kind == "move":
             op["parent_uid"] = _move_parent(draw, model, uids, uid)
             op["order_idx"] = _order_idx(draw, model)
-            title = _page(draw, stale) if draw(st.booleans()) else None
+            title = _page(draw, moved) if draw(st.booleans()) else None
             if title is not None:
                 op["page_title"] = title
         elif kind == "delete":
@@ -282,10 +286,11 @@ def batch_for(draw: st.DrawFn, model: Model, uids: list[BlockUid],
     discarded, so `model` is untouched and the caller applies the whole
     batch to it."""
     sim = copy.deepcopy(model)
-    stale = sorted(model.stale_titles(seen_seq))
+    moved = sorted({title for e in model.since(seen_seq)
+                    for title in (e.old, e.new) if title is not None})
     ops: list[dict] = []
     for _ in range(draw(st.integers(1, 20))):
-        op = draw(op_for(sim, uids, stale))
+        op = draw(op_for(sim, uids, moved))
         ops.append(op)
         sim.apply([op], seen_seq)
     return ops

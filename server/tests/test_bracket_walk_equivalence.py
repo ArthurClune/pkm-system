@@ -204,9 +204,9 @@ def _noting_drops(text: str, clean: str, is_target: Callable[[str], bool],
                   spans: list[tuple[int, int, str]]) -> None:
     """`unlink._unlink_bracket`, reporting when an alias drops spans already
     collected: the path on which the walk's span order shows in the output."""
-    before = len(spans)
+    before = list(spans)
     _UNLINK_BRACKET(text, clean, is_target, bracket, spans)
-    if len(spans) <= before:
+    if spans[:len(before)] != before:
         _DROPPED.append(True)
 
 

@@ -25,8 +25,8 @@ import { beforeAll, expect, test } from "vitest";
 import { extractRefs } from "../../grammar/refs";
 import { EDIT_TARGETS, type OpDraft, PAGE_TITLES } from "./arbitraries";
 import { cancellable, ExampleCancelled } from "./cancel";
-import { conflictLane, conflictNoise, overwrittenTarget } from "./conflictNoise";
-import { staleNamers } from "./deleteWins";
+import { conflictLane, conflictNoise, excusedBy, overwrittenTarget } from "./conflictNoise";
+import { lentNamers, staleNamers } from "./deleteWins";
 import { BadBatch, commandsFor, connectTally, connectTiming, countSkipsWith, Edit,
          Fault, type FaultKind, NAMES, Nudge, Offline, Pull, Reload, Rename,
          RotateGeneration, SyncCommand, WorkerDies, type World } from "./commands";
@@ -143,6 +143,11 @@ const REACH: Reach = {
   //   "examples with an overwritten conflict on a lane write"
   //   "examples with an overwritten conflict behind an overtaking lost reply"
   //   "examples with an overwritten conflict past the rewrite retention"
+  // No floor, none in some run: over six runs on 2027-01-01 the first came 0
+  // or 1 times and the second 0 to 4. teeth.prop.ts reaches both by
+  // construction:
+  //   "examples with an overwritten conflict one device's own edits may leave"
+  //   "examples with a stale batch naming a title lent to a deleted page"
   // No floor, under ten in some run, so half of it is noise:
   //   "CrossMidnight fell back to model date"
   //   "Edit while a snapshot is paced"
@@ -465,15 +470,19 @@ async function runExample(names: readonly string[], cmds: Commands,
       count("examples with a batch behind a later one, its put-back failed");
     }
     const deletes = await guard.server.deletes();
+    const renames = await guard.server.renames();
     if (deletes.length > 0 && staleNamers({ applied, deletes, committed }).length > 0) {
       count("examples with a stale batch naming a deleted page");
+    }
+    if (lentNamers({ applied, deletes, renames, committed, snapshot: snap }).length > 0) {
+      count("examples with a stale batch naming a title lent to a deleted page");
     }
     const conflicts = await guard.server.conflicts();
     if (conflicts.some((c) => overwrittenTarget(c.text) !== null)) {
       count("examples with an overwritten conflict");
     }
     // An overwritten conflict that is noise but for the lane exemption.
-    const noise = { applied, conflicts, renames: await guard.server.renames(), deletes,
+    const noise = { applied, conflicts, renames, deletes,
                     committedBy: new Map(all().map((c) => [c.name, c.transport.committed])) };
     const lane = conflictLane(all(), applied, model.good);
     const laneOnly = conflictNoise({ ...noise, lane: new Set(all().flatMap((c) => c.laneBatches)) });
@@ -484,9 +493,11 @@ async function runExample(names: readonly string[], cmds: Commands,
         conflictNoise({ ...noise, lane }).length) {
       count("examples with an overwritten conflict behind an overtaking lost reply");
     }
-    if (conflictNoise({ ...noise, lane, renames: [], deletes: [] }).length >
-        conflictNoise({ ...noise, lane }).length) {
+    if (excusedBy({ ...noise, lane }, "expired") > 0) {
       count("examples with an overwritten conflict past the rewrite retention");
+    }
+    if (excusedBy({ ...noise, lane }, "own edits") > 0) {
+      count("examples with an overwritten conflict one device's own edits may leave");
     }
     if ([...committed.values()].some((body) => leadsWithAttribute(body))) {
       count("examples with a leading attribute");

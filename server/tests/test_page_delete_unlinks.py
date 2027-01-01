@@ -7,8 +7,9 @@ from rawread import read
 from pkm.contracts.ops import BlockUid, PageId, text_hash
 from pkm.refs import normalize_title
 from pkm.server.db import open_db
-from pkm.server.store import (DeleteBlockedError, delete_page_unlinking,
-                              plan_delete, reindex_refs_for_text)
+from pkm.server.page_changes import (DeleteBlockedError,
+                                     delete_page_unlinking, plan_delete)
+from pkm.server.store import reindex_refs_for_text
 from pkm.test_data.ids import canonical_title_of, page_id_of, uid_of
 
 NOW = 5_000_000_000_000

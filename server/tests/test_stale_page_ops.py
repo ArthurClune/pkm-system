@@ -137,8 +137,8 @@ def test_stale_link_in_unhashed_and_hashed_update_text_becomes_plain(
         client, seeded_config):
     base = "Studying [[Machine Learning]] today"
     seen = _delete_ml(client, seeded_config)
-    # the delete already unlinked uid_b4: the hashed edit replays the
-    # rewrite, then the stale unlink runs too -- neither is a conflict
+    # the delete already unlinked uid_b4, and the hashed edit walks that
+    # step to the text the block holds, so it is no conflict
     r = _post(client,
               {"op": "update_text", "uid": "uid_b4",
                "text": base + "!", "base_text_hash": text_hash(base)},
@@ -158,7 +158,7 @@ def _update(uid: BlockUid, text, base):
             "base_text_hash": text_hash(base)}
 
 
-def test_chained_hashed_edits_after_a_stale_unlink_apply_clean(
+def test_chained_hashed_edits_after_a_link_went_plain_apply_clean(
         client, seeded_config):
     linked = "see [[Machine Learning]]"
     seen = _delete_ml(client, seeded_config)

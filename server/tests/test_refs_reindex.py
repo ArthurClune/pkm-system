@@ -2,8 +2,9 @@
 composition, `store.reindex_refs_for_text`.
 
 Two call sites own that ritual -- op application (`ops_apply._execute`'s
-ReindexRefs effect) and snapshot rewriting (`store.rewrite_snapshotted_blocks`,
-used by rename/merge and the title migration). The delegation tests below fail
+ReindexRefs effect) and snapshot rewriting
+(`page_changes.rewrite_snapshotted_blocks`, used by rename/merge and the title
+migration). The delegation tests below fail
 if either site re-inlines delete -> extract -> insert; the equivalence test
 fails if the two sites ever index the same text differently, whatever code
 they run.
@@ -16,13 +17,15 @@ import pytest
 from rawread import read
 from pkm.contracts.ops import BlockUid, OpBatch, UpdateTextOp
 from pkm.database import Db
-from pkm.server import ops_apply, store
+from pkm.server import ops_apply, page_changes
 from pkm.server.db import open_db
 from pkm.server.ops_apply import apply_batch
 from pkm.server.ops_core import judge_batch
-from pkm.server.store import reindex_refs_for_text, rewrite_snapshotted_blocks
+from pkm.server.page_changes import rewrite_snapshotted_blocks
+from pkm.server.store import reindex_refs_for_text
 from pkm.server.sync_meta import title_reader
-from pkm.test_data.ids import batch_id_of, client_id_of, raw_title_of, uid_of
+from pkm.test_data.ids import (batch_id_of, client_id_of, raw_title_of,
+                               seq_of, uid_of)
 
 # Texts exercising every branch the composition owns: no refs, all three ref
 # kinds, duplicates, a blank-normalizing ref (skipped, never indexed onto a
@@ -99,11 +102,12 @@ def test_op_application_reindexes_through_the_shared_composition(
 
 def test_snapshot_rewriting_reindexes_through_the_shared_composition(
         con, monkeypatch):
-    calls = _spy(monkeypatch, store, "reindex_refs_for_text")
+    calls = _spy(monkeypatch, page_changes, "reindex_refs_for_text")
 
     rewritten = rewrite_snapshotted_blocks(
         con, [(uid_of("uid_b3"), "[[Paper]] and ((uid_b1))")],
-        {"Paper": raw_title_of("Papers")}, 5150, title_reader(con))
+        {"Paper": raw_title_of("Papers")}, 5150, title_reader(con),
+        base_seq=seq_of(0), after_seq=None)
 
     assert rewritten == 1
     # the rewritten text is what gets indexed, never the original snapshot
@@ -122,7 +126,8 @@ def test_both_call_sites_index_the_same_text_identically(con, text):
     # an empty replacement map leaves the snapshot text alone, so this
     # reindexes uid_b6 from exactly `text`
     rewrite_snapshotted_blocks(con, [(uid_of("uid_b6"), text)], {}, 7000,
-                               title_reader(con))
+                               title_reader(con), base_seq=seq_of(0),
+                               after_seq=None)
     reindex_refs_for_text(con, uid_of("uid_b1"), text, 7000)
 
     assert _ref_titles(con, uid_of("uid_b6")) == _ref_titles(con, uid_of("uid_b4"))

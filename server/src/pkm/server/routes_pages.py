@@ -37,12 +37,12 @@ from pkm.server.clock import now_ms
 from pkm.server.db import get_db, write_txn
 from pkm.server.fts import phrase_query
 from pkm.server.path_params import path_uid
-from pkm.server.store import (BlankTitleError, DeleteBlockedError,
-                              ForbiddenTitleError, delete_page_rows,
-                              delete_page_unlinking, fetch_page,
-                              get_or_create_page, merge_page_rows,
-                              plan_delete, rename_page_rows,
-                              RewriteTextLimitError)
+from pkm.server.page_changes import (DeleteBlockedError,
+                                     RewriteTextLimitError, delete_page_rows,
+                                     delete_page_unlinking, merge_page_rows,
+                                     plan_delete, rename_page_rows)
+from pkm.server.store import (BlankTitleError, ForbiddenTitleError,
+                              fetch_page, get_or_create_page)
 from pkm.server.sync_core import chunk_ids
 from pkm.server.sync_meta import read_title, title_reader
 from pkm.server.tree import (BLOCK_COLS, Ancestors, build_tree,

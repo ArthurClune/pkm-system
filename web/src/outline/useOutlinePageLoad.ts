@@ -54,7 +54,10 @@
 //  * an answer the session cannot show (judgeAnswer) starts another read or
 //    puts it off;
 //  * a read that failed shows its error, and starts again when the session
-//    says so: not every surface refetches on a resync;
+//    says so: not every surface refetches on a resync. Over a page that is
+//    on screen, "not found" waits a moment before it shows: a page renamed
+//    elsewhere is gone from its old title before the feed has told where to,
+//    and the error would take the outline away, with its caret and draft;
 //  * cleanup bumps the generation, releases readiness, removes the parent
 //    controller, cancels the outstanding token, removes the loader and
 //    releases the session — in that order, so cancellation can never elect
@@ -71,6 +74,9 @@ import {
   type ParentReadiness,
   type ReadToken,
 } from "./outlineSessions";
+
+/** How long the feed has to tell where a page went. */
+const TOLD_WITHIN_MS = 2000;
 
 /** Why a read starts: only a "parent" read registers the surface as the
  * recovery controller. */
@@ -133,6 +139,10 @@ export function useOutlinePageLoad(
     return () => { shownRef.current = null; };
   }, [title]);
 
+  const payload = payloadState?.title === title ? payloadState.payload : null;
+  const loadedRef = useRef(false);
+  loadedRef.current = payload !== null;
+
   const load = useCallback((source: PageReadSource,
                             handle = sessionRef.current) => {
     if (!handle) return;
@@ -147,7 +157,16 @@ export function useOutlinePageLoad(
     }
     const again = () => load(source, handle);
     const fail = (error: unknown) => {
-      setErrorState({ title, message: String(error) });
+      const show = () => {
+        setErrorState({ title, message: String(error) });
+      };
+      if (loadedRef.current && statusOf(error) === 404) {
+        setTimeout(() => {
+          const isWaiting = seq === seqRef.current
+            && handle.getSnapshot().moved === null;
+          if (isWaiting) show();
+        }, TOLD_WITHIN_MS);
+      } else show();
       cancelPutOffRef.current = handle.putOff("told", again);
     };
     const from = handle.readSource();
@@ -288,9 +307,6 @@ export function useOutlinePageLoad(
     };
   }, [load, key, title, returns]);
 
-  const payload = payloadState?.title === title ? payloadState.payload : null;
-  const loadedRef = useRef(false);
-  loadedRef.current = payload !== null;
   // With nothing to show yet, whichever read of the page wins must reach
   // this view, and only a "parent" read hears of the others.
   const reload = useCallback(

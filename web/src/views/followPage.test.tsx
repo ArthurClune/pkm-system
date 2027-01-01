@@ -43,8 +43,8 @@ function open(served: () => [string, unknown][]) {
                         { status: hit ? 200 : 404 });
   });
   const sync = makeSync();
-  const view = render(
-    <SyncContext.Provider value={sync}>
+  const ui = (resyncGeneration: number) => (
+    <SyncContext.Provider value={{ ...sync, resyncGeneration }}>
       <MemoryRouter initialEntries={["/start", "/page/Kestrel"]}>
         <Probe />
         <Routes>
@@ -53,7 +53,16 @@ function open(served: () => [string, unknown][]) {
         </Routes>
       </MemoryRouter>
     </SyncContext.Provider>);
-  return { sync, fetchMock, ...view };
+  const view = render(ui(0));
+  const readAgain = async () => {
+    const reads = fetchMock.mock.calls.length;
+    view.rerender(ui(1));
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.length).toBeGreaterThan(reads);
+    });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  };
+  return { sync, fetchMock, readAgain, ...view };
 }
 
 const served = (...pages: [typeof A, number, BlockNode[]?][]) =>
@@ -147,6 +156,52 @@ it("reads the page again when it comes back to the title before its view "
   await screen.findByRole("heading", { name: A });
   expect(sync.sent).toMatchObject([[{ page_title: A }]]);
   expect(location.pathname).toBe("/page/Kestrel");
+});
+
+const GONE = /page not found|request failed: 404/;
+
+it("keeps the view while the server has nothing under the title and the feed "
+   + "has yet to say why", async () => {
+  const pages = vi.fn(served([A, 1]));
+  const { readAgain } = open(pages);
+  fireEvent.click(await screen.findByText("beta"));
+  await vi.waitFor(() => { expect(textarea()).toHaveFocus(); });
+  textarea()?.setSelectionRange(2, 2);
+  pages.mockImplementation(served([B, 1]));
+  await readAgain();
+  expect(screen.queryByText(GONE)).toBeNull();
+  expect(textarea()).toHaveFocus();
+  act(() => moved([1, B]));
+  await screen.findByRole("heading", { name: B });
+  await vi.waitFor(() => { expect(textarea()).toHaveFocus(); });
+  expect(textarea()?.selectionStart).toBe(2);
+});
+
+it("says that the page is gone once the feed has had its time", async () => {
+  const pages = vi.fn(served([A, 1]));
+  const { readAgain } = open(pages);
+  await screen.findByText("beta");
+  pages.mockImplementation(served());
+  await readAgain();
+  expect(await screen.findByText(GONE, {}, { timeout: 5000 }))
+    .toBeInTheDocument();
+});
+
+it("keeps text being typed in the view when a read finds the page gone",
+   async () => {
+  const pages = vi.fn(served([A, 1], [B, 1]));
+  const { sync, readAgain } = open(pages);
+  fireEvent.click(await screen.findByText("beta"));
+  await vi.waitFor(() => { expect(textarea()).toHaveFocus(); });
+  // An open link is not saved while it is typed, so the view stays.
+  fireEvent.change(textarea()!, { target: { value: "beta [[two" } });
+  pages.mockImplementation(served([B, 1]));
+  await readAgain();
+  act(() => moved([1, B]));
+  await act(async () => { await new Promise((r) => setTimeout(r, 2500)); });
+  expect(screen.queryByText(GONE)).toBeNull();
+  expect(textarea()).toHaveValue("beta [[two");
+  expect(sync.sent).toEqual([]);
 });
 
 it("tells a side panel's owner", async () => {

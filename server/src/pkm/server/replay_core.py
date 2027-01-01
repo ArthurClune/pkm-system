@@ -394,25 +394,32 @@ class TextAge:
         return Window(((low, self.until),) if low < self.until else ())
 
 
+def age_as_synced(seen: SyncSeq | None) -> TextAge | None:
+    """The age of a text that no step tells of; None without a `seen`."""
+    return None if seen is None else TextAge(seen, seen, END_OF_JOURNAL)
+
+
 def text_age(seen: SyncSeq | None, steps: Sequence[RewriteStep],
-             client_id: ClientId, route: RewriteStep | None = None
-             ) -> TextAge | None:
-    """The age of a text `client_id` sent, whose walk takes `steps`; None
-    when nothing tells it. Another client's step does not make the text
-    older than `seen`: this device can have had the same text from the
-    block itself. But where that client's text is from before `route`, the
-    newest rename or delete to rewrite the text the walk starts from
-    (`newest_route`), the block held the text at `route.base_seq`, so a
-    draft on it can be that old, as it could with no such step."""
+             history: RewriteHistory, client_id: ClientId) -> TextAge | None:
+    """The age of a text `client_id` sent, whose walk of `history` takes
+    `steps`; None when nothing tells it. Another client's step does not make
+    the text older than `seen`: this device can have had the same text from
+    the block itself. But where that client's text is from before the newest
+    rename or delete to rewrite the text the walk starts from, the block held
+    the text until that one, so a draft on it can be as old as its step, as
+    it could with no step of that client's."""
+    if not steps:
+        return age_as_synced(seen)
+    first = steps[0]
     if seen is None:
-        return TextAge(steps[0].base_seq, None, steps[-1].after_seq) \
-            if steps else None
+        return TextAge(first.base_seq, None, steps[-1].after_seq)
     since = seen
-    if steps and (steps[0].block_held_it or steps[0].sent_by == client_id):
-        since = min(seen, steps[0].age_for(client_id))
-    elif steps and route is not None \
-            and steps[0].base_seq < route.after_seq:
-        since = min(seen, route.base_seq)
+    if first.block_held_it or first.sent_by == client_id:
+        since = min(seen, first.age_for(client_id))
+    else:
+        route = history.newest_route(first.base_hash)
+        if route is not None and first.base_seq < route.after_seq:
+            since = min(seen, route.base_seq)
     return TextAge(since, seen, END_OF_JOURNAL)
 
 

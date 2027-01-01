@@ -297,10 +297,10 @@ def test_typed_back_ages_a_text_by_its_own_clients_step(
     real = ops_apply.text_age
 
     def by_any(seen: SyncSeq | None, steps: Sequence[RewriteStep],
-               client_id: ClientId, route: RewriteStep | None = None
+               history: RewriteHistory, client_id: ClientId
                ) -> TextAge | None:
         return real(seen, [replace(step, sent_by=None) for step in steps],
-                    client_id, route)
+                    history, client_id)
 
     monkeypatch.setattr(ops_apply, "text_age", by_any)
     expect_caught(_typed_back(800, ("edit",), ("delete",)),

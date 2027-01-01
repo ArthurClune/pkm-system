@@ -730,7 +730,7 @@ def test_another_clients_step_hides_no_age_the_block_gave_the_text(
     walk = history.walk_to(h0, h2)
     assert [step.after_hash for step in walk.steps] == [h2]
     age = replay_core.text_age(None if seen is None else seq_of(seen),
-                               walk.steps, me, history.newest_route(h0))
+                               walk.steps, history, me)
     assert age is not None and age.since == want
 
 
@@ -749,7 +749,7 @@ def test_an_edit_is_as_old_as_the_text_its_client_sent(
     history = replay_core.RewriteHistory([step])
     age = replay_core.text_age(
         None if seen is None else seq_of(seen), history.walk_to(h0, h1).steps,
-        client_id_of("me_client"), history.newest_route(h0))
+        history, client_id_of("me_client"))
     assert age is not None and age.since == want
 
 

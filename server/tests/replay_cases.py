@@ -71,8 +71,10 @@ def land_rows(text: str, base_hash: Sha256Hex,
               current: Sha256Hex | None = None) -> Walked:
     """An edit hashed on `base_hash`, brought through `rows`, newest first."""
     placed, events = rewritten(rows, canonical)
-    walk = RewriteHistory(placed).walk_to(base_hash, current)
-    landed = land_text(text, walk.steps, text_age(None, walk.steps, ME),
+    history = RewriteHistory(placed)
+    walk = history.walk_to(base_hash, current)
+    landed = land_text(text, walk.steps,
+                       text_age(None, walk.steps, history, ME),
                        events, lambda raw: canonical_title_of(canonical(raw)),
                        NO_BOUND)
     return Walked(landed.text, walk.end)
@@ -85,9 +87,10 @@ def classify(text: str, base_hash: Sha256Hex, current_text: str,
              seen: SyncSeq | None = None) -> TextEditOutcome:
     """Where an edit hashed on `base_hash` lands, by `rows`, newest first."""
     placed, events = rewritten(rows, canonical)
-    walk = RewriteHistory(placed).walk_to(base_hash, text_hash(current_text))
+    history = RewriteHistory(placed)
+    walk = history.walk_to(base_hash, text_hash(current_text))
     return classify_text_edit(
-        text, walk, text_age(seen, walk.steps, ME), events, current_text,
+        text, walk, text_age(seen, walk.steps, history, ME), events, current_text,
         lambda raw: canonical_title_of(canonical(raw)), ME, allowance)
 
 

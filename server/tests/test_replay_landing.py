@@ -20,7 +20,8 @@ from pkm.server.link_moves import move_links
 from pkm.server.page_events import (END_OF_JOURNAL, PageEvent, PageEvents,
                                     Window)
 from pkm.server.replay_core import (ROW_CHARS, BlockRewrite, Landed,
-                                    RewriteStep, StepCopy, TextAge, Walk,
+                                    RewriteHistory, RewriteStep, StepCopy,
+                                    TextAge, Walk,
                                     classify_text_edit, drops_typed_link,
                                     land_text, op_step, text_age)
 from pkm.server.rewrite_log import rewrites_within
@@ -60,7 +61,8 @@ def _step(low: int, high: int,
 
 
 def _age(seen: int | None, steps: Sequence[RewriteStep]) -> TextAge | None:
-    return text_age(None if seen is None else seq_of(seen), steps, ME)
+    return text_age(None if seen is None else seq_of(seen), steps,
+                    RewriteHistory(), ME)
 
 
 def _land(text: str, *events: PageEvent, steps: Sequence[RewriteStep] = (),

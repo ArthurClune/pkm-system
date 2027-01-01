@@ -51,8 +51,8 @@ from pkm.server.page_events import (END_OF_JOURNAL, Fate, PageEvents,
                                     Window)
 from pkm.server.replay_core import (MAX_BATCH_REPLAY_WORK,
                                     BlockRewrite, RewriteHistory, RewriteStep,
-                                    Walk, classify_text_edit, in_place_of,
-                                    land_text, text_age)
+                                    Walk, age_as_synced, classify_text_edit,
+                                    in_place_of, land_text, text_age)
 from pkm.server.rewrite_log import (load_events, load_older_events,
                                     rewrites_within, write_steps)
 from pkm.server.store import (BlankTitleError, fetch_page,
@@ -567,9 +567,8 @@ def _hashed_edit_context(
     block, held = edited.info, edited.held
     walk = replay.walk(db, op.uid, base_hash, text_hash(held.text))
     # proptest/sync_server.py replaces text_age through this module global, so
-    # every call here is by its bare name.
-    age = text_age(replay.seen, walk.steps, client_id,
-                   replay.history(op.uid).newest_route(base_hash))
+    # call it by its bare name.
+    age = text_age(replay.seen, walk.steps, replay.history(op.uid), client_id)
     events = (replay.events if age is None else replay.events_from(
         db, age.since, min((step.oldest_copy for step in walk.steps
                             if step.oldest_copy is not None), default=None)))
@@ -588,14 +587,13 @@ def _hashed_edit_context(
 
 
 def _brought_up_to_date(op: CreateOp | UpdateTextOp, replay: BatchReplay,
-                        client_id: ClientId, canonical: _Canonical
-                        ) -> CreateOp | UpdateTextOp:
+                        canonical: _Canonical) -> CreateOp | UpdateTextOp:
     """`op`, a create, an edit with no hash or one whose text is parked, with
     its links moved by the events since the batch's `seen_seq`, charged. Past
     a text limit or the budget, each link that would have moved is plain: the
     user's text is never refused or parked for a rename they did not make."""
-    landed = land_text(op.text, (), text_age(replay.seen, (), client_id),
-                       replay.events, canonical, replay.allowance)
+    landed = land_text(op.text, (), age_as_synced(replay.seen), replay.events,
+                       canonical, replay.allowance)
     replay.charge(landed.reads)
     text = (landed.text if landed.text is not None
             else plain_links(op.text, landed.lost, canonical))
@@ -857,7 +855,7 @@ def _step_effects(original: BlockOp, op: BlockOp, ctx: OpContext,
         written = ctx.outcome.text
     elif isinstance(ctx, (CreateContext, PlainEditContext)):
         assert isinstance(op, (CreateOp, UpdateTextOp))
-        age, written = text_age(replay.seen, (), client_id), op.text
+        age, written = age_as_synced(replay.seen), op.text
     else:
         return ()
     if age is None:
@@ -904,7 +902,7 @@ def apply_batch(db: Db, judged: JudgedBatch,
         if isinstance(ctx, HASHED_EDIT_CONTEXTS):
             replay.charge(ctx.outcome.reads)
         elif isinstance(op, (CreateOp, UpdateTextOp)):
-            op = _brought_up_to_date(op, replay, batch.client_id, canonical)
+            op = _brought_up_to_date(op, replay, canonical)
         effects = plan_op(index, op, ctx)
         recorded = author_effects(op, ctx, effects, batch.client_id)
         effects += _step_effects(original, op, ctx, replay, batch.client_id)

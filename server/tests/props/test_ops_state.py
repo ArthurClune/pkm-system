@@ -223,6 +223,9 @@ class OpsMachine(RuleBasedStateMachine):
         # the same, before each rename and merge too
         self.before_events: list[int] = []
         self.batches = 0
+        self.turns = 0
+        # the scenes this example has, by the turn each takes
+        self.planned: dict[int, str] = {}
 
     def _batch_id(self) -> str:
         self.batches += 1
@@ -266,37 +269,94 @@ class OpsMachine(RuleBasedStateMachine):
         if self.traveller is not None:
             self.traveller.stop()
 
+    def _plays_a_scene(self, data: st.DataObject) -> bool:
+        """Every rule asks this first, and ends there when its turn went to
+        a scene. Most examples have one or two, at drawn turns. They hang on
+        no rule, since Hypothesis turns rules off for a whole example, half
+        of them on average, and then runs up to six variants of it: a case
+        that one rule reaches is missing from many examples in a row."""
+        if self.turns == 0:
+            scene = st.sampled_from(("none", "attribute", "written in",
+                                     "below", "moved page", "over the cap",
+                                     "refused rename", "past a limit"))
+            self.planned = {
+                data.draw(st.integers(first, first + 3), label="turn"):
+                data.draw(scene, label="planned scene") for first in (0, 4)}
+        self.turns += 1
+        match self.planned.get(self.turns - 1):
+            case "attribute":
+                self._delete_an_attributes_page(data)
+            case "written in":
+                self._delete_anothers_words(data, below=False)
+            case "below":
+                self._delete_anothers_words(data, below=True)
+            case "moved page":
+                self._lines_for_a_moved_page(data)
+            case "refused rename":
+                self._rename_refused(data)
+            case "past a limit":
+                self._submit(data, None, past_limit=True)
+            case "over the cap" if 0 < len(self.model.blocks) < len(UIDS):
+                self._over_the_cap(data, "river")
+            case _:
+                return False
+        return True
+
     @rule(data=st.data())
     def submit(self, data: st.DataObject) -> None:
         """A batch with no `seen_seq` or the journal head's: stale for
         nothing."""
+        if self._plays_a_scene(data):
+            return
         assert self.app is not None
         if data.draw(st.integers(0, 7), label="scene") == 7:
-            self._delete_over_anothers(data)
+            self._delete_anothers_words(
+                data, below=data.draw(st.booleans(), label="below"))
             return
         current = data.draw(st.booleans(), label="seen_seq is the head")
         self._submit(data, _head(self.app) if current else None)
 
-    def _delete_over_anothers(self, data: st.DataObject) -> None:
-        """A client makes a block, another puts one below it, and the first
-        deletes its own as an undo or redo does. Built here, since the pool
-        seldom holds such a pair when a delete is drawn."""
-        free = [u for u in UIDS if u not in self.model.blocks]
-        if len(free) < 2:
-            return
-        root, below = data.draw(st.permutations(free), label="uids")[:2]
+    def _delete_anothers_words(self, data: st.DataObject, below: bool
+                               ) -> None:
+        """A client makes a block, another puts one below it or writes in
+        it (one time in four the client does so itself), and the first,
+        which may write in it again, deletes its own as an undo or redo
+        does. Built here, since the pool seldom holds such words when a
+        delete is drawn."""
+        while len(free := [u for u in UIDS if u not in self.model.blocks]
+                  ) < 1 + below:
+            self._send([{"op": "delete", "uid": data.draw(st.sampled_from(
+                sorted(self.model.blocks)), label="makes room")}], None)
+        root, *rest = data.draw(st.permutations(free), label="uids")
         maker, other = data.draw(st.permutations((CLIENT, OTHER)),
                                  label="clients")
         page = data.draw(st.sampled_from(PAGES), label="page")
-        for uid, parent, client in ((root, None, maker), (below, root, other)):
-            self._send([{"op": "create", "uid": uid, "page_title": page,
-                         "parent_uid": parent, "order_idx": 0,
-                         "text": data.draw(texts(UIDS), label="text")}],
-                       None, client)
+
+        def create(uid: BlockUid, parent: BlockUid | None) -> dict:
+            return {"op": "create", "uid": uid, "page_title": page,
+                    "parent_uid": parent, "order_idx": 0,
+                    "text": data.draw(texts(UIDS), label="text")}
+
+        def write() -> dict:
+            text = data.draw(texts(UIDS), label="text")
+            if text == self.model.blocks[root].text:
+                text += " river"
+            return {"op": "update_text", "uid": root, "text": text}
+
+        self._send([create(root, None)], None, maker)
+        writer = data.draw(st.sampled_from((other, other, other, maker)),
+                           label="writer")
+        self._send([create(rest[0], root) if below else write()], None, writer)
+        if data.draw(st.integers(0, 3), label="maker writes again") == 3:
+            self._send([write()], None, maker)
         unless = data.draw(st.sampled_from(("made_here", "placed_here")),
                            label="unless")
-        self._send([{"op": "delete", "uid": root, "copy_unless": unless}],
-                   None, maker)
+        outcome = self._send(
+            [{"op": "delete", "uid": root, "copy_unless": unless}],
+            None, maker)
+        if (not below and writer == other
+                and "delete unless: another's words" in outcome.paths):
+            event("delete unless: another client wrote in it")
 
     @rule(data=st.data())
     def stale_submit(self, data: st.DataObject) -> None:
@@ -306,6 +366,8 @@ class OpsMachine(RuleBasedStateMachine):
         head instead; a precondition would make Hypothesis discard the
         examples whose rule draws keep missing it. A head past the
         journal's is never drawn."""
+        if self._plays_a_scene(data):
+            return
         assert self.app is not None
         if data.draw(st.integers(0, 7), label="scene") == 7:
             self._lines_for_a_moved_page(data)
@@ -386,6 +448,8 @@ class OpsMachine(RuleBasedStateMachine):
           must land with the deleted titles plain, or it re-creates them.
 
         With none possible it does nothing."""
+        if self._plays_a_scene(data):
+            return
         assert self.app is not None
         live = sorted(self.model.blocks)
         rewritten = [(uid, step) for uid, steps
@@ -490,12 +554,14 @@ class OpsMachine(RuleBasedStateMachine):
         self._send([{"op": "update_text", "uid": uid, "text": sent,
                      "base_text_hash": text_hash(before)}], None)
 
-    def _submit(self, data: st.DataObject, seen_seq: SyncSeq | None) -> None:
-        """One batch in 24 ends in a create past a text limit: some runs
-        seldom draw one among a batch's own texts."""
+    def _submit(self, data: st.DataObject, seen_seq: SyncSeq | None,
+                past_limit: bool = False) -> None:
+        """One batch in 24, or this one, ends in a create past a text limit:
+        some runs seldom draw one among a batch's own texts."""
         ops = data.draw(batch_for(self.model, UIDS, seen_seq).map(ClippedOps),
                         label="ops")
-        if data.draw(st.integers(0, 23), label="ends past a limit") == 23:
+        if past_limit or data.draw(st.integers(0, 23),
+                                   label="ends past a limit") == 23:
             uid = next((u for u in UIDS if u not in self.model.blocks),
                        UIDS[0])
             ops += data.draw(st.sampled_from(PAST_LIMIT_TEXTS).map(
@@ -559,9 +625,40 @@ class OpsMachine(RuleBasedStateMachine):
         is never drawn: deleting it would take the conflict entries
         `no_text_lost` checks with it, and a date title records no
         `page_deletions` row, so it never makes a batch stale."""
+        if self._plays_a_scene(data):
+            return
         assert self.app is not None
         title = data.draw(st.sampled_from(self._pages(data)), label="title")
         self._delete_page(raw_title_of(title))
+
+    def _delete_an_attributes_page(self, data: st.DataObject) -> None:
+        """A block gets an attribute, whose page is then deleted, perhaps
+        after a rename: refused. Perhaps the attribute is then taken out
+        and the page deleted after all. Built here, since free draws seldom
+        delete the page of an attribute some block has."""
+        uid = data.draw(st.sampled_from(UIDS), label="block")
+        block = self.model.blocks.get(uid)
+        page = data.draw(st.sampled_from(PAGES), label="page") \
+            if block is None else block.page
+        away = [t for t in TITLES if t != page]
+        title = data.draw(st.sampled_from(away), label="attribute")
+        form = data.draw(st.sampled_from(("{}:: ", "[[{}]]:: ")), label="form")
+        body = data.draw(texts(UIDS), label="body")
+        text = form.format(title) + body
+        self._send([{"op": "update_text", "uid": uid, "text": text}
+                    if block is not None else
+                    {"op": "create", "uid": uid, "page_title": page,
+                     "parent_uid": None, "order_idx": 0, "text": text}], None)
+        if data.draw(st.integers(0, 3), label="renamed first") == 3:
+            new = data.draw(st.sampled_from([t for t in away if t != title]),
+                            label="new")
+            if self._rename_page(raw_title_of(title), raw_title_of(new),
+                                 merge=True) == 200:
+                title = new
+        self._delete_page(raw_title_of(title))
+        if data.draw(st.booleans(), label="taken out"):
+            self._send([{"op": "update_text", "uid": uid, "text": body}], None)
+            self._delete_page(raw_title_of(title))
 
     def _pages(self, data: st.DataObject) -> list[str]:
         """The pool pages that exist, or once in four every pool title."""
@@ -573,6 +670,8 @@ class OpsMachine(RuleBasedStateMachine):
     def rename_page(self, data: st.DataObject) -> None:
         """A rename, to a title no page has two times in three, else to a
         page's: then it is a merge, or refused."""
+        if self._plays_a_scene(data):
+            return
         old = data.draw(st.sampled_from(self._pages(data)), label="old")
         others = [t for t in TITLES if t != old]
         free = [t for t in others if t not in self.model.pages]
@@ -581,6 +680,23 @@ class OpsMachine(RuleBasedStateMachine):
             label="new")
         self._rename_page(raw_title_of(old), raw_title_of(new),
                           merge=data.draw(st.booleans(), label="merge"))
+
+    def _rename_refused(self, data: st.DataObject) -> None:
+        """A rename or merge of a page that is not there, or a rename to
+        another page's title. Drawn only by a rule, they are missing from
+        the examples that have that rule off or all their pages."""
+        pages = sorted(self.model.pages & set(TITLES))
+        missing = [t for t in TITLES if t not in pages]
+        if missing and (len(pages) < 2 or data.draw(st.booleans(),
+                                                    label="no such page")):
+            old = data.draw(st.sampled_from(missing), label="old")
+            new = data.draw(st.sampled_from([t for t in TITLES if t != old]),
+                            label="new")
+            merge = data.draw(st.booleans(), label="merge")
+        else:
+            old, new = data.draw(st.permutations(pages), label="taken")[:2]
+            merge = False
+        self._rename_page(raw_title_of(old), raw_title_of(new), merge)
 
     def _delete_page(self, title: RawTitle) -> int:
         assert self.app is not None
@@ -638,6 +754,8 @@ class OpsMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.sent)
     @rule(data=st.data())
     def replay(self, data: st.DataObject) -> None:
+        if self._plays_a_scene(data):
+            return
         _, payload, ack = data.draw(st.sampled_from(self.sent), label="earlier")
         assert self.app is not None
         before = _snapshot(self.app)
@@ -650,6 +768,8 @@ class OpsMachine(RuleBasedStateMachine):
     @precondition(lambda self: self.sent)
     @rule(data=st.data())
     def reuse(self, data: st.DataObject) -> None:
+        if self._plays_a_scene(data):
+            return
         batch_id, _, _ = data.draw(st.sampled_from(self.sent), label="earlier")
         assert self.app is not None
         before = _snapshot(self.app)
@@ -796,14 +916,12 @@ class OpsMachine(RuleBasedStateMachine):
 
 # Floors: well under the lowest share over 52 unseeded merge runs, 2026-12-30
 # and 2026-12-31, and most at half of it. The "seed" ones are from 60 runs,
-# 2026-12-26 and 2026-12-28: a seed is drawn before any rule. The shares of
-# single labels swing: one gate run had "delete page blocker:
-# used_as_attribute" in 22 of 428 examples, and none of the 52 under 83.
+# 2026-12-26 and 2026-12-28: a seed is drawn before any rule. The labels the
+# planned scenes reach have half their lowest share over 54 seeds, 2027-01-01.
 # No floor, under twelve events in some run:
 #   "delete page blocker: limit"
 #   "offline over the cap: first delete refused"
 #   "offline over the cap: second delete refused"
-#   "offline over the cap: two steps"
 #   "offline: a queued edit links a dropped title again"
 #   "text: a link added after a rename"
 #   "text: a link typed back is kept"
@@ -823,39 +941,41 @@ class OpsMachine(RuleBasedStateMachine):
 @merge_floors({
     "batch: records a rewrite": 0.348,
     "batch: stale": 0.665,
-    "create: on a page renamed since": 0.036,
+    "create: on a page renamed since": 0.083,
     "delete hash: absent": 0.541,
     "delete hash: block gone": 0.804,
     "delete hash: match": 0.136,
     "delete hash: stale": 0.126,
-    "delete page blocker: used_as_attribute": 0.049,
+    "delete page blocker: used_as_attribute": 0.153,
     "delete page: 200": 0.67,
     "delete page: 404": 1.086,
-    "delete page: 409": 0.116,
-    "delete unless: another's words": 0.067,
-    "delete unless: another's words below": 0.055,
-    "delete unless: own words alone": 0.06,
+    "delete page: 409": 0.335,
+    "delete unless: another client wrote in it": 0.101,
+    "delete unless: another's words": 0.209,
+    "delete unless: another's words below": 0.073,
+    "delete unless: own words alone": 0.103,
     "kept texts": 1.372,
-    "merge page: 200": 0.27,
-    "merge page: 404": 0.03,
-    "move: onto a page renamed since": 0.022,
-    "offline over the cap: one step": 0.012,
+    "merge page: 200": 0.505,
+    "merge page: 404": 0.055,
+    "move: onto a page renamed since": 0.065,
+    "offline over the cap: one step": 0.038,
+    "offline over the cap: two steps": 0.022,
     "rename page: 200": 0.251,
-    "rename page: 404": 0.081,
-    "rename page: 409": 0.043,
+    "rename page: 404": 0.092,
+    "rename page: 409": 0.072,
     "replay": 0.631,
     "reuse": 0.514,
     "seed: dense or empty": 0.026,
     "seed: gapped": 0.367,
     "skip: block_not_found": 7.992,
     "skip: cycle": 0.135,
-    "skip: page_deleted": 0.016,
+    "skip: page_deleted": 0.023,
     "skip: parent_not_found": 0.246,
-    "skip: text_limit": 0.034,
+    "skip: text_limit": 0.083,
     "status: 200": 3.546,
     "status: 400": 0.349,
     "text: named no page then": 0.037,
-    "text: past a limit": 0.107,
+    "text: past a limit": 0.167,
     "text: sent again, as old as the route's": 0.015,
     "update_text hash: absent": 1.502,
     "update_text hash: block gone": 1.726,
@@ -863,7 +983,7 @@ class OpsMachine(RuleBasedStateMachine):
     "update_text hash: replay": 0.339,
     "update_text hash: stale": 0.332,
     "update_text replay: conflict, edit rewritten": 0.078,
-    "update_text replay: over the length cap, gone titles unlinked": 0.034,
+    "update_text replay: over the length cap, gone titles unlinked": 0.083,
     "update_text: current text a rewrite starts from": 0.069,
     "update_text: identical, its links moved": 0.049,
 }, "example")

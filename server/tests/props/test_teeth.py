@@ -72,9 +72,9 @@ def _typed_back(count: int, kinds: Sequence[str],
 
 
 class SubmitsOnly(OpsMachine):
-    """`OpsMachine` with one rule, for a mutant that `submit` alone shows:
-    drawing the others only costs time. An override that is no rule takes
-    the rule away."""
+    """`OpsMachine` with one rule, for a mutant that `submit` or a planned
+    scene shows: drawing the others only costs time. An override that is no
+    rule takes the rule away."""
     def _never(self, data: st.DataObject) -> None:
         raise AssertionError("not a rule here")
 

@@ -913,7 +913,8 @@ def no_link_lost_unseen(edit: Edit, was: str, now: str,
     accepted. So it is where the link stays as typed, to a title that a page
     has had in between (`PageLinks.typed_ahead`). That excuses no link that
     goes plain. Only one to a title of `plain` may: it is read as of a later
-    text than the sender's (`PageLinks.taken_as_newer`)."""
+    text than the sender's (`PageLinks.taken_as_newer`). By either, a link
+    that another user typed in place of the sender's can go too."""
     if now == was or was in after:
         return
     fewer = link_counts(was) - link_counts(now)

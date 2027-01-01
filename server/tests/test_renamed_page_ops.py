@@ -1235,13 +1235,15 @@ KEEP_BOTH = f"see [[{A}]] [[{AI}]]"
     (KEEP_BOTH,), (KEEP_BOTH + " t", KEEP_BOTH)],
     ids=["sent again", "typed and undone"])
 @pytest.mark.parametrize("other", ["none", "before", "between"])
+@pytest.mark.parametrize("dated", [True, False])
 def test_a_devices_own_queue_takes_a_link_out_with_no_copy(
-        client, post, typed, texts, other):
+        client, post, typed, texts, other, dated):
     """One device, offline while a page it links is renamed, and another page
     too. Its first edits change nothing, so the step they leave has the age
     of the rename's own and covers both renames."""
     post(_make(C), seen_seq=None)
-    seen = typed(KEEP_BOTH)
+    head = typed(KEEP_BOTH)
+    seen = head if dated else None
     _rename(client, A, B)
     if other == "before":
         _rename(client, C, "Meta")
@@ -1250,6 +1252,18 @@ def test_a_devices_own_queue_takes_a_link_out_with_no_copy(
         _rename(client, C, "Meta")
     assert post(_edit(KEEP_BOTH, SEE_A), seen_seq=seen) == []
     assert _note_text(client) == f"see [[{B}]]"
+    assert _copies(client) == []
+
+
+def test_a_link_taken_out_after_one_typed_ahead_leaves_no_copy(
+        client, post, typed):
+    """The queue first adds a link by a title no page had at the sync. One
+    has taken it since, but the link that goes is the sender's to take."""
+    seen = typed(KEEP_BOTH)
+    _rename(client, A, C)
+    first = f"{KEEP_BOTH} [[{C}]]"
+    _send(post, _queue(KEEP_BOTH, first, f"see [[{A}]] [[{C}]]"), False, seen)
+    assert _note_text(client) == f"see [[{C}]] [[{C}]]"
     assert _copies(client) == []
 
 

@@ -221,6 +221,19 @@ class Limit:
     dated: bool = True
 
 
+# A device adds a link by a title no page had when it synced, and one has
+# taken it by the time the edit lands. The block holds the edit as sent.
+AHEAD: tuple[Step, ...] = (
+    ("type", "k"), ("read", D), ("page", "Aa"), ("rename", "Aa", "Bb"),
+    ("send", D, "k", "k [[Bb]]"))
+AHEAD_NEXT: Step = ("send", D, "k [[Bb]]", "k [[Bb]] x")
+# The same with no `seen_seq`, and words the block held for a later page.
+UNDATED: tuple[Step, ...] = (
+    ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Cc"),
+    ("page", "Aa"), ("type", "[[Aa]]"), ("rename", "Aa", "Bb"),
+    ("delete", "Bb"), ("type", "[[Cc]] k"), ("rename", "Cc", "Bb"),
+    ("send", D, "[[Aa]] k", "[[Aa]]"))
+UNDATED_NEXT: Step = ("send", D, "[[Aa]]", "[[Aa]] x")
 # contracts/write-path.md § How old a text is has a row for each. The gate's
 # own runs seldom draw some and cannot draw others, so an allowance that
 # nothing needs any more would not show there.
@@ -328,6 +341,38 @@ LIMITS = {
         ("page", "Aa"), ("type", "[[Aa]]"), ("rename", "Aa", "Bb"),
         ("delete", "Bb"), ("type", "[[Cc]] k"), ("rename", "Cc", "Bb"),
         ("send", D, "[[Aa]] k", "[[Aa]]", "[[Aa]] x")),
+        "Bb x", [], "taken_as_newer", dated=False),
+    "typed ahead, and a user typed the block's words back": Limit((
+        ("type", "[[Dd]] [[Aa]]"), ("page", "Cc"), ("read", D),
+        ("rename", "Aa", "Bb"),
+        ("send", D, "[[Dd]] [[Aa]]", "[[Dd]] [[Aa]] [[Bb]]"),
+        ("rename", "Bb", "Cc"), ("type", "over"),
+        ("type", "[[Dd]] [[Cc]] [[Cc]]"),
+        ("send", D, "[[Dd]] [[Aa]] [[Bb]]", "[[Dd]] [[Aa]] [[Bb]] x")),
+        "[[Dd]] [[Cc]] [[Bb]] x", [], "typed_ahead"),
+    "the same, the block holding the text as sent, typed back": Limit((
+        *AHEAD, ("rename", "Bb", "Cc"), ("type", "over"),
+        ("type", "k [[Cc]]"), AHEAD_NEXT),
+        "k [[Bb]] x", [], "typed_ahead"),
+    "the same after a merge": Limit((
+        *AHEAD, ("page", "Cc"), ("rename", "Bb", "Cc"), ("type", "over"),
+        ("type", "k [[Cc]]"), AHEAD_NEXT),
+        "k [[Bb]] x", [], "typed_ahead"),
+    "the same, the user's link to another page": Limit((
+        *AHEAD, ("rename", "Bb", "Cc"), ("type", "over"),
+        ("rename", "Cc", "Ee"), ("page", "Cc"), ("type", "k [[Cc]]"),
+        AHEAD_NEXT),
+        "k [[Bb]] x", [], "typed_ahead"),
+    "the same, the page deleted": Limit((
+        *AHEAD, ("rename", "Bb", "Cc"), ("delete", "Cc"),
+        ("type", "k [[Cc]]"), AHEAD_NEXT),
+        "k [[Bb]] x", [], "typed_ahead"),
+    "no sync position, and a user typed the block's words back": Limit((
+        *UNDATED, ("type", "over"), ("type", "[[Bb]]"), UNDATED_NEXT),
+        "Bb x", [], "taken_as_newer", dated=False),
+    "the same, for another page": Limit((
+        *UNDATED, ("type", "over"), ("rename", "Bb", "Ee"), ("page", "Bb"),
+        ("type", "[[Bb]]"), UNDATED_NEXT),
         "Bb x", [], "taken_as_newer", dated=False),
     "a link added, a page merged into its title": Limit((
         ("type", "[[Aa]] k"), ("page", "Bb"), ("read", D), ("delete", "Bb"),

@@ -12,6 +12,8 @@
 // One that deletes has the server keep a copy when another device's words
 // would go with it, and never of this tab's words alone ("copy"). So does one
 // that writes over such words in a block which was moved to another page.
+// Another device can rename the page at any time: what is read, sent and said
+// from then on names its new title ("title").
 // No DOM and no server.
 import { expect, test } from "vitest";
 import { checkGateProperty, EXAMPLES } from "../gate";
@@ -28,7 +30,8 @@ const PROPERTY_LIMIT_MS = 60_000;
 const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 180 unseeded runs, 2026-12-28, and over
-  // 31 for those of blocks deleted and put back.
+  // 31 for those of blocks deleted and put back. Over 18 on 2027-01-01 for
+  // those of a page renamed.
   floors: {
     "a delete's redo takes another device's words": 0.032,
     "a delete's redo takes nothing of another device's": 0.053,
@@ -60,16 +63,20 @@ const REACH: Reach = {
     "redo of a word added or cut, beside another change": 0.0046,
     "redo puts back another device's words with a block": 0.053,
     "redo straight after one beside another change": 0.11,
+    "renamed while a write waits": 0.062,
+    "renamed while the page is read": 0.013,
     "the redo of a move": 0.012,
     "the redo of a step with one of its blocks gone": 0.04,
     "the redo of a word changed again since": 0.0027,
     "the redo of an edit is refused": 0.035,
+    "the redo of an edit made under another title": 0.012,
     "the replica answers": 0.16,
     "the time to wait for a move runs out": 0.2,
     "the undo of a move": 0.11,
     "the undo of a step with one of its blocks gone": 0.042,
     "the undo of a word changed again since": 0.066,
     "the undo of an edit is refused": 0.052,
+    "the undo of an edit made under another title": 0.034,
     "the words are as they were already": 0.014,
     "this tab's blocks are under it": 0.061,
     "undo beside another change": 0.14,

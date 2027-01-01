@@ -9,6 +9,7 @@ import { nodeSubtreePairs } from "../../outline/baseTextHash";
 import * as carrying from "../../outline/carryEdit";
 import * as planning from "../../outline/command";
 import * as history from "../../outline/history";
+import * as known from "../../outline/knownPages";
 import * as notices from "../../outline/notices";
 import * as sessions from "../../outline/outlineSessions";
 import { findNode } from "../../outline/tree";
@@ -22,6 +23,7 @@ import { exampleArb, runUndo, type Example } from "./undoRun";
 captureFaultWarnings("undo teeth");
 
 const { writesWaitingOn } = { ...sessions };
+const { titleSince, opsSince } = { ...known };
 const { carryEdit } = { ...carrying };
 const { planReplay } = { ...planning };
 // Called on the record that the mutant is given.
@@ -107,6 +109,18 @@ const serverMutant = (
 const MADE = sessions.writesMadeOn([]);
 
 const MUTANTS: Record<string, MutantCase> = {
+  "a page keeps the title it had": historyMutant(() => {
+    vi.spyOn(known, "titleSince").mockImplementation((title) => title);
+  }, "title", "notice"),
+  "a step's blocks keep the title they were made under": historyMutant(() => {
+    vi.spyOn(known, "opsSince").mockImplementation((ops) => ops);
+  }, "title"),
+  "a page's first rename is the only one followed": historyMutant(() => {
+    vi.spyOn(known, "titleSince").mockImplementation((title, since) =>
+      (since > 0 ? title : titleSince(title, since)));
+    vi.spyOn(known, "opsSince").mockImplementation((ops, since) =>
+      (since > 0 ? ops : opsSince(ops, since)));
+  }, "title", "notice"),
   "the reverse of a replay is as it was recorded": historyMutant(() => {
     vi.spyOn(history, "replayedEntry").mockImplementation((entry) => entry);
   }, "text", "order", "block"),

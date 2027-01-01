@@ -15,7 +15,9 @@ import { resetKnownPages } from "./knownPages";
 import { acquireOutlineSession, hearOutlineBatch, isOutlineSessionActive,
          peekOutlineSession,
          trackActiveOutlineWrite, writesWaitingOn } from "./outlineSessions";
-import { historyIdle, performRedo, performUndo, resetHistory,
+import { nothingTo } from "./notices";
+import { historyIdle, performRedo, performUndo, registerOutlineHistory,
+         resetHistory,
          setHistoryNavigator, setHistoryPageLoader } from "./undoManager";
 import { useOutline, type Outline } from "./useOutline";
 
@@ -268,6 +270,85 @@ describe("an undo of an edit made before the page was renamed", () => {
     expect(sync.tickets.at(-1)?.scope).toEqual(["page", B]);
     expect(warned).toHaveBeenCalledTimes(1);
     warned.mockRestore();
+    off();
+  });
+
+  it("waits for this tab's own write there, and reads the page where it is",
+     async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      asked.push(url);
+      return new Response(JSON.stringify(pagePayload(B, ab())));
+    });
+    const sync = makeSync();
+    open(A, 1).release();
+    const { outline, unmount } = mount(sync);
+    act(() => { outline().handlers.onIndent(uidOf("tuid-b")); });
+    unmount();
+    await vi.waitFor(() => { expect(isOutlineSessionActive(A)).toBe(false); });
+    const { ticket, delivered } = slowWrite(A);
+    ticket.settled = Promise.resolve({ status: "failed", error: "no" });
+    trackActiveOutlineWrite(ticket, [create(A, "tuid-c")]);
+    performUndo(sync);
+    await Promise.resolve();
+    hearPages(windowOf(row(1, B)));
+    delivered.resolve({ status: "delivered" });
+    await historyIdle();
+    expect(new Set(asked)).toEqual(new Set(["/api/page/Kestrel%20Hill"]));
+    vi.unstubAllGlobals();
+  });
+
+  it("does not take a page's new title for another page", async () => {
+    const sync = makeSync();
+    const reads = [defer<BlockNode[]>(), defer<BlockNode[]>()];
+    let n = 0;
+    const offs = [setHistoryPageLoader(() => reads[n++].promise),
+                  setHistoryNavigator(() => undefined)];
+    open(A, 1).release();
+    const { outline, unmount } = mount(sync);
+    act(() => { outline().handlers.onIndent(uidOf("tuid-b")); });
+    act(() => { typeInto(outline(), uidOf("tuid-a"), "alpha two"); });
+    act(() => { outline().handlers.onBlurBlock(uidOf("tuid-a")); });
+    unmount();
+    await vi.waitFor(() => { expect(isOutlineSessionActive(A)).toBe(false); });
+    performUndo(sync);
+    performUndo(sync);
+    reads[0].resolve([block("tuid-a", "changed since")]);
+    await vi.waitFor(() => { expect(n).toBe(2); });
+    hearPages(windowOf(row(1, B)));
+    reads[1].resolve([block("tuid-a", "changed since", {
+      children: [block("tuid-b", "beta")] })]);
+    await historyIdle();
+    const showNotice = vi.fn();
+    registerOutlineHistory(B, {
+      flushPending: () => true, applyFocus: () => undefined,
+      showNotice, clearNotice: () => undefined })();
+    // Not that it was so on "Kestrel", as though that were elsewhere.
+    expect(showNotice).toHaveBeenCalledExactlyOnceWith(nothingTo("undo"));
+    offs.forEach((off) => off());
+  });
+
+  it("says that there is nothing to undo on the page under its new title",
+     async () => {
+    const sync = makeSync();
+    const off = setHistoryPageLoader(
+      async () => [block("tuid-a", "changed since")]);
+    open(A, 1).release();
+    const { outline, unmount } = mount(sync);
+    act(() => { typeInto(outline(), uidOf("tuid-a"), "alpha two"); });
+    act(() => { outline().handlers.onBlurBlock(uidOf("tuid-a")); });
+    unmount();
+    await vi.waitFor(() => { expect(isOutlineSessionActive(A)).toBe(false); });
+    performUndo(sync);
+    await historyIdle();
+    hearPages(windowOf(row(1, B)));
+    const showNotice = vi.fn();
+    const hooks = { flushPending: () => true, applyFocus: () => undefined,
+                    showNotice, clearNotice: () => undefined };
+    registerOutlineHistory(A, hooks)();
+    expect(showNotice).not.toHaveBeenCalled();
+    registerOutlineHistory(B, hooks)();
+    expect(showNotice).toHaveBeenCalledExactlyOnceWith(nothingTo("undo"));
     off();
   });
 });

@@ -97,10 +97,11 @@ interface Mounted { title: CanonicalTitle; since: MoveMark; h: OutlineHistoryHoo
 const hooks = new Set<Mounted>();
 // A refusal's notice for a page no outline showed when it was refused,
 // handed to the next outline that registers for that page.
-const pendingNotices = new Map<string, string>();
+interface Pending { title: CanonicalTitle; since: MoveMark; text: string }
+const pendingNotices = new Set<Pending>();
 // The page of a replay that found nothing left to do, while others pressed
 // after it are still to run and may lead to another page.
-let toldOn: { title: CanonicalTitle; kind: Kind } | null = null;
+let toldOn: { title: CanonicalTitle; since: MoveMark; kind: Kind } | null = null;
 let toldAt = -Infinity;
 /** How long a notice is taken not to have been read yet. */
 const UNREAD_MS = 1000;
@@ -108,10 +109,13 @@ let navigator: ((path: string) => void) | null = null;
 
 type PageLoader = (title: CanonicalTitle) => Promise<BlockNode[] | null>;
 const defaultPageLoader: PageLoader =
-  (title) =>
-    readOwnWrites([title], (source) => loadOutlineBlocks(
-      title, substituteMissingDaily, source, () => undefined),
-      (blocks, write) => write.putOn(title, blocks));
+  (title) => {
+    const since = moveMark();
+    const now = () => titleSince(title, since);
+    return readOwnWrites(() => [now()], (source) => loadOutlineBlocks(
+      now(), substituteMissingDaily, source, () => undefined),
+      (blocks, write) => write.putOn(now(), blocks));
+  };
 let loadPage: PageLoader = defaultPageLoader;
 // Dispatches that had to wait for a page read, in keypress order.
 let chain: Promise<void> = Promise.resolve();
@@ -127,16 +131,24 @@ const defaultReleaser: AssetReleaser = {
 };
 let releaser: AssetReleaser = defaultReleaser;
 
+/** Takes what waits to be said on the page with this title now. */
+function takeNotice(title: CanonicalTitle): string | undefined {
+  let text: string | undefined;
+  for (const pending of pendingNotices) {
+    if (titleSince(pending.title, pending.since) !== title) continue;
+    ({ text } = pending);
+    pendingNotices.delete(pending);
+  }
+  return text;
+}
+
 export function registerOutlineHistory(
   title: CanonicalTitle, h: OutlineHistoryHooks,
 ): () => void {
   const mounted = { title, since: moveMark(), h };
   hooks.add(mounted);
-  const notice = pendingNotices.get(title);
-  if (notice !== undefined) {
-    pendingNotices.delete(title);
-    h.showNotice(notice);
-  }
+  const notice = takeNotice(title);
+  if (notice !== undefined) h.showNotice(notice);
   return () => { hooks.delete(mounted); };
 }
 
@@ -409,8 +421,10 @@ function dispatch(sync: HistoryDispatch, entry: HistoryEntry, kind: Kind,
     refused = true;
     putBack(refusal === CHANGED_SINCE);
     if (refusal !== CHANGED_SINCE) return refusal;
-    if (toldOn !== null) pendingNotices.delete(toldOn.title);
-    if (queued > 0) toldOn = { title: entry.pageTitle, kind };
+    if (toldOn !== null) takeNotice(titleSince(toldOn.title, toldOn.since));
+    if (queued > 0) {
+      toldOn = { title: entry.pageTitle, since: moveMark(), kind };
+    }
     return nothingTo(kind);
   };
   const sent = ({ delivered }: Dispatched): Dispatched => {
@@ -560,15 +574,17 @@ function tell(title: CanonicalTitle, notice: string): void {
   if (registered.length > 0) {
     registered.forEach((h) => h.showNotice(notice));
   } else {
-    pendingNotices.set(title, notice);
+    takeNotice(title);
+    pendingNotices.add({ title, since: moveMark(), text: notice });
   }
 }
 
 function settle(title: CanonicalTitle, focus: FocusTarget | null): void {
-  if (toldOn !== null && toldOn.title !== title) {
+  const told = toldOn && titleSince(toldOn.title, toldOn.since);
+  if (toldOn !== null && told !== null && told !== title) {
     // The user is taken on from a page before they can have read its notice.
-    pendingNotices.delete(toldOn.title);
-    tell(title, nothingTo(toldOn.kind, toldOn.title));
+    takeNotice(told);
+    tell(title, nothingTo(toldOn.kind, told));
     toldOn = null;
   }
   const registered = mountedOn(title);

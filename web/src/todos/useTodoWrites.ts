@@ -18,6 +18,7 @@ import type { BlockOp } from "../api/ops";
 import type { BlockNode, PagePayload } from "../api/payloads";
 import { apiGet, replicaGet } from "../api/typedClient";
 import { editRefusal } from "../outline/editRefusal";
+import { moveMark, titleSince } from "../outline/knownPages";
 import { nothingTo } from "../outline/notices";
 import { peekOutlineSession,
          type WaitingWrite } from "../outline/outlineSessions";
@@ -110,15 +111,23 @@ function withWrite(answer: BlockTexts, { ops }: WaitingWrite): BlockTexts {
   return { block_ref_texts: texts };
 }
 
+/** The edits, each under the title that its page has at the time of the call,
+ * given when theirs were right. */
+type Edits = () => readonly TodoEdit[];
+const following = (edits: readonly TodoEdit[], since = moveMark()): Edits =>
+  () => edits.map((e) => ({ ...e, title: titleSince(e.title, since) }));
+
 /** Sets the stored text of each block in `texts`, null for one that is
  * gone. */
 async function readTexts(
   blocks: readonly Pick<TodoEdit, "uid" | "title">[],
   texts: Map<BlockUid, string | null>,
 ): Promise<void> {
+  const since = moveMark();
   for (const some of chunks(blocks, UIDS_PER_READ)) {
     const args = { query: { uids: some.map((b) => b.uid).join(",") } };
-    const found = await readOwnWrites<BlockTexts>(some.map((b) => b.title),
+    const found = await readOwnWrites<BlockTexts>(
+      () => some.map((b) => titleSince(b.title, since)),
       async (source) => {
         if (source === "server") return apiGet("/api/block-refs", args);
         let behind = false;
@@ -242,19 +251,20 @@ export function useTodoWrites() {
     }
   }, [sync]);
 
-  /** Undoes `edits`, which for a redo are the reversed ones, and gives
+  /** Undoes `asked`, which for a redo are the reversed ones, and gives
    * `onSent` what that did. Runs to its end in the key press's or click's own
    * task unless a block must be read. */
   const undoEdits = useCallback(async function run(
-    edits: readonly TodoEdit[], kind: Kind, told: Told,
+    asked: Edits, kind: Kind, told: Told,
     onSent: (did: readonly TodoEdit[]) => void = () => undefined,
   ): Promise<ListReplay> {
     const { tell, tellLate, done, again } = told;
     // A notice has no Redo to offer.
     const retry = (undo: () => void) => kind === "undo" ? undo : undefined;
     const read = new Map<BlockUid, string | null>();
+    let edits = asked();
     // Again after each read: a draft may have been typed during it.
-    for (;;) {
+    for (;; edits = asked()) {
       const unsaved = saveDrafts(titlesOf(edits));
       if (unsaved !== null) {
         tell(unsaved, retry(again));
@@ -277,13 +287,15 @@ export function useTodoWrites() {
       if (inverse !== null) undone.set(inverse, e);
     }
     const inverses = [...undone.keys()];
+    const sentAt = moveMark();
     if (inverses.length === 0) {
       tell(nothingTo(kind));
       return "gone";
     }
     const onFailed = (failed: readonly TodoEdit[], error: unknown) => {
       if (error instanceof WriteDiscardedError) return;
-      const some = failed.flatMap((e) => undone.get(e) ?? []);
+      const some = following(
+        failed.flatMap((e) => undone.get(e) ?? []), sentAt);
       const more = () => {
         void run(some, kind,
                  { tell, tellLate, done: () => undefined, again: more });
@@ -328,21 +340,25 @@ export function useTodoWrites() {
     }
     // What Undo puts back: a part that was refused was never changed. After a
     // replay, what that did, so that the next one gives back what it found.
-    let made: readonly TodoEdit[] = edits;
+    const madeAt = moveMark();
+    let made = following(edits);
     // Before sending, which can fail at once.
     const { entry, tellLate, untell } = record(
-      changeMessage(edits, asked, today), () => undoneMessage(made),
+      changeMessage(edits, asked, today), () => undoneMessage(made()),
       (kind, told) => undoEdits(
-        kind === "undo" ? made : made.map(reversed), kind, told,
-        (did) => { made = kind === "undo" ? did.map(reversed) : did; }));
+        kind === "undo" ? made : () => made().map(reversed), kind, told,
+        (did) => {
+          made = following(kind === "undo" ? did.map(reversed) : did);
+        }));
     sendEdits(edits, (failed, error) => {
-      made = edits.filter((e) => !failed.includes(e));
-      if (made.length === 0) dropHistory(entry);
+      const left = edits.filter((e) => !failed.includes(e));
+      made = following(left, madeAt);
+      if (left.length === 0) dropHistory(entry);
       if (error instanceof WriteDiscardedError) {
         untell();
         return;
       }
-      tellLate(failureMessage(failed, error), made.length > 0
+      tellLate(failureMessage(failed, error), left.length > 0
         ? () => undoChange(entry) : undefined);
     });
   }, [liveText, textOf, sendEdits, undoEdits, record, show, today]);

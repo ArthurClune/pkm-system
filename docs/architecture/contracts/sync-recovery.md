@@ -107,6 +107,7 @@ A page load's entries are claimed together, with its lock:
 |---|---|
 | gone, its lock granted within `CLAIM_LIMIT_MS` of this one's startup | put back at startup: once the retained poison marks have succeeded or failed, before poison discovery and the first drain, and ahead of every edit made once `SyncSession.startup` has begun |
 | gone, its lock granted later | put back then, behind the edits already made here ([an older text that lands last](#an-older-text-that-lands-last)), and not while `startup`, `poison` or `recovery` is held |
+| two of them, each granted later | put back one after the other, in no set order: one that is in line when `startup`, `poison` or `recovery` is claimed waits again, and the other may go first ([the same](#an-older-text-that-lands-last)) |
 | alive, with its lock | untouched |
 | alive, the browser having taken its lock back | claimed as if it were gone. What it keeps once it has the lock again is claimed in its turn when that is free, unless this page load left one of its entries |
 | made any of them with a replica (`EntryBase.replica`), and this one's is `unusable` | all left |

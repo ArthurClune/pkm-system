@@ -161,7 +161,10 @@ one on top of the server's rows. So while writes wait, a page whose tree is not
 `current`, or may lack something, is read from the replica, even while connected
 (`readSource`, [frontend.md](frontend.md#how-reads-and-writes-flow)). A write
 that is in memory only, or a replica that cannot answer, leaves the page no
-source. A page opened then shows as loading until the writes settle.
+source. A page opened then shows as loading until the writes settle. A write
+stored in a replica that has died never does in this page load, so such a page
+shows "Loading…" until a reload
+([an accepted limit](sync-recovery.md#rows-left-in-a-replica-that-died)).
 
 Writes that an earlier page load left in the queue count too. The queue does
 not record which pages a batch is on, so a session finds its own by the pages

@@ -50,6 +50,9 @@ export interface PastLoadDraw {
 const PAST_BASE = -100_000;
 const LOCK = "pkm.unstored.";
 
+/** Claims that one call is to put back. */
+interface Due { mine: Load[]; late: boolean }
+
 interface Load extends PastLoad { owner: ClientId; store: UnstoredStore }
 
 export interface PastDeps {
@@ -229,8 +232,20 @@ export async function createPast(
   /** Whether this page load, having no replica, can only leave `load`. */
   const onlyLeft = (load: PastLoad): boolean => unusable && needsReplica(load);
 
-  /** The claims the queue was handed whose call has not come, oldest first. */
-  const toCall: { mine: Load[]; late: boolean }[] = [];
+  /** The claims the queue was handed whose call has not come. */
+  const toCall: Due[] = [];
+  /** Those the queue last read the entries of: whose call comes next, since
+   * it plans each call as it makes it. What a call holds cannot tell, as two
+   * with nothing to store look alike. */
+  let lastRead: Due | null = null;
+  const noteReads = (claim: Claim, due: Due): void => {
+    const { entries } = claim;
+    Object.defineProperty(claim, "entries", {
+      get: () => {
+        lastRead = due;
+        return entries;
+      } });
+  };
   const loadOf = (claim: Claim): Load => {
     const [first] = claim.entries;
     return loads.find((l) => infosOf(l).some(([id]) => id === first.id))!;
@@ -259,7 +274,10 @@ export async function createPast(
             let mine: Load[] = [];
             void claims.then((taken) => {
               mine = taken.map(loadOf);
-              if (mine.length > 0) toCall.push({ mine, late: false });
+              if (mine.length === 0) return;
+              const due = { mine, late: false };
+              toCall.push(due);
+              for (const claim of taken) noteReads(claim, due);
             });
             const done = queue.putBack(claims);
             void done.then((outcome) => { hearTickets(mine, outcome); });
@@ -272,6 +290,7 @@ export async function createPast(
             if (deps.posting().length > 0) count("late claim: while a POST is out");
             const due = { mine: [load], late: true };
             toCall.push(due);
+            noteReads(claim, due);
             const done = queue.putBackLate(claim);
             void done.then((outcome) => {
               const at = toCall.indexOf(due);
@@ -304,12 +323,8 @@ export async function createPast(
     limitPassed: () => { limited = true; },
     calling: (batches) => {
       const sent = batches.map((b) => b.batchId).join(", ") || "nothing";
-      // Calls with nothing to store look alike. Startup's is due first, and
-      // none comes for a load known to be left.
-      const same = toCall.filter(({ mine }) => idsOf(mine) === sent);
-      const due = same.find(({ late }) => !late)
-        ?? same.find(({ mine }) => !deps.toldNoReplica() || !mine.some(onlyLeft)) ?? same.at(0);
-      const at = due === undefined ? -1 : toCall.indexOf(due);
+      const at = toCall.findIndex((due) =>
+        due === lastRead && idsOf(due.mine) === sent);
       if (at === -1) {
         model.violations.push(`put back: sent ${sent}, and the claims hold ${
           toCall.map(({ mine }) => idsOf(mine)).join(" | ")}`);

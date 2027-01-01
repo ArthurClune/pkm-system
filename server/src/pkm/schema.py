@@ -224,7 +224,8 @@ CREATE TABLE IF NOT EXISTS applied_batches(
 -- edit is, and gives the copies for its refs to deleted blocks. Where its
 -- links went, page_renames and page_deletions say; only an older server
 -- reads the titles here. The rows of one before/after pair are one step, and
--- a repeat replaces it (rewrite_log.write_steps).
+-- a repeat replaces it (rewrite_log.write_steps). An op's names no title, so
+-- once a stale edit is sent again an older server no longer finds them.
 -- Push-time resolution only: no journal trigger, never replicated, and
 -- pruned to the last 30 days on every rewrite. No FK on uid -- a row
 -- outliving its block is inert, and the block may be deleted and its edit

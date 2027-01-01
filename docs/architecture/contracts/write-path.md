@@ -93,7 +93,7 @@ rewrite leaves, and their positions:
 | a step already taken | never taken again | a row is never walked twice, however the hashes cycle |
 | `MAX_REPLAYED_REWRITES` steps taken | the walk stops, and the edit is sorted by the hash it reached | past the bound the edit falls back to the ordinary conflict path |
 | a hash with no step left | the walk ends there | |
-| a hash whose rows were over `BLOCK_REWRITE_RETENTION_MS` old when a later rename, merge, title migration or page delete ran (`rewrite_log.prune_block_rewrites`) | no step is left; the edit meets the ordinary conflict path | no offline queue is expected to outlive the retention, and pruning bounds the table |
+| a hash whose rows were over `BLOCK_REWRITE_RETENTION_MS` old when a later rename, merge, title migration or page delete ran (`rewrite_log.prune_block_rewrites`) | no step is left; the edit meets the ordinary conflict path. An op's step is as young as its batch, so it can outlive the rename or delete that changed its text: the queue's next edit then walks that step, finds no event, and lands with the old title, with no copy | no offline queue is expected to outlive the retention, and pruning bounds the table |
 | a hash whose rows were too costly to read (`ops_apply.BatchReplay._read`) | the walk stops blind; the edit lands `over_limit` | |
 
 A walk covers renames, merges, the title migration, page deletions and ops. No
@@ -186,6 +186,13 @@ one to the other (`replay_core.op_step`, written by `ops_core.rewrite_effects`):
 `base_subtree_hash` covers the uid and text of the block and every
 descendant, not order or nesting (`pkm.contracts.ops.subtree_hash`, with
 its web twin in `replica/subtreeHash.ts`).
+
+The hash is of the texts as the device has them, and is compared with the texts
+as they are stored. So it also differs where nobody else has typed, but the
+server changed a text of the subtree: a rename, merge or page delete rewrote it,
+or it was [brought up to date](#conflicts) as it arrived. The subtree then lands
+too, a needless copy. A `delete` asks neither [the events](#where-a-title-went)
+nor [the steps](#the-walk) what became of a text.
 
 ## Missing targets
 

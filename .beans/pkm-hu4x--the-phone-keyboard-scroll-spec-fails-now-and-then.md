@@ -3,9 +3,9 @@
 title: The phone keyboard scroll spec fails now and then
 status: todo
 type: bug
-priority: low
+priority: normal
 created_at: 2026-12-29T19:45:54Z
-updated_at: 2026-12-29T19:45:54Z
+updated_at: 2027-01-01T10:29:12Z
 ---
 
 The spec `web/e2e/phone-keyboard.spec.ts` fails in some runs.

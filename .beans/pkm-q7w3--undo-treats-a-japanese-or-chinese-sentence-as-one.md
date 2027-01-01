@@ -1,11 +1,11 @@
 ---
 # pkm-q7w3
 title: Undo treats a Japanese or Chinese sentence as one word, so it is refused more often
-status: todo
+status: scrapped
 type: feature
 priority: deferred
 created_at: 2026-12-27T21:07:57Z
-updated_at: 2026-12-27T21:35:13Z
+updated_at: 2027-01-01T10:29:11Z
 parent: pkm-1aqj
 ---
 
@@ -39,3 +39,7 @@ How often two random changes to one sentence fall in the same word, over three i
 ## Deferred
 
 Arthur decided to defer this: nobody who uses the app writes Japanese or Chinese.
+
+## Reasons for Scrapping
+
+Accepted by Arthur on 2027-01-01, in a pass over the deferred beans. Nobody who uses the app writes Japanese or Chinese, and no text is lost. Take it up again if that changes.

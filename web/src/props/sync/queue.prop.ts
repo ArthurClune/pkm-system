@@ -54,6 +54,7 @@ const REACH: Reach = {
   // each older floor that this left over half the lowest share. 30 runs on
   // 2026-12-30, once a page load with no replica asked for no lock that it
   // cannot use, did both again.
+  // 29 runs on 2027-01-01 set that of the read that times out first.
   // No floor, under ten in some run of those 30: a reset that drops a row
   // the server acked; a put-back between the drain's read and its POST, and
   // one that fails with nothing to store.
@@ -108,6 +109,7 @@ const REACH: Reach = {
     "outlineStable skipped": 0.471,
     "lost reply: an earlier lane entry is waiting": 0.08,
     "lost reply: its row handed out behind a waiting lane entry": 0.007,
+    "lost reply: the drain's read has timed out before it": 0.001,
     "lost reply: the row persists after the timeout": 0.04,
     "offline": 0.208,
     "offline skipped": 0.046,

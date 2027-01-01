@@ -93,9 +93,10 @@ payload.
 returns the context type that classification calls for, such as
 `TextConflictContext` or `StuckMoveContext`. `ops_core.plan_op` turns the op
 and that context into effect tuples, and `apply_batch` reads the ack's skip
-and the replay's charge (`TextEditOutcome`) off the same context. A context that does not fit its
-op is an `AssertionError`, a 500 the client retries, never a 400 that would
-make the client drop its batch over a server bug.
+and what the edit is charged (`TextEditOutcome`) off the same context. A
+context that does not fit its op is an `AssertionError`, a 500 the client
+retries, never a 400 that would make the client drop its batch over a server
+bug.
 
 - **Ordering.** An insert or move emits `ShiftSiblings`, which makes room
   at the target `order_idx` and never closes gaps
@@ -129,10 +130,10 @@ make the client drop its batch over a server bug.
   `JudgedBatch` that `apply_batch` takes; nothing checks that.
 - **Title reader.** `apply_batch` reads the title flag once
   (`title_reader`) and passes that one reader to every title the batch
-  resolves, every replay and every landing. A replay must match titles as the
-  rename or delete it replays did: under plain-space canonicalisation a
-  `[[ Old ]]` the client added offline is the page `Old`, and left linked it
-  re-creates it.
+  resolves or follows. An event holds its titles as stored, so a title must be
+  read that way to be found in one: under plain-space canonicalisation a
+  `[[ Old ]]` the client added offline is the page `Old`, and would make it
+  again if the rename were not found.
 
 ## Post-commit nudges
 
@@ -149,8 +150,8 @@ the event loop there. The web takes a nudge with no echo just before it for a
 write by another route, such as a page rename or delete, which only the nudge
 reports (`subscribeOtherWrites` in `sync/session.ts`).
 
-An echoed `create` or `update_text` carries the text as stored, after the
-stale unlink and the [replay](#replayed-rewrites), not as sent. An open page
+An echoed `create` or `update_text` carries the text as stored, once it is
+[brought up to date](#bringing-a-text-up-to-date), not as sent. An open page
 shows that text without reading the block, and hashes its next edit on it.
 
 A route under [`write_txn`](#the-write-lock) nudges after its `with` block:
@@ -196,57 +197,80 @@ does not exist, or the ref indexer would create it (`conflict_notes.py`).
 Every header starts with `HEADER_START`, which is how the todo list
 [knows the copies below it](backend.md#breadcrumbs-and-recursive-traversal).
 
-### Replayed rewrites
+### Bringing a text up to date
 
-A hashed edit made before a rename, merge or page delete replays the server's
-`block_rewrites` rows over its text. That keeps a stale edit from re-creating
-a renamed-away or deleted page, or bringing back a `((ref))` to a gone block.
-The client hashes its next edit from the text it sent, not the text the
-server wrote. So whenever the two differ the server records a rewrite chain
-from one to the other, and the next edit replays all of it.
+An edit made before a page was renamed, merged or deleted lands as it would
+have when its device last synced, and its links then go where the block's own
+did. Otherwise a stale edit would make the old page again, or bring back a
+`((ref))` to a gone block. Two records serve this:
 
-**A replay ends at the block's current text**
-(`replay_core.RewriteHistory.walk`), and an edit hashed on that text replays
-nothing. Rows can lead on from there, because a block can come back to an old
-text: a user types it back, a second rename undoes the first, or a delete is
-undone. Those rows are from before it came back, and replaying them would
-change links it holds now.
+| Record | Says |
+|---|---|
+| the block's steps (`block_rewrites`): each time the server turned one text of the block into another | how old the edit's text is, whether anyone has typed in the block since, and what stands in for a `((ref))` to a deleted block |
+| the events (`page_renames` and `page_deletions`) | where a title went |
 
-The hash does not say when an edit was made, and no row covers a rename the
-block had no link for. So these cases stay open:
+**Only the events say where a title went.** A step tells of one
+text of the block, so it knows nothing of a link that was not in that text. The
+edit can add one, or a user can have typed over it before the rename. An event
+holds for any text. The steps still give the age, because a text can be older
+than its device's last sync: an open editor keeps its draft while renames
+arrive.
 
-- An edit made before the renames looks current once the block is back at the
-  text it was made on. A link in it to a title renamed away since re-creates
-  that page, empty.
-- Two devices edit a text that was typed back. The first edit lands clean. The
-  second meets a changed block, so it replays the old rename and conflicts.
-- A link keeps a title its page has left, and makes that page again, empty, or
-  opens another that has the title now. This happens to a link the edit adds
-  to a page renamed since. After a user types over the block, it also happens
-  to an older edit's link whose page is then renamed, or is deleted under a
-  title that a replayed rename gave the link.
+The client hashes its next edit from the text it sent, not the text the server
+wrote. So an op whose text the server changed
+[leaves a step too](contracts/write-path.md#the-step-an-op-leaves), and the next
+edit's walk begins with it.
 
-### Links to a deleted title
+### The walk
 
-**A deleted title in a [stale batch](#stale-batches)'s edit names the page
-that had it when the edit's base was written.** That need not be the page
-deleted: it may have been renamed since, and another page have taken its name.
-The block's rewrites say which
-([contract](contracts/write-path.md#conflicts)). The replay takes such a link
-where the block's own went, and the stale unlink makes plain only the rest.
+A hashed edit walks the block's steps from the text it was made on
+(`replay_core.RewriteHistory.walk`). It applies clean if the walk ends at the
+text the block holds, unless it would take out [a link typed
+back](#a-link-typed-back), and conflicts if it ends at another
+([contract](contracts/write-path.md#the-walk)).
 
-The rows leave two things in doubt:
+The walk only goes forward in time. A page renamed away, back and away again
+leaves steps both ways between the same two texts. By the hashes alone a walk
+could take the third step and then the second, and end at a text the block has
+left.
 
-- They cannot tell a page renamed away and back from a link typed back. There
-  the page's age decides.
-- They stop where a user typed over the block. A title deleted since the
-  device last synced, or one the block no longer links, can be another page's
-  by then, so a link the rows leave at one goes plain. A plain link keeps its
-  words in the block, while a link to the wrong page is not noticed.
+It stops at the block's current text, though steps can lead on from there. A
+block can come back to an old text: a user types it back, a second rename undoes
+the first, or a delete is undone. Those steps are from before it came back, and
+would make the edit look older than it is.
 
-The unlink can still cost the block a link that someone typed back after the
-page's delete. The sender did not take that link out, so the overwritten text
-is kept as a conflict's is.
+### A link typed back
+
+A page is deleted, someone types its link into the block again, and then an
+edit from before the delete arrives. Its own link goes plain, and would take the
+typed one with it. The sender never saw that link, so the overwritten text is
+kept as a conflict's is.
+
+The server finds such a link by following the walk: what the events in it made
+of the block's links is what the block should still hold. That works for a step
+that a rename or delete left, since it moved the block's own links. An op's step
+moved the links of the text its client sent, so it can leave the walk in doubt.
+The contract [lists when](contracts/write-path.md#a-link-typed-back); two cases
+show why:
+
+| Step | Why it does not tell whose link the block has |
+|---|---|
+| one that another client left | the same words can have meant other pages to that client |
+| one whose text has two ages, by which a title is to two pages | the block held the words at one age, and the client meant them as of the other |
+
+**With a walk in doubt, the overwritten text is kept whenever a link would
+go.** Often the sender took that link out, and the copy is needless. But a
+needless copy is deleted in a moment, and a link lost with no copy is not
+noticed.
+
+Two ages come from an op that sends a text the block itself held until a rename
+or delete, and ends at the text that one made. The op's step replaces that one.
+It has to keep the age of the block's text, because another device's draft can
+have been read then. It keeps the age of the text it sent as well
+(`own_base_seq`), because the same client's next edit is made on that text and
+not on the block's. Read by the wrong one of the two, an edit's link would be
+followed to another page
+([contract](contracts/write-path.md#the-step-an-op-leaves)).
 
 ## Missing targets
 
@@ -268,9 +292,31 @@ the server journals them to bring the client back.
 ## Stale batches
 
 An offline device that never pulled a page's rename or delete still holds
-edits against the page. `apply_batch` loads the renames, merges and deletes
-after the batch's `seen_seq` (`rewrite_log.load_events`); a batch without
-`seen_seq` pays no query.
+edits against the page. A batch's `seen_seq` says when its device last synced,
+and `apply_batch` loads the events after it once (`rewrite_log.load_events`).
+The older ones load only for an edit whose walk reaches behind that position.
+
+A batch without `seen_seq` pays no query, and only a hashed edit's walk can tell
+its age. The CLI and the MCP server send none, and neither does the web for a
+batch that has [no position to
+give](sync-and-offline.md#an-online-edit-end-to-end).
+
+### How old a text is
+
+An op's `page_title` is as old as the batch's `seen_seq`. Its text is as old as
+that or as the first step of its walk, whichever is older
+([contract](contracts/write-path.md#how-old-a-text-is)).
+
+**A step that another client's op left does not make a text older.** This device
+can have read the same words from the block itself, after that client did. A
+rename or delete that found the block with the words is different: a draft on
+them can be from before it, whoever has sent them since.
+
+Some cases cannot be told apart. Nothing says which of two times a block held a
+text was the one a device read, for example. The contract lists each that is
+accepted.
+
+### Where a title went
 
 **The page an op names is the one that had the title when its device last
 synced**, wherever renames took it since
@@ -279,11 +325,14 @@ lands on the renamed page, and does not make the old one again. Asking only
 whether a page has the title now would not do, since another page may have
 taken it.
 
+A title that no page had then stays as sent, whatever takes it later. The sender
+meant a page of their own by it, not the one that has borrowed the name since.
+So a page made offline keeps its name and its lines, though another page had the
+name for a while and was deleted under it.
+
 Links to a deleted page are made plain or fenced, never resolved
 ([contract](contracts/write-path.md#links-in-a-stale-batch)). A fenced
-link stops resolving, and every character the user wrote stays. A hashed edit
-asks the block's rewrites first
-[which page a title meant](#links-to-a-deleted-title).
+link stops resolving, and every character the user wrote stays.
 
 ## Concurrent structure edits
 
@@ -320,9 +369,9 @@ look like making a new one. For the same reason the rows are never pruned.
 
 ## Page mutations and the sidebar
 
-`page_changes.py` page mutations never commit; routes own the transaction. Rename
-rewrites every referencing block through `rename.py` and, with `allow_merge`,
-merges by concatenating blocks. `DELETE /api/page/{title}` runs
+`page_changes.py` page mutations never commit; routes own the transaction.
+Rename rewrites every referencing block through `rename.py` and, with
+`allow_merge`, merges by concatenating blocks. `DELETE /api/page/{title}` runs
 `page_changes.delete_page_unlinking`, which plans with `unlink.plan_page_delete`
 before any write. Links to the page become plain text and `((uid))` refs to
 its blocks become copies. A reference the delete cannot remove refuses it
@@ -351,11 +400,14 @@ writes protects every reader.
 
 **A 400 is only ever over what the client sent.** A client's own text,
 titles and placements are refused whole. Text and placement the server makes
-for a batch (a replay, a stale unlink, a conflict header, a diverged delete's
+for a batch (a text brought up to date, a conflict header, a diverged delete's
 copies) are never refused, because a 400 discards the client's whole offline
-batch. Such text passes a limit only by copying a stored row that predates
-the limits, or by the two backticks of an unlink's fence
-([Stale batches](#stale-batches)).
+batch. A text that a rename would take past a limit, or past the budget, lands
+with the links that would have moved made plain
+([contract](contracts/write-path.md#a-text-past-a-limit-or-the-budget)). Left as
+links, they would make the old pages again. Text the server makes passes a
+limit only by copying a stored row that predates the limits, or by the two
+backticks of an unlink's fence ([Stale batches](#stale-batches)).
 
 A route's own rewrite can grow stored text too: a longer title per link, a
 copy per `((uid))`, a stripped asset token that joins `[` to `[`. The route
@@ -379,15 +431,18 @@ for minutes.
 
 | Work | Charge |
 |---|---|
-| reading the rows from one base hash (`rewrite_log.rewrites_within`) | each row's old and new text in bytes, plus `ROW_CHARS`, sized before any text loads (`_CHARGED_REWRITES`) |
-| an unlink | what the capped unlink can read (`unlink.unlink_reads`) |
-| a rename | the text it scans plus the text it splices, since a longer title grows every link |
-| the [rows](#replayed-rewrites) an op records for a step that changed its text (`replay_core._charged`) | each row's old and new text, plus `ROW_CHARS`; an inline row's new text is its copy |
+| reading the rows from one base hash (`rewrite_log.rewrites_within`) | each row's titles in bytes, plus `ROW_CHARS`, sized before any text loads (`_CHARGED_REWRITES`) |
+| making a text's links plain (`link_moves.move_links`) | the passes it takes, times the greatest length the text has on the way |
+| renaming them | the text it reads plus the text it makes, since a longer title grows every link |
+| putting in the copies for `((ref))`s (`replay_core._fill_refs`) | each text read or built, once for each time it is gone through |
+| the [step](#bringing-a-text-up-to-date) an op leaves (`replay_core._op_step_chars`) | each row's uid and copy, plus `ROW_CHARS` |
+| the block's text, read for [a link typed back](#a-link-typed-back) | its length |
+| finding a text's titles and following them | nothing; a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a move or delete of a large subtree, which rewrites or hashes every descendant | nothing |
-| the event loads (`rewrite_log.load_events`, `rewrite_log.older_pages`), each at most once per batch | nothing; linear in the pages renamed and deleted since the batch's `seen_seq`, which the client sends |
+| the event loads (`rewrite_log.load_events`, `rewrite_log.load_older_events`), each at most once per batch | nothing; linear in the renames and deletes on record, which are pruned after `BLOCK_REWRITE_RETENTION_MS` |
 
 The uncharged costs grow with stored data, and a batch can repeat them
 ([SECURITY.md § Known limitations](../SECURITY.md#known-limitations)).
 Beyond its charge, no op's work may grow with the block's rows or a step's
-titles. The docstrings of `replay_core._spent`, `replay_core._cached_step`
-and `ops_apply.BatchReplay` say how each step and each row is charged once.
+copies. The docstrings of `ops_apply.BatchReplay`, `link_moves.move_links` and
+`replay_core._fill_refs` say how each row and each pass is charged.

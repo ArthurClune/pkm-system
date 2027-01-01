@@ -267,7 +267,7 @@ def _write(client, ops: list[dict[str, object]], **batch: object) -> None:
     ("see [[AI]]", [("AI", "Cognition")], None, "see [[Cognition]] x"),
     ("see [[AI]] and [[AI2]]", [("AI", "Cognition"), ("AI2", "AI")], "AI",
      "see [[Cognition]] and AI x"),
-], ids=["a replay", "a stale unlink"])
+], ids=["a page renamed", "a page renamed and another deleted"])
 def test_the_echo_of_a_stale_edit_has_the_text_stored(
         client, base, renames, deleted, stored):
     """An open page shows the echo and does not read the block again, so the

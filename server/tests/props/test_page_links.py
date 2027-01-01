@@ -348,6 +348,13 @@ LIMITS = {
         ("send", "d2@2", "k [[Aa]] [[Dd]]", "k [[Aa]] [[Dd]] x",
          "k [[Dd]] x")),
         "k Dd x", ["k [[Bb]] [[Dd]]", "k [[Bb]] Dd x"], "taken_between"),
+    "a title taken before one sync and left before the next": Limit((
+        ("type", "[[Aa]] k"), ("page", "Ee"), ("read", D),
+        ("rename", "Aa", "Cc"), ("rename", "Ee", "Bb"), ("sync", D),
+        ("read", "d2@2"), ("send", D, "[[Aa]] k", "[[Aa]] k [[Bb]]"),
+        ("rename", "Bb", "Dd"), ("sync", "d2@2"),
+        ("send", "d2@2", "[[Aa]] k [[Bb]]", "[[Aa]] k [[Bb]] x")),
+        "[[Cc]] k [[Bb]] x", [], "_same_text_before"),
     "a link typed to a title no page had": Limit((
         ("type", "[[Dd]] [[Aa]]"), ("page", "Cc"), ("read", D),
         ("rename", "Aa", "Bb"),

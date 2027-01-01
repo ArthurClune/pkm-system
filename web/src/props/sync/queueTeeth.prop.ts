@@ -74,6 +74,8 @@
 //                        follows it (order)
 //   late put first       a missing batch goes ahead of the whole queue
 //                        (order)
+//   timed out missed     the drain's read misses a batch stored after its
+//                        put-back timed out, so the lane goes first (order)
 //   gone on failure      a put-back that failed drops the copies (kept)
 //   gone unshown         a refused draft's copy goes with its claim (kept)
 //   lock outstays        a claim that is left keeps its lock (lock)
@@ -135,6 +137,7 @@ const mutants = vi.hoisted(() => ({
   placeNotKept: false,
   atTheEnd: false,
   latePutFirst: false,
+  timedOutMissed: false,
   goneOnFailure: false,
   goneUnshown: false,
   lockOutstays: false,
@@ -277,6 +280,7 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         ended.add(id);
         if (putOff.delete(id)) store?.remove(id);
       };
+      const unheard = new Set<BatchId>();
       const read: typeof replica = {
         ...replica,
         enqueue: async (ops, id, ahead) => {
@@ -301,9 +305,13 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         },
         putBack: (batches) => replica.putBack(batches).catch((error: unknown) => {
           if (mutants.goneOnFailure) batches.forEach((b) => { store?.remove(b.batchId); });
+          batches.forEach((b) => { unheard.add(b.batchId); });
           throw error;
         }),
-        nextBatch: () => replica.nextBatch().catch((error: unknown) => {
+        nextBatch: () => replica.nextBatch().then((row) =>
+          mutants.timedOutMissed && row !== null && laneAll > 0 && unheard.has(row.batch_id)
+            ? null : row,
+        (error: unknown) => {
           mutants.readThrew = mutants.thrownReadUnasked;
           throw error;
         }),
@@ -500,6 +508,8 @@ const disarm = (): void => {
   mutants.startupUnlimited = false;
   mutants.placeNotKept = false;
   mutants.atTheEnd = false;
+  mutants.latePutFirst = false;
+  mutants.timedOutMissed = false;
   mutants.goneOnFailure = false;
   mutants.goneUnshown = false;
   mutants.lockOutstays = false;
@@ -652,6 +662,10 @@ expectMutantsCaught({
     "a put-back that goes ahead of the whole queue breaks the order": {
       catches: ["order"], disarm,
       arm: () => { mutants.latePutFirst = true; },
+    },
+    "a read that misses a put-back that timed out breaks the order": {
+      catches: ["order"], disarm,
+      arm: () => { mutants.timedOutMissed = true; },
     },
     "a put-back that fails and drops the copies loses them": {
       catches: ["kept"], disarm,

@@ -6,8 +6,9 @@ import { ApiError } from "../api/client";
 import type { BatchId } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import type { OpBatch, OpsAck } from "../api/payloads";
-import type { Replica } from "../replica/client";
+import { createReplica, type Replica, type ReplicaRpc } from "../replica/client";
 import { ReplicaUnusableError, RpcLifecycleError } from "../replica/errors";
+import { type PortLike, serveRpc } from "../replica/rpc";
 import { batchIdOf, canonicalTitleOf, clientIdOf, defer, fakeUnstoredEnv,
          type FakeUnstoredEnv, pendingRowIdOf, seqOf, uidOf } from "../test-helpers";
 import { memReplica } from "./memReplica";
@@ -582,4 +583,83 @@ async () => {
   const { q } = await after([], memReplica({ enqueue }));
   await q.enqueue([op("x")]).settled;
   expect(enqueue.mock.calls).toEqual([[[op("x")], bid("own-1")]]);
+});
+
+describe("a worker that answers nothing for a while", () => {
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 10; i += 1) {
+      await new Promise<void>((done) => { setImmediate(done); });
+    }
+  };
+
+  /** `mem` behind the real RPC client, whose worker runs no call while stuck
+   * and then runs them all in turn. */
+  function slowWorker(mem: Replica) {
+    const page: PortLike = { postMessage: () => undefined, onmessage: null };
+    const worker: PortLike = {
+      postMessage: (data) => { page.onmessage?.({ data: structuredClone(data) }); },
+      onmessage: null,
+    };
+    const waiting: unknown[] = [];
+    const calls: string[] = [];
+    let stuck = false;
+    page.postMessage = (data) => {
+      calls.push((data as { method: string }).method);
+      if (stuck) waiting.push(data);
+      else worker.onmessage?.({ data });
+    };
+    serveRpc<Pick<ReplicaRpc, "nextBatch" | "pendingCount" | "pendingBatches"
+      | "putBack" | "enqueue" | "deleteBatch">>(worker, {
+      nextBatch: () => mem.nextBatch(),
+      pendingCount: () => mem.pendingCount(),
+      pendingBatches: () => mem.pendingBatches(),
+      putBack: ({ batches }) => mem.putBack(batches),
+      enqueue: ({ ops, batchId, ahead }) => mem.enqueue(ops, batchId, ahead),
+      deleteBatch: ({ id, batchId, ackedSeq }) => mem.deleteBatch(id, batchId, ackedSeq),
+    });
+    return {
+      replica: createReplica(page), calls,
+      stick: () => { stuck = true; },
+      free: () => {
+        stuck = false;
+        for (const data of waiting.splice(0)) worker.onmessage?.({ data });
+      },
+    };
+  }
+
+  // The drain's read goes out at 0 s, the put-back at 1 s and the edit's own
+  // call once the put-back's time is up. The read must not outlast the other
+  // two: "none left" from before the put-back would send the lane first.
+  test.each([2, 30.5, 32, 62, 120])(
+    "sends a batch put back before an edit made after it, freed at %d s",
+    async (freedAt) => {
+    const worker = slowWorker(memReplica());
+    const { q, claims, posts } = await after([[keep("b1")]], worker.replica);
+    const [claim] = await claims();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      worker.stick();
+      q.setOnline(true);
+      await flush();
+      expect(worker.calls).toEqual(["nextBatch"]);
+      let now = 0;
+      const until = async (s: number): Promise<void> => {
+        for (; now < s; now += 0.5) {
+          vi.advanceTimersByTime(500);
+          await flush();
+        }
+      };
+      await until(1);
+      void q.putBackLate(claim);
+      await flush();
+      q.enqueue([op("own")]);
+      await until(freedAt);
+      worker.free();
+      await flush();
+      await until(freedAt + 120);
+      expect([...new Set(posts)]).toEqual(["b1", "own-1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

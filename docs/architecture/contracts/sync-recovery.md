@@ -44,6 +44,7 @@ policy as durable rows. `headPrecedes` (`sync/outbox.ts`) orders the two:
 | any path that posts durable rows | asks the queue first; the recovery flush does through `OpQueue.deliverLeased`, posting the lane entries a batch follows ahead of it |
 | `opQueue.enqueue` | mints the `batch_id` and sets the `follows` mark before the persist RPC |
 | a persist reply is lost | the durable row and its lane copy share one id, and whichever arrives second replays, since `batch_replay_hash` leaves out the fields the worker fills ([write-path.md § Planning](../write-path.md#planning), Idempotency) |
+| a queue call to the replica times out | each one sent before it has been answered or has timed out, because they all have the one default limit of `createRpcClient`. A `nextBatch()` with a longer limit could answer "none left" from before a [put-back](#putting-it-back) that timed out, and the lane would go ahead of the batches it stored |
 | a lane copy posts, one [put back](#putting-it-back) included | without `seen_seq`, so it is never treated as stale |
 | a terminal 4xx on a lane entry | discards it and runs `onDesync`'s outline repair (`sync/outlineRepair.ts`) |
 | the page goes, by a reload or a kill | the lane goes with it, and so does every batch the replica has not stored. What has [a copy on the device](#the-copy-on-the-device) is put back by a later page load |
@@ -112,6 +113,7 @@ A page load's entries are claimed together, with its lock:
 | the same, and this page load knows that already (`noReplica`) | it neither asks for the lock nor stays in line for it. It asks once none of the entries there is marked as made with a replica |
 | made them all without one, and this one's is `unusable` | put in the lane |
 | any, and the replica's `putBack` fails otherwise or times out | all left, for a later page load to try again. Its batches then land behind the edits made since, and behind the rows stored behind them if those were sent meanwhile ([the same](#an-older-text-that-lands-last)). The batch ids keep what was stored from being stored twice |
+| any, and the worker stores them after that time-out | all left, and their rows go out ahead of the edits that follow the call |
 | any, and the session ends first | all left |
 
 `EntryBase.replica` is true until the page's queue finds its replica `unusable`,

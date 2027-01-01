@@ -321,12 +321,12 @@ describe("deleteWins", () => {
       [{ op: "update_text", uid: "pt_seed_1", text: "[[Second]] b",
          base_text_hash: sha256Hex(text), ...over }], 22);
     const r = (b2: string, blocks: [string, number][] = [["pt_seed_1", 1]],
-               first = text): DeleteWinsRun => run(b2, {
+               first = text, later: DeleteRecord[] = []): DeleteWinsRun => run(b2, {
       committed: new Map([
         [id("b1"), body([{ op: "update_text", uid: "pt_seed_1", text: first }], 5)],
         [id("b2"), b2]]),
       renames: [rename({ after_batch_id: id("b1") })],
-      deletes: [del(), del({ seq: seqOf(30), ord: 3, uids: [] })],
+      deletes: [del(), del({ seq: seqOf(30), ord: 3, uids: [] }), ...later],
       snapshot: snap([[1, "Proptest"], [2, "Second"]], blocks) });
 
     test("is as old as that text, not as its sync", () => {
@@ -339,7 +339,17 @@ describe("deleteWins", () => {
       expect(lentNamers(r(link({ base_text_hash: undefined })))).toEqual([id("b2")]);
     });
 
-    test("so may one be of a block gone since, whose text was parked", () => {
+    test("so is one of a block that a page deleted later took with it", () => {
+      const gone = (after: string, uid = uidOf("pt_seed_1")): DeleteRecord => del({
+        title: canonicalTitleOf("Gamma"), seq: seqOf(40), ord: 4, after_batch_id: id(after),
+        uids: [uid] });
+      expect(deleteWins(r(link(), [], text, [gone("b2")]))).toHaveLength(1);
+      // gone by then, its text was parked
+      expect(deleteWins(r(link(), [], text, [gone("b1")]))).toEqual([]);
+      expect(deleteWins(r(link(), [], text, [gone("b2", uidOf("pt_seed_2"))]))).toEqual([]);
+    });
+
+    test("one of a block gone some other way may have been parked, as of its sync", () => {
       expect(deleteWins(r(link(), []))).toEqual([]);
     });
 
@@ -363,11 +373,15 @@ describe("deleteWins", () => {
       expect(deleteWins(moved(body([createOn("Second")], 10)))).toHaveLength(1);
     });
 
+    // A delete 31 days on, which makes the server forget Fourth's.
+    const forgotten = [
+      del({ title: canonicalTitleOf("Fourth") }),
+      del({ title: canonicalTitleOf("Third"), seq: seqOf(22), ord: 2, at: 1000 + 31 * DAY,
+            uids: [] })];
+
     test("but is once a later delete has made the server forget it", () => {
-      const pruned = del({ title: canonicalTitleOf("Third"), seq: seqOf(22), ord: 2,
-                           at: 1000 + 31 * DAY, uids: [] });
-      expect(deleteWins(moved(body([createOn("Second")], 10), {
-        deletes: [del({ title: canonicalTitleOf("Fourth") }), pruned] }))).toEqual([]);
+      expect(deleteWins(moved(body([createOn("Second")], 10), { deletes: forgotten })))
+        .toEqual([]);
     });
 
     test("or where an edit with no seen_seq reaches the rename alone", () => {
@@ -385,6 +399,23 @@ describe("deleteWins", () => {
         deletes: [del({ title: canonicalTitleOf("Fourth"), after_batch_id: id("b3") })] });
       expect(deleteWins(turns("[[Second]] b"))).toEqual([]);
       expect(deleteWins(turns("[[Third]] b"))).toHaveLength(1);
+      // no matter that the block is gone by the end
+      const gone = (named: string): DeleteWinsRun =>
+        ({ ...turns(named), snapshot: snap([[1, "Proptest"], [2, "Fourth"]]) });
+      expect(deleteWins(gone("[[Second]] b"))).toEqual([]);
+      expect(deleteWins(gone("[[Third]] b"))).toHaveLength(1);
+    });
+
+    test("but not where an edit with no hash had synced since the rename", () => {
+      const b2 = body([{ op: "update_text", uid: "pt_seed_1", text: "[[Second]] b" }], 16);
+      expect(deleteWins(moved(b2, { deletes: forgotten }))).toHaveLength(1);
+    });
+
+    test("nor by an age that neither its block nor its sync gives it", () => {
+      const b2 = body([{ op: "update_text", uid: "pt_seed_1", text: "[[Second]] b",
+                         base_text_hash: sha256Hex("elsewhere") }]);
+      expect(deleteWins(moved(b2, { snapshot: snap([[1, "Proptest"], [2, "Fourth"]]) })))
+        .toHaveLength(1);
     });
   });
 

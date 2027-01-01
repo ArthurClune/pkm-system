@@ -86,12 +86,16 @@ interface Sent { at: number; title: CanonicalTitle; ages: readonly TextAge[] }
 /** Every title that the applied batches sent. A page_title and the text of a
  * create or of an edit with no hash are as old as the batch's sync, and a
  * hashed edit's text as the steps of its block say (ownCopies.ts), whoever
- * wrote those. The run does not tell that one's where the block is gone by the
- * end, since an edit of a gone block is parked and read as of the sync; nor
- * where the block had a ((ref)), since deleting what it points to rewrites the
- * text in a way that is not followed here. Then any age up to the sync is
- * allowed for, and a page that came back by such an edit can go unseen. */
+ * wrote those. Two things the run does not tell, and a page that came back by
+ * such an edit can go unseen:
+ *   - whether a block that is gone by the end, and that no later page delete
+ *     took, was there still. If not, the text was parked and is as old as the
+ *     sync, so that age is allowed for too;
+ *   - what became of a text with a ((ref)), since deleting what it points to
+ *     rewrites the text in a way that is not followed here. Any age up to the
+ *     sync is allowed for. */
 function sentTitles(run: DeleteWinsRun, events: readonly PageEvent[]): Sent[] {
+  const place = firstAfter(run.applied);
   const alive = new Set(run.snapshot.blocks.map((b) => b.uid));
   const writes = new Map<BlockUid, BlockWrite[]>();
   for (const { batch_id } of run.applied) {
@@ -107,11 +111,16 @@ function sentTitles(run: DeleteWinsRun, events: readonly PageEvent[]): Sent[] {
       : bounds.flatMap((since) => bounds.filter((n) => n >= since)
         .map((until) => ({ since, until })));
   const ofTexts = [...writes].flatMap(([uid, all]) => {
-    const told = alive.has(uid) && all.every((w) => extractRefs(w.text).block_refs.length === 0);
-    return landings(all, events, run.applied).flatMap(({ write, age }) =>
-      linked({ text: write.text }).map((title): Sent => ({
-        at: at.get(write.batch) ?? 0, title,
-        ages: told || write.base === undefined ? [age] : anyAge(write.seen) })));
+    const hadRef = all.some((w) => extractRefs(w.text).block_refs.length > 0);
+    const taken = run.deletes.filter((d) => d.uids.includes(uid)).map(place);
+    return landings(all, events, run.applied).flatMap(({ write, age }) => {
+      const row = at.get(write.batch) ?? 0;
+      const there = alive.has(uid) || taken.some((after) => after > row);
+      const ages = write.base === undefined ? [age]
+        : hadRef ? anyAge(write.seen)
+        : there ? [age] : [age, asSynced(write.seen)];
+      return linked({ text: write.text }).map((title): Sent => ({ at: row, title, ages }));
+    });
   });
   const ofPlaces = run.applied.flatMap(({ batch_id }, i) => {
     const { seen, ops } = parse(run.committed.get(batch_id));

@@ -566,6 +566,8 @@ def _hashed_edit_context(
     the hash of (`classify_text_edit`)."""
     block, held = edited.info, edited.held
     walk = replay.walk(db, op.uid, base_hash, text_hash(held.text))
+    # proptest/sync_server.py replaces text_age through this module global, so
+    # every call here is by its bare name.
     age = text_age(replay.seen, walk.steps, client_id,
                    replay.history(op.uid).newest_route(base_hash))
     events = (replay.events if age is None else replay.events_from(

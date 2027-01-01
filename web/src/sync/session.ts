@@ -22,6 +22,8 @@ import { listeners } from "./listeners";
 import { createOutlineRepair } from "./outlineRepair";
 import { createOpQueue, type OpQueue, type OpQueueDeps, type QueuedWrite,
          type WriteTicket } from "./opQueue";
+import { createPageFeed } from "./pageFeed";
+import type { HearPages } from "./pageMoves";
 import { createPutBackFlow } from "./putBackFlow";
 import { createReconnectFlow } from "./reconnectFlow";
 import { createReplicaSync, ResetBlockedError, type ReplicaState,
@@ -122,6 +124,8 @@ export interface OutlineHooks {
   /** Another device's batch. Every open page hears it here, so a view need
    * not subscribe for the page it shows. */
   hear(batch: WsBatch): void;
+  /** Where the pages on the server have gone. */
+  hearPages: HearPages;
   /** The replica is gone for the session, and no leftover will be delivered. */
   forgetLeftovers(): void;
   /** A draft an earlier page load kept, linking to a title the server refuses:
@@ -245,6 +249,7 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
   let outlinesUntold: readonly QueuedWrite[] = [];
   const tellOutlines = (): void => {
     if (replicaState.mode === "no-replica") {
+      void pageFeed.catchUp();
       outlinesUntold = [];
       outlines.forgetLeftovers();
     }
@@ -272,6 +277,10 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     isMounted: live,
   });
 
+  const hearPages: HearPages = (window) => {
+    if (live()) outlines.hearPages(window);
+  };
+
   const replicaSync = replica === null ? null : createReplicaSync({
     replica,
     fetchJson: deps.fetchJson,
@@ -281,11 +290,14 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     // resumes it once the status flips back.
     isOffline: () => status === "reconnecting",
     onState: reportMode,
+    hearPages,
     notePosition: (seen) => deps.queue?.unstored?.notePosition(seen),
     retryBaseMs: deps.retryBaseMs,
     recoveryTiming: deps.recoveryTiming,
     clock: deps.clock,
   });
+
+  const pageFeed = createPageFeed({ fetchJson: deps.fetchJson, hearPages });
 
   // It subscribes the queue's poison signals itself.
   const runtime = replicaSync === null || replica === null ? null
@@ -299,7 +311,17 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
 
   const reconnect = createReconnectFlow({
     queue,
-    replicaSync,
+    replicaSync: {
+      start: async () => {
+        const served = await replicaSync?.start() ?? false;
+        // Before the views read again: a page renamed in the gap has nothing
+        // under the title they have.
+        if (replicaState.mode === "no-replica") await pageFeed.catchUp();
+        return served;
+      },
+      idle: () => replicaSync?.idle() ?? Promise.resolve(),
+      appliedVersion: () => replicaSync?.appliedVersion() ?? null,
+    },
     isMounted: live,
     onResync: () => report.resync(),
     // Either repair's failed last attempt is rerun by a connect. The poison
@@ -543,7 +565,10 @@ export function createSyncSession(deps: SyncSessionDeps): SyncSession {
     },
     onSeq: (frame) => {
       replicaSync?.onSeq(frame.seq, frame.force === true);
-      if (!afterBatch) otherWrites.emit(undefined);
+      if (!afterBatch) {
+        if (replicaState.mode === "no-replica") void pageFeed.catchUp();
+        otherWrites.emit(undefined);
+      }
       afterBatch = false;
     },
     status: () => status,

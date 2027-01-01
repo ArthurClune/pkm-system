@@ -210,6 +210,7 @@ export function SyncProvider({ children, replica }: {
       attachReplay: attachActiveOutlineWriteReplay,
       repairSessions: repairActiveOutlineSessions,
       retryPutOffReads,
+      hearPages: () => undefined,
     },
     isMounted: () => mountedRef.current,
     report: {

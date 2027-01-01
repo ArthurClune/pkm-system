@@ -26,6 +26,7 @@ import type { OpQueue } from "./opQueue";
 import { createReplicaMode, isGone, RETRY_BASE_MS, RETRY_MAX_MS,
          STALL_AFTER_FAILURES, transitionReplicaMode, type ReplicaModeEffect,
          type ReplicaModeEvent, type ReplicaState } from "./replicaMode";
+import { windowOfChanges, windowOfSnapshot, type HearPages } from "./pageMoves";
 import { setPlainSpaceTitleCanonicalization } from "./titleCanonicalization";
 import { changesOfWire, snapshotOfWire } from "./wire";
 import { isFreshCorruption, isStallShaped, isWindowFailure, PullStarvedError } from "./syncFailures";
@@ -157,6 +158,9 @@ export interface ReplicaSyncDeps {
   onState: (s: ReplicaState) => void;
   /** Where the replica is, told as it opens and each time it moves. */
   notePosition?: (seen: SeenAt) => void;
+  /** Each window and snapshot, before the worker is given it: a batch made
+   * once the worker has it says that this tab knew of its renames. */
+  hearPages?: HearPages;
   /** Delivery is paused while the worker recovery lease owns the database.
    * The recovery flush posts each leased batch through `deliverLeased`, so
    * it goes out after the lane entries it follows, and every POST and
@@ -269,6 +273,8 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
    * recovery: a normal recovery must neither start nor post past it. */
   const holdsPoison = (): boolean => queue.holds("poison");
   let cursor = INITIAL_SEQ;
+  /** The database's, or null before it holds anything. */
+  let generation: string | null = null;
   // See appliedVersion(): bumped only through adoptCursor, so a new place that
   // moves the replica forward has to state whether views must refetch.
   let appliedVersion = 0;
@@ -368,13 +374,14 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
   /** Local data now reflects `seq`. A `"snapshot"` always replaced the
    * database; a `"window"` only moved it if the feed had rows to apply, which
    * is exactly when `next_since` advances past the cursor we asked from. */
-  const adoptCursor = (seq: SyncSeq, generation: string,
+  const adoptCursor = (seq: SyncSeq, from: string,
                        source: "window" | "snapshot"): void => {
     if (source === "snapshot" || seq > cursor) {
       appliedVersion += 1;
-      deps.notePosition?.({ cursor: seq, generation });
+      deps.notePosition?.({ cursor: seq, generation: from });
     }
     cursor = seq;
+    generation = from;
     // Whatever window was failing, it is not the one we will ask for next.
     windowFailure = null;
   };
@@ -411,6 +418,11 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     return snapshot;
   };
 
+  const hearSnapshot = (snapshot: Snapshot): void => {
+    const isSameDatabase = generation === null || generation === snapshot.generation;
+    deps.hearPages?.(isSameDatabase ? windowOfSnapshot(snapshot) : null);
+  };
+
   /** Batches a payload named as already applied, whose rows the replica
    * dropped instead of replaying: the queue settles them as their acks
    * would have, a stored ack's skipped op included. */
@@ -428,6 +440,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       // One read serves both: the ids named to the server are the ids the
       // worker checks the snapshot against.
       const snap = await fetchSnapshot(attempt);
+      hearSnapshot(snap);
       const res = await replica.applySnapshot(snap, attempt.map((b) => b.id));
       if (res.status === "applied") {
         adoptCursor(snap.seq, snap.generation, "snapshot");
@@ -591,6 +604,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
       const input: RecoveryCommit = kind === "reset"
         ? { kind: "reset", snapshot }
         : { kind: "rebase", snapshot, acked };
+      hearSnapshot(snapshot);
       try {
         await replica.commitRecovery(token, input);
       } catch (error: unknown) {
@@ -780,6 +794,10 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
           (query === "" ? "" : `&${query}`)));
         setPlainSpaceTitleCanonicalization(
           feed.plain_space_title_canonicalization);
+        // The worker asks for a snapshot in place of either.
+        if (!feed.reset && feed.generation === generation) {
+          deps.hearPages?.(windowOfChanges(feed));
+        }
         res = await replica.applyChanges(feed, expectedPendingIds);
       } catch (error: unknown) {
         // Corruption first: it is the one window failure whose repair must
@@ -884,6 +902,7 @@ export function createReplicaSync(deps: ReplicaSyncDeps): ReplicaSync {
     // Not adoptCursor: this reads the cursor the database already holds, so
     // nothing moved and no view has anything new to fetch.
     cursor = init.cursor;
+    generation = init.generation;
     if (init.generation !== null) {
       deps.notePosition?.({ cursor, generation: init.generation });
     }

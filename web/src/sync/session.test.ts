@@ -11,6 +11,7 @@ import { batchIdOf, canonicalTitleOf, clientIdOf, defer, fakeUnstoredEnv, pendin
          rawTitleOf, seqOf, uidOf } from "../test-helpers";
 import type { ClientRuntime, ClientRuntimeDeps } from "./clientRuntime";
 import { memReplica } from "./memReplica";
+import { PAST_ANY_HEAD } from "./pageFeed";
 import type { PoisonEvent } from "./opQueue";
 import { ResetBlockedError, STALL_AFTER_FAILURES,
          type ReplicaState } from "./replicaSync";
@@ -131,12 +132,14 @@ function rig(options: RigOptions = {}) {
   const posts: OpBatch[] = [];
   const server = { offline: false, changesFail: false, posts };
   const fetchJson: SyncSessionDeps["fetchJson"] = async (path) => {
-    trace.log.push(`fetch ${path.split("?")[0]}`);
+    trace.log.push(path.endsWith(PAST_ANY_HEAD) ? "fetch the feed's head"
+      : `fetch ${path.split("?")[0]}`);
     if (server.offline) throw new TypeError("Failed to fetch");
     if (path.startsWith("/api/sync/snapshot")) return SNAPSHOT;
     if (path.startsWith("/api/sync/changes")) {
       if (server.changesFail) throw new ApiError(500, path);
-      return feed(5);
+      return path.endsWith(`since=${PAST_ANY_HEAD}`)
+        ? { ...feed(5), reset: true, next_since: 0 } : feed(5);
     }
     throw new Error(`unexpected fetch ${path}`);
   };
@@ -157,6 +160,7 @@ function rig(options: RigOptions = {}) {
     showRefused: vi.fn<OutlineHooks["showRefused"]>(),
     hear: vi.fn<OutlineHooks["hear"]>(),
     forgetLeftovers: vi.fn<OutlineHooks["forgetLeftovers"]>(),
+    hearPages: vi.fn<OutlineHooks["hearPages"]>(),
     attachReplay: vi.fn<OutlineHooks["attachReplay"]>(),
     retryPutOffReads: vi.fn<OutlineHooks["retryPutOffReads"]>(),
     repairSessions: vi.fn<OutlineHooks["repairSessions"]>(
@@ -698,6 +702,36 @@ describe("startup", () => {
 
     await expect(ticket.delivered).resolves.toEqual({ status: "delivered" });
     expect(server.posts).toHaveLength(1);
+  });
+
+  describe("where the pages of a tab without a replica have gone", () => {
+    const heardPages = async () => {
+      const made = rig({ replica: null });
+      await made.session.startup();
+      await turns();
+      const { hearPages } = made.outlines;
+      expect(hearPages).not.toHaveBeenCalled();
+      return { ...made, hearPages };
+    };
+
+    test("is read from the feed when a seq frame comes alone", async () => {
+      const { session, hearPages } = await heardPages();
+      session.onSeq({ type: "seq", seq: seqOf(6) });
+      await turns();
+      expect(hearPages).toHaveBeenCalledTimes(1);
+    });
+
+    test("is read at a reconnect before the views read again", async () => {
+      const { session, hearPages, reported } = await heardPages();
+      await session.onSocketStatus(true);
+      await session.onSocketStatus(false);
+      const before = reported.resyncs;
+      let resyncsWhenHeard = -1;
+      hearPages.mockImplementation(() => { resyncsWhenHeard = reported.resyncs; });
+      await session.onSocketStatus(true);
+      expect(resyncsWhenHeard).toBe(before);
+      expect(reported.resyncs).toBe(before + 1);
+    });
   });
 
   test("building the session reports nothing", () => {

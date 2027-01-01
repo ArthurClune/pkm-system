@@ -6,7 +6,7 @@
 // A page is its id and its created_at. An id is given again once its page is
 // deleted, and a rename leaves created_at as it was.
 import type { BlockUid, CanonicalTitle, PageId } from "../api/brands";
-import type { SyncTombstone } from "../replica/apply";
+import type { Changes, Snapshot, SyncTombstone } from "../replica/apply";
 import { parseTombstoneId } from "./wire";
 
 /** What the tab had under the title `from` is now under `to`. The moves of
@@ -28,6 +28,17 @@ export interface PageWindow {
   atHead: boolean;
   whole: boolean;
 }
+
+/** Null when the database is another one, whose ids mean other pages. */
+export type HearPages = (window: PageWindow | null) => void;
+
+export const windowOfChanges = (feed: Changes): PageWindow => ({
+  pages: feed.pages, blocks: feed.blocks, tombstones: feed.tombstones,
+  atHead: feed.next_since >= feed.latest_seq, whole: false,
+});
+
+export const windowOfSnapshot = ({ pages, blocks }: Snapshot): PageWindow =>
+  ({ pages, blocks, tombstones: [], atHead: true, whole: true });
 
 type Identity = Pick<PageRow, "id" | "created_at">;
 

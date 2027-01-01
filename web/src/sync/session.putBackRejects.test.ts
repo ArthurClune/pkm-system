@@ -22,7 +22,7 @@ async () => {
     replica: memReplica(), clientId: clientIdOf("here"), fetchJson: pull,
     queue: { poisonStore: { read: () => [], write: nil } },
     outlines: { track: nil, trackLeftover: nil, hear: nil, forgetLeftovers: nil,
-                showRefused: nil, attachReplay: nil, retryPutOffReads: nil,
+                showRefused: nil, hearPages: nil, attachReplay: nil, retryPutOffReads: nil,
                 repairSessions: async (onStable) => { onStable(); } },
     report: { status: nil, replicaState: nil, problem: nil, resync,
               pending: nil, unsentInMemory: nil },

@@ -111,6 +111,7 @@ Production runs on this machine: a launchd service serving `~/.config/pkm/app` o
 | 8977 | `perf/check.sh` fixture server |
 | 8978 | `proptest/check.sh web` sync server by default; a parallel session sets `PROPTEST_PORT` to a free port in 8990–8999 |
 | 8979 | `.claude/skills/ipad-simulator` simpad throwaway server |
+| 8980 | `.claude/skills/ipad-simulator` realtap, while it runs |
 
 - Deploy only with `~/.config/pkm/app/deploy/update.sh` (it refuses to run from another checkout). It deploys `main` of the local checkout, so merge first; no push is needed. Verify the deploy instead of trusting its "updated to" line. [deploy/README.md § Updating](deploy/README.md#updating) has the recipe, including headless runs.
 - Stop servers you started by PID, never `pkill -f <pattern>`: other sessions run servers matching the same pattern.

@@ -202,7 +202,9 @@ class _Drifted(Exception):
 
 
 def _deleted_offline(*first_turns: str) -> Callable[[], None]:
-    """`deleted_offline` from the turns a mutant needs, and none after."""
+    """`deleted_offline` from the turns a mutant needs, and renames after.
+    Where the device's edit and its delete come in one batch, only the model
+    can say what that edit's block held: `no_text_lost` sees those."""
     return settings(TEETH, max_examples=300)(
         given(st.data(), st.just(("rename",)), st.just(first_turns))(
             deleted_offline))
@@ -215,7 +217,7 @@ def test_deleted_offline_lets_a_link_typed_since_go(
     monkeypatch.setattr(ops_apply, "may_link_later_page",
                         lambda *_: False)
     expect_caught(_deleted_offline("rename", "type back", "rename"),
-                  "no_word_goes_unseen")
+                  "no_word_goes_unseen", "no_text_lost")
 
 
 def test_deleted_offline_lets_words_copied_in_go(
@@ -232,14 +234,14 @@ def test_deleted_offline_lets_words_copied_in_go(
     monkeypatch.setattr(ops_apply, "steps_back", past_copies)
     expect_caught(_deleted_offline("type in the copied block",
                                    "delete the copied block"),
-                  "no_word_goes_unseen")
+                  "no_word_goes_unseen", "no_text_lost")
 
 
 def test_deleted_offline_lets_any_words_go(monkeypatch: pytest.MonkeyPatch
                                            ) -> None:
     """A delete whose hash differs is taken to be of the server's changes."""
     monkeypatch.setattr(ops_apply, "_server_alone_changed", lambda *_: True)
-    expect_caught(_deleted_offline("add a word"), "no_word_goes_unseen")
+    expect_caught(_deleted_offline("add a word"), "no_word_goes_unseen", "no_text_lost")
 
 
 def test_deleted_offline_keeps_needless_copies(monkeypatch: pytest.MonkeyPatch

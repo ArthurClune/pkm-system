@@ -321,7 +321,10 @@ def test_typed_back_sees_the_blocks_step_past_another_clients(
 def test_typed_back_puts_the_oldest_copy_in_first(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """Copies go in newest first, so one that an older copy has the
-    `((ref))` for never goes in. Each copy's links are still as old as it."""
+    `((ref))` for never goes in. Each copy's links are still as old as it.
+    The server then misses the links of that copy, which the block shows, and
+    keeps a conflict copy of a text that lost nothing: the sender's own edit
+    conflicts, or, where someone else may have typed, the copy is spurious."""
     real_copy, real_window = replay_core._copy_of, TextAge.window
     real_deleted_at = PageEvents.deleted_at
     last = 2 ** 40
@@ -341,7 +344,7 @@ def test_typed_back_puts_the_oldest_copy_in_first(
                         real_deleted_at(self, turned(seq)))
     expect_caught(_typed_back(1500, ("edit",), ("delete",) * 2),
                   "model_agrees", "deletes_agree", "own_edits_never_conflict",
-                  "no_link_lost_unseen")
+                  "no_spurious_copy", "no_link_lost_unseen")
 
 
 def test_typed_back_leaves_a_title_that_named_no_page(

@@ -1,11 +1,11 @@
 ---
 # pkm-yzer
 title: Tests that draw random cases fail by chance when a run draws too few of one kind
-status: todo
+status: in-progress
 type: bug
 priority: normal
 created_at: 2027-01-01T10:24:51Z
-updated_at: 2027-01-01T10:24:51Z
+updated_at: 2027-01-01T11:48:14Z
 ---
 
 Six tests each failed once or a few times with the product right. Each counts how

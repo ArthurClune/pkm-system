@@ -205,9 +205,31 @@ def _bracket_refs(uids: list[BlockUid]) -> st.SearchStrategy[str]:
                     min_size=2, max_size=5).map("".join)
 
 
+def _joined_copy(uids: list[BlockUid]) -> st.SearchStrategy[str]:
+    """Refs to a block of opens and one of closes, in that order."""
+    return st.sampled_from(["", "x", " ", "[[T]]"]).map(
+        lambda between: f"(({uids[0]})){between}(({uids[1]}))")
+
+
+# Page blocks longer than a ref to them, and texts of one link and such
+# refs: no link nests in another, but the copies add to the work.
+_LONG = st.tuples(st.sampled_from(["", "[[Other]] ", "TODO "]),
+                  st.integers(14, 40)).map(lambda t: t[0] + "x" * t[1])
+
+
+@st.composite
+def _link_and_refs(draw, uids: list[BlockUid]) -> str:
+    ref = st.sampled_from(uids).map(lambda u: f"(({u}))")
+    link = draw(st.sampled_from(["[[T]]", "#[[T]]", "[[Other]]", "T:: "]))
+    parts = [link, *draw(st.lists(ref, min_size=1, max_size=2)),
+             *draw(st.lists(st.sampled_from(["x", " ", "`", "[[T]]"]),
+                            max_size=2))]
+    return "".join(draw(st.permutations(parts)))
+
+
 @st.composite
 def graphs(draw):
-    mode = draw(st.integers(0, 7))
+    mode = draw(st.integers(0, 9))
     joins_in_copy = mode < 2
     count = 3 if joins_in_copy else draw(st.integers(1, 3))
     uids = PAGE_UIDS[:count]
@@ -215,11 +237,14 @@ def graphs(draw):
         # the third block's own copy joins the first two
         page = {uids[0]: "[[" * draw(st.integers(1, 3)),
                 uids[1]: "]]" * draw(st.integers(1, 3)),
-                uids[2]: draw(_bracket_refs(uids[:2]))}
+                uids[2]: draw(_bracket_refs(uids[:2]) if mode == 0
+                              else _joined_copy(uids))}
         source_text = _bracket_refs(uids[2:])
     else:
         if mode < 4:
             page_text, source_text = _BRACKETS, _bracket_refs(uids)
+        elif mode == 8:
+            page_text, source_text = _LONG, _link_and_refs(uids)
         else:
             page_text = st.lists(_tokens(uids), max_size=8).map("".join)
             source_text = st.lists(_tokens(uids), max_size=10).map("".join)
@@ -281,9 +306,9 @@ def test_the_lazy_plan_equals_the_eager_one(monkeypatch):
     monkeypatch.setattr(text_limits, "MAX_LINK_NESTING", SMALL_NESTING)
     monkeypatch.setattr(text_limits, "MAX_UNLINK_WORK", SMALL_WORK)
     prop()
-    # About half the lowest rate seen over unseeded runs: a shape never
-    # drawn would let the two planners differ there unseen.
-    for shape, share in {"limit": 0.24, "inlined": 0.11, "unblocked": 0.3,
-                         "stricter": 0.02, "budget": 0.025, "nesting": 0.02,
-                         "copy_nesting": 0.006, "work": 0.01}.items():
+    # About half the lowest share over 120 runs, one seed each, 2027-01-01: a
+    # shape never drawn would let the two planners differ there unseen.
+    for shape, share in {"limit": 0.24, "inlined": 0.192, "unblocked": 0.334,
+                         "stricter": 0.17, "budget": 0.057, "nesting": 0.064,
+                         "copy_nesting": 0.013, "work": 0.03}.items():
         assert seen[shape] > seen["cases"] * share, (shape, seen[shape], seen["cases"])

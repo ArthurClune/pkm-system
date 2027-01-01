@@ -79,6 +79,9 @@
 //                        (order)
 //   timed out missed     the drain's read misses a batch stored after its
 //                        put-back timed out, so the lane goes first (order)
+//   nothing uncalled     a put-back with nothing to store is said to be done
+//                        with no call to the replica (put back). Two such look
+//                        alike, so an example of its own leaves out the second
 //   gone on failure      a put-back that failed drops the copies (kept)
 //   gone unshown         a refused draft's copy goes with its claim (kept)
 //   lock outstays        a claim that is left keeps its lock (lock)
@@ -144,6 +147,8 @@ const mutants = vi.hoisted(() => ({
   atTheEnd: false,
   latePutFirst: false,
   timedOutMissed: false,
+  /** The first put-back with nothing to store that makes no call. */
+  nothingUncalledFrom: Infinity,
   goneOnFailure: false,
   goneUnshown: false,
   lockOutstays: false,
@@ -287,6 +292,7 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
         if (putOff.delete(id)) store?.remove(id);
       };
       const unheard = new Set<BatchId>();
+      let withNothing = 0;
       const read: typeof replica = {
         ...replica,
         enqueue: async (ops, id, ahead) => {
@@ -314,11 +320,17 @@ vi.mock("../../sync/opQueue", async (importOriginal) => {
           mutants.marksFound.add(marked.matched);
           return marked;
         },
-        putBack: (batches) => replica.putBack(batches).catch((error: unknown) => {
-          if (mutants.goneOnFailure) batches.forEach((b) => { store?.remove(b.batchId); });
-          batches.forEach((b) => { unheard.add(b.batchId); });
-          throw error;
-        }),
+        putBack: (batches) => {
+          if (batches.length === 0) withNothing += 1;
+          if (batches.length === 0 && withNothing >= mutants.nothingUncalledFrom) {
+            return replica.pendingCount().then((pending) => ({ pending }));
+          }
+          return replica.putBack(batches).catch((error: unknown) => {
+            if (mutants.goneOnFailure) batches.forEach((b) => { store?.remove(b.batchId); });
+            batches.forEach((b) => { unheard.add(b.batchId); });
+            throw error;
+          });
+        },
         nextBatch: () => replica.nextBatch().then((row) =>
           mutants.timedOutMissed && row !== null && laneAll > 0 && unheard.has(row.batch_id)
             ? null : row,
@@ -528,6 +540,7 @@ const disarm = (): void => {
   mutants.atTheEnd = false;
   mutants.latePutFirst = false;
   mutants.timedOutMissed = false;
+  mutants.nothingUncalledFrom = Infinity;
   mutants.goneOnFailure = false;
   mutants.goneUnshown = false;
   mutants.lockOutstays = false;
@@ -685,6 +698,10 @@ expectMutantsCaught({
       catches: ["order"], disarm,
       arm: () => { mutants.timedOutMissed = true; },
     },
+    "a put-back said to be done with no call is noticed": {
+      catches: ["put back"], disarm,
+      arm: () => { mutants.nothingUncalledFrom = 1; },
+    },
     "a put-back that fails and drops the copies loses them": {
       catches: ["kept"], disarm,
       arm: () => { mutants.goneOnFailure = true; },
@@ -759,6 +776,36 @@ test("a claim kept after such a repair breaks the release", async () => {
   try {
     expect(await runQueueExample(ONE_ROW_OF_TWO, () => undefined))
       .toEqual(["release: poison still held by the queue"]);
+  } finally {
+    disarm();
+  }
+});
+
+// Two tabs that each kept a refused draft end, so neither call has anything to
+// store. The refused edit's poison claim makes the first wait again, and the
+// second goes ahead of it.
+const TWO_WITH_NOTHING: readonly QueueCmd[] = [
+  { t: "past", unusable: false, slow: true, loads: [{ replica: true, sent: 0, fate: "ok", edits: [
+    { kind: "batch", stored: true, heard: false, bad: false },
+    { kind: "batch", stored: false, heard: false, bad: true }] }] },
+  { t: "tabEdit", tab: 1, kind: "refused", bad: true },
+  { t: "tabEdit", tab: 0, kind: "refused", bad: true },
+  { t: "tabDies", tab: 1, fate: "ok" }, { t: "retryTimer" }, { t: "tabDies", tab: 0, fate: "ok" },
+  { t: "edit", persist: "lostReply", refusal: "none", bad: true, mark: "unmatched", full: true },
+  { t: "respond", kind: "ack" }, { t: "recoveryStart" },
+];
+
+test("two calls with nothing to store are told apart, out of order", async () => {
+  disarm();
+  expect(await runQueueExample(TWO_WITH_NOTHING, () => undefined)).toEqual([]);
+});
+
+test("the second of two such put-backs is missed when it makes no call", async () => {
+  disarm();
+  mutants.nothingUncalledFrom = 2;
+  try {
+    expect(await runQueueExample(TWO_WITH_NOTHING, () => undefined))
+      .toContain("put back: load 2 is stored, uncalled");
   } finally {
     disarm();
   }

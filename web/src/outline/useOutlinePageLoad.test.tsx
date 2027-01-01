@@ -22,7 +22,7 @@ describe("useOutlinePageLoad session key", () => {
     const fetchMock = stub(() => jsonResponse(
       pagePayload(canonicalTitleOf("Paper"), [block("tuid-u1", "first")])));
     const { result, unmount } = renderHook(
-      () => useOutlinePageLoad(rawTitleOf("Paper"), () => null));
+      () => useOutlinePageLoad(rawTitleOf("Paper"), () => null, vi.fn()));
     await waitFor(() => expect(result.current.payload).not.toBeNull());
     await settle();
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -35,7 +35,7 @@ describe("useOutlinePageLoad session key", () => {
        const fetchMock = stub(() => jsonResponse(
          pagePayload(canonicalTitleOf("Paper"), [block("tuid-u1", "first")])));
        const { result, unmount } = renderHook(
-         () => useOutlinePageLoad(rawTitleOf("Paper "), () => null));
+         () => useOutlinePageLoad(rawTitleOf("Paper "), () => null, vi.fn()));
        await waitFor(() => expect(result.current.payload).not.toBeNull());
        await settle();
        expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -58,7 +58,7 @@ describe("useOutlinePageLoad session key", () => {
        }));
        vi.stubGlobal("fetch", fetchMock);
        const { result, unmount } = renderHook(
-         () => useOutlinePageLoad(rawTitleOf("Paper "), () => null));
+         () => useOutlinePageLoad(rawTitleOf("Paper "), () => null, vi.fn()));
        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
        act(() => result.current.reload());
        await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
@@ -84,7 +84,7 @@ describe("useOutlinePageLoad session key", () => {
            [block("tuid-u1", "first")]));
        });
        const { result, unmount } = renderHook(
-         () => useOutlinePageLoad(rawTitleOf("Paper "), () => null));
+         () => useOutlinePageLoad(rawTitleOf("Paper "), () => null, vi.fn()));
        await waitFor(() => expect(result.current.payload).not.toBeNull());
        await settle();
        expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -97,7 +97,7 @@ describe("useOutlinePageLoad session key", () => {
        const fetchMock = stub(() => new Response("{}", { status: 404 }));
        const { result, unmount } = renderHook(
          () => useOutlinePageLoad(rawTitleOf("July 13th, 2026"),
-                                  substituteMissingDaily));
+                                  substituteMissingDaily, vi.fn()));
        await waitFor(() => expect(result.current.payload).not.toBeNull());
        await settle();
        expect(result.current.error).toBeNull();
@@ -111,7 +111,7 @@ describe("useOutlinePageLoad session key", () => {
        const fetchMock = stub(() => new Response("{}", { status: 404 }));
        const { result, unmount } = renderHook(
          () => useOutlinePageLoad(rawTitleOf("July 13th, 2026 "),
-                                  substituteMissingDaily));
+                                  substituteMissingDaily, vi.fn()));
        await waitFor(() => expect(result.current.error).not.toBeNull());
        await settle();
        expect(result.current.payload).toBeNull();

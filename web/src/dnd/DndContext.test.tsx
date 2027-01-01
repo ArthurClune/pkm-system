@@ -25,15 +25,16 @@ function setup(over: Partial<Sync> = {}) {
   return { sync, dnd: () => dnd };
 }
 
-function fakeOutline(over: Partial<OutlineDndApi> = {}): OutlineDndApi {
-  return { moveTo: vi.fn(), flushDraft: vi.fn(() => true),
+function fakeOutline(name: string,
+                     over: Partial<OutlineDndApi> = {}): OutlineDndApi {
+  return { title: () => canonicalTitleOf(name), moveTo: vi.fn(), flushDraft: vi.fn(() => true),
            removeSubtreeLocal: vi.fn(() => null),
            insertSubtreeLocal: vi.fn(), refuse: vi.fn(), ...over };
 }
 
 it("same-page drop delegates to the registered outline's moveTo", () => {
   const { sync, dnd } = setup();
-  const api = fakeOutline();
+  const api = fakeOutline("P");
   dnd().registerOutline(canonicalTitleOf("P"), api);
   dnd().drop({ kind: "blocks", height: 0, uid: uidOf("tuid-u1"), pageTitle: canonicalTitleOf("P") },
              { parent_uid: null, order_idx: orderIdxOf(2), page_title: canonicalTitleOf("P") });
@@ -44,7 +45,7 @@ it("same-page drop delegates to the registered outline's moveTo", () => {
 
 it("a same-page group drop passes the whole selection to moveTo", () => {
   const { sync, dnd } = setup();
-  const api = fakeOutline();
+  const api = fakeOutline("P");
   dnd().registerOutline(canonicalTitleOf("P"), api);
   dnd().drop({ kind: "blocks", height: 0, uid: uidOf("tuid-u2"), pageTitle: canonicalTitleOf("P"),
     uids: [uidOf("tuid-u1"), uidOf("tuid-u2"),
@@ -81,8 +82,8 @@ it("cross-page drop does two-outline surgery and one op with page_title", () => 
   const moved: BlockNode = block("tuid-u1", "hi", {
     children: [block("tuid-child", "child")],
   });
-  const src = fakeOutline({ removeSubtreeLocal: vi.fn(() => moved) });
-  const dst = fakeOutline();
+  const src = fakeOutline("A", { removeSubtreeLocal: vi.fn(() => moved) });
+  const dst = fakeOutline("B");
   dnd().registerOutline(canonicalTitleOf("A"), src);
   dnd().registerOutline(canonicalTitleOf("B"), dst);
   dnd().drop({ kind: "blocks", height: 0, uid: uidOf("tuid-u1"), pageTitle: canonicalTitleOf("A") },
@@ -104,8 +105,8 @@ it("cross-page drop does two-outline surgery and one op with page_title", () => 
 it("a cross-page drop from an outline keeping an unsaved draft moves "
    + "nothing", () => {
   const { sync, dnd } = setup();
-  const src = fakeOutline({ flushDraft: vi.fn(() => false) });
-  const dst = fakeOutline();
+  const src = fakeOutline("A", { flushDraft: vi.fn(() => false) });
+  const dst = fakeOutline("B");
   dnd().registerOutline(canonicalTitleOf("A"), src);
   dnd().registerOutline(canonicalTitleOf("B"), dst);
   dnd().drop({ kind: "blocks", height: 0, uid: uidOf("tuid-u1"), pageTitle: canonicalTitleOf("A") },
@@ -118,8 +119,8 @@ it("a cross-page drop from an outline keeping an unsaved draft moves "
 it("a cross-page drop of more than the op limit is refused with a notice "
    + "and moves nothing", () => {
   const { sync, dnd } = setup();
-  const src = fakeOutline();
-  const dst = fakeOutline();
+  const src = fakeOutline("A");
+  const dst = fakeOutline("B");
   dnd().registerOutline(canonicalTitleOf("A"), src);
   dnd().registerOutline(canonicalTitleOf("B"), dst);
   const uids = Array.from({ length: MAX_OPS_PER_BATCH + 1 },
@@ -139,8 +140,8 @@ it("unmounted cross-page target skips insertion but retains subtree replay", () 
   const moved: BlockNode = block("tuid-u1", "hi", {
     children: [block("tuid-child", "child")],
   });
-  const src = fakeOutline({ removeSubtreeLocal: vi.fn(() => moved) });
-  const unmountedDst = fakeOutline();
+  const src = fakeOutline("A", { removeSubtreeLocal: vi.fn(() => moved) });
+  const unmountedDst = fakeOutline("B");
   dnd().registerOutline(canonicalTitleOf("A"), src);
   const targetRegistration = dnd().registerOutline(canonicalTitleOf("B"), unmountedDst);
   if (targetRegistration.accepted) targetRegistration.unregister();
@@ -166,8 +167,8 @@ it("a cross-page group drop moves every block: surgery, ops, and replays", () =>
   const two: BlockNode = block("tuid-u2", "two");
   const removeSubtreeLocal = vi.fn<OutlineDndApi["removeSubtreeLocal"]>((uid) =>
     uid === "tuid-u1" ? one : uid === "tuid-u2" ? two : null);
-  const src = fakeOutline({ removeSubtreeLocal });
-  const dst = fakeOutline();
+  const src = fakeOutline("A", { removeSubtreeLocal });
+  const dst = fakeOutline("B");
   dnd().registerOutline(canonicalTitleOf("A"), src);
   dnd().registerOutline(canonicalTitleOf("B"), dst);
   dnd().drop({ kind: "blocks", height: 0, uid: uidOf("tuid-u1"), pageTitle: canonicalTitleOf("A"),
@@ -193,7 +194,7 @@ it("a cross-page group drop moves every block: surgery, ops, and replays", () =>
 it("cross-page drop without a source node fabricates no target replay", () => {
   const attachOutlineReplay = vi.fn();
   const { sync, dnd } = setup({ attachOutlineReplay });
-  const dst = fakeOutline();
+  const dst = fakeOutline("B");
   dnd().registerOutline(canonicalTitleOf("B"), dst);
 
   dnd().drop({ kind: "blocks", height: 0, uid: uidOf("missing"), pageTitle: canonicalTitleOf("A") },
@@ -209,7 +210,7 @@ it("cross-page drop without a source node fabricates no target replay", () => {
 
 it("unregister stops delivery", () => {
   const { sync, dnd } = setup();
-  const api = fakeOutline();
+  const api = fakeOutline("P");
   const registration = dnd().registerOutline(canonicalTitleOf("P"), api);
   expect(registration.accepted).toBe(true);
   if (registration.accepted) registration.unregister();
@@ -223,8 +224,8 @@ it.each(["first", "duplicate"] as const)(
   "rejects a duplicate title and cleanup of the %s registration is token-safe",
   (released) => {
     const { sync, dnd } = setup();
-    const first = fakeOutline();
-    const duplicate = fakeOutline();
+    const first = fakeOutline("P");
+    const duplicate = fakeOutline("P");
     const firstRegistration = dnd().registerOutline(canonicalTitleOf("P"), first);
     const duplicateRegistration = dnd().registerOutline(canonicalTitleOf("P"), duplicate);
 
@@ -299,4 +300,14 @@ it("ignores drags that carry no files (text, links, blocks)", () => {
     dataTransfer: { types: ["text/plain"], items: [], files: [], dropEffect: "" } });
   fireEvent(document.body, dropEv);
   expect(dropEv.defaultPrevented).toBe(false);
+});
+
+it("a cross-page drop goes by the titles the pages have since been given", () => {
+  const { sync, dnd } = setup();
+  dnd().registerOutline(canonicalTitleOf("A"), fakeOutline("A two"));
+  dnd().registerOutline(canonicalTitleOf("B"), fakeOutline("B two"));
+  dnd().drop({ kind: "blocks", height: 0, uid: uidOf("tuid-u1"), pageTitle: canonicalTitleOf("A") },
+             { parent_uid: null, order_idx: orderIdxOf(1), page_title: canonicalTitleOf("B") });
+  expect(sync.sent[0]).toMatchObject([{ op: "move", page_title: "B two" }]);
+  expect(sync.tickets[0].scope).toEqual(["page", "A two", "B two"]);
 });

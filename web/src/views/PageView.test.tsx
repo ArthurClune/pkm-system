@@ -160,7 +160,7 @@ it("an expired same-title parent response cannot publish an empty child", async 
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
       </MemoryRouter>
     </SyncContext.Provider>,
   );
@@ -209,7 +209,7 @@ it("a losing failed parent renders the accepted same-title winner without error"
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
       </MemoryRouter>
     </SyncContext.Provider>,
   );
@@ -270,7 +270,7 @@ it("a failed newer parent elects one fresh controller for both panes", async () 
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
       </MemoryRouter>
     </SyncContext.Provider>,
   );
@@ -332,7 +332,7 @@ it("unmounting the newer parent elects one surviving controller", async () => {
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        {showSidebar && <EditableSidebarPanel title={rawTitleOf("Paper")} />}
+        {showSidebar && <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />}
       </MemoryRouter>
     </SyncContext.Provider>
   );
@@ -393,7 +393,7 @@ it("unmounting the newer parent recovers while the older transport still hangs",
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        {showSidebar && <EditableSidebarPanel title={rawTitleOf("Paper")} />}
+        {showSidebar && <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />}
       </MemoryRouter>
     </SyncContext.Provider>
   );
@@ -465,7 +465,7 @@ it("an automatic read superseding elected recovery permits one replacement paren
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
       </MemoryRouter>
     </SyncContext.Provider>,
   );
@@ -570,7 +570,7 @@ it("a hung automatic read cannot strand eager full-parent readiness", async () =
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={pageTitle} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={pageTitle} />
       </MemoryRouter>
     </SyncContext.Provider>,
   );
@@ -663,7 +663,7 @@ it("a repair superseding elected recovery permits one post-repair parent", async
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={rawTitleOf("Paper")} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />
       </MemoryRouter>
     </SyncContext.Provider>,
   );
@@ -762,7 +762,7 @@ it("canceling elected recovery does not start a second recovery", async () => {
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        {showSidebar && <EditableSidebarPanel title={rawTitleOf("Paper")} />}
+        {showSidebar && <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Paper")} />}
       </MemoryRouter>
     </SyncContext.Provider>
   );
@@ -843,7 +843,7 @@ it("a captured Journal response superseding recovery elects one full parent", as
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={pageTitle} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={pageTitle} />
         {showJournal && <Journal />}
       </MemoryRouter>
     </SyncContext.Provider>
@@ -968,7 +968,7 @@ it("a dormant Journal capture cannot strand parent recovery", async () => {
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={pageTitle} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={pageTitle} />
         {showJournal && <Journal />}
       </MemoryRouter>
     </SyncContext.Provider>
@@ -1095,7 +1095,7 @@ it("unmounting Journal releases a hung capture before parent recovery", async ()
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        <EditableSidebarPanel title={pageTitle} />
+        <EditableSidebarPanel onMoved={vi.fn()} title={pageTitle} />
         {showJournal && <Journal />}
       </MemoryRouter>
     </SyncContext.Provider>
@@ -1201,7 +1201,7 @@ it("a superseded resync failure cannot replace a newer parent winner with error"
         <Routes>
           <Route path="/page/*" element={<PageView />} />
         </Routes>
-        {showSidebar && <EditableSidebarPanel title={title} />}
+        {showSidebar && <EditableSidebarPanel onMoved={vi.fn()} title={title} />}
       </MemoryRouter>
     </SyncContext.Provider>
   );
@@ -1440,7 +1440,7 @@ it("shows the stamp column on a page but not in the journal or a sidebar panel",
     <MemoryRouter>
       <SyncContext.Provider value={makeSync()}>
         <BlockStampsContext.Provider value={stampsOn}>
-          <EditableSidebarPanel title={rawTitleOf("Stamps")} />
+          <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf("Stamps")} />
         </BlockStampsContext.Provider>
       </SyncContext.Provider>
     </MemoryRouter>,

@@ -24,6 +24,8 @@ web/src/outline/
 ├── parentReadElection.ts,   Shell  Who starts a title's next parent read; the
 │   repairEpochs.ts                 post-settlement repair pass
 ├── useOutlinePageLoad.ts    Shell  The read lifecycle for PageView and sidebar panels
+├── followPages.ts           Shell  Moves everything the tab has of a page to its new
+│                                   title; knownPages.ts keeps the record of moves
 ├── loadOutlineBlocks.ts     Shell  The page read behind every loader; applies
 │                                   missingPage.ts (Core)
 ├── tree.ts, orderIdx.ts     Core   applyOps and hidesChildren; order-key arithmetic
@@ -237,6 +239,86 @@ unlinked references, an undo or redo) goes through `queueAndShow`. One that is
 only queued leaves an open outline on the old text until it is delivered, which
 offline means until reconnect.
 
+### A page renamed elsewhere
+
+An open page follows a rename or a merge made on another device: the address,
+or a side panel's title, becomes the new one, and the caret and the scroll
+offset stay. The user is told nothing. A page that is deleted stays as it was.
+
+```mermaid
+sequenceDiagram
+    participant F as Changes feed
+    participant K as knownPages
+    participant S as outlineSessions
+    participant V as The view
+    participant W as Replica worker
+    F->>K: hearPages(window)
+    K->>K: foldWindow: which pages this tab has read are where
+    K->>S: movePages(moves)
+    Note over S: waiting writes get the new title,<br/>the session is out of the registry
+    S-->>V: snapshot.moved
+    F->>W: applyChanges(window)
+    V->>V: no draft open, no write out: keepCaret, replace the address
+    V->>S: loads the new title as a link to it would
+```
+
+**The tab is told before the worker has the window.** The worker stamps each
+batch with the `seen_seq` it has applied. An old title stamped with a seq from
+after the rename means a new page to the server
+([Where a title went](write-path.md#where-a-title-went)), so a line typed then
+would make the old page again. `movePages` is one synchronous call for the same
+reason: from when it returns, no write names the old title, though the old view
+is still up.
+
+Until the worker has the window too, a batch has the new title and a seq from
+before the rename. The server then asks which page had the new title at that
+seq. If another page had it, the line goes to where that page went, or to the
+daily note if it was deleted. The gap is short, except when the worker refuses
+the window (`pending-changed`) and the pull asks for it again. Nothing guards
+against this.
+
+A page is its `id` and its `created_at`, because the server gives an id again
+once its page is deleted. Its title alone would take a new page of the old title
+for the page that left it. The feed does not say that a page was merged. It is
+told by where the page's blocks went (`mergedInto` in `sync/pageMoves.ts`), and
+so a page without blocks that is merged away counts as deleted.
+
+The moves of one window are made together, since two pages can swap titles.
+
+What is used long after it was made keeps a mark (`moveMark`) and asks for its
+title since (`titleSince`, `opsSince`): an undo entry, an upload, a write made
+by an outline that has gone. The mark is what tells a page that had the title
+then from one that has it now. New code that holds a title across an await
+needs one.
+
+**The view waits while a draft is open or a write of this tab is out**
+(`moved.isHeld`). With a draft open, the text box would go in mid-word. With a
+write out, the new view would lack it: the replica files a batch under the title
+it was made with until the server answers. The old view stays usable meanwhile,
+and what it sends goes to the new title.
+
+So the wait may be long, as offline or behind a repair, and ends with the
+delivery, the refusal or the discard. One case ends only with the page load: a
+write stored in a replica that has died gets no answer. The view stays then too,
+because a new one could read the page from nowhere
+([sources](contracts/frontend-editor.md#per-title-outline-sessions)).
+
+A rename made in this tab takes the same way (`followRename`), ahead of the
+feed.
+
+The server has nothing under the old title from the rename on, and the tab may
+read the page before the feed has told of it. So over a page that is on screen
+"not found" waits for `TOLD_WITHIN_MS` (`useOutlinePageLoad.ts`): shown at once
+it would take the outline away, with its caret.
+
+Two limits, neither of which loses text. Two renames told before the first is
+drawn end on "Could not load". A click whose press ends the draft can miss its
+target, because the view goes before the button is released.
+
+A tab with no replica reads the feed for this alone (`sync/pageFeed.ts`). Its
+batches have no `seen_seq`, so a line it sends before it is told still makes the
+old page again.
+
 ## The editor
 
 Only the focused block is editable. It is an auto-growing `<textarea>`
@@ -412,6 +494,10 @@ A write that creates, moves or deletes a block is waited for, up to
 `REFRESH_WAIT_MS`. An answer does not say which writes it has. A text put on it
 twice is the same text, but a block placed twice moves the ones after it along
 twice, and the next undo would put its block in front of the wrong one.
+
+The page can be [renamed elsewhere](#a-page-renamed-elsewhere) while its replay
+waits or reads. An answer that was out then is dropped and the page read again:
+another page may have had the title by the time it was given.
 
 A block that the read lacks may be on another page, or may not have reached a
 late replica. An outline edit then sends its text hashed on what the edit left,

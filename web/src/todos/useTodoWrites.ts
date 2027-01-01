@@ -118,7 +118,7 @@ async function readTexts(
 ): Promise<void> {
   for (const some of chunks(blocks, UIDS_PER_READ)) {
     const args = { query: { uids: some.map((b) => b.uid).join(",") } };
-    const found = await readOwnWrites<BlockTexts>(some.map((b) => b.title),
+    const found = await readOwnWrites<BlockTexts>(() => some.map((b) => b.title),
       async (source) => {
         if (source === "server") return apiGet("/api/block-refs", args);
         let behind = false;

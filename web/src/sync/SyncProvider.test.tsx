@@ -461,6 +461,7 @@ describe("outline repair of a rejected batch", () => {
       </SyncProvider>,
     );
     const sourceDnd = {
+      title: () => sourceTitle,
       moveTo: vi.fn(),
       flushDraft: vi.fn(() => true),
       removeSubtreeLocal: vi.fn(() => moved),
@@ -1680,7 +1681,8 @@ describe("an unopenable replica", () => {
       if (url === "/api/ops") return jsonResponse({ ok: true });
       if (url === "/api/sync/snapshot") return jsonResponse(SNAPSHOT);
       if (url.startsWith("/api/sync/changes")) {
-        feeds.push(url);
+        // A tab without a replica reads the feed too, from its head.
+        if (url.includes("since=0")) feeds.push(url);
         return jsonResponse(EMPTY_FEED);
       }
       return jsonResponse({ detail: "not found" }, 404);
@@ -2457,7 +2459,7 @@ describe("ownership and StrictMode lifecycle", () => {
   });
 
   test("StrictMode effect replay keeps the queue live", async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), {
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response(JSON.stringify({ ok: true }), {
       status: 200, headers: { "Content-Type": "application/json" },
     }));
     vi.stubGlobal("fetch", fetchMock);
@@ -2477,7 +2479,8 @@ describe("ownership and StrictMode lifecycle", () => {
       await expect(write.delivered).resolves.toEqual({ status: "delivered" });
     });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/ops"))
+      .toHaveLength(1);
   });
 
   test("StrictMode effect replay leaves exactly one live connect lifecycle", async () => {
@@ -3066,7 +3069,7 @@ describe("unmount cleanup", () => {
   test("provider cleanup disposes the queue and cancels its retry timer", async () => {
     vi.useFakeTimers();
     try {
-      const fetchMock = vi.fn(async () =>
+      const fetchMock = vi.fn(async (_input: RequestInfo | URL) =>
         new Response(JSON.stringify({ detail: "busy" }), { status: 503 }));
       vi.stubGlobal("fetch", fetchMock);
       let sync!: Sync;
@@ -3080,7 +3083,8 @@ describe("unmount cleanup", () => {
 
       await vi.advanceTimersByTimeAsync(5_000);
 
-      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls.filter(([url]) => url === "/api/ops"))
+        .toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }

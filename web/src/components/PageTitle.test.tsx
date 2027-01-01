@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError, apiFetch } from "../api/client";
 import { canonicalTitleOf } from "../test-helpers";
+import { acquireOutlineSession, type OutlineSessionHandle } from "../outline/outlineSessions";
 import { PageTitle } from "./PageTitle";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -11,19 +11,16 @@ vi.mock("../api/client", async (importOriginal) => {
 });
 const apiFetchMock = vi.mocked(apiFetch);
 
-function Probe() {
-  const loc = useLocation();
-  return <p data-testid="loc">{loc.pathname}</p>;
-}
+const movedTo = () => page?.getSnapshot().moved?.to ?? null;
+let page: OutlineSessionHandle | null = null;
 
 function mount(titleText: string) {
   const pageTitle = canonicalTitleOf(titleText);
-  render(
-    <MemoryRouter initialEntries={["/page/x"]}>
-      <PageTitle title={pageTitle} />
-      <Probe />
-    </MemoryRouter>);
+  page = acquireOutlineSession(pageTitle, []);
+  return render(<PageTitle title={pageTitle} />);
 }
+
+afterEach(() => { page?.release(); });
 
 function startEditing(titleText: string) {
   fireEvent.click(screen.getByRole("button", { name: titleText }));
@@ -45,15 +42,14 @@ it("click swaps to an input holding the current title", () => {
   expect(input.value).toBe("My Page");
 });
 
-it("Enter commits a rename and navigates to the new page", async () => {
+it("Enter commits a rename, which the open page follows", async () => {
   apiFetchMock.mockResolvedValue({ result: "renamed", title: "New Name" });
   mount("My Page");
   const input = startEditing("My Page");
   fireEvent.change(input, { target: { value: "New Name" } });
   fireEvent.keyDown(input, { key: "Enter" });
   fireEvent.blur(input);
-  await waitFor(() =>
-    expect(screen.getByTestId("loc")).toHaveTextContent("/page/New%20Name"));
+  await waitFor(() => expect(movedTo()).toBe("New Name"));
   expect(apiFetchMock).toHaveBeenCalledWith("/api/page/My%20Page/rename", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -93,8 +89,7 @@ it("409 shows an in-app merge confirm dialog and retries with allow_merge", asyn
     'Page "Existing" already exists — merge this page into it?');
   fireEvent.click(screen.getByRole("button", { name: "Merge" }));
 
-  await waitFor(() =>
-    expect(screen.getByTestId("loc")).toHaveTextContent("/page/Existing"));
+  await waitFor(() => expect(movedTo()).toBe("Existing"));
   expect(apiFetchMock).toHaveBeenLastCalledWith(
     "/api/page/My%20Page/rename", {
       method: "POST",
@@ -115,7 +110,7 @@ it("declining the merge confirm leaves everything alone", async () => {
 
   await waitFor(() => expect(apiFetchMock).toHaveBeenCalledTimes(1));
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(screen.getByTestId("loc")).toHaveTextContent("/page/x");
+  expect(movedTo()).toBeNull();
   expect(screen.getByRole("heading", { name: "My Page" })).toBeInTheDocument();
 });
 
@@ -151,4 +146,12 @@ it("daily-note titles are not editable", () => {
   expect(screen.queryByRole("button", { name: "July 17th, 2026" })).toBeNull();
   fireEvent.click(screen.getByRole("heading", { name: "July 17th, 2026" }));
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+});
+
+it("a title left as it was does not undo a rename made meanwhile", () => {
+  const { rerender } = mount("My Page");
+  const input = startEditing("My Page");
+  rerender(<PageTitle title={canonicalTitleOf("Renamed Elsewhere")} />);
+  fireEvent.blur(input);
+  expect(apiFetchMock).not.toHaveBeenCalled();
 });

@@ -235,7 +235,7 @@ describe("a variant title keys the outline by the canonical title", () => {
     await forEachCell(async (c) => {
       const fetchMock = serve(c);
       const hook = renderHook(
-        () => useOutlinePageLoad(rawTitleOf(c.variant), () => null));
+        () => useOutlinePageLoad(rawTitleOf(c.variant), () => null, vi.fn()));
       let mounted = true;
       try {
         if (refused(c)) {
@@ -267,7 +267,7 @@ describe("a variant title keys the outline by the canonical title", () => {
       const view = render(
         <MemoryRouter>
           <SyncContext.Provider value={makeSync()}>
-            <EditableSidebarPanel title={rawTitleOf(c.variant)} />
+            <EditableSidebarPanel onMoved={vi.fn()} title={rawTitleOf(c.variant)} />
           </SyncContext.Provider>
         </MemoryRouter>);
       try {

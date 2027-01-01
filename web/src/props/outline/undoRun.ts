@@ -4,7 +4,8 @@
 // the server but not said to be, delivered or refused, through the real undo
 // manager and the read it makes. undoModel.ts says what a replay may make of a
 // page. This file keeps what the server has, what each read of it holds, and
-// so what every replay must be made over.
+// so what every replay must be made over. Another device can rename the page,
+// which every read and replay goes by from then on.
 import * as fc from "fast-check";
 import { vi } from "vitest";
 import type { BlockUid } from "../../api/brands";
@@ -13,6 +14,8 @@ import type { BlockOp } from "../../api/ops";
 import type { BlockNode } from "../../api/payloads";
 import { setOfflineGateway } from "../../api/offlineGateway";
 import { planCommand } from "../../outline/command";
+import { followRename } from "../../outline/followPages";
+import { resetKnownPages } from "../../outline/knownPages";
 import * as notices from "../../outline/notices";
 import { trackActiveOutlineWrite } from "../../outline/outlineSessions";
 import { applyOps } from "../../outline/tree";
@@ -60,6 +63,8 @@ export type Step =
   | { readonly t: "away"; readonly block: number }
   /** Another device deletes one, with all that is under it. */
   | { readonly t: "gone"; readonly block: number }
+  /** Another device renames the page, and this tab is told. */
+  | { readonly t: "rename" }
   | { readonly t: Kind }
   /** The server takes the first waiting write, and has not said so yet. */
   | { readonly t: "take" }
@@ -77,7 +82,9 @@ export interface Example {
   readonly steps: readonly Step[];
 }
 
-const PAGE = canonicalTitleOf("Undo Property");
+/** The page goes round these, so that it also comes back to one it had. */
+const TITLES = ["Undo Property", "Undo Renamed", "Undo Renamed Again"]
+  .map(canonicalTitleOf);
 const [TAB, OTHER] = ["tab", "other"].map(clientIdOf);
 const BLOCKS = 3;
 const WORDS = 3;
@@ -120,6 +127,7 @@ const stepArb: fc.Arbitrary<Step> = fc.oneof(
   { weight: 5, arbitrary: only("deliver") },
   { weight: 1, arbitrary: only("refuse") },
   { weight: 1, arbitrary: only("limit") },
+  { weight: 1, arbitrary: only("rename") },
   { weight: 6, arbitrary: fc.record({
     t: fc.constant("answer" as const), late: fc.boolean() }) },
 );
@@ -305,6 +313,8 @@ interface Edit {
   beside: boolean;
   /** Its replays, by what each is to make of it. */
   replays: { readonly write: Write; readonly makes: boolean }[];
+  /** How often the page had been renamed. */
+  readonly madeAt: number;
 }
 interface Pressed { readonly edit: Edit; readonly kind: Kind }
 
@@ -326,6 +336,8 @@ export async function runUndo(
 ): Promise<{ problems: string[]; reached: Set<string> }> {
   const problems: string[] = [];
   const reached = new Set<string>();
+  let renames = 0;
+  const pageTitle = () => TITLES[renames % TITLES.length];
   let server: Page = Array.from({ length: BLOCKS }, (_, id) => ({
     id, key: id,
     text: Array.from({ length: WORDS }, (__, w) => `b${id}w${w}`).join(" "),
@@ -345,9 +357,10 @@ export async function runUndo(
   const stacks: Record<Kind, Edit[]> = { undo: [], redo: [] };
   /** Pressed and not over, in order. */
   const pressed: Pressed[] = [];
-  /** How many writes there were when the first of those began its read, and
-   * whether it asks the replica. */
+  /** How many writes and renames there were when the first of those began its
+   * read, and whether it asks the replica. */
   let began = 0;
+  let beganAt = 0;
   let fromReplica = false;
   /** Whether its time to wait has run out. */
   let timeUp = false;
@@ -410,6 +423,7 @@ export async function runUndo(
 
   const begin = () => {
     began = writes.length;
+    beganAt = renames;
     fromReplica = replica && waiting().length > 0
       && waiting().every((w) => w.stored);
   };
@@ -506,7 +520,7 @@ export async function runUndo(
                     op.op === "move" || op.op === "update_text"), stored: isStored, out,
                   state: "waiting" });
     const ticket: WriteTicket = {
-      id: ticketIdOf(`undo-prop-${ticketNo++}`), scope: ["page", PAGE],
+      id: ticketIdOf(`undo-prop-${ticketNo++}`), scope: ["page", pageTitle()],
       settled: Promise.resolve(isStored ? { status: "persisted", pending: 1 }
         : { status: "failed", error: "no" }),
       delivered: out.promise,
@@ -699,9 +713,15 @@ export async function runUndo(
   told.mockClear();
   let stops = 0;
   const sync = makeSync();
-  sync.enqueue = (ops) => {
+  sync.enqueue = (ops, scope) => {
     passStopped();
     const [first] = pressed;
+    const named = [...(scope ?? []).slice(1), // after its kind
+      ...ops.flatMap((op) => ("page_title" in op ? [op.page_title] : []))];
+    const wrongName = named.find((name) => name != null && name !== pageTitle());
+    if (wrongName !== undefined) {
+      problems.push(`title: sent to "${wrongName}", not "${pageTitle()}"`);
+    }
     const on = over();
     const sent = sentBy(ops, on?.page ?? mine());
     if (!first || !on) {
@@ -715,6 +735,9 @@ export async function runUndo(
     const ticket = send(ops, true, "parts" in first.edit.is
       ? textCopies(first, on, ops) : copies(first));
     const { edit, kind } = first;
+    if (renames > edit.madeAt) {
+      reached.add(`the ${kind} of an edit made under another title`);
+    }
     edit.is = asReplayed(edit.is, kind, on.page, sent.now);
     const write = writes.at(-1)!;
     edit.replays.push({ write, makes: kind === "redo" });
@@ -734,6 +757,7 @@ export async function runUndo(
   };
 
   resetHistory();
+  resetKnownPages();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   setOfflineGateway(replica ? {
     offline: () => false,
@@ -742,17 +766,21 @@ export async function runUndo(
       const page = here(withWrites(server, writes.filter((w) =>
         w.state === "waiting" && w.stored)));
       return Promise.resolve(
-        { handled: true, body: pagePayload(PAGE, blocksOf(page)) });
+        { handled: true, body: pagePayload(pageTitle(), blocksOf(page)) });
     },
   } : null);
   const has = () => new Set(writes.filter((w) =>
     w.state === "taken" || w.state === "delivered"));
-  vi.stubGlobal("fetch", () => new Promise((resolve) => {
+  vi.stubGlobal("fetch", (url: string) => new Promise((resolve) => {
+    const askedOf = pageTitle();
+    if (!url.endsWith(encodeURIComponent(askedOf))) {
+      problems.push(`title: asked for ${url}, not "${askedOf}"`);
+    }
     if (writes.length === began && mayWait()) {
       problems.push("early: asked while a move was waiting");
     }
     ask = { page: here(server), has: has(), known: waiting(), release: (page) => {
-      resolve(jsonResponse(pagePayload(PAGE, blocksOf(page))));
+      resolve(jsonResponse(pagePayload(askedOf, blocksOf(page))));
     } };
   }));
 
@@ -777,7 +805,7 @@ export async function runUndo(
     }
     const again = kept.some((w) => w.places && w.state === "delivered");
     if (again) reached.add("a move delivered while the page is read");
-    if (newer.length > 0 || again) begin();
+    if (newer.length > 0 || again || beganAt !== renames) begin();
     else {
       if (kept.some((w) => !had.has(w))) {
         reached.add("made over a waiting write the server lacks");
@@ -811,22 +839,22 @@ export async function runUndo(
              key: page.filter((row) => row.under === under).length };
   };
   const createOp = (row: Row): BlockOp => ({
-    op: "create", uid: uid(row.id), page_title: PAGE,
+    op: "create", uid: uid(row.id), page_title: pageTitle(),
     parent_uid: uid(row.under!), order_idx: orderIdxOf(row.key),
     text: row.text });
 
   const command = (page: Page, ops: BlockOp[], isStored: boolean) => {
     const before = blocksOf(page);
     const plan = planCommand(before, null, (blocks) => (
-      { blocks: applyOps(blocks, ops, PAGE), focus: null, ops }),
-    PAGE, null, []);
+      { blocks: applyOps(blocks, ops, pageTitle()), focus: null, ops }),
+    pageTitle(), null, []);
     send(plan.wireOps, isStored);
     return plan.entry!;
   };
   const record = (entry: ReturnType<typeof command>, edit: AnyEdit) => {
     recordHistory(entry);
     stacks.undo.push({ is: edit, made: true, beside: false,
-                       replays: [] });
+                       replays: [], madeAt: renames });
     stacks.redo = [];
   };
 
@@ -861,7 +889,7 @@ export async function runUndo(
         noticed = null;
         const ops: BlockOp[] = [{ op: "update_text", uid: uid(id), text: was,
                                   base_text_hash: sha256Hex(is),
-                                  page_title: PAGE }];
+                                  page_title: pageTitle() }];
         if (wordsOf(was).some((word) => theirs.has(word)
           && !wordsOf(is).includes(word))) {
           reached.add("a notice's Undo puts another device's word back");
@@ -987,6 +1015,14 @@ export async function runUndo(
         first.out.resolve({ status: "delivered" });
         break;
       }
+      case "rename": {
+        if (ask !== null) reached.add("renamed while the page is read");
+        if (waiting().length > 0) reached.add("renamed while a write waits");
+        const from = pageTitle();
+        renames += 1;
+        followRename(from, pageTitle(), false);
+        break;
+      }
       case "limit": await runOut(); break;
       case "answer": await answer(s.late); break;
     }
@@ -1004,7 +1040,7 @@ export async function runUndo(
   /** What an outline of the page would say if it were opened now. */
   const heard = () => {
     let notice: string | null = null;
-    registerOutlineHistory(PAGE, {
+    registerOutlineHistory(pageTitle(), {
       flushPending: () => true, applyFocus: () => undefined,
       showNotice: (text) => { notice = text; },
       clearNotice: () => undefined,
@@ -1051,6 +1087,7 @@ export async function runUndo(
       await settled();
     }
     resetHistory();
+    resetKnownPages();
     setOfflineGateway(null);
     vi.unstubAllGlobals();
     vi.useRealTimers();

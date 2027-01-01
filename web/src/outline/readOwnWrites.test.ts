@@ -3,6 +3,8 @@ import type { DeliveryOutcome, WriteTicket } from "../sync/opQueue";
 import { canonicalTitleOf, defer, ticketIdOf } from "../test-helpers";
 import { trackActiveOutlineWrite, trackLeftoverWrite } from "./outlineSessions";
 import type { ReadSource } from "./outlineState";
+import { followRename } from "./followPages";
+import { moveMark, titleSince } from "./knownPages";
 import { readOwnWrites } from "./readOwnWrites";
 
 const PAGE = canonicalTitleOf("Page");
@@ -23,7 +25,7 @@ function write(stored = true) {
   trackActiveOutlineWrite(ticket, []);
 }
 const read = (replica: string | null, title = PAGE) =>
-  readOwnWrites([title], async (source) => {
+  readOwnWrites(() => [title], async (source) => {
     asked.push(source);
     return source === "replica" ? replica : "server's";
   }, (answer) => `${answer} + own`);
@@ -78,10 +80,28 @@ it("leaves out a write that was refused by the time the server answers",
 
 it("reads again when the page is written to meanwhile", async () => {
   const answers = ["before", "after"];
-  expect(await readOwnWrites([PAGE], async (source) => {
+  expect(await readOwnWrites(() => [PAGE], async (source) => {
     asked.push(source);
     if (answers.length === 2) write();
     return answers.shift() ?? null;
   }, (answer) => answer)).toBe("after");
   expect(asked).toEqual(["server", "replica"]);
 });
+
+it.each([
+  ["answered", false, [OTHER], `of ${OTHER}`],
+  ["refused", true, [OTHER], `of ${OTHER}`],
+  ["answered, and back", false, [OTHER, PAGE], `of ${PAGE}, again`],
+])("reads again when the page is renamed before it is %s",
+   async (_, fails, names, expected) => {
+    const since = moveMark();
+    const title = () => titleSince(PAGE, since);
+    let reads = 0;
+    expect(await readOwnWrites(() => [title()], async () => {
+      const asked = title();
+      if (++reads > 1) return `of ${asked}${asked === PAGE ? ", again" : ""}`;
+      for (const name of names) followRename(title(), name, false);
+      if (fails) throw new Error("not found");
+      return `of ${asked}`;
+    }, (answer) => answer)).toBe(expected);
+  });

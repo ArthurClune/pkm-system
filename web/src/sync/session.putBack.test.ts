@@ -188,6 +188,7 @@ async function page(name: string, options: PageOptions = {}) {
     forgetLeftovers: vi.fn<OutlineHooks["forgetLeftovers"]>(),
     attachReplay: vi.fn<OutlineHooks["attachReplay"]>(),
     retryPutOffReads: vi.fn<OutlineHooks["retryPutOffReads"]>(),
+    hearPages: vi.fn<OutlineHooks["hearPages"]>(),
     showRefused: vi.fn<OutlineHooks["showRefused"]>(options.showRefused),
     repairSessions: async (onStable: () => void) => { onStable(); },
   };

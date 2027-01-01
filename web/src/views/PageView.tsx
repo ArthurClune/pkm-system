@@ -1,20 +1,21 @@
 // pattern: Imperative Shell
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
+import type { CanonicalTitle } from "../api/brands";
 import { BacklinksSection } from "../components/BacklinksSection";
 import { BlockRefProvider } from "../components/BlockRefProvider";
 import { PageTitle } from "../components/PageTitle";
 import { UnlinkedSection } from "../components/UnlinkedSection";
 import { BlockStampsContext } from "../contexts";
 import { parseBlockUid } from "../ids";
-import { titleFromPathname } from "../paths";
+import { pagePath, titleFromPathname } from "../paths";
 import { useResync } from "../sync/SyncProvider";
 import { substituteMissingDaily } from "../outline/missingPage";
 import { useOutlinePageLoad } from "../outline/useOutlinePageLoad";
 import { PageDueStrip } from "../todos/DueStrip";
 import { stripNote } from "../todos/openTodos";
 import { useTodoFeedRefresh } from "../todos/TodoFeedProvider";
-import { useRestoresHistoryScroll } from "../useHistoryScrollRestore";
+import { keepScroll, useRestoresHistoryScroll } from "../useHistoryScrollRestore";
 import { useScrollFlashTarget } from "../useScrollFlashTarget";
 import { useToday } from "../useToday";
 import { wantsTemplateSeed } from "../templates/pageTemplates";
@@ -26,8 +27,14 @@ export function PageView() {
   const seedState: unknown = location.state;
   const navigate = useNavigate();
   const title = titleFromPathname(pathname);
-  const { payload, error, reload } =
-    useOutlinePageLoad(title, substituteMissingDaily);
+  // In place of the old address, which Back would find nothing under.
+  const follow = useCallback((to: CanonicalTitle) => {
+    // A link just followed is in the address before it is on screen.
+    if (titleFromPathname(window.location.pathname) !== title) return;
+    void navigate(pagePath(to) + hash, { replace: true, state: keepScroll() });
+  }, [navigate, hash, title]);
+  const { payload, error, movedTo, reload } =
+    useOutlinePageLoad(title, substituteMissingDaily, follow);
   const titleRef = useRef<HTMLHeadingElement>(null);
   // The page's own title once it is there: the address may spell it otherwise.
   const page = payload?.page.title ?? title;
@@ -67,7 +74,7 @@ export function PageView() {
   return (
     <BlockRefProvider seed={payload.block_ref_texts}>
       <article className="page">
-        <PageTitle title={payload.page.title} headingRef={titleRef} />
+        <PageTitle title={movedTo ?? payload.page.title} headingRef={titleRef} />
         {/* keyed, so that a notice does not go along to another day */}
         <PageDueStrip key={`due-${payload.page.title}`}
                       title={payload.page.title} titleRef={titleRef} />

@@ -48,11 +48,13 @@ const tally: Tally = new Map();
 const REACH: Reach = {
   per: EXAMPLES,
   // Floors: half the lowest share over 164 unseeded gate runs, 2026-12-27;
-  // of the drawing and of the refetch over 32, 2026-12-28.
+  // of the drawing and of the refetch over 32, 2026-12-28; of the page that
+  // stays loading over 32, 2027-01-01.
   floors: {
     "a batch between a read and its drawing": 0.014,
     "a batch between a read and its outline": 0.045,
     "a batch heard before the page is shown": 0.238,
+    "a page loading, as a write left may have emptied it": 0.013,
     "a page made here shown offline": 0.089,
     "a page made here that another device wrote on": 0.005,
     "a page on screen told of a write left": 0.072,

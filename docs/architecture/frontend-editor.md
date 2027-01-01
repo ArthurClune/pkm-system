@@ -204,8 +204,10 @@ edit off the page until the next write or reconnect.
 Once the socket is known to be down the replica has the last word, an empty
 page included. The exception is a page this tab knows to have had a block that
 the replica may lack (`lacksKnown`). It stays loading while a write to it
-waits. That errs on the safe side: a page this tab emptied while another device
-wrote to it can stay loading until the reconnect.
+waits. Any write an earlier page load left may be to it, since one that deleted
+the page's last block names nothing that is still there (`mayBeEmptied`). That
+errs on the safe side: a page this tab emptied while another device wrote to it
+can stay loading until the reconnect.
 
 #### Batches from other devices
 

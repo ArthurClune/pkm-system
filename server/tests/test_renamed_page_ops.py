@@ -1410,3 +1410,24 @@ def test_with_no_seen_seq_a_link_gone_with_a_page_deleted_later_is_kept(
     assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=None) == []
     assert _note_text(client) == f"{B} x"
     assert _copies(client) == [f"[[{B}]]"]
+
+
+def test_with_no_seen_seq_a_link_is_kept_though_its_page_is_deleted_too(
+        client, post, typed):
+    """The page the sender's link meant is gone as well, so the link that
+    goes is to the page their own first edit made."""
+    typed(f"[[{A}]] k")
+    _rename(client, A, C)
+    typed(f"[[{A}]]")
+    _rename(client, A, B)
+    _delete(client, B)
+    typed(f"[[{C}]] k")
+    _rename(client, C, B)
+    typed("over")
+    _delete(client, B)
+    assert post(_edit(f"[[{A}]] k", f"[[{A}]]"), seen_seq=None) == []
+    assert _note_text(client) == f"[[{B}]]"
+    assert _copies(client) == ["over"]
+    assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=None) == []
+    assert _note_text(client) == f"{B} x"
+    assert sorted(_copies(client)) == sorted(["over", f"[[{B}]]"])

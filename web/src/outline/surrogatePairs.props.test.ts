@@ -19,15 +19,25 @@ import { applySlashCommand, SLASH_COMMANDS, stripTrigger } from "./slashCommands
 const PAGE = canonicalTitleOf("Page");
 const NOW = new Date(2026, 9, 21);
 
+const astralArb = fc.constantFrom(
+  "\u{1F600}", "\u{1D11E}", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}");
 const pieceArb = fc.oneof(
-  { weight: 1, arbitrary: fc.constantFrom(
-    "\u{1F600}", "\u{1D11E}", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}") },
+  { weight: 1, arbitrary: astralArb },
   { weight: 2, arbitrary: fc.constantFrom(
     "e\u0301", "\u00E9", "a", "bc ", " ", "\n", "[[", "]]", "#", " /", "/", "**",
     "__", "(", ")", "[", "]", "`", "\"", "'", "TODO ", "> ") },
 );
 
 const textArb = fc.array(pieceArb, { maxLength: 8 }).map((p) => p.join(""));
+
+/** `pieces` joined, with `astral` put in at `n` when the caret is to stand
+ * inside a pair and they hold none. */
+const withPair = (pieces: string[], mid: boolean, astral: string, n: number): string => {
+  const text = pieces.join("");
+  if (!mid || midPairOffsets(text).length > 0) return text;
+  const at = n % (pieces.length + 1);
+  return [...pieces.slice(0, at), astral, ...pieces.slice(at)].join("");
+};
 
 const isHigh = (u: number): boolean => u >= 0xd800 && u <= 0xdbff;
 const isLow = (u: number): boolean => u >= 0xdc00 && u <= 0xdfff;
@@ -53,12 +63,12 @@ const wf = (text: string): boolean => wellFormed(text) === text;
 let midDraws = 0;
 let draws = 0;
 
-/** A code-unit offset into `text`: inside a pair when `mid` and the text
- * has one, anywhere in [0, length] otherwise. */
+/** A code-unit offset into `text`: inside one of its pairs when `mid`,
+ * anywhere in [0, length] otherwise. */
 function offsetIn(text: string, n: number, mid: boolean): number {
   draws += 1;
   const mids = midPairOffsets(text);
-  if (mid && mids.length > 0) {
+  if (mid) {
     midDraws += 1;
     return mids[n % mids.length];
   }
@@ -66,25 +76,29 @@ function offsetIn(text: string, n: number, mid: boolean): number {
 }
 
 const caseArb = fc.record({
-  text: textArb, a: fc.nat(), b: fc.nat(), midA: fc.boolean(), midB: fc.boolean(),
-}).map(({ text, a, b, midA, midB }) => {
+  pieces: fc.array(pieceArb, { maxLength: 8 }), astral: astralArb, n: fc.nat(),
+  a: fc.nat(), b: fc.nat(), midA: fc.boolean(), midB: fc.boolean(),
+}).map(({ pieces, astral, n, a, b, midA, midB }) => {
+  const text = withPair(pieces, midA || midB, astral, n);
   const x = offsetIn(text, a, midA);
   const y = offsetIn(text, b, midB);
   return { text, selStart: Math.min(x, y), selEnd: Math.max(x, y) };
 });
 
 // A trigger ([[, #, /) with a query after it that holds astral characters,
-// the caret somewhere in that query: inside one of its pairs when it can be.
+// the caret somewhere in that query: half the time inside one of its pairs.
 const queryPieceArb = fc.constantFrom("a", "Zq", "-", "\u{1F600}", "\u{1D11E}");
 const acCaseArb = fc.record({
   pre: textArb, trigger: fc.constantFrom("[[", "#", " /", "/"),
-  query: fc.array(queryPieceArb, { minLength: 1, maxLength: 4 }).map((p) => p.join("")),
+  pieces: fc.array(queryPieceArb, { minLength: 1, maxLength: 4 }),
+  astral: fc.constantFrom("\u{1F600}", "\u{1D11E}"), at: fc.nat(),
   post: textArb, n: fc.nat(), mid: fc.boolean(),
-}).map(({ pre, trigger, query, post, n, mid }) => {
+}).map(({ pre, trigger, pieces, astral, at, post, n, mid }) => {
+  const query = withPair(pieces, mid, astral, at);
   const start = pre.length + trigger.length;
   const text = pre + trigger + query + post;
   const inQuery = midPairOffsets(query).map((i) => start + i);
-  const caret = mid && inQuery.length > 0
+  const caret = mid
     ? inQuery[n % inQuery.length] : start + (n % (query.length + 1));
   return { text, caret };
 });

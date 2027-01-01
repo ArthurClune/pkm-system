@@ -1431,3 +1431,34 @@ def test_with_no_seen_seq_a_link_is_kept_though_its_page_is_deleted_too(
     assert post(_edit(f"[[{A}]]", f"[[{A}]] x"), seen_seq=None) == []
     assert _note_text(client) == f"{B} x"
     assert sorted(_copies(client)) == sorted(["over", f"[[{B}]]"])
+
+
+@pytest.mark.parametrize("between", [False, True],
+                         ids=["at once", "a rename between"])
+@pytest.mark.parametrize("gone", [False, True],
+                         ids=["renamed back", "deleted"])
+def test_with_no_seen_seq_a_rename_inside_a_queue_moves_its_link(
+        client, post, typed, gone, between):
+    """The first edit follows its page to the title the block links. What
+    happened to the page after that counts only for an edit whose walk ends
+    later, as the second's does once the block's own link is renamed."""
+    typed(f"[[{A}]] k")
+    _rename(client, A, B)
+    if gone:
+        typed("over")
+        _delete(client, B)
+    else:
+        _rename(client, B, A)
+    typed(f"[[{B}]] k")
+    first = f"[[{A}]] k y"
+    assert post(_edit(f"[[{A}]] k", first), seen_seq=None) == []
+    assert _note_text(client) == f"[[{B}]] k y"
+    if between:
+        _rename(client, B, C)
+    assert post(_edit(first, f"{first} z"), seen_seq=None) == []
+    if between:
+        assert _note_text(client) == f"{B if gone else f'[[{A}]]'} k y z"
+        assert _copies(client) == [f"[[{C}]] k y"]
+    else:
+        assert _note_text(client) == f"[[{B}]] k y z"
+        assert _copies(client) == []

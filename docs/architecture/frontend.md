@@ -242,6 +242,10 @@ mints one there. A view that scrolls to a target of its own on arrival checks
 `useRestoresHistoryScroll()` first, as PageView does for a `#uid`. Otherwise
 its jump overrides the restored offset.
 
+A navigation that replaces the address of what is on screen, as when its page is
+renamed, passes `keepScroll()` as its state. The offset is then restored as on a
+back.
+
 The hook also records the outgoing offset at `popstate`, because a scroll
 made in the same frame as a back has not yet fired its event. That listener
 must run before react-router's: `BrowserRouter` updates the location in a

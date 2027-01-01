@@ -158,6 +158,13 @@ destroys an unrelated row. A malformed wire id rolls the window back
 (`MalformedTombstoneError`), but a malformed entry in the deferred record is
 only dropped with a warning, because the record outlives the window.
 
+Before the replica has a window the open pages are told of it, so that they
+follow a page that was renamed
+([A page renamed elsewhere](frontend-editor.md#a-page-renamed-elsewhere)). A tab
+with no replica reads the feed for that alone: from its head, as the tab learns
+that it has none, at each `seq` frame that is not a batch's, and as it
+reconnects (`sync/pageFeed.ts`).
+
 ## Applying a window over pending edits
 
 `applyWindow` (`replica/apply.ts`) applies a window in one transaction. A
@@ -407,6 +414,10 @@ edits elsewhere on a page survive a bump.
 | An ack lists skipped ops | always, whatever the replica state | `opQueue.ts` alone, through `readOpsAck` (`onSkipped`, folded as `ops-skipped` by `session.ts`) |
 | A repair or reset succeeds | always | `syncState.ts` |
 | The replica turns ready while disconnected | always, at the mode report, reading the socket status then | `syncState.ts` (`replica-state`) |
+
+A page view also reads again when its page is
+[renamed elsewhere](frontend-editor.md#a-page-renamed-elsewhere), as it goes to
+the new title. That bumps nothing.
 
 A view's resync handler must clear the error its first read left. On an
 offline cold start that read can fail with `OfflineError` before the replica

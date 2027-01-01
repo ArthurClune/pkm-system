@@ -1,11 +1,11 @@
 ---
 # pkm-6lxk
 title: A redone delete takes another device's word that a notice's Undo had just put back, with no copy
-status: todo
+status: completed
 type: bug
 priority: low
 created_at: 2027-01-01T13:24:45Z
-updated_at: 2027-01-01T13:24:45Z
+updated_at: 2027-01-01T16:17:03Z
 ---
 
 The undo property fails now and then, on `main` as it was before the page-rename work too, with
@@ -44,5 +44,33 @@ It has the same parts, in 18 steps. That it is the same fault is likely but not 
 
 Whether a copy is owed. This tab took the word out itself and put it back itself by the notice's Undo, so its user has seen it. The model clears that debt for a word whose return was refused, and for one another device deleted (`owed` in `undoRun.ts`), and may lack this third case. If a copy is owed, the product is wrong: see `copy_unless` in docs/architecture/write-path.md.
 
-- [ ] Say which of the two it is
-- [ ] Fix the product with the example as a unit test, or the model with the reason in the commit
+- [x] Say which of the two it is
+- [x] Fix the product with the example as a unit test, or the model with the reason in the commit
+
+## Summary of Changes
+
+Symptom: the undo property fails now and then with
+`copy: none of [{"id":3,"under":2,"key":0,"text":"n1a x2"}]`.
+
+The model was wrong; the app is unchanged. This tab had replaced the other
+device's word and then put it back itself, so its user had it on screen both
+times. `placed_by` in docs/architecture/contracts/write-path.md, Block authors,
+says that the redo of a delete then owes no copy. The model cleared that debt
+only while the word's return was refused, and owed it again once the return
+arrived.
+
+Both sightings are this one fault. It needs no race: the word put back first,
+and the delete made again after, was judged wrong too. So was a third way,
+where an undo put the word back and the redo of that was refused.
+
+`putBack` in undoRun.ts replaces `refusedBack`: no copy is owed of a word that
+this tab cut and put back, until another device writes in its block. The undo of
+a block's making still owes one. A scene reaches both sides of the rule, each
+with a floor, and a mutant keeps a needless copy. The reason is now in
+docs/architecture/write-path.md, Block authors.
+
+One order is open to argument, and was left as the contract has it. When the
+redo is pressed first and the notice's Undo while that redo still waits for its
+page, the word comes back and goes with the block. Had the redo been sent
+already, the put-back text would land on the daily note as an edit to a deleted
+block.

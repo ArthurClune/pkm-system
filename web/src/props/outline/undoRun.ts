@@ -173,6 +173,33 @@ const unwriteScene: fc.Arbitrary<Step[]> = fc.record({
   { t: "write", block: 0, at, how: "cut", stored: isStored },
   ...(back > 0 ? [{ t: "unwrite", stored: isStored } as const] : []),
   ...DELIVERED, ...replayed("undo")]);
+/** A word that another device put in a new block, cut here and put back once
+ * the block was deleted and that undone. The redo of the delete then takes it:
+ * pressed before the word is back or after, perhaps with another device's
+ * write in the block between. */
+const putBackScene: fc.Arbitrary<Step[]> = fc.record({
+  stored, at: fc.nat({ max: 2 }), how: fc.constantFrom<How>("swap", "cut"),
+  by: fc.constantFrom("notice", "early", "undo"),
+  others: fc.array(fc.record({ t: fc.constant("other" as const), ...aim,
+                               block: fc.constant(0) }), { maxLength: 1 }),
+}).map(({ stored: isStored, at, how, by, others }): Step[] => {
+  const change = { block: 0, at, how, stored: isStored };
+  const unwrite: Step = { t: "unwrite", stored: isStored };
+  const last: Step[] = by === "early"
+    ? [{ t: "redo" }, unwrite, ...DELIVERED, { t: "limit" },
+       { t: "answer", late: true }]
+    : by === "notice" ? [unwrite, ...DELIVERED, ...others, ...replayed("redo")]
+      : [...replayed("undo"), ...DELIVERED, ...others, { t: "redo" },
+         { t: "limit" }, { t: "answer", late: true }, { t: "refuse" },
+         ...replayed("redo")];
+  return [
+    { t: "make", block: 0, stored: isStored }, ...DELIVERED,
+    { t: "other", block: 0, at, how: "add" },
+    by === "undo" ? { t: "edit", ...change, with: null }
+      : { t: "write", ...change },
+    { t: "remove", block: 0, stored: isStored }, ...replayed("undo"),
+    ...DELIVERED, ...last, ...DELIVERED];
+});
 /** A new block, perhaps with another under it, that another device moves to
  * another page and perhaps writes in. */
 const awayScene: fc.Arbitrary<Step[]> = fc.record({
@@ -242,6 +269,7 @@ export const exampleArb: fc.Arbitrary<Example> = fc.record({
     { weight: 1, arbitrary: cutScene },
     { weight: 3, arbitrary: backScene },
     { weight: 1, arbitrary: unwriteScene },
+    { weight: 1, arbitrary: putBackScene },
     { weight: 1, arbitrary: awayScene },
     { weight: 1, arbitrary: goneScene },
     { weight: 1, arbitrary: movedScene },
@@ -374,25 +402,29 @@ export async function runUndo(
   const settledFor = new Set<string>();
   /** Those that an edit here took out. */
   const cut = new Set<string>();
-  /** Those of them that the server refused to have put back since. A replay
-   * can still put a block back as this tab showed it, with the word in it. */
-  const refusedBack = new Set<string>();
+  /** Those of them that a write of this tab's then put back, while no other
+   * device has written in their block since. */
+  const putBack = new Set<string>();
+  /** Those that one has. */
+  const sharedSince = new Set<string>();
   /** Those that another device deleted with their block. */
   const goneThere = new Set<string>();
   /** Those that another device wrote and that a replay owes a copy of. The
-   * redo of a delete owes none for the two above: each was taken out by
-   * someone who saw it, and is only there because this tab put it back. */
+   * redo of a delete owes none for one put back here or deleted there: each
+   * was taken out by someone who saw it, and is only there because this tab
+   * put it back. */
   const owed = (isRedoneDelete: boolean) => new Set([...theirs].filter((word) =>
     !settledFor.has(word) && !(isRedoneDelete
-      && (refusedBack.has(word) || goneThere.has(word)))));
+      && (putBack.has(word) || goneThere.has(word)))));
   const wordsOn = (page: Page) =>
     new Set(page.flatMap((row) => wordsOf(row.text)));
   /** The server gets the write. */
   const land = (write: Write) => {
     const had = server;
     write.meets(had, serverTakes(write.ops, TAB));
-    if (!write.refusable) return;
-    for (const word of wordsOn(server)) refusedBack.delete(word);
+    for (const word of wordsOn(server)) {
+      if (cut.has(word) && !wordsOn(had).has(word)) putBack.add(word);
+    }
   };
   /** The blocks that another device changed ever, and since an undo last put
    * them back. */
@@ -606,6 +638,11 @@ export async function runUndo(
       const rows = subtreeOf(page, id);
       if (rows.length === 0) return;
       const rule = copyOf(edit, rows, owed(kind === "redo"), touched[kind]);
+      const unsettled = new Set([...putBack].filter((w) => !settledFor.has(w)));
+      if (kind === "redo"
+        && copyOf(edit, rows, unsettled, touched[kind]) === "must") {
+        reached.add("a delete's redo takes a word put back here");
+      }
       if (keeps) {
         for (const row of rows) {
           for (const word of wordsOf(row.text)) settledFor.add(word);
@@ -616,6 +653,10 @@ export async function runUndo(
         reached.add(`${what} takes another device's words`);
         if (rows.some((row) => wordsOf(row.text).some((w) => cut.has(w)))) {
           reached.add("words that this tab had cut are in it");
+        }
+        if (kind === "redo" && rows.some((row) =>
+          wordsOf(row.text).some((w) => sharedSince.has(w)))) {
+          reached.add("one put back here, its block written in since");
         }
         if (rows.slice(1).some((row) => wordsOf(row.text)
           .some((word) => theirs.has(word)))) {
@@ -929,6 +970,9 @@ export async function runUndo(
         const on = { ...s, block: aimed(server, s.block) };
         theirs.add(`x${made}`);
         touch(on.block);
+        for (const word of wordsOf(textOf(server, on.block))) {
+          if (putBack.delete(word)) sharedSince.add(word);
+        }
         const [after, { from }] = edited(server, on, `x${made}`);
         serverTakes(textOps(after, [on.block]), OTHER);
         if (from !== null && !wordsOf(textOf(server, on.block)).includes(from)) {
@@ -1000,7 +1044,6 @@ export async function runUndo(
           first.state = "refused";
           for (const word of wordsOn(putAll(server, first.ops))) {
             if (cut.has(word) && !wordsOn(server).has(word)) {
-              refusedBack.add(word);
               reached.add("a word cut here stays off, its return refused");
             }
           }

@@ -1,11 +1,11 @@
 ---
 # pkm-yzer
 title: Tests that draw random cases fail by chance when a run draws too few of one kind
-status: in-progress
+status: completed
 type: bug
 priority: normal
 created_at: 2027-01-01T10:24:51Z
-updated_at: 2027-01-01T11:48:14Z
+updated_at: 2027-01-01T16:19:47Z
 ---
 
 Six tests each failed once or a few times with the product right. Each counts how
@@ -17,8 +17,8 @@ One cause, so one piece of work: have the generator build the case, and then
 measure the floor again over many runs. Do not only lower a floor: without the
 case, the test proves nothing about it.
 
-- [ ] Each test below reaches its case in every one of many runs, by building it
-- [ ] Look for other counts in `*.props.test.ts` and in the property suites that
+- [x] Each test below reaches its case in every one of many runs, by building it
+- [x] Look for other counts in `*.props.test.ts` and in the property suites that
       stand as near to their floor
 
 ## test_the_lazy_plan_equals_the_eager_one can miss its own floor for work refusals
@@ -57,11 +57,11 @@ examples. Other labels of `test_ops` swing as much: in 52 runs "reuse" went from
 
 ### To settle
 
-- [ ] Why the share swings so much: does Hypothesis stay near one early
+- [x] Why the share swings so much: does Hypothesis stay near one early
       example, or is the path only reached through a rare pair of ops
-- [ ] Make the strategies draw these two paths more evenly: a delete after a move
+- [x] Make the strategies draw these two paths more evenly: a delete after a move
       into the block, and a page delete blocked by a page used as an attribute
-- [ ] Measure the floors again after that. Do not just lower them
+- [x] Measure the floors again after that. Do not just lower them
 
 ## A server property''s mutant survives by chance: another client''s words
 
@@ -71,9 +71,9 @@ It is chance and not one change: with 60 examples and the seeds 1 to 20 (`--hypo
 
 A passing run can take over three minutes, so more examples would make the gate slower. The test needs the case to come up more often. `test_ops_asks_about_every_block_that_goes` had the same trouble, and the machine now builds its case itself in some steps.
 
-- [ ] Have the machine build the case: one client's block, another client's words in it, then an undo or redo that deletes it
-- [ ] Give it a floor
-- [ ] With 60 examples and the seeds 1 to 20 the mutant is caught each time
+- [x] Have the machine build the case: one client's block, another client's words in it, then an undo or redo that deletes it
+- [x] Give it a floor
+- [x] With 60 examples and the seeds 1 to 20 the mutant is caught each time
 
 ## The queue property can miss its floor for a discarded failed mark
 
@@ -95,8 +95,8 @@ leave the queue wrong unseen.
 
 It is chance: over 200 repeats the count went from 100 to 156, with most near 135, and one of the 200 would have failed.
 
-- [ ] Lower the bound to about half the lowest count, as the property suites do for their floors, or fix the seed
-- [ ] Look for other counts in `*.props.test.ts` that stand as near to their bound
+- [x] Lower the bound to about half the lowest count, as the property suites do for their floors, or fix the seed
+- [x] Look for other counts in `*.props.test.ts` that stand as near to their bound
 
 ## validateOutlineFocus''s caret test can fail by chance: midPair: expected 8 to be greater than 8
 
@@ -106,4 +106,82 @@ It is chance: over 200 repeats the count went from 100 to 156, with most near 13
 
 The test counts how many of its 500 random examples reach each case, and wants more than 8 that put the caret inside a surrogate pair. That run drew exactly 8. The file run alone afterwards passed 60 times out of 60, so it is rare. The floor was set from 26 runs, whose lowest count was 17.
 
-- [ ] Make the case common enough to count on, or run more examples; do not only lower the floor
+- [x] Make the case common enough to count on, or run more examples; do not only lower the floor
+
+## Summary of Changes
+
+Symptoms, as they were seen: `AssertionError: ('work', 18, 2000)`; `delete:
+after a move into it: 10 of 1056 examples, under the floor 0.013`; `delete page
+blocker: used_as_attribute: 22 of 428 examples, under the floor 0.063`; `mutant
+survived` in `test_ops_notes_another_clients_words`; a missed floor for
+`discard of a failed mark, no repair running`; `expected 95 to be greater than
+100` in `surrogatePairs.props.test.ts`; `midPair: expected 8 to be greater
+than 8` in `validateOutlineFocus.props.test.ts`.
+
+Cause on the server: Hypothesis runs up to six variants of each example that it
+draws, so 1,000 examples hold about 200 separate ones, and a label's share
+swings with them. In a state machine it also turns each rule off for whole
+examples, so a case that one rule owns is missing from many in a row. Cause on
+the web: the case needed several independent draws to agree.
+
+Each generator now builds its case in a share of the examples and leaves the
+draws around it free. Lowest and median are shares of the examples, or counts
+where the test counts.
+
+| Test | Case | Before: lowest, median | After: lowest, median | Seeds before, after | Floor |
+|---|---|---|---|---|---|
+| unlink oracle | work refusal | .0135, .0245 | .0605, .0950 | 60, 120 | .01 to .03 |
+| `test_batch_marks` | after a move into it | .0226, .0471 | .1123, .1633 | 120, 120 | .013 to .056 |
+| `test_ops` | used_as_attribute | .195, .379 | .306, .558 | 52, 54 | .049 to .153 |
+| `test_ops` | another client wrote in it | no label | .203, .308 | 54 | new, .101 |
+| queue property | discard of a failed mark | .0008, .0014 | .0047, .0064 | 59, 69 | .0004 to .002 |
+| queue property | retryMarks | .0005, .0014 | .0048, .0066 | 59, 69 | .0003 to .002 |
+| surrogate pairs | caret in a pair, of 600 | 115, 134 | 167, 195 | 52, 200 | 100, kept |
+| `validateOutlineFocus` | midPair, of 500 | 9, 17 | 42, 56 | 52, 200 | 8 to 15 |
+| `visibleUids` | hiddenFocus, of 300 | 16, 33 | 38, 59 | 52, 200 | 12 to 15 |
+
+`test_ops` was measured after the change without its invariants, which leaves
+the draws the same. Its "before" figures are the ones above in this bean.
+
+The mutant `test_ops_notes_another_clients_words` survived 5 of the seeds 1 to
+20 with 60 examples. It is now caught on all of 1 to 21, in under five seconds.
+`test_ops` takes about 7% longer, and that mutant's test seconds, not minutes.
+
+The rule is in docs/architecture/checks.md, Property gate: the generator builds
+a case that has a floor, and no single rule of a machine owns it.
+
+### Counts still near their floor
+
+| Count | Floor | Lowest | Seeds |
+|---|---|---|---|
+| `test_ops`, update_text hash: stale | .332 | .416 | 54 |
+| `test_ops`, update_text: identical, its links moved | .049 | .064 | 54 |
+| `localSearch`, hits | 160 | 202 | 52 |
+| `localSearch`, astralBefore | 15 | 20 | 52 |
+| `pageRead`, an answer that comes after a later edit | .07 | .100 | 3 |
+| `assets`, the two nearest | 150, 300 | 217, 463 | 52 |
+| `feed`, settled with no load wanted | .057 | .089 | 30 |
+| `feed`, typing delivered during a load | .047 | .074 | 30 |
+| queue, late claim: while lane is held | .0007 | .0011 | 69 |
+
+`astralBefore` is the likeliest of these to fail by chance. Starting a third of
+the slices at an astral character did not help it: over 200 seeds the lowest
+was 18. That change was dropped. The suites `ops`, `outline` and `sync` were
+not measured, and `draft` and `pageRead` only on three seeds.
+
+### Failures found on the way, not about reach
+
+The survey met three. The queue's order failure became pkm-goj1. Two are open,
+and in neither is it settled whether the product or the model is wrong:
+
+- **The undo property loses a copy.** `copy: none of [{"id":4,...,"text":"n6a
+  x7"}]`: a delete takes another device's word and asks for no copy. 1 of 30
+  seeds. `proptest/check.sh web --seed 28 --path '15154:3:1:5:4:5:10:10:3:2:15:15:15:4:14:15:20:20:21:21:27:25:29:28:31:31:37:40:40:40:43:34' --file outline/undo.prop.ts`.
+  Cut to 18 steps, no replica: make(0, stored); deliver; gone(0); undo; make(0);
+  deliver; other(0, at 3, swap); write(0, at 1, swap); remove(0); undo; deliver;
+  deliver; redo; answer(late); answer(late); limit; answer(late); unwrite.
+- **The queue's poison hold never lifts.** `not quiescent after 60 rounds: ...
+  held poison`. Six commands given to `runQueueExample` show it each time:
+  edit(ok, bad, mark fails); recoveryStart; resetEnd; edit(ok, bad);
+  recoveryStart; recoveryFlush. 1 of 70 seeds of the new generator, and the six
+  commands also fail on a tree without it.

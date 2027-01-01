@@ -3,7 +3,7 @@
 title: Edits stop reaching the server, with no banner, when the local database's worker stops answering
 status: todo
 type: bug
-priority: normal
+priority: deferred
 created_at: 2027-01-01T16:04:52Z
 updated_at: 2027-01-01T17:15:42Z
 ---
@@ -34,7 +34,11 @@ Each call to the worker times out after 30 s (`createRpcClient`, web/src/replica
 
 Once the database is open, the worker's own code never waits except for a recovery hold, which expires. So a hang then needs a fault in the browser or in the file system under it.
 
-## Proposed fix, to be decided
+## Why it is deferred
+
+Decided by Arthur on 2027-01-01. It has not been seen to happen by itself, nothing is lost, and a reload sends everything. Take it up on a sighting in real use: edits that do not reach another device, with no banner, until a reload. An iPad after sleep is the case to watch.
+
+## Proposed fix, if it is taken up
 
 Tell the user when edits wait, the app is connected, nothing holds delivery, and the count of unsent changes has not fallen for a minute. The banner offers Reload, and goes as soon as an edit is delivered. Count checks, not time, so that a sleep adds one check at most. No order of sending changes.
 
@@ -44,6 +48,6 @@ A trial of this worked in the browser for a dead worker and for a busy one. It i
 
 - [x] What happens past the first time-outs, and whether it ever ends by itself
 - [x] How it can happen in real use, as far as it can be tried without a real iPad
-- [ ] Decide on the banner, its wording and the minute
+- [x] Decide on the banner: deferred. Its wording and the minute are open
 - [ ] The user is told within a reasonable time, with the Reload that cures it, and a worker that is only slow raises no false alarm
 - [ ] Property tests for the new state

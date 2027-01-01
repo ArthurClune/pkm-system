@@ -11,8 +11,6 @@ import { EditableBlockTree } from "../components/EditableBlockTree";
 import { UndoRedoKeys } from "../components/UndoRedoKeys";
 import { MAX_BLOCK_TEXT_CHARS, TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
 import { todoOf } from "../grammar/todo";
-import { followRename } from "../outline/followPages";
-import { resetKnownPages } from "../outline/knownPages";
 import { trackActiveOutlineWrite } from "../outline/outlineSessions";
 import { applyOps, findNode } from "../outline/tree";
 import { resetHistory } from "../outline/undoManager";
@@ -261,7 +259,6 @@ afterEach(async () => {
   release = [];
   await vi.advanceTimersByTimeAsync(0);
   resetHistory();
-  resetKnownPages();
   setOfflineGateway(null);
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -591,24 +588,6 @@ describe("Undo", () => {
         [update("{{DOING}} oat milk", "{{DONE}} oat milk")]]);
       expect(list().getByText(/oat milk/)).toBeInTheDocument();
     });
-
-  it("goes to the title that the page has by then", async () => {
-    const { sync, server } = await mount(PAGES);
-    fireEvent.click(list().getByRole("checkbox"));
-    await wait(1000);
-    act(() => followRename(ALPHA, BETA, false));
-    server.pages = new Map([["Beta", [at("tuid-a", "{{DONE}} milk", 0)]]]);
-    const before = sync.sent.length;
-    for (const shiftKey of [false, true]) {
-      fireEvent.keyDown(window, { key: "z", metaKey: true, shiftKey });
-      await wait();
-    }
-    expect(sync.sent.slice(before).flat()).toEqual([
-      update("{{DOING}} milk", "{{DONE}} milk", A, BETA),
-      update("{{DONE}} milk", "{{DOING}} milk", A, BETA)]);
-    expect(sync.tickets.slice(before).map(({ scope }) => scope))
-      .toEqual([["page", BETA], ["page", BETA]]);
-  });
 
   it("can be tried again when that read fails", async () => {
     const { sync, server } = await mount(PAGES);

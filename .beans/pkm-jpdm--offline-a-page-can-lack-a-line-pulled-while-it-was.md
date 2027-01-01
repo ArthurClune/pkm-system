@@ -1,11 +1,11 @@
 ---
 # pkm-jpdm
 title: Offline, a page can lack a line pulled while it was being read
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-27T14:08:13Z
-updated_at: 2026-12-27T14:08:13Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 ## Symptom
@@ -39,3 +39,9 @@ socket's state at both ends.
 The page-read property suite accepts this: `pageKnown` in
 web/src/props/outline/pageReadHarness.tsx judges an offline page by the replica
 as it was asked, and says so. A fix takes that out.
+
+## Reasons for Scrapping
+
+Accepted. It puts itself right at the reconnect. It takes a socket that comes up, pulls and goes down within one read of the replica. The page-read property goes on judging an offline page by the replica as it was asked (`pageKnown`).
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

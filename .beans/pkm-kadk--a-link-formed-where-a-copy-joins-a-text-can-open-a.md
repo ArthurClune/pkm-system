@@ -1,11 +1,11 @@
 ---
 # pkm-kadk
 title: A link formed where a copy joins a text can open another page
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-31T18:14:12Z
-updated_at: 2026-12-31T18:14:12Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 A stale edit can hold a `((ref))` inside a link's brackets, to a block whose
@@ -30,3 +30,9 @@ reads as already moved.
 - [ ] The property has to draw a `((ref))` inside brackets before it can
       check this; no strategy does today
 - [ ] Turn `test_a_link_formed_beside_one_of_its_title_is_not_moved` round
+
+## Reasons for Scrapping
+
+Accepted limit. No words are lost. It takes a `((ref))` typed inside link brackets, a rename and a title used again. The contract's How old a text is has the row.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

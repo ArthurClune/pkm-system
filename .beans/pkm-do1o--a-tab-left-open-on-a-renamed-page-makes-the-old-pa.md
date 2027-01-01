@@ -3,9 +3,9 @@
 title: A tab left open on a renamed page makes the old page again when a line is added
 status: todo
 type: bug
-priority: low
+priority: normal
 created_at: 2027-01-01T03:29:35Z
-updated_at: 2027-01-01T03:29:35Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 A tab stays on `/page/<old title>` after another device renames the page. It

@@ -1,11 +1,11 @@
 ---
 # pkm-2gg3
 title: Offline after a flapping link, an open page can lack a change this device has already pulled
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-27T08:44:32Z
-updated_at: 2026-12-27T08:44:32Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 ## Symptom
@@ -75,3 +75,9 @@ every batch the tree has.
 - [ ] Take the replica's page when it holds all that the tree has
 - [ ] Lines being typed in still stay when the replica lacks them
 - [ ] Remove the skip in the page-read model, for lines and for text
+
+## Reasons for Scrapping
+
+Accepted. It puts itself right at the reconnect, or when the page is opened again. It takes a link that comes and goes within one request.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

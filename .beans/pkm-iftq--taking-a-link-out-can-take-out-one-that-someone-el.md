@@ -3,9 +3,9 @@
 title: Taking a link out can take out one that someone else typed in its place
 status: todo
 type: bug
-priority: low
+priority: normal
 created_at: 2027-01-01T04:22:22Z
-updated_at: 2027-01-01T04:22:22Z
+updated_at: 2027-01-01T10:24:52Z
 ---
 
 An edit that takes a link out can take out a link that someone else typed in

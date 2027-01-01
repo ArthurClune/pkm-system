@@ -1,11 +1,11 @@
 ---
 # pkm-ppws
 title: An undo that deletes a line can keep a copy that nobody needs
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-28T00:12:29Z
-updated_at: 2026-12-28T16:37:00Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 An undo or redo that deletes a block has the server keep a copy when another
@@ -43,3 +43,9 @@ gone:
 - [x] The cases chosen have a test each
 - [ ] Decide whether the case that is left is worth closing: the server would have
       to take the record of the block whose text it copies in
+
+## Reasons for Scrapping
+
+Accepted. Nothing is lost: one copy too many, after an undo of a line that took in a deleted block's text. The rule is that a copy too many loses nothing (docs/architecture/write-path.md, Block authors).
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

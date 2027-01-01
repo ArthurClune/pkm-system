@@ -1,11 +1,11 @@
 ---
 # pkm-27ze
 title: An older block joined into a new line can go with it, with no copy
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-28T00:12:28Z
-updated_at: 2026-12-28T16:37:00Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 An older block that is joined into a new line can be lost with that line, with no copy. The older block may hold another device's words.
@@ -30,3 +30,9 @@ It needs a write that history does not have, on those very words, so it is rare.
 - [ ] The undo property joins blocks, with a mutant that is caught
 - [ ] The table of events in contracts/write-path.md, Block authors, has the
       row, and shared/fixtures/block_authors.json the case
+
+## Reasons for Scrapping
+
+Accepted, knowing that words can be lost with no copy. It takes a block joined into a new line, a write to the joined words that history does not have (a query cell or the Link button), and three undos.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

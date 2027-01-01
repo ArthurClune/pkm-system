@@ -1,11 +1,11 @@
 ---
 # pkm-9m73
 title: Undoing moves in a second tab can leave a block one place off
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-27T22:55:07Z
-updated_at: 2026-12-28T00:12:48Z
+updated_at: 2027-01-01T10:24:51Z
 ---
 
 In a second tab, undoing moves can leave a block one place off. No text is lost. A second tab has no replica, so an undo there puts the tab's own waiting writes on the server's answer (`readOwnWrites`), and the answer does not say which of them it has.
@@ -35,3 +35,9 @@ The undo property already reaches the first case ("a move put on an answer that 
 
 
 A text of this tab that waits is put on such an answer twice as well. It then hides what came after it, so a delete made next can leave a copy that nobody needs. The property found that, and does not judge it while `twice` holds.
+
+## Reasons for Scrapping
+
+Accepted. No text is lost: a block is one place off. It takes a second tab, and a server that takes over two seconds to answer or is out of reach. The undo property goes on passing over the order there (`twice` in web/src/props/outline/undoRun.ts).
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

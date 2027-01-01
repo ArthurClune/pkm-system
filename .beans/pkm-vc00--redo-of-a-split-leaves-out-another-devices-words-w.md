@@ -1,11 +1,11 @@
 ---
 # pkm-vc00
 title: Redo of a split leaves out another device's words when its first line was deleted
-status: todo
+status: scrapped
 type: bug
 priority: low
 created_at: 2026-12-28T00:39:08Z
-updated_at: 2026-12-28T00:39:08Z
+updated_at: 2027-01-01T10:24:51Z
 parent: pkm-1aqj
 ---
 
@@ -24,3 +24,9 @@ was recorded, not as it was found.
 - [ ] The row "The rest, when the page lacked a block that the replay changes" in
       docs/architecture/contracts/frontend-editor.md, the undo model and a mutant
       go with it
+
+## Reasons for Scrapping
+
+Accepted. No words are lost: the other device's words are in the copy on the daily note, and not on the page. It takes a split, and another device that writes in one half and deletes the other before the redo.
+
+Decided with Arthur on 2027-01-01, in a pass over the open sync beans. Take it up again if it is seen in use.

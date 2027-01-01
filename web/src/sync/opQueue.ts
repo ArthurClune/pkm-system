@@ -822,15 +822,11 @@ export function createOpQueue(replica: Replica, deps: OpQueueDeps = {}): OpQueue
       // can be delivered and nothing durable can still stand ahead of a
       // retained entry FOR THIS SESSION.
       //
-      // This does not hold across sessions: a later session with a working
-      // replica replays the deferred durable rows, and by then they are
-      // strictly behind the lane ops this session already delivered. That
-      // ordering is defensible rather than merely accepted, because both
-      // choke points stamp the guards: base_text_hash on update_text and
-      // base_subtree_hash on delete. The durable row's hash was taken against
-      // a tree that is now stale, so the server lands its texts under a
-      // daily-note `[[conflict]]` header instead of silently overwriting or
-      // deleting the newer lane op's work.
+      // A later session sends the rows left in the replica, behind the lane
+      // ops delivered here. An older text then takes its line, and the hash
+      // guards (base_text_hash, base_subtree_hash) have the server keep the
+      // newer in a conflict copy. An accepted limit:
+      // docs/architecture/sync-recovery.md, Rows left in a replica that died.
       //
       // pendingCount is deliberately NOT zeroed: durable rows persisted
       // before the replica died are genuinely undelivered and belong in the

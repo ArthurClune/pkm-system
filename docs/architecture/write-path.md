@@ -189,7 +189,11 @@ edit's own text lands there.
 
 `delete` may carry `base_subtree_hash`. On a mismatch the delete still wins,
 after copying the subtree's text into a conflict entry. Order and nesting are
-not hashed, so a reorder does not diverge it.
+not hashed, so a reorder does not diverge it. Nor does what a rename or page
+delete made of the subtree's links: the server compares the hash with the texts
+it [takes back](contracts/write-path.md#what-a-deleting-device-showed) as well.
+No word that the device did not show goes without a copy. Anything in doubt
+keeps one.
 
 The `page_title` hint never changes whether or where an edit applies, and
 `find_op_title_violation` never reads it. A header never links a page that
@@ -443,6 +447,7 @@ for minutes.
 | renaming them | the text it reads plus the text it makes, since a longer title grows every link |
 | putting in the copies for `((ref))`s (`stale_text._fill_refs`) | each text read or built, once for each time it is gone through |
 | the [step](#bringing-a-text-up-to-date) an op leaves (`stale_text._op_step_chars`) | each row's uid and copy, plus `ROW_CHARS` |
+| a deleted subtree [taken back](contracts/write-path.md#what-a-deleting-device-showed) (`rewrite_log.rewrites_of_blocks`) | `ROW_CHARS` for each row of its blocks, and the length of its texts |
 | the block's text, read for [a link typed back](#a-link-typed-back) | its length |
 | finding a text's titles and following them | nothing; a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a move or delete of a large subtree, which rewrites or hashes every descendant | nothing |

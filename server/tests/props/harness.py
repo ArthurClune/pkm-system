@@ -36,7 +36,8 @@ DAILY_TITLE = title_for_date(FROZEN_NOW.date())
 # Per-test example counts under the `merge` profile. They set how long
 # `proptest/check.sh server` takes, so raise one only for what it reaches.
 MERGE_EXAMPLES: dict[str, int] = {"smoke": 4, "ops_state": 380,
-                                 "typed_back": 600, "planner": 1050,
+                                 "typed_back": 600, "deleted_offline": 500,
+                                 "planner": 1050,
                                  "marks": 1000,
                                  "unlink": 1000, "assistant_turn": 1000}
 

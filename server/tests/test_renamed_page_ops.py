@@ -17,6 +17,7 @@ from pkm.database import connect
 from pkm.server import ops_apply
 from pkm.server.config import Config
 from pkm.server.ops_core import placed_on, placing_title
+from pkm.server.stale_text import ROW_CHARS
 from pkm.server.sync_meta import latest_seq
 from pkm.test_data.ids import (canonical_title_of, order_idx_of,
                                raw_title_of, seq_of, uid_of)
@@ -1520,13 +1521,26 @@ def test_past_an_own_step_with_two_ages_a_users_link_is_kept(
     assert _copies(client) == [B, *([f"[[{B}]]"] if by_user else [])]
 
 
+def _drop(uid: BlockUid, *texts: tuple[BlockUid, str]) -> dict:
+    """A delete of `uid` by a device that shows `texts` for it and every
+    block under it."""
+    return {"op": "delete", "uid": uid, "base_subtree_hash": subtree_hash(texts)}
+
+
+DELETED = "[[conflict]] [[Papers]] — deleted while edited elsewhere"
+
+
+def _type(post: Post, uid: BlockUid, base: str, text: str) -> None:
+    """Another user, online, types over a line."""
+    assert post({"op": "update_text", "uid": uid, "text": text,
+                 "base_text_hash": text_hash(base)},
+                seen_seq=None, device="other") == []
+
+
 @pytest.mark.parametrize("gone", [False, True], ids=["renamed", "deleted"])
 @pytest.mark.parametrize("history", ["made", "edited", "untouched"])
-def test_a_guarded_delete_keeps_a_copy_where_the_server_moved_a_link(
+def test_a_guarded_delete_keeps_no_copy_where_the_server_moved_a_link(
         client, post, seeded_config, history, gone):
-    # A needless copy, accepted for now: nobody else has typed. The delete's
-    # hash is of the texts as the device has them, and neither the events
-    # nor the steps are asked where its links went.
     first, sent = f"[[{A}]] a", f"[[{A}]] ab"
     if history == "made":
         queue = [_create(LINE, sent, "Papers")]
@@ -1541,12 +1555,139 @@ def test_a_guarded_delete_keeps_a_copy_where_the_server_moved_a_link(
         _delete(client, A)
     else:
         _rename(client, A, B)
-    assert post(*queue, {
-        "op": "delete", "uid": LINE,
-        "base_subtree_hash": subtree_hash([(LINE, sent)])},
-        seen_seq=seen) == []
+    assert post(*queue, _drop(LINE, (LINE, sent)), seen_seq=seen) == []
     assert _texts(client, "Papers") == []
-    landed = sent.replace(f"[[{A}]]", A if gone else f"[[{B}]]")
-    assert _notes(client) == [(
-        "[[conflict]] [[Papers]] — deleted while edited elsewhere", [landed])]
+    assert _notes(client) == []
     assert _outline(client, A) is None
+
+
+@pytest.fixture()
+def family(post: Post) -> list[tuple[BlockUid, str]]:
+    """A line and its child on Papers, each with a link, as every device
+    shows them."""
+    texts = [(LINE, f"[[{A}]] a"), (CHILD, f"[[{AI}]] b")]
+    post(_create(LINE, texts[0][1], "Papers"),
+         _create(CHILD, texts[1][1], "Papers", LINE),
+         seen_seq=None, device="other")
+    return texts
+
+
+def test_a_delete_keeps_no_copy_where_only_a_child_was_changed(
+        client, post, family, seeded_config):
+    seen = _head(seeded_config)
+    _rename(client, AI, C)
+    assert post(_drop(LINE, *family), seen_seq=seen) == []
+    assert (_texts(client, "Papers"), _notes(client)) == ([], [])
+
+
+def test_a_delete_follows_each_block_back_through_its_own_renames(
+        client, post, family, seeded_config):
+    seen = _head(seeded_config)
+    _rename(client, A, B)
+    _rename(client, AI, C)
+    _rename(client, B, "Meta")
+    assert post(_drop(LINE, *family), seen_seq=seen) == []
+    assert (_texts(client, "Papers"), _notes(client)) == ([], [])
+
+
+def test_a_delete_finds_the_text_its_client_sent_before_it_synced(
+        client, post, seen, seeded_config):
+    """The line was made before the rename and was still unsent at the sync
+    that told of it, so the device shows its text as typed."""
+    _rename(client, A, B)
+    synced = _head(seeded_config)
+    assert post(_create(LINE, f"[[{A}]] a", "Papers"), seen_seq=seen) == []
+    assert post(_drop(LINE, (LINE, f"[[{A}]] a")), seen_seq=synced) == []
+    assert (_texts(client, "Papers"), _notes(client)) == ([], [])
+
+
+@pytest.mark.parametrize("when", ["before", "after", "both sides"])
+def test_a_delete_keeps_words_typed_since(
+        client, post, family, seeded_config, when):
+    seen, (line, child) = _head(seeded_config), family
+    now = child[1]
+    if when != "after":
+        now += " more"
+        _type(post, CHILD, child[1], now)
+    _rename(client, AI, C)
+    now = now.replace(AI, C)
+    if when != "before":
+        _type(post, CHILD, now, now + " and more")
+        now += " and more"
+    assert post(_drop(LINE, *family), seen_seq=seen) == []
+    assert _outline(client, "Papers") == []
+    assert _notes(client) == [(DELETED, [line[1]])]
+    day = _outline(client, title_for_date(date.today()))
+    assert day is not None and day[-1][1] == [(line[1], [(now, [])])]
+
+
+@pytest.mark.parametrize("then", ["nothing", "renamed"])
+def test_a_delete_keeps_a_link_typed_back_since(
+        client, post, family, seeded_config, then):
+    """The child has the device's very words again, or the words a rename
+    would have made of them, but its link is to a page made since."""
+    seen, (line, child) = _head(seeded_config), family
+    _rename(client, AI, C)
+    _rename(client, A, B)
+    _type(post, CHILD, child[1].replace(AI, C), child[1])
+    if then == "renamed":
+        _rename(client, AI, "Meta")
+    assert post(_drop(LINE, *family), seen_seq=seen) == []
+    assert _outline(client, "Papers") == []
+    assert _notes(client) == [(DELETED, [line[1].replace(A, B)])]
+
+
+def test_a_delete_keeps_the_words_a_page_delete_copied_in(
+        client, post, seeded_config):
+    """Someone typed in the block that the line refers to, and deleted its
+    page. The line has the only copy of those words."""
+    line = f"see (({OF_AI}))"
+    post(_create(LINE, line, "Papers"), seen_seq=None, device="other")
+    seen = _head(seeded_config)
+    [was] = _texts(client, AI)
+    _type(post, OF_AI, was, "typed since")
+    _delete(client, AI)
+    assert _texts(client, "Papers") == ["see typed since"]
+    assert post(_drop(LINE, (LINE, line)), seen_seq=seen) == []
+    assert _notes(client) == [(DELETED, ["see typed since"])]
+
+
+def test_a_delete_does_not_take_another_clients_text_for_its_own(
+        client, post, seen):
+    """The device never showed the text it names, so nothing says that it
+    saw what the line holds."""
+    _rename(client, A, B)
+    assert post(_create(LINE, f"[[{A}]] a", "Papers"), seen_seq=seen,
+                device="other") == []
+    assert post(_drop(LINE, (LINE, f"[[{A}]] a")), seen_seq=seen) == []
+    assert _notes(client) == [(DELETED, [f"[[{B}]] a"])]
+
+
+def test_a_delete_with_no_sync_position_keeps_a_copy(client, post, family):
+    _rename(client, A, B)
+    assert post(_drop(LINE, *family), seen_seq=None) == []
+    assert _notes(client) == [(DELETED, [family[0][1].replace(A, B)])]
+
+
+def test_a_delete_of_a_text_from_before_the_sync_keeps_a_copy(
+        client, post, family, seeded_config):
+    """The device has heard of the rename, and nothing of its own hid it: the
+    hash is of no text that it can have shown."""
+    _rename(client, A, B)
+    assert post(_drop(LINE, *family), seen_seq=_head(seeded_config)) == []
+    assert _notes(client) == [(DELETED, [family[0][1].replace(A, B)])]
+
+
+@pytest.mark.parametrize("short", [0, 1, ROW_CHARS + 1])
+def test_a_delete_past_the_history_budget_keeps_a_copy(
+        client, post, family, seeded_config, monkeypatch, short):
+    """Its one row and the texts it reads are charged: a character short, or
+    with nothing for the texts, and the subtree is kept."""
+    seen = _head(seeded_config)
+    _rename(client, A, B)
+    texts = family[0][1].replace(A, B) + family[1][1]
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK",
+                        ROW_CHARS + len(texts) - short)
+    assert post(_drop(LINE, *family), seen_seq=seen) == []
+    assert _notes(client) == (
+        [(DELETED, [family[0][1].replace(A, B)])] if short else [])

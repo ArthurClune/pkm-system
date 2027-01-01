@@ -719,6 +719,45 @@ def drops_typed_link(
     return doubt and any(has[title] < links for title, links in had.items())
 
 
+def steps_back(text: str, rows: Sequence[BlockRewrite], seen: SyncSeq,
+               client_id: ClientId) -> tuple[RewriteStep, ...]:
+    """The steps, oldest first, from the text that a device of `client_id`
+    showed for a block at `seen` to `text`, which the block holds: a rename's
+    or delete's after `seen`, and any of its own, since a device shows the
+    text it sent until it syncs, and through a sync if it had not sent it yet.
+    `rows` are the block's, newest first.
+
+    None goes past a step that put in a copy of a deleted block: someone can
+    have typed in that block since."""
+    steps = _rewrite_steps(rows)
+    back: list[RewriteStep] = []
+    at, before = text_hash(text), END_OF_JOURNAL
+    while len(back) < MAX_WALK_STEPS:
+        step = next((step for step in steps
+                     if step.after_hash == at and step.after_seq <= before
+                     and (step.after_seq > seen if step.sent_by is None
+                          else step.sent_by == client_id)), None)
+        if step is None or step.copies:
+            break
+        back.append(step)
+        at, before = step.base_hash, step.base_seq
+    return tuple(reversed(back))
+
+
+def may_link_later_page(text: str, back: Sequence[RewriteStep], seen: SyncSeq,
+                        events: PageEvents, canonical: Canonical) -> bool:
+    """Whether a link of `text`, which the block holds, can have been typed
+    since the text that `back` (`steps_back`) starts from: an event outside
+    those steps took its title, or one it had in them, from a page. It would
+    have rewritten the block, had the block linked that page then."""
+    walked = _walked(back)
+    since = events.after(min([seen, *(step.base_seq for step in back)]))
+    names = titles_linked(text, canonical) | {
+        event.old for event in since if walked.holds(event.seq)}
+    return any(event.old in names and not walked.holds(event.seq)
+               for event in since)
+
+
 def _op_step_chars(steps: Sequence[RewriteStep]) -> int:
     """What writing the rows of `op_step` is charged."""
     return ROW_CHARS + sum(ROW_CHARS + len(uid) + len(copy.text)

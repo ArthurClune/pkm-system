@@ -50,7 +50,7 @@ conflict on a block the same day appends under the same header.
 | Block gone, hint names no current page, or one that is `gone`, though another page has the title now. `Page` is the title as sent | `` [[conflict]] `Page` (page not found) — edit to a block the server no longer has `` |
 | Block gone, hint missing, blank or [refused](../titles-and-refs.md#refused-titles) | `` [[conflict]] (page unknown) — edit to a block the server no longer has `` |
 | Block exists, move target gone or inside it, or an `over_limit` edit | `` [[conflict]] [[Page]] — ((uid)) `` |
-| Guarded `delete` whose subtree changed, or an undo's or redo's (`copy_unless`) that takes another client's words | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
+| Guarded `delete` whose subtree changed, and not [by the server alone](#what-a-deleting-device-showed), or an undo's or redo's (`copy_unless`) that takes another client's words | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
 | Any of these, when the page's name would put the header past a [text limit](#work-bounds-under-the-write-lock) | the name replaced by `(page title too long)` (`LONG_TITLE_LABEL`) |
 
 A page that exists is named by its stored title, never the hint's spelling
@@ -178,7 +178,8 @@ one to the other (`stale_text.op_step`, written by `ops_core.rewrite_effects`):
 |---|---|
 | no `base_subtree_hash` | the subtree goes; nothing lands |
 | `base_subtree_hash` matches | the subtree goes; nothing lands |
-| `base_subtree_hash` differs | the subtree goes, but first the text of the block and of every descendant, blank ones included, lands under the conflict header, nested, with fresh uids (`ops_core.descendant_copy_effects`) |
+| `base_subtree_hash` differs, and is of [the texts the device showed](#what-a-deleting-device-showed), no link of the subtree being one that may be to a later page | the subtree goes; nothing lands |
+| `base_subtree_hash` differs in any other way | the subtree goes, but first the text of the block and of every descendant, blank ones included, lands under the conflict header, nested, with fresh uids (`ops_core.descendant_copy_effects`) |
 | `copy_unless`, and every block that goes is the client's by [its record](#block-authors) | the subtree goes; nothing lands |
 | `copy_unless`, and any block that goes is not | as `base_subtree_hash` differing: every text of the subtree lands, the client's own too |
 | `copy_unless` beside a `base_subtree_hash` | judged by `copy_unless` alone |
@@ -187,12 +188,49 @@ one to the other (`stale_text.op_step`, written by `ops_core.rewrite_effects`):
 descendant, not order or nesting (`pkm.contracts.ops.subtree_hash`, with
 its web twin in `replica/subtreeHash.ts`).
 
-The hash is of the texts as the device has them, and is compared with the texts
-as they are stored. So it also differs where nobody else has typed, but the
-server changed a text of the subtree: a rename, merge or page delete rewrote it,
-or it was [brought up to date](#conflicts) as it arrived. The subtree then lands
-too, a needless copy. A `delete` asks neither [the events](#where-a-title-went)
-nor [the steps](#the-walk) what became of a text.
+### What a deleting device showed
+
+The hash is of the texts as the device showed them. The server may have changed
+one since: a rename, merge or page delete rewrote it, or it was
+[brought up to date](#conflicts) as it arrived. So where the hash differs from
+the texts as stored, and the batch has a `seen_seq`, every block is taken back
+by its [steps](#the-step-an-op-leaves) (`stale_text.steps_back`) and the hash is
+compared once more. From the text the block holds, the newest step that ends at
+it, and ends no later than the step taken before starts (`after_seq` <= that
+one's `base_seq`), is:
+
+| Step | Taken back | Reason |
+|---|---|---|
+| a route's, its `after_seq` above `seen_seq` | yes | the device had not heard of it |
+| a route's, any other | passed over | the device had |
+| an op's of the same client | yes, whatever its positions | a device shows the text it sent until it syncs, and through a sync if it had not sent it yet |
+| an op's of another client | passed over | this device never showed the text that one sent |
+| one of the first and third rows that holds a copy for a deleted block | no, and the block is taken back no further | someone can have typed in the deleted block since, and the copy has the only text of it left |
+| after `MAX_WALK_STEPS` of them | no | |
+
+Each block has one text that it is taken back to, since the hash does not say
+which block differs.
+
+The hash then shows that the device had every word that goes. A link can still
+be to another page than it showed, typed since in the same words. So the copy
+is kept (`stale_text.may_link_later_page`) where an event after the lowest of
+`seen_seq` and the steps' `base_seq`, outside every step of a block, took a title
+away from a page, by a rename, merge or delete. It counts if the block links that
+title, or if an event inside a step of the block took it too.
+
+A hash that matches the texts as stored is not asked this, so a link typed
+since in the same words goes with no copy. That is the same limit as
+[an edit's](#how-old-a-text-is), its last row.
+
+A copy that nobody needs can still land. Each case is accepted:
+
+| Case | Reason |
+|---|---|
+| a page delete copied a block into a text of the subtree since | the table above |
+| a page had a title before the one that a link of the subtree names, or has named since, and lost it after the device synced | it looks like a link typed since |
+| a page was renamed, renamed back, and renamed to the same title again | the last step [replaces the first](backend.md#database), so the way back ends half-way |
+| the client's text was changed as it arrived, the device synced, and then another block of the subtree was changed | the first block is taken back to a text that the device no longer shows |
+| the batch has no `seen_seq`, or its history budget is spent | nothing says what the device had heard of |
 
 ## Missing targets
 
@@ -472,6 +510,7 @@ leaves.
 | a conflict header or skip note naming a page | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `conflict_notes._fitted` | the name becomes `LONG_TITLE_LABEL` |
 | bringing one text up to date | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK` (`text_limits.py`) | `stale_text.land_text`, as the table below has it | [a text past a limit](#a-text-past-a-limit-or-the-budget) |
 | what a batch derives from the server's history | `MAX_BATCH_HISTORY_WORK`, `ROW_CHARS` (`stale_text.py`) | `ops_apply.BatchHistory._read` for the rows a walk reads, `stale_text._Budget` for a text's landing | the same. The text that passes it spends what is left, so the batch's later texts that need any stop too |
+| taking a deleted subtree back | the same | `ops_apply._server_alone_changed`, for the rows of every block of it, `ROW_CHARS` each, and the length of its texts | the subtree lands as a conflict, and what is left is spent |
 | finding and following titles | none | | not charged: a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a route's rewrite of stored text: rename, merge, title migration, asset strip | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `text_limits.rewrite_text_limit_violation`, from `page_changes.rewrite_snapshotted_blocks` (`RewriteTextLimitError`) and `routes_assets._strip_references` | refused before any block is written: a rename or merge 422, the migration 409, the strip 409 with `blockers` ([files-and-assets.md](../files-and-assets.md#assets-and-the-file-browser)) |
 | a page delete's copies: per page block, per source, and in total | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK`; the total, `MAX_DELETE_COPY_CHARS` (`unlink.py`) | `unlink._copy_length`, then `text_limits.unlink_refused` on each copy and each source, from `unlink.plan_page_delete` in source order | the source is refused, blocker `limit`, on the delete and its preview alike |

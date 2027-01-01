@@ -1,11 +1,11 @@
 ---
 # pkm-xjzo
 title: Deleting a line whose link a rename or page delete changed keeps a needless copy
-status: todo
+status: completed
 type: bug
 priority: normal
 created_at: 2027-01-01T04:22:22Z
-updated_at: 2027-01-01T17:59:45Z
+updated_at: 2027-01-01T20:07:32Z
 ---
 
 A line is deleted on one device. If the server had changed its text since that
@@ -65,6 +65,29 @@ Two things a real one has to settle:
   from the text they end at. A block can hold a great many rows, so the read
   has to be charged to the batch's history budget.
 
-- [ ] Turn the pinned test round
-- [ ] The contract's paragraph, the model's `delete` and its tests, in the same
+- [x] Turn the pinned test round
+- [x] The contract's paragraph, the model's `delete` and its tests, in the same
       commit
+
+## Summary of Changes
+
+Symptom: a line deleted offline, whose link a rename, merge or page delete had
+changed since, turned up in the daily note under `[[conflict]] [[Page]] —
+deleted while edited elsewhere`, though nobody else had typed.
+
+Cause: `ops_core.delete_diverged` compared the delete's hash with the texts as
+stored alone. Where that differs, the server now takes each block of the
+subtree back to the text its device showed (`stale_text.steps_back`) and
+compares once more (`ops_apply._server_alone_changed`). The one mix is: back
+over every route's step after `seen_seq`, and over the client's own steps
+whatever their age. A second mix settled 17 more
+of 23,651 needless copies in random histories, so there is none.
+
+A hash that matches then shows that the device had every word. Two doubts still
+keep a copy: a step that copied a deleted block's text in, and a link whose
+title a page has left by an event outside the block's steps, since another user
+can have typed it in the same words (`stale_text.may_link_later_page`).
+
+The rule, and the needless copies that remain, are in
+docs/architecture/contracts/write-path.md § What a deleting device showed.
+`props/test_deleted_offline.py` is its property, with teeth.

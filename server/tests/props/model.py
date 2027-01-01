@@ -1132,6 +1132,50 @@ class Model:
             for u in subtree:
                 self.blocks[u] = replace(self.blocks[u], page=page)
 
+    def _shown(self, subtree: Sequence[BlockUid], base: Sha256Hex) -> bool:
+        """contracts/write-path.md § What a deleting device showed:
+        whether the client's device showed this subtree, but for the links
+        the server changed since."""
+        if self._seen is None:
+            return False
+        back = {u: self._taken_back(u, self._seen) for u in subtree}
+        if base != subtree_hash(
+                (u, back[u][-1].before if back[u] else self.blocks[u].text)
+                for u in subtree):
+            return False
+        later = any(self._may_link_later_page(u, back[u], self._seen)
+                    for u in subtree)
+        self._paths.append("delete: the texts the device showed, " + (
+            "a link may be to a later page" if later else "nothing kept"))
+        return not later
+
+    def _taken_back(self, uid: BlockUid, seen: SyncSeq) -> list[Rewrite]:
+        """The same section, its first table: the steps the block is taken
+        back by, in the order they are taken."""
+        back: list[Rewrite] = []
+        ends_at = text_hash(self.blocks[uid].text)
+        while len(back) < MAX_WALK_STEPS:
+            into = [s for s in self.rewrites.get(uid, ())
+                    if s.after_hash == ends_at
+                    and not (back and s.after_seq > back[-1].base_seq)
+                    and (s.sent_by == self._client
+                         or s.sent_by is None and s.after_seq > seen)]
+            if not into or into[0].copies:
+                break
+            back.append(into[0])
+            ends_at = into[0].base_hash
+        return back
+
+    def _may_link_later_page(self, uid: BlockUid, back: Sequence[Rewrite],
+                             seen: SyncSeq) -> bool:
+        """The same section, its second rule: an event outside the steps
+        took a title that the block links, or that an event inside took."""
+        since = [e for e in self.events
+                 if e.seq > min([seen, *(s.base_seq for s in back)])]
+        inside = [e for e in since if any(s.covers(e) for s in back)]
+        names = titles_in(self.blocks[uid].text) | {e.old for e in inside}
+        return any(e.old in names for e in since if e not in inside)
+
     def _delete(self, op: Op, uid: BlockUid, kept: list[str]) -> None:
         subtree = self.subtree(uid)
         base = op.get("base_subtree_hash")
@@ -1149,7 +1193,8 @@ class Model:
                                      "another's words"
                                      + ("" if uid in theirs else " below")))
         elif base is not None and subtree_hash(
-                (u, self.blocks[u].text) for u in subtree) != base:
+                (u, self.blocks[u].text) for u in subtree) != base \
+                and not self._shown(subtree, base):
             # contracts/write-path.md § Conflicts, row "Guarded `delete` whose
             # subtree changed": the delete wins, but every text of the subtree
             # is kept first. A matching or hashless delete keeps nothing.

@@ -28,13 +28,14 @@ from pkm.database import Db
 from pkm.server import ops_apply, ops_core, stale_text
 from pkm.server.ops_core import Effect, OpContext
 from pkm.server.page_events import Fate, PageEvents, Window
-from pkm.server.stale_text import (NO_SEQ, RewriteHistory, RewriteStep,
-                                   StepCopy, TextAge)
+from pkm.server.stale_text import (NO_SEQ, BlockRewrite, RewriteHistory,
+                                   RewriteStep, StepCopy, TextAge)
 from pkm.server.rewrite_log import SeenEvents
 from pkm.test_data.ids import seq_of
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
 from props.test_assistant_turn_props import TurnMachine
+from props.test_deleted_offline import deleted_offline
 from props.test_ops_state import OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
 from props.test_unlink_props import delete_rewrite_properties, scenario
@@ -198,6 +199,69 @@ WITH_THE_MODEL = ("model_agrees", "deletes_agree", "authors_agree",
 
 class _Drifted(Exception):
     """The server is no longer where the model is."""
+
+
+def _deleted_offline(*first_turns: str) -> Callable[[], None]:
+    """`deleted_offline` from the turns a mutant needs, and none after."""
+    return settings(TEETH, max_examples=300)(
+        given(st.data(), st.just(("rename",)), st.just(first_turns))(
+            deleted_offline))
+
+
+def test_deleted_offline_lets_a_link_typed_since_go(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subtree in the device's very words goes, though another user typed
+    one of its links since, to another page."""
+    monkeypatch.setattr(ops_apply, "may_link_later_page",
+                        lambda *_: False)
+    expect_caught(_deleted_offline("rename", "type back", "rename"),
+                  "no_word_goes_unseen")
+
+
+def test_deleted_offline_lets_words_copied_in_go(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A block is taken back past the copy of a deleted one, in which
+    another user typed."""
+    real = stale_text.steps_back
+
+    def past_copies(text: str, rows: Sequence[BlockRewrite], seen: SyncSeq,
+                    client_id: ClientId) -> tuple[RewriteStep, ...]:
+        return real(text, [replace(row, kind="retitle") for row in rows],
+                    seen, client_id)
+
+    monkeypatch.setattr(ops_apply, "steps_back", past_copies)
+    expect_caught(_deleted_offline("type in the copied block",
+                                   "delete the copied block"),
+                  "no_word_goes_unseen")
+
+
+def test_deleted_offline_lets_any_words_go(monkeypatch: pytest.MonkeyPatch
+                                           ) -> None:
+    """A delete whose hash differs is taken to be of the server's changes."""
+    monkeypatch.setattr(ops_apply, "_server_alone_changed", lambda *_: True)
+    expect_caught(_deleted_offline("add a word"), "no_word_goes_unseen")
+
+
+def test_deleted_offline_keeps_needless_copies(monkeypatch: pytest.MonkeyPatch
+                                               ) -> None:
+    """The steps are not asked, so each rename leaves a copy."""
+    monkeypatch.setattr(ops_apply, "steps_back", lambda *_: ())
+    expect_caught(_deleted_offline("rename"), "own_delete_keeps_nothing")
+
+
+def test_deleted_offline_forgets_a_text_sent_late(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client's own step counts only from after its sync, so a line that
+    was unsent at the sync leaves a copy."""
+    real = stale_text.steps_back
+
+    def since_the_sync(text: str, rows: Sequence[BlockRewrite], seen: SyncSeq,
+                       client_id: ClientId) -> tuple[RewriteStep, ...]:
+        return real(text, [row for row in rows if row.after_seq is not None
+                           and row.after_seq > seen], seen, client_id)
+
+    monkeypatch.setattr(ops_apply, "steps_back", since_the_sync)
+    expect_caught(_deleted_offline("rename"), "own_delete_keeps_nothing")
 
 
 def _alone(monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],

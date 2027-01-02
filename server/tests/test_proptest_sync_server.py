@@ -501,6 +501,36 @@ def test_age_teeth_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
         assert anon.post("/__proptest/age/teeth", json={"as_synced": True}).status_code == 401
 
 
+def _takes_its_link_out_after_a_rename_undone(client: TestClient) -> int:
+    """The copies it leaves, with nobody else typing."""
+    def send(batch_id: BatchId, base: str, text: str) -> None:
+        body = {**_batch(batch_id, [{"op": "update_text", "uid": FIXTURE_UIDS[0],
+                                     "text": text, "base_text_hash": text_hash(base)}]),
+                "seen_seq": seen}
+        assert client.post("/api/ops", json=body).status_code == 200
+
+    seen = client.get("/api/sync/snapshot").json()["seq"]
+    send(batch_id_of("batch_typed_01"), "fixture 1", "[[Second]] a")
+    assert _rename(client, "Second", "Third") == 200
+    assert _rename(client, "Third", "Second") == 200
+    send(batch_id_of("batch_typed_02"), "[[Second]] a", "a")
+    return len(client.get("/__proptest/copies").json())
+
+
+def test_typed_teeth_keep_a_copy_after_any_event_until_reset(client: TestClient) -> None:
+    try:
+        assert client.post("/__proptest/typed/teeth", json={"any_event": True}).status_code == 200
+        assert _takes_its_link_out_after_a_rename_undone(client) == 1
+    finally:
+        client.post("/__proptest/reset")
+    assert _takes_its_link_out_after_a_rename_undone(client) == 0
+
+
+def test_typed_teeth_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
+    with TestClient(build_app(tmp_path, clock)) as anon:
+        assert anon.post("/__proptest/typed/teeth", json={"any_event": True}).status_code == 401
+
+
 def _nest(depth: int) -> str:
     """`[[` runs nested `depth` deep, none of them a ref (`a//` is no
     title), so only the nesting limit can refuse it."""

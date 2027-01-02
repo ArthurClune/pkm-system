@@ -363,6 +363,13 @@ const OWN_COPIES: Record<string, (device: Posted, seen: SyncSeq) => Promise<stri
     await device.edit("load-1", later, "[[Fourth]] one", "[[Fourth]] two");
     return "[[Third]] two";
   },
+  "a link taken out after a later sync, the edit before stored as sent": async (device, seen) => {
+    const later = await renamePage("Second", "Fourth");
+    await renamePage("Fourth", "Third");
+    await device.edit("load-1", seen, "fixture 1", "[[Fourth]] one");
+    await device.edit("load-1", later, "[[Fourth]] one", "one");
+    return "one";
+  },
 };
 
 test.each(Object.entries(OWN_COPIES))("%s leaves a copy that is no noise", async (_, history) => {
@@ -372,6 +379,30 @@ test.each(Object.entries(OWN_COPIES))("%s leaves a copy that is no noise", async
   expect(edited?.text).toBe(ends);
   expect((await server.copies()).map((c) => c.batch_id)).toEqual(["batch_posted_1"]);
   expect(await device.findings()).toEqual([]);
+});
+
+/** A device alone takes its link out, its page renamed and back since. */
+async function takesItsLinkOut(): Promise<Posted> {
+  const device = new Posted();
+  const seen = await server.latestSeq();
+  await device.edit("load-1", seen, "fixture 1", "[[Second]] one");
+  await renamePage("Second", "Third");
+  await renamePage("Third", "Second");
+  await device.edit("load-1", seen, "[[Second]] one", "one");
+  return device;
+}
+
+test("a device's own link taken out after a rename undone leaves no copy", async () => {
+  const device = await takesItsLinkOut();
+  expect(await server.copies()).toEqual([]);
+  expect(await device.findings()).toEqual([]);
+});
+
+test("a copy kept for any event of its title trips conflict noise", async () => {
+  await server.setTypedTeeth(true);
+  const device = await takesItsLinkOut();
+  expect((await server.copies()).map((c) => c.batch_id)).toEqual(["batch_posted_1"]);
+  expect((await device.findings())[0]).toMatch(/^op 0 of batch_posted_1 overwrote pt_seed_6 /);
 });
 
 /** A move that cannot be done gives the block a header, and then a device

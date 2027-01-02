@@ -6833,6 +6833,1859 @@
    ]
   },
   {
+   "section": "A link typed in place of another",
+   "name": "its page renamed",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-b",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "001331c831b4a5a1a0f11f9c467aec1e95106f750e64822eea901cde69c5e5a5"
+      }
+     ],
+     "seen_seq": 25
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 21
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 25
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 28
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fourth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Second"
+    },
+    {
+     "id": 6,
+     "title": "conflict"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": true
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "its page deleted",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-b",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "99773f51d324e1ed8228e58eb7c48a8ff560a0e5fc54c11abf300acc9e34f1d0"
+      }
+     ],
+     "seen_seq": 28
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 21
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 28
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 31
+    }
+   ],
+   "renames": [],
+   "deletes": [
+    {
+     "title": "Second",
+     "seq": 28,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1,
+     "uids": [
+      "pt_sec_1",
+      "pt_sec_2",
+      "pt_sec_3"
+     ]
+    }
+   ],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Second"
+    },
+    {
+     "id": 6,
+     "title": "conflict"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": true
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "the new page renamed too",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-b",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "001331c831b4a5a1a0f11f9c467aec1e95106f750e64822eea901cde69c5e5a5"
+      }
+     ],
+     "seen_seq": 25
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 21
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 25
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 30
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    },
+    {
+     "old_title": "Second",
+     "new_title": "Fifth",
+     "seq": 29,
+     "after_batch_id": "batch_case_01",
+     "at": 1772366400000,
+     "ord": 2
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fourth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Fifth"
+    },
+    {
+     "id": 6,
+     "title": "conflict"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": true
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "the words a rename left",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-b",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Fourth]] one",
+       "base_text_hash": "cc974987b20f4bc1ea6ee028ba7616dc5594a2b23e66c2f71ec538f2fbc065b6"
+      }
+     ],
+     "seen_seq": 27
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 21
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 27
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 30
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    },
+    {
+     "old_title": "Fourth",
+     "new_title": "Fifth",
+     "seq": 26,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 2
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fifth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Fourth"
+    },
+    {
+     "id": 6,
+     "title": "conflict"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "[[Fourth]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": true
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "the link kept",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one x",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 21
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 27
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    },
+    {
+     "old_title": "Fourth",
+     "new_title": "Second",
+     "seq": 26,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 2
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Second"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "[[Second]] one x",
+     "copy": false
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "nobody typed, renamed",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 21
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 25
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fourth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "one",
+     "copy": false
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "nobody typed, renamed and back",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 21
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 27
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Third",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    },
+    {
+     "old_title": "Third",
+     "new_title": "Second",
+     "seq": 26,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 2
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Second"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "one",
+     "copy": false
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "nobody typed, a title another page had",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-other",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "create_page",
+       "page_title": "Fourth"
+      }
+     ]
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 21
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 23
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 27
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Fourth",
+     "new_title": "Fifth",
+     "seq": 25,
+     "after_batch_id": "batch_case_01",
+     "at": 1772366400000,
+     "ord": 1
+    },
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 26,
+     "after_batch_id": "batch_case_01",
+     "at": 1772366400000,
+     "ord": 2
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fourth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Fifth"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": false
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "nobody typed, a title a deleted page had",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-other",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "create_page",
+       "page_title": "Beta"
+      }
+     ]
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 25
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 23
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 28
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Beta",
+     "new_title": "Fourth",
+     "seq": 25,
+     "after_batch_id": "batch_case_01",
+     "at": 1772366400000,
+     "ord": 1
+    },
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 27,
+     "after_batch_id": "batch_case_01",
+     "at": 1772366400000,
+     "ord": 3
+    }
+   ],
+   "deletes": [
+    {
+     "title": "Fourth",
+     "seq": 26,
+     "after_batch_id": "batch_case_01",
+     "at": 1772366400000,
+     "ord": 2,
+     "uids": []
+    }
+   ],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fourth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": false
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "nobody typed, sent and stored with a title a page has left since",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Fourth]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "001331c831b4a5a1a0f11f9c467aec1e95106f750e64822eea901cde69c5e5a5"
+      }
+     ],
+     "seen_seq": 22
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 23
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 26
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 22,
+     "after_batch_id": null,
+     "at": 1772366400000,
+     "ord": 1
+    },
+    {
+     "old_title": "Fourth",
+     "new_title": "Third",
+     "seq": 23,
+     "after_batch_id": null,
+     "at": 1772366400000,
+     "ord": 2
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Third"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Fourth"
+    },
+    {
+     "id": 6,
+     "title": "conflict"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Fourth]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "one",
+     "copy": true
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "a draft kept through a sync: as of the sync, no copy",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-b",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "001331c831b4a5a1a0f11f9c467aec1e95106f750e64822eea901cde69c5e5a5"
+      }
+     ],
+     "seen_seq": 25
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ],
+     "seen_seq": 25
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 25
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 28
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fourth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Second"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": false
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "no seen_seq, no step: no copy",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-b",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "001331c831b4a5a1a0f11f9c467aec1e95106f750e64822eea901cde69c5e5a5"
+      }
+     ],
+     "seen_seq": 25
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ]
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 25
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 28
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fourth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Second"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": false
+    }
+   ]
+  },
+  {
+   "section": "A link typed in place of another",
+   "name": "no seen_seq, a step",
+   "committed": {
+    "batch_case_00": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_00",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "2ae2f0decb81fc1ec7b1dcbc19912b19605e312b725268f01de9d6614d2d8926"
+      }
+     ],
+     "seen_seq": 21
+    },
+    "batch_case_01": {
+     "client_id": "load-b",
+     "batch_id": "batch_case_01",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "[[Second]] one",
+       "base_text_hash": "001331c831b4a5a1a0f11f9c467aec1e95106f750e64822eea901cde69c5e5a5"
+      }
+     ],
+     "seen_seq": 25
+    },
+    "batch_case_02": {
+     "client_id": "load-a",
+     "batch_id": "batch_case_02",
+     "ops": [
+      {
+       "op": "update_text",
+       "uid": "pt_seed_6",
+       "text": "one",
+       "base_text_hash": "32cf810df03168be73364f5bcbc35863596eb57a79cd7991348fb3868fab06f7"
+      }
+     ]
+    }
+   },
+   "applied": [
+    {
+     "batch_id": "batch_case_00",
+     "applied_at": 1772366400000,
+     "head": 21
+    },
+    {
+     "batch_id": "batch_case_01",
+     "applied_at": 1772366400000,
+     "head": 25
+    },
+    {
+     "batch_id": "batch_case_02",
+     "applied_at": 1772366400000,
+     "head": 30
+    }
+   ],
+   "renames": [
+    {
+     "old_title": "Second",
+     "new_title": "Fourth",
+     "seq": 24,
+     "after_batch_id": "batch_case_00",
+     "at": 1772366400000,
+     "ord": 1
+    },
+    {
+     "old_title": "Second",
+     "new_title": "Fifth",
+     "seq": 29,
+     "after_batch_id": "batch_case_01",
+     "at": 1772366400000,
+     "ord": 2
+    }
+   ],
+   "deletes": [],
+   "pages": [
+    {
+     "id": 1,
+     "title": "Proptest"
+    },
+    {
+     "id": 2,
+     "title": "Fourth"
+    },
+    {
+     "id": 3,
+     "title": "Fixture"
+    },
+    {
+     "id": 4,
+     "title": "Fifth"
+    }
+   ],
+   "blocks": [
+    {
+     "uid": "pt_sec_1",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_2",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_sec_3",
+     "page_id": 2
+    },
+    {
+     "uid": "pt_seed_1",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_2",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_3",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_4",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_5",
+     "page_id": 1
+    },
+    {
+     "uid": "pt_seed_6",
+     "page_id": 3
+    }
+   ],
+   "edits": [
+    {
+     "batch": "batch_case_00",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_01",
+     "text": "[[Second]] one",
+     "copy": false
+    },
+    {
+     "batch": "batch_case_02",
+     "text": "one",
+     "copy": false
+    }
+   ]
+  },
+  {
    "section": "The step an op leaves",
    "name": "the block holds the text sent: none",
    "committed": {

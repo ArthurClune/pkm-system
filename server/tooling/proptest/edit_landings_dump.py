@@ -4,8 +4,9 @@ uv run python -m tooling.proptest.edit_landings_dump \\
     > ../shared/fixtures/edit_landings.json
 web/src/props/sync's model of a block must give each edit the same text and
 the same copy. There is a case for each row of contracts/write-path.md that
-the model follows: § The walk, § A link typed back, § The step an op leaves,
-§ How old a text is, § Where a title went. Guarded by
+the model follows: § The walk, § A link typed back, § A link typed in place of
+another, § The step an op leaves, § How old a text is, § Where a title went.
+Guarded by
 tests/test_edit_landings_fixture.py."""
 from __future__ import annotations
 
@@ -196,6 +197,49 @@ TYPED_BACK: dict[str, tuple[Turn, ...]] = {
         Edit(None, MORE, "one")),
 }
 
+# Someone online types the first page's old title again, and then a device that
+# has pulled neither takes its own link out.
+IN_PLACE: dict[str, tuple[Turn, ...]] = {
+    "its page renamed": (
+        TYPED, Rename("Second", "Fourth"),
+        Edit(1, "[[Fourth]] one", ONE, "b"), Edit(0, ONE, "one")),
+    "its page deleted": (
+        TYPED, Delete("Second"), Edit(1, "Second one", ONE, "b"),
+        Edit(0, ONE, "one")),
+    "the new page renamed too": (
+        TYPED, Rename("Second", "Fourth"),
+        Edit(1, "[[Fourth]] one", ONE, "b"), Rename("Second", "Fifth"),
+        Edit(0, ONE, "one")),
+    "the words a rename left": (
+        TYPED, Rename("Second", "Fourth"), Rename("Fourth", "Fifth"),
+        Edit(2, "[[Fifth]] one", "[[Fourth]] one", "b"), Edit(0, ONE, "one")),
+    "the link kept": (
+        TYPED, Rename("Second", "Fourth"), Rename("Fourth", "Second"),
+        Edit(0, ONE, MORE)),
+    "nobody typed, renamed": (
+        TYPED, Rename("Second", "Fourth"), Edit(0, ONE, "one")),
+    "nobody typed, renamed and back": (TYPED, *AWAY, Edit(0, ONE, "one")),
+    "nobody typed, a title another page had": (
+        TYPED, Rename("Fourth", "Fifth"), Rename("Second", "Fourth"),
+        Edit(0, ONE, "one")),
+    "nobody typed, a title a deleted page had": (
+        Edit(0, SEED, ONE), Rename("Beta", "Fourth"), Delete("Fourth"),
+        Rename("Second", "Fourth"), Edit(1, ONE, "one")),
+    "nobody typed, sent and stored with a title a page has left since": (
+        Rename("Second", "Fourth"), Rename("Fourth", "Third"),
+        Edit(0, SEED, "[[Fourth]] one"), Edit(1, "[[Fourth]] one", "one")),
+    "a draft kept through a sync: as of the sync, no copy": (
+        TYPED, Rename("Second", "Fourth"),
+        Edit(1, "[[Fourth]] one", ONE, "b"), Edit(1, ONE, "one")),
+    "no seen_seq, no step: no copy": (
+        TYPED, Rename("Second", "Fourth"),
+        Edit(1, "[[Fourth]] one", ONE, "b"), Edit(None, ONE, "one")),
+    "no seen_seq, a step": (
+        TYPED, Rename("Second", "Fourth"),
+        Edit(1, "[[Fourth]] one", ONE, "b"), Rename("Second", "Fifth"),
+        Edit(None, ONE, "one")),
+}
+
 STEP: dict[str, tuple[Turn, ...]] = {
     "the block holds the text sent: none": (
         TYPED, Rename("Second", "Fourth"),
@@ -246,7 +290,8 @@ TITLES: dict[str, tuple[Turn, ...]] = {
 
 SECTIONS = {
     "The walk": WALK, "How old a text is": AGE,
-    "A link typed back": TYPED_BACK, "The step an op leaves": STEP,
+    "A link typed back": TYPED_BACK,
+    "A link typed in place of another": IN_PLACE, "The step an op leaves": STEP,
     "Where a title went": TITLES}
 
 

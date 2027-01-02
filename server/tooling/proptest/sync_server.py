@@ -27,7 +27,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set as AbstractSet
 from datetime import datetime
 from pathlib import Path
 from types import FrameType
@@ -44,9 +44,9 @@ from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING, BatchId, 
                                CreateOp, CreatePageOp, OpBatch, OrderIdx, SyncSeq, UpdateTextOp)
 from pkm.contracts.strict import StrictModel
 from pkm.database import Db
-from pkm.contracts.titles import RawTitle
+from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.refs import link_nesting_depth
-from pkm.server import ops_apply, ops_core, routes_ops, sync_meta
+from pkm.server import ops_apply, ops_core, routes_ops, stale_text, sync_meta
 from pkm.server.app import create_app
 from pkm.server.auth import require_auth
 from pkm.server.auth_core import hash_password
@@ -61,8 +61,9 @@ from pkm.server.ops_core import (ConflictLanding, DeleteConflictContext, Effect,
                                  TextConflictContext, TextOverLimitContext,
                                  find_op_text_limit_violation, judge_batch,
                                  plan_op, rewrite_effects)
+from pkm.server.page_events import PageEvents
 from pkm.server.stale_text import (RewriteHistory, RewriteStep, TextAge,
-                                   text_age)
+                                   may_be_typed_since, text_age)
 from pkm.server.run import serve as serve_as_production
 from pkm.server.rewrite_log import SeenEvents, load_events
 from pkm.text_limits import TextLimitViolation
@@ -325,6 +326,23 @@ def _rewrite_effects_with_teeth(
 _age_teeth = {"as_synced": False}
 
 
+# Harness-only teeth for "conflict noise" again: while armed, an edit that
+# takes a link out keeps a copy wherever any rename or delete since its text was
+# of the link's title, and not only where the events tell of a link typed since.
+# A device that undid a rename then has a needless one. stale_text reads
+# may_be_typed_since through its own global, which build_app points here;
+# disarmed, it is the real function. Reset disarms it, as it does _stale_teeth.
+_typed_teeth = {"any_event": False}
+
+
+def _may_be_typed_since_with_teeth(
+        titles: AbstractSet[CanonicalTitle], steps: Sequence[RewriteStep],
+        age: TextAge, events: PageEvents) -> bool:
+    if _typed_teeth["any_event"]:
+        return any(event.old in titles for event in events.after(age.since))
+    return may_be_typed_since(titles, steps, age, events)
+
+
 def _text_age_with_teeth(seen: SyncSeq | None, steps: Sequence[RewriteStep],
                          history: RewriteHistory, client_id: ClientId
                          ) -> TextAge | None:
@@ -385,6 +403,10 @@ class _RewriteTeethBody(StrictModel):
 
 class _AgeTeethBody(StrictModel):
     as_synced: bool
+
+
+class _TypedTeethBody(StrictModel):
+    any_event: bool
 
 
 class _LimitTeethBody(StrictModel):
@@ -463,6 +485,8 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
     _rewrite_teeth["drop_replayed"] = False
     ops_apply.text_age = _text_age_with_teeth
     _age_teeth["as_synced"] = False
+    stale_text.may_be_typed_since = _may_be_typed_since_with_teeth
+    _typed_teeth["any_event"] = False
     ops_core.find_op_text_limit_violation = _find_op_text_limit_violation_with_teeth
     _limit_teeth["off"] = _limit_teeth["at_limit"] = False
 
@@ -483,6 +507,7 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         _stale_teeth["empty"] = False
         _rewrite_teeth["drop_replayed"] = False
         _age_teeth["as_synced"] = False
+        _typed_teeth["any_event"] = False
         _limit_teeth["off"] = _limit_teeth["at_limit"] = False
         return {"db_path": str(db_path)}
 
@@ -596,6 +621,11 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
     def age_teeth(body: _AgeTeethBody) -> dict:
         _age_teeth["as_synced"] = body.as_synced
         return {"as_synced": body.as_synced}
+
+    @app.post("/__proptest/typed/teeth", dependencies=[Depends(require_auth)])
+    def typed_teeth(body: _TypedTeethBody) -> dict:
+        _typed_teeth["any_event"] = body.any_event
+        return {"any_event": body.any_event}
 
     @app.post("/__proptest/limits/teeth", dependencies=[Depends(require_auth)])
     def limit_teeth(body: _LimitTeethBody) -> dict:

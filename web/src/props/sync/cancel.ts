@@ -48,6 +48,7 @@ export function cancellable(server: ServerControl): Cancellable {
       setStaleTeeth: async (on) => { live(); await bound.setStaleTeeth(on); },
       setRewriteTeeth: async (on) => { live(); await bound.setRewriteTeeth(on); },
       setAgeTeeth: async (on) => { live(); await bound.setAgeTeeth(on); },
+      setTypedTeeth: async (on) => { live(); await bound.setTypedTeeth(on); },
       setLimitTeeth: async (off) => { live(); await bound.setLimitTeeth(off); },
       setStrictLimitTeeth: async (on) => { live(); await bound.setStrictLimitTeeth(on); },
       changes: async (since) => { live(); return bound.changes(since); },

@@ -128,9 +128,50 @@ describe("an edit stored as it was sent", () => {
     expect(copies(...turns(15, "[[Second]] two"))).toEqual([1]);
   });
 
-  test("none from the same sync, or with the link taken out", () => {
+  test("so does one that takes the link out, which may be typed since that sync", () => {
+    expect(copies(...turns(15, "two"))).toEqual([1]);
+  });
+
+  test("none from the same sync, with the link or without", () => {
     expect(copies(...turns(5, "[[Second]] two"))).toEqual([]);
-    expect(copies(...turns(15, "two"))).toEqual([]);
+    expect(copies(...turns(5, "two"))).toEqual([]);
+  });
+});
+
+describe("a link taken out that another device can have typed in place of its own", () => {
+  // The first device has seen no event, and its link is to Second's page.
+  const [text, typed] = ["[[Second]] one", edit(0, null, "[[Second]] one")];
+  const online = (seen: number, base: string, to: string): Edit => edit(seen, base, to, SECOND);
+  const takesOut = (seen?: number): Edit => edit(seen, text, "one");
+
+  test.each<[string, (Edit | Change)[]]>([
+    ["renamed", [["Second", "Third"], online(10, "[[Third]] one", text)]],
+    ["deleted", [["Second"], online(10, "Second one", text)]],
+    ["renamed, and the new one too",
+      [["Second", "Third"], online(10, "[[Third]] one", text), ["Second", "Fourth"]]],
+    ["renamed twice, and the words are those in between",
+      [["Second", "Third"], ["Third", "Fourth"], online(20, "[[Fourth]] one", "[[Third]] one")]],
+  ])("its page %s: a copy", (_, since) => {
+    expect(copies(typed, ...since, takesOut(0))).toEqual([2]);
+  });
+
+  test.each<[string, (Edit | Change)[]]>([
+    ["was renamed", [["Second", "Third"]]],
+    ["was renamed and back", [["Second", "Third"], ["Third", "Second"]]],
+    ["got a title that a page renamed since had", [["Third", "Fourth"], ["Second", "Third"]]],
+    ["got a title that a page deleted since had", [["Third"], ["Second", "Third"]]],
+  ])("none where nobody typed, and its page %s", (_, since) => {
+    expect(copies(typed, ...since, takesOut(0))).toEqual([]);
+  });
+
+  test("none for a draft kept through the sync, an accepted limit", () => {
+    expect(copies(typed, ["Second", "Third"], online(10, "[[Third]] one", text),
+                  takesOut(10))).toEqual([]);
+  });
+
+  test("nor for one with no sync and no step, which has no age", () => {
+    expect(copies(typed, ["Second", "Third"], online(10, "[[Third]] one", text),
+                  takesOut())).toEqual([]);
   });
 });
 

@@ -77,7 +77,7 @@ import type { ReplicaSync } from "../../sync/replicaSync";
 import { createSyncSession, type SyncSession } from "../../sync/session";
 import { BAD_UID } from "./arbitraries";
 import { repairRunning } from "./bannerModel";
-import { mayBeMissing, type Parents } from "./namedDelete";
+import { mayBeMissing, type Parents, withOps } from "./namedDelete";
 import type { ServerControl } from "./serverControl";
 import { after, suiteClock, suiteNow } from "./suiteClock";
 import { createTransport, type Broken, type Pacing, type Transport, type TransportOptions,
@@ -149,6 +149,10 @@ export interface Device {
   committed: Map<BatchId, string>;
   /** Each block the server's rows have given the replica, by snapshot and
    * window, with its parent there. */
+  rows: Map<BlockUid, BlockUid | null>;
+  /** The same with this browser's batches on top whose rows were still to
+   * come when the replica heard, by an ack or a window that named them, that
+   * the server has them. A row that comes later wins. */
   given: Map<BlockUid, BlockUid | null>;
   /** A window named a batch behind a pending one, and lacked its rows. */
   namedBeforeRows: boolean;
@@ -158,6 +162,9 @@ export interface Device {
   editedAway: boolean;
   /** One did so by the delete of a batch it named. */
   deletedAway: boolean;
+  /** One left a text that the delete of a batch it named would have taken, but
+   * for a batch of this browser's with its rows to come. */
+  keptByOwn: boolean;
 }
 
 export async function newDevice(): Promise<Device> {
@@ -165,8 +172,9 @@ export async function newDevice(): Promise<Device> {
            alive: new Set(),
            poisonIntents: [], findings: [], clock: 0, went: new Map(), committed: new Map(),
            leftOut: new Map(), asMade: new Set(), takenAlive: new Set(), position: null,
-           given: new Map(), namedBeforeRows: false,
-           movedAway: false, editedAway: false, deletedAway: false };
+           rows: new Map(), given: new Map(), namedBeforeRows: false,
+           movedAway: false, editedAway: false, deletedAway: false,
+           keptByOwn: false };
 }
 
 /** The lock a page load holds while it lives (unstoredStore.ts). */
@@ -605,7 +613,8 @@ export async function startClient(
    * of, alone or along with one above it, and the row of what moved is to come
    * (mayBeMissing). */
   const noteHidden = async (
-    feed: Changes, before: { shown: Shown; queue: Queue; given: Parents }, after: { shown: Shown; queue: Queue },
+    feed: Changes, before: { shown: Shown; queue: Queue; rows: Parents; given: Parents },
+    after: { shown: Shown; queue: Queue },
   ): Promise<void> => {
     const { blocks } = await server.snapshot();
     const above = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
@@ -645,7 +654,14 @@ export async function startClient(
         line.has(at) && to !== null && [...over(to)].some((one) => deleted.has(one)));
     };
     for (const { uid, text } of blocks) {
-      if (before.shown.get(uid)?.text !== text || after.shown.get(uid)?.text === text) continue;
+      if (before.shown.get(uid)?.text !== text) continue;
+      if (after.shown.get(uid)?.text === text) {
+        if (mayBeMissing(uid, { given: before.rows, named: landed, rows }) &&
+            !mayBeMissing(uid, { given: before.given, named: landed, rows })) {
+          device.keptByOwn = true;
+        }
+        continue;
+      }
       const line = new Set<BlockUid>();
       for (let at: BlockUid | null = uid; at !== null; at = above.get(at) ?? null) line.add(at);
       if (!after.shown.has(uid) && wentUnder(uid)) device.movedAway = true;
@@ -739,7 +755,18 @@ export async function startClient(
       after,
     });
     const nowGiven = ({ blocks }: Snapshot): void => {
-      device.given = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
+      device.rows = new Map(blocks.map((b) => [b.uid, b.parent_uid]));
+      device.given = new Map(device.rows);
+    };
+    /** Those of the queue that the server has, by `heard`, each with its seq,
+     * and whose rows are still to come. */
+    const yetToCome = (heard: ReadonlyMap<BatchId, SyncSeq | null>): PendingBatch[] => {
+      if (heard.size === 0) return [];
+      const cursor = Number(getMeta(db, "cursor") ?? 0);
+      return allBatches(db).filter((b) => (heard.get(b.batch_id) ?? 0) > cursor);
+    };
+    const nowHeard = (batches: readonly PendingBatch[]): void => {
+      for (const { ops } of batches) device.given = withOps(device.given, ops).tree;
     };
     // Noted by the worker: the page may have died, or not hear of it.
     const noting: typeof handlers = {
@@ -749,10 +776,24 @@ export async function startClient(
         if (res.status === "applied") nowGiven(call.snapshot);
         return res;
       },
+      deleteBatch: async (call) => {
+        const heard = yetToCome(new Map(
+          call.ackedSeq === undefined ? [] : [[call.batchId, call.ackedSeq]]));
+        const res = await handlers.deleteBatch(call);
+        nowHeard(heard);
+        return res;
+      },
       applyChanges: async (call) => {
+        const heard = yetToCome(new Map(
+          (call.feed.applied_batches ?? []).map((b) => [b.batch_id, b.seq])));
         const res = await handlers.applyChanges(call);
         if (res.status === "applied") {
-          for (const b of call.feed.blocks) device.given.set(b.uid, b.parent_uid);
+          const left = heard.length > 0 ? storedIds() : [];
+          nowHeard(heard.filter((b) => !left.includes(b.batch_id)));
+          for (const b of call.feed.blocks) {
+            device.rows.set(b.uid, b.parent_uid);
+            device.given.set(b.uid, b.parent_uid);
+          }
         }
         return res;
       },
@@ -904,7 +945,8 @@ export async function startClient(
         // short of the head may not have.
         const before = feed.next_since < feed.latest_seq && first !== -1 &&
           queued.slice(first).some((id) => named.has(id))
-          ? { shown: shownBlocks(), queue: allBatches(db), given: new Map(device.given) } : null;
+          ? { shown: shownBlocks(), queue: allBatches(db), rows: new Map(device.rows),
+              given: new Map(device.given) } : null;
         const res = await replica.applyChanges(feed, expectedPendingIds);
         if (res.status === "applied") {
           nowAt(state, { cursor: feed.next_since, generation: feed.generation });

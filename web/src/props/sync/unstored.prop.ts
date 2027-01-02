@@ -32,6 +32,8 @@ const tally: Tally = new Map();
 //   "hidden, passed over: a pending edit goes on top"
 //   "hidden, passed over: deleted by a batch the window names"
 //   "hidden, passed over: moved under a pending delete"
+//   "hidden, asked for: moved out by a batch whose rows are to come": none in
+//     any run, and unstoredTeeth.prop.ts reaches it
 //   "left out of the order rule: a batch with no copy after one taken from
 //     its page"
 //   "left out of the order rule: a live page's draft after its batch"

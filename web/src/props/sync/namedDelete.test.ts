@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { BlockUid } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import { orderIdxOf, rawTitleOf, uidOf } from "../../test-helpers";
-import { mayBeMissing, type Parents } from "./namedDelete";
+import { mayBeMissing, type Parents, withOps } from "./namedDelete";
 
 const TOP = uidOf("tuid-top");
 const LINE = uidOf("tuid-line");
@@ -57,4 +57,12 @@ test("a line that a named batch makes is placed by it", () => {
   expect(missing(made, [create(made, null), remove(TOP)])).toBe(false);
   expect(missing(LINE, [create(LINE, null), remove(TOP)])).toBe(true);
   expect(missing(LINE, [remove(TOP), create(LINE, null)])).toBe(false);
+});
+
+test("a line that this browser had moved out is no longer under the block", () => {
+  const heard = withOps(GIVEN, [move(LINE, null)]).tree;
+  expect(missing(LINE, [remove(TOP)], [], heard)).toBe(false);
+  expect(missing(UNDER, [remove(TOP)], [], heard)).toBe(false);
+  expect(missing(LINE, [remove(TOP)], [], withOps(GIVEN, [move(LINE, UNDER)]).tree)).toBe(true);
+  expect(GIVEN.get(LINE)).toBe(TOP);
 });

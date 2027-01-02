@@ -5,15 +5,15 @@ status: todo
 type: task
 priority: normal
 created_at: 2027-01-01T10:24:51Z
-updated_at: 2027-01-01T10:24:51Z
+updated_at: 2027-01-02T00:32:04Z
 ---
 
 Four places where a property passes over a fault, or never draws the case.
 
-- [ ] The hidden rule, for a line this browser moved out itself
-- [ ] Conflict noise, for a second copy under one header
+- [x] The hidden rule, for a line this browser moved out itself
+- [x] Conflict noise, for a second copy under one header
 - [ ] The undo property, on a page that an outline shows
-- [ ] The delete-wins check, for a block that ever held a `((ref))`
+- [x] The delete-wins check, for a block that ever held a `((ref))`
 
 ## The hidden rule passes over a line this browser moved out itself
 
@@ -21,8 +21,8 @@ The `hidden` rule of `web/src/props/sync/unstored.prop.ts` passes over a line th
 
 So if this browser itself moved a line out of a block, and then deleted the block in a later batch, a fault that dropped the first batch's effect would be passed over. The replica shows the line, rightly, today: unit tests confirm both halves. The text would be hidden for part of a long catch-up and not lost, and the checks at rest still ask for it.
 
-- [ ] Before the named ops, apply to the record the ops of this browser's batches that were acked or named earlier with a seq past the cursor
-- [ ] A scripted run with a mutant that drops such a batch's effect, caught by `hidden`
+- [x] Before the named ops, apply to the record the ops of this browser's batches that were acked or named earlier with a seq past the cursor
+- [x] A scripted run with a mutant that drops such a batch's effect, caught by `hidden`
 
 ## The sync property does not see a needless copy under a conflict header already there
 
@@ -47,8 +47,8 @@ Log each copy with its block and its batch in `server/tooling/proptest/sync_serv
 beside the log of headers, and judge those. That closes both. `edit_landings_dump.py`
 had the same gap and counts the copies now.
 
-- [ ] the sync server logs each copy
-- [ ] `conflictNoise` judges copies, with a tooth for a second copy under one header
+- [x] the sync server logs each copy
+- [x] `conflictNoise` judges copies, with a tooth for a second copy under one header
 
 ## The undo property covers a page that an outline shows
 
@@ -78,3 +78,18 @@ of a block that ever had a `((ref))` (`hadRef`), not only for the write that had
 it. No contract row is that wide. Add a tally beside `lentNamers`, so that its
 share of the runs is known, then narrow it to the writes from the one with the
 ref on.
+
+
+## Results, all but the undo item
+
+- **Conflict noise.** The sync server logs each copy with its block, batch, op and reason (`proptest_copies`), and the rule judges each by the edit that left it. In eleven runs of 2,100 examples, 9 to 22 had an overwritten copy under an older header, and 3 to 14 had one in a batch that writes its block twice. Both labels have a floor. Each case has a tooth that the old rule passes.
+- **Delete wins.** Only the edits from the first one with a `((ref))` on have an open age. The suite never draws a `((ref))`, so the share of runs is 0 before and after. With one drawn now and then, on one seed, 16.0% of the runs had such an edit before and 15.2% after. Drawing it was not kept: in all those runs the check judges less. A tooth types one, and the old rule passes it.
+- **Hidden.** A batch of this browser that was answered, or named by an earlier window, with its rows to come, is applied to the record first. No run of the suite draws the case, so its label has no floor. Two scripted runs reach it, and the mutant "answered forgotten" fails both.
+
+No run found a fault in the app.
+
+## Found by reading, and not seen by the hidden rule
+
+A put-back can place a batch ahead of one whose POST is out. When that POST is answered, its batch leaves the queue, and its records lie after the waiting one's. The next window short of the head takes both off (`rewind("pending")`) and puts back only the waiting one: `freezeApplied` replays only batches that the window names and that are still queued. So the answered edit's text goes from view until its rows come. It is on the server and not lost.
+
+Seen in a unit run on the replica: the line read "second", then its old text after a window short of the head, then "second" once its row came. `hidden` looks only at windows that name a queued batch, so it does not ask. A count in the suite met such a window in 0 of 4,200 examples.

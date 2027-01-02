@@ -126,11 +126,19 @@ export function isBlankRefTitle(text: string): boolean {
   return stripLikePython(normalizeRefTitle(text)).length === 0;
 }
 
-/** Does a ref token's title name a page? False for a blank title and for
- * one with no URL. The ref extractor and the inline renderer both ask this,
- * so a token is a link exactly when it is a ref. */
+/** Is the title's first character, edge-stripped of U+0020 once
+ * normalized, the quote mark? */
+export function startsAsQuote(text: string): boolean {
+  return trimSpaces(normalizeRefTitle(text)).startsWith(">");
+}
+
+/** Mirrors refs.py is_ref_title: does a ref token's title name a page?
+ * False for a blank title, one with no URL and one that starts with `>`.
+ * The ref extractor and the inline renderer both ask this, so a token is a
+ * link exactly when it is a ref. */
 export function isRefTitle(text: string): boolean {
-  return !isBlankRefTitle(text) && !hasUnreachableSegment(text);
+  return !isBlankRefTitle(text) && !hasUnreachableSegment(text)
+    && !startsAsQuote(text);
 }
 
 // Mirrors todo.py _MARKER_RE, which also takes the quote prefix.
@@ -161,7 +169,8 @@ function todoOptions(
 // No leading \s* in the pattern: it overlaps the lazy name class and is
 // quadratic to fail on an all-blank text (a block that is one big fence).
 // scanGrammar skips the leading whitespace itself, as refs.py does.
-const ATTRIBUTE_RE = /([^\[\]{}:\n]+?)::/y;
+// A name cannot start with the quote mark: `> Key:: v` is quoted text.
+const ATTRIBUTE_RE = /(?!>)([^\[\]{}:\n]+?)::/y;
 // A uid's shape, matching server/src/pkm/refs.py's BLOCK_REF_TOKEN (itself
 // built from contracts/ops.py's UID_RE): a token outside {6,32} can never
 // have been minted. replica/localApi/router.ts's UID_RE and

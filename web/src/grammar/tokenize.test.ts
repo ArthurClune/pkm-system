@@ -672,6 +672,17 @@ describe("quotes", () => {
       { kind: "todo", done: false }, { kind: "text", text: "x" }] }]);
   });
 
+  it("draws a quoted `Key::` as text, and the refs around it as links", () => {
+    expect(tokenizeBlock("> Key:: see [[Glaze]]")).toEqual([
+      { kind: "quote", children: [
+        { kind: "text", text: "Key:: see " },
+        { kind: "page-ref", title: "Glaze", tag: false }] }]);
+    expect(tokenizeBlock("> #a b:: v")).toEqual([
+      { kind: "quote", children: [
+        { kind: "page-ref", title: "a", tag: true },
+        { kind: "text", text: " b:: v" }] }]);
+  });
+
   it("gives a quoted query's span in the whole text", () => {
     const text = "> see {{query: {and: [[Book]]}}}";
     const { quote, content } = splitQuote(tokenizeBlock(text));

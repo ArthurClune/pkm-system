@@ -5,6 +5,7 @@ import { expect, test, vi } from "vitest";
 import { droppedDrafts, resetDroppedDrafts } from "../outline/droppedDrafts";
 import { batchIdOf, canonicalTitleOf, clientIdOf, fakeUnstoredEnv, uidOf }
   from "../test-helpers";
+import { TITLE_SYNTAX_NOTICE } from "../replica/titles";
 import { memReplica } from "./memReplica";
 import { SyncProvider, useSyncActions, useSyncHealth, type SyncHealth }
   from "./SyncProvider";
@@ -78,7 +79,7 @@ test("a draft an earlier page load kept, which the server would refuse, is in " 
   await vi.waitFor(() => {
     expect(droppedDrafts()).toMatchObject([{
       pageTitle: "P", text: "a [[bad#title]]",
-      notice: expect.stringContaining("can't contain") as string }]);
+      notice: TITLE_SYNTAX_NOTICE }]);
   });
   act(() => { resetDroppedDrafts(); });
 });

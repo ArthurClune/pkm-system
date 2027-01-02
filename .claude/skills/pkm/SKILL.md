@@ -266,8 +266,10 @@ the table: it does not apply options.
 ## Title syntax
 
 After control-whitespace normalization, normal API, CLI, MCP, and offline
-writes reject page titles containing `#`, `[[`, or `]]`. This includes explicit
-page targets and titles extracted from block refs: an op batch or offline queue
+writes reject page titles containing `#`, `[[`, or `]]`, or starting with
+`>`. This includes explicit
+page targets and titles extracted from block refs, except that a ref
+whose title starts with `>` is plain text (`> Key:: v` is a quote): an op batch or offline queue
 request is preflighted as a whole and refused before optimistic, durable, or
 server mutation.
 

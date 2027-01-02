@@ -84,8 +84,8 @@ active". Remove the entry in the sidebar's edit mode, or call
 Runs of whitespace in a title fold to one space (`TITLE_WHITESPACE` in
 `server/src/pkm/contracts/titles.py` lists what counts), so `A  B`, `A`+NBSP+`B`
 and `A B` all name the page `A B`.
-A title with `#`, `[[`, `]]` or a backtick, a trailing `]` or `[`, or a `.`,
-`..` or empty `/`-separated segment is refused, online and offline.
+A title with `#`, `[[`, `]]` or a backtick, a leading `>`, a trailing `]` or
+`[`, or a `.`, `..` or empty `/`-separated segment is refused, online and offline.
 Once the migration is active, leading and trailing ordinary spaces are removed
 from every title.
 [titles-and-refs.md § Refused titles](architecture/titles-and-refs.md#refused-titles)

@@ -12,7 +12,7 @@ import type { RawTitle } from "../src/api/brands";
 const PASSWORD = "e2e-pw";
 const NESTING = "Links can't nest more than 32 levels deep.";
 const SYNTAX =
-  "A page title can't contain #, [[, ]], a backtick, or end in [ or ].";
+  "A page title can't start with >, contain #, [[, ]] or `, or end in [ or ].";
 const LENGTH = "A block can't be longer than 1,000,000 characters.";
 
 const nest = (n: number) => "[[a//".repeat(n) + "x" + "]]".repeat(n);

@@ -159,6 +159,14 @@ def test_blocker_when_the_rewrite_changes_the_leading_attribute(text):
     assert plan.rewrites == {}
 
 
+def test_a_quoted_name_is_no_attribute_to_a_delete():
+    assert plain_copy("> Status:: done") == "> Status:: done"
+    plan = plan_page_delete(is_ai, {}, [
+        SourceBlock(uid_of("tuid-s1"), canonical_title_of("A"), "> [[AI]]:: v")])
+    assert plan.blockers == ()
+    assert plan.rewrites == {"tuid-s1": "> AI:: v"}
+
+
 def test_unchanged_leading_attribute_is_not_a_blocker():
     plan = plan_page_delete(is_ai, {}, [
         SourceBlock(uid_of("tuid-s1"), canonical_title_of("A"), "Status:: [[AI]]"),

@@ -102,7 +102,8 @@ A block is a quote when its text starts with an exact `> ` (`quoteContent`,
 its content, so **a surface that draws a block's text gets the quote without
 asking for it**. An exhaustive switch over segments does not compile until it
 says what a quote is there. Stored text keeps its `> `: editors, writes and
-text offsets work on it whole.
+text offsets work on it whole. A leading `Key::` in a quote is drawn as text,
+because the extractors read no attribute there.
 
 | Text | Read with |
 |---|---|

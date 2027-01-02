@@ -36,11 +36,12 @@ export type PoolTitle = (typeof TITLE_POOL)[number];
 /** Refused by both the server and enqueueBatch (`titleRefusal`), as a
  * page title or as a ref in block text: for its syntax, or for its length
  * past the title cap. A title with no URL (a `.`, `..` or empty `/`
- * segment) is refused as a page title only: in block text it is no ref at
- * all. The cap is judged on the fold, which keeps single-space edges, so
- * ` t…t ` is refused at 1,002 though either flag stores it shorter. */
+ * segment), or one that starts with `>`, is refused as a page title only:
+ * in block text it is no ref at all. The cap is judged on the fold, which
+ * keeps single-space edges, so ` t…t ` is refused at 1,002 though either
+ * flag stores it shorter. */
 export const FORBIDDEN_TITLES = [
-  "Bad #title", "x [[y", "x]", "x[", "x`y", "x/", ".", "a/../b",
+  "Bad #title", "x [[y", "x]", "x[", "x`y", "x/", ".", "a/../b", "> x",
   "t".repeat(1_001), ` ${"t".repeat(1_000)} `,
 ] as const;
 export const FORBIDDEN_REF_TEXTS = [

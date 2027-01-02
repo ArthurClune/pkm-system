@@ -305,6 +305,12 @@ events. A daily note's delete is none. An op's `page_title` is as old as the
 batch's `seen_seq`: the events above it count, and none without one. One beyond
 the journal head is from a replaced database, and reads as 0.
 
+One case is accepted. The feed ships a page's tombstone from any row of the
+page ([The changes feed](../sync-and-offline.md#the-changes-feed)), so a pull
+that stops between an older row and the delete has the delete, with a
+`seen_seq` below it. A page of that title made on the device then is not made,
+and its lines go to the daily note as `page_deleted`.
+
 ### How old a text is
 
 An op's text can be older than its device's last sync, since a draft is kept

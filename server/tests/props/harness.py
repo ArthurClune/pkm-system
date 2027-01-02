@@ -38,6 +38,7 @@ DAILY_TITLE = title_for_date(FROZEN_NOW.date())
 MERGE_EXAMPLES: dict[str, int] = {"smoke": 4, "ops_state": 380,
                                  "typed_back": 600, "typed_in_place": 500,
                                  "deleted_offline": 500,
+                                 "cut_pull": 200,
                                  "planner": 1050,
                                  "marks": 1000,
                                  "unlink": 1000, "assistant_turn": 1000}

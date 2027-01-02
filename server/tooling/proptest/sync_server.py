@@ -112,7 +112,7 @@ END;
 # log and sharing its `ord` counter so the replay can interleave the two.
 # `uids` is the JSON array of block uids the delete removed. The page's
 # blocks are gone before page_deletions is written, so the trigger reads
-# them from the change journal: delete_page_rows journals the block deletes
+# them from the change journal: a page delete journals the block deletes
 # (carrying the page id) directly before the page's own delete row, and the
 # run of those rows ending at that row is exactly this delete's blocks;
 # blocks an earlier op removed sit before a row of another kind.

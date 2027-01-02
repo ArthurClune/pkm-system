@@ -304,6 +304,12 @@ and `apply_batch` loads the events after it (`rewrite_log.load_events`). The
 rest of the record loads only for an edit whose walk takes a step, or a copy,
 from before that position (`rewrite_log.load_older_events`).
 
+**An event has the journal position of its page's own row**, so it is recorded
+before the change writes anything after that row, such as the sidebar entry's.
+A pull can stop at any row. An event recorded later would count as unseen by a
+device that has the change, and one recorded earlier as seen by a device that
+does not.
+
 A batch without `seen_seq` loads no events as it begins. Only the walk of a
 hashed edit can tell its age, and the first that takes a step loads the whole
 record. The CLI and the MCP server send none, and neither does the web for a

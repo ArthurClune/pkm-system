@@ -20,12 +20,13 @@ from hypothesis.stateful import run_state_machine_as_test
 
 from pkm import batch, planning, unlink
 from pkm.assistant.claude_engine import ClaudeConversation
-from pkm.contracts.ops import (BlockOp, BlockUid, ClientId, MoveOp, Sha256Hex,
-                               SyncSeq, UpdateTextOp, text_hash)
+from pkm.contracts.ops import (BlockOp, BlockUid, ClientId, MoveOp, PageId,
+                               Sha256Hex, SyncSeq, UpdateTextOp, text_hash)
 from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.database import Db
-from pkm.server import ops_apply, ops_core, stale_text
+from pkm.server import (ops_apply, ops_core, page_changes, rewrite_log,
+                        stale_text)
 from pkm.server.ops_core import Effect, OpContext, SubtreeRow
 from pkm.server.page_events import Fate, PageEvents, Window
 from pkm.server.stale_text import (NO_SEQ, BlockRewrite, RewriteHistory,
@@ -35,6 +36,7 @@ from pkm.test_data.ids import seq_of
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
 from props.test_assistant_turn_props import TurnMachine
+from props.test_cut_pull import cut_pull
 from props.test_deleted_offline import deleted_offline
 from props.test_ops_state import OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
@@ -209,6 +211,41 @@ def _deleted_offline(*first_turns: str) -> Callable[[], None]:
     return settings(TEETH, max_examples=300)(
         given(st.data(), st.just(("rename",)), st.just(first_turns))(
             deleted_offline))
+
+
+def _cut_pull(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """`cut_pull` with the model's word on skips and events left out, which
+    would see the mutant before the claim does."""
+    monkeypatch.setattr(test_ops_state, "skips_match_model", lambda *_: None)
+    monkeypatch.setattr(OpsMachine, "deletes_agree", lambda _: None)
+    return settings(TEETH, max_examples=200)(given(st.data())(cut_pull))
+
+
+def test_cut_pull_sees_a_delete_recorded_after_the_sidebars_row(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A device whose pull stopped at a pinned page's own row has the delete,
+    and is read as if it had not."""
+    real = page_changes._delete_page_and_blocks
+
+    def and_its_pin(db: Db, page_id: PageId) -> None:
+        row = db.select_one("SELECT title FROM pages WHERE id = ?",
+                            (page_id,))
+        assert row is not None
+        real(db, page_id)
+        page_changes._delete_sidebar_entry(db, row["title"])
+
+    monkeypatch.setattr(page_changes, "_delete_page_and_blocks", and_its_pin)
+    expect_caught(_cut_pull(monkeypatch), "who_was_told_makes_the_page")
+
+
+def test_cut_pull_sees_a_delete_recorded_before_the_pages_row(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A device whose pull stopped one row short of the delete has the page
+    still, and is read as if it had none."""
+    real = rewrite_log.latest_seq
+    monkeypatch.setattr(rewrite_log, "latest_seq",
+                        lambda db: seq_of(real(db) - 1))
+    expect_caught(_cut_pull(monkeypatch), "who_was_told_makes_the_page")
 
 
 def test_deleted_offline_lets_a_link_typed_since_go(

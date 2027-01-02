@@ -703,9 +703,12 @@ class OpsMachine(RuleBasedStateMachine):
         others = _untracked_texts(self.app, title)
         head = _head(self.app)
         before = _snapshot(self.app)
+        page_id = _page_id(self.app, title)
         self.clock.shift(timedelta(seconds=1))
         r = self.app.client.delete(f"/api/page/{title}")
-        outcome = self.model.delete_page(title, others, seq_of(_head(self.app)))
+        seq = (seq_of(0) if page_id is None
+               else _page_changed_at(self.app, page_id))
+        outcome = self.model.delete_page(title, others, seq)
         assert r.status_code == outcome.status, r.text
         event(f"delete page: {r.status_code}")
         if r.status_code != 200:

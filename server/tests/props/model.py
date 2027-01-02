@@ -731,7 +731,8 @@ class Model:
         model does not track that is off the page (conflict entries, seed
         rows), since they can refuse the delete too. A 200 removes the page
         and its blocks, rewrites each referencing pool block and records its
-        rewrite, and records the deletion at `seq`, the journal head after."""
+        rewrite, and records the deletion at `seq`, where the journal has
+        the page's row removed."""
         if title not in self.pages:
             return PageDelete(404)
         on_page = {u: b.text for u, b in self.blocks.items()

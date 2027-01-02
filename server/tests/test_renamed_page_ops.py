@@ -213,6 +213,60 @@ def test_a_page_made_offline_goes_with_one_made_and_deleted_elsewhere(
     assert _note_text(client) == f"plain {B}"
 
 
+def _pulled(client: TestClient, since: SyncSeq, rows: int
+            ) -> tuple[SyncSeq, list[str]]:
+    """Where a pull of `rows` journal rows after `since` stops, and the
+    kinds it says are gone."""
+    window = client.get("/api/sync/changes",
+                        params={"since": since, "limit": rows}).json()
+    return (seq_of(window["next_since"]),
+            [t["kind"] for t in window["tombstones"]])
+
+
+def test_a_device_with_a_pinned_pages_delete_makes_a_new_page(
+        client, post, seeded_config):
+    """Its pull stopped at the page's own row, before the sidebar's."""
+    assert client.post("/api/sidebar", json={"title": A}).status_code == 200
+    before = _head(seeded_config)
+    _delete(client, A)
+    at, gone = _pulled(client, before, _head(seeded_config) - before - 1)
+    assert "page" in gone and "sidebar" not in gone
+    assert post(_make(A), _create(LINE, "a thought", A), seen_seq=at) == []
+    assert _outline(client, A) == [("a thought", [])]
+    assert _notes(client) == []
+
+
+def test_a_device_one_row_short_of_a_pages_delete_has_not_seen_it(
+        client, post, seeded_config):
+    assert client.post("/api/sidebar", json={"title": A}).status_code == 200
+    before = _head(seeded_config)
+    _delete(client, A)
+    at, gone = _pulled(client, before, _head(seeded_config) - before - 2)
+    assert "page" not in gone
+    [skip] = post(_make(A), _create(LINE, "a thought", A), seen_seq=at)
+    assert skip["reason"] == "page_deleted"
+    assert _outline(client, A) is None
+    assert _notes(client) == [
+        (f"[[conflict]] `{A}` (page not found) — {ORPHAN}", ["a thought"])]
+
+
+def test_a_page_told_gone_by_an_older_row_of_it_is_not_made_again(
+        client, post, seeded_config):
+    """The feed says a page is gone from any row of it, so a pull that stops
+    between its last change and its delete has the delete. The batch does
+    not say so, and the line goes to the daily note."""
+    before = _head(seeded_config)
+    post(_make(B), _create(CHILD, "a line", B), seen_seq=None,
+         device="online")
+    _delete(client, B)
+    at, gone = _pulled(client, before, 1)
+    assert gone == ["page"]
+    [skip] = post(_make(B), _create(LINE, "a thought", B), seen_seq=at)
+    assert skip["reason"] == "page_deleted"
+    assert _outline(client, B) is None
+    assert [lines for _, lines in _notes(client)] == [["a thought"]]
+
+
 @pytest.mark.parametrize("merge", [False, True], ids=["renamed", "merged"])
 def test_a_page_made_offline_goes_with_one_made_and_renamed_elsewhere(
         client, post, typed, merge):

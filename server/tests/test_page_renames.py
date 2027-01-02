@@ -100,6 +100,35 @@ def test_a_pinned_pages_sidebar_row_comes_after_the_event(client, db, merge):
     assert entry["title"] == ("AI" if merge else "ML")
 
 
+def test_a_pinned_pages_sidebar_row_comes_after_its_deletes_event(client, db):
+    assert client.post("/api/sidebar", json={"title": ML}).status_code == 200
+    before = latest_seq(db)
+    _delete(client, ML)
+    [seq] = _event_seqs(db)
+    assert seq == _page_row_seq(db, ML_ID, deleted=1)
+    assert [(r["change_kind"], r["deleted"]) for r in db.select(
+        "SELECT kind AS change_kind, deleted FROM changes WHERE seq > ?",
+        (seq,))] == [("sidebar", 1)]
+    assert _spans(db) == {(before, seq)}
+
+
+def test_a_pinned_days_sidebar_row_comes_after_its_steps(client, db):
+    assert client.post("/api/sidebar",
+                       json={"title": DAILY}).status_code == 200
+    day = db.select_one("SELECT id AS page_id FROM pages WHERE title = ?",
+                        (DAILY,))
+    assert day is not None
+    r = client.post("/api/ops", json={
+        "client_id": "online", "batch_id": "links_the_day_1", "ops": [
+            {"op": "update_text", "uid": "uid_b6", "text": f"[[{DAILY}]]"}]})
+    assert r.status_code == 200, r.text
+    before = latest_seq(db)
+    _delete(client, DAILY)
+    assert _event_seqs(db) == []
+    assert _spans(db) == {
+        (before, _page_row_seq(db, day["page_id"], deleted=1))}
+
+
 def test_a_merge_allowed_onto_a_free_title_is_a_rename(client, db):
     r = client.post(f"/api/page/{ML}/rename",
                     json={"new_title": "ML", "allow_merge": True})

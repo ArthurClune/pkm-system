@@ -28,7 +28,7 @@ before and after the rewrite: one pair for all the rows one rewrite writes.
 
 | `DELETE /api/page/{title}` | `page_deletions` | Reason |
 |---|---|---|
-| 200, a page that is no daily note | one row: the page's stored title, and `seq` the journal head after the delete's own journal rows | a batch whose `seen_seq` is below it was made before the delete ([Stale batches](write-path.md#stale-batches)) |
+| 200, a page that is no daily note | one row: the page's stored title, and `seq` the journal head once the page's row was removed: its tombstone's own `seq`, after its blocks' and before the sidebar entry's | a batch whose `seen_seq` is below it was made before the delete ([Stale batches](write-path.md#stale-batches)). A pull can stop at any journal row, and a device has the delete from this one on |
 | 200, a daily note | no row | a daily note is re-made on demand, so "stays deleted" cannot hold for it |
 | 404 or 409 | no row | nothing was deleted |
 
@@ -49,7 +49,7 @@ text after it, and `copy_seq` those in an `inline` row's copied text.
 |---|---|---|---|
 | a rename or merge | the journal head before the route's first write: for a merge, before the source's blocks move | its `page_renames` row's `seq`, though the block writes are journalled after it | NULL |
 | a page delete | the journal head before its first write | its `page_deletions` row's `seq` | `after_seq` on an `inline` row, else NULL |
-| a daily note's delete | the same | the journal head after the delete's own journal rows | the same |
+| a daily note's delete | the same | the journal head once the page's row was removed, before the sidebar entry's | the same |
 | the title migration | the journal head before its first write | the journal head after its last | NULL |
 | an op, in a batch with a `seen_seq` | how old its text was: that `seen_seq`, or the `base_seq` of its walk's first step where that is lower and a route or the same client wrote it, or it has an `own_base_seq`; for the same client, that one if it is lower still (`stale_text.text_age`) | the journal head as the batch began | on an `inline` row, what the copy had |
 | a hashed edit, in a batch with no `seen_seq` | the `base_seq` of its walk's first step | the `after_seq` of its last | the same |

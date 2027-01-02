@@ -364,6 +364,26 @@ const leftMovedArb: fc.Arbitrary<PageReadExample> = fc.record({
   ],
 }));
 
+/** An earlier page load deleted the page's only line, and this tab hears of
+ * another device's while it reads the page with the server out of reach, or
+ * before the outline that shows it mounts. */
+const leftLastArb: fc.Arbitrary<PageReadExample> = fc.record({
+  start: treeArb.map(([line]) => [{ ...line, children: [] }]),
+  mine: fc.boolean(),
+  left: fc.constant<Command[]>([{ kind: "deleteSel", row: 0, span: 0 }]),
+  steps: fc.record({
+    caret: fc.nat(), day: fc.boolean(), mounting: fc.boolean(),
+    then: mixedArb,
+  }).map(({ caret, day, mounting, then }): Step[] => [
+    { kind: "tell" },
+    { kind: "elsewhere", command: { kind: "split", row: 0, caret } },
+    { kind: "reach", ok: false }, { kind: "open", day },
+    ...mounting ? [] : [{ kind: "hear" }] as Step[],
+    { kind: "answer", heard: mounting }, { kind: "answer" }, ...then,
+  ]),
+  edit: commandArb,
+});
+
 /** This device made the page, which another one has made too, and hears of a
  * line there while it reads its own with the server out of reach. */
 const madeTwiceArb: fc.Arbitrary<PageReadExample> = fc.record({
@@ -411,7 +431,8 @@ export const pageReadArb: fc.Arbitrary<PageReadExample> = fc.oneof(
   { weight: 1, arbitrary: leftEmptyArb },
   { weight: 1, arbitrary: madeTwiceArb },
   { weight: 1, arbitrary: strandedArb },
-  { weight: 1, arbitrary: leftMovedArb });
+  { weight: 1, arbitrary: leftMovedArb },
+  { weight: 1, arbitrary: leftLastArb });
 
 export const applyAll = (tree: BlockNode[],
                          batches: readonly (readonly BlockOp[])[]) =>

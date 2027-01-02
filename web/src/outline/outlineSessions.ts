@@ -25,6 +25,7 @@ import {
   draggedOff,
   NO_TREE,
   judgeAnswer,
+  mayBeEmptied,
   mayTakeTemplate,
   readSource,
   replayActions,
@@ -474,7 +475,7 @@ function receiveAuthoritative(
   ofPageMadeHere = false,
 ): boolean {
   if (token.requestId !== session.state.latestRequestId) return false;
-  noteLeftovers(session, blocks, token);
+  noteLeftovers(session, blocks, token, behindUntil);
   if (token.requestId !== session.state.latestRequestId) return false;
   const result = transitionOutline(session.state, {
     type: "authoritative", token, blocks, behind: behindOf(behindUntil),
@@ -502,7 +503,7 @@ function receiveAuthoritativeRepair(
   behindUntil: BehindUntil,
 ): boolean {
   if (token.requestId !== session.state.latestRequestId) return false;
-  noteLeftovers(session, blocks, token);
+  noteLeftovers(session, blocks, token, behindUntil);
   const result = transitionOutline(session.state, {
     type: "authoritative-repair", token, blocks, overtaken,
     behind: behindOf(behindUntil),
@@ -738,9 +739,11 @@ function untrackOnceDelivered(session: Session, ticket: WriteTicket): void {
 }
 
 /** Tracks the leftovers that `blocks`, the page as shown or as the newest
- * read, `token`'s, gives it, shows to be on it. */
+ * read, `token`'s, gives it, shows to be on it, or that may have emptied it. */
 function noteLeftovers(session: Session, blocks: BlockNode[],
-                       token?: ReadToken): void {
+                       token?: ReadToken,
+                       behindUntil: BehindUntil = false): void {
+  const isEmptied = mayBeEmptied(session.state, blocks, behindOf(behindUntil));
   for (const [leftover, readSince] of [...session.leftovers]) {
     const { ticket, ops, order, ended } = leftover;
     if (readSince !== null) {
@@ -751,7 +754,7 @@ function noteLeftovers(session: Session, blocks: BlockNode[],
       }
     }
     const named = ops.flatMap((op) => "uid" in op ? [op.uid] : []);
-    if (!concerns(ops, session.title, blocks) &&
+    if (!isEmptied && !concerns(ops, session.title, blocks) &&
         !named.some((uid) => session.leftBlocks.has(uid))) continue;
     session.leftovers.delete(leftover);
     for (const uid of named) session.leftBlocks.add(uid);
@@ -970,7 +973,7 @@ function openHandle(session: Session): OutlineSessionHandle {
     putOff,
     judgeAnswer: (token, blocks, behindUntil) => {
       const newest = () => token.requestId === session.state.latestRequestId;
-      if (newest()) noteLeftovers(session, blocks, token);
+      if (newest()) noteLeftovers(session, blocks, token, behindUntil);
       return newest()
         ? judgeAnswer(session.state, token, blocks, behindOf(behindUntil))
         : "show";

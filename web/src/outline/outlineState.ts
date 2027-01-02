@@ -202,14 +202,24 @@ function isFit(state: OutlineState, token: ReadToken): boolean {
  * (`offline`). */
 export type Behind = false | "late" | "offline";
 
+const knowsOfBlock = (state: OutlineState): boolean =>
+  state.lacksKnown || state.blocks.length > 0;
+
 /** A replica that is late may not have heard of the page's blocks yet, so an
  * empty page from it says nothing. Offline it has the last word, unless this
  * tab knows of a block and a write waits, whose settling reads again. */
 export const saysNothing = (
   state: OutlineState, blocks: BlockNode[], behind: Behind,
 ): boolean => blocks.length === 0 && (behind === "late" ||
-  (behind === "offline" && state.waiting.size > 0 &&
-   (state.lacksKnown || state.blocks.length > 0)));
+  (behind === "offline" && state.waiting.size > 0 && knowsOfBlock(state)));
+
+/** Whether an answer is empty where this tab knows of a block, for a page that
+ * is not on screen. Any write an earlier page load left may be why: one that
+ * deleted the page's last block names nothing that is still there. */
+export const mayBeEmptied = (
+  state: OutlineState, blocks: BlockNode[], behind: Behind,
+): boolean => state.tree !== "current" && blocks.length === 0 &&
+  behind === "offline" && knowsOfBlock(state);
 
 /** What to do with the newest read's answer for a view that has no page yet:
  * show it, read again at once, or read again once the replica has caught up
@@ -490,9 +500,12 @@ export function transitionOutline(
       // and what came after it: applied again, it would undo that.
       if (event.unmounted && state.tree === "current" &&
           concerns(event.ops, state.title, state.blocks)) {
+        // No view shows the page yet, and the replica gave it as empty.
+        const looksEmpty = state.mayLack && state.blocks.length === 0;
         return {
           state: { ...state, heard: [...state.heard, event.ops],
-                   mayLack: true, lacksKnown: true },
+                   mayLack: true, lacksKnown: true,
+                   ...looksEmpty && { tree: "unread", blocks: NO_TREE } },
           effects: readAgain("may-lack"),
         };
       }

@@ -17,6 +17,7 @@ import {
   type OutlineEvent,
   type OutlineState,
   type ReadSource,
+  type TreeStanding,
 } from "./outlineState";
 import { applyOps, findNode } from "./tree";
 
@@ -912,6 +913,27 @@ describe("a tree that no outline keeps up to date", () => {
       expect(mayTakeTemplate(state)).toBe(may);
     });
   });
+
+  it.each<[string, Behind, BlockNode[], TreeStanding]>([
+    ["is not shown if the replica gave it offline", "offline", [], "unread"],
+    ["is shown if the server gave it", false, [], "current"],
+    ["is shown if it has other blocks", "offline",
+     [block("tuid-u1", "here")], "current"],
+  ])("a page another device writes on before its outline mounts %s",
+     (_, behind, blocks, tree) => {
+       const { state, token } = beginAuthoritativeRead(createOutlineState(
+         rawTitleOf("Heard early"), null));
+       const read = transitionOutline(state, {
+         type: "authoritative", behind, token, blocks }).state;
+       const heard = transitionOutline(read, {
+         type: "remote-ops", nowMs: 0, unmounted: true, ops: [{
+           op: "create", uid: uidOf("tuid-u2"),
+           page_title: rawTitleOf("Heard early"), parent_uid: null,
+           order_idx: orderIdxOf(1), text: "theirs" }],
+       });
+       expect(heard.state.tree).toBe(tree);
+       expect(heard.effects).toHaveLength(1);
+     });
 
   it("reads nothing when a late pull finishes under a page read in full since",
      () => {

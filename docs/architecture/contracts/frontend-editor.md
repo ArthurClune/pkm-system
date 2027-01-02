@@ -30,6 +30,7 @@ behaviour edits the row here and the models together:
 | "stored" | a write whose `settled` says `persisted` |
 | "in memory" | one whose `settled` says `failed` |
 | "on the page", of a write an earlier page load left | an op names the page, a block of the tree or of an answer, a block this tab took off the tree, or a block of a leftover already found |
+| that, for an answer that is offline and has no blocks | every one an earlier page load left is, if the tree is not `current` and this tab knows of a block (`mayBeEmptied`). One that deleted the page's last block names nothing that is still there |
 | "took off the tree" | by a delete (`deletedBy`) or by a drag to another page (`draggedOff`), of the block or of one above it |
 | "not current" | `OutlineState.tree` is `unread` or `behind` |
 | "may lack" | `OutlineState.mayLack` is set |
@@ -141,6 +142,7 @@ What else asks for a read:
 | that, or the replica is lost, while a request for days of the journal is out, and its answer has a page that had no session when it was sent (`captureActiveOutlineReads`) | reads that page instead of taking the answer | as above |
 | a batch moves in a block the `current` tree does not hold | may lack; reads at once | the batch does not carry the block's content |
 | a batch that concerns the page is heard while the tree is `current` and no outline has mounted on it yet | does not apply it; may lack; reads at once | the read just adopted may have it, with what came after it |
+| that, and the tree has no blocks and may lack | the tree is `unread` again; reads at once | the page would look empty, and this tab now knows of a block |
 | a replica that answered late has caught up, and the tree is not `current` or may lack | reads | |
 | that, and the tree is `current` and lacks nothing | reads nothing | the page was read in full meanwhile |
 

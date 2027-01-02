@@ -86,6 +86,10 @@ class PageEvents:
     def any_after(self, seq: SyncSeq) -> bool:
         return bool(self._events) and self._events[-1].seq > seq
 
+    def after(self, seq: SyncSeq) -> tuple[PageEvent, ...]:
+        return self._events[bisect_right(self._events, seq,
+                                         key=lambda event: event.seq):]
+
     def deleted_at(self, seq: SyncSeq) -> CanonicalTitle | None:
         """The page whose delete is at `seq`, if one is."""
         at = bisect_left(self._events, seq, key=lambda event: event.seq)

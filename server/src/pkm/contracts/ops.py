@@ -343,5 +343,10 @@ def subtree_hash(pairs: Iterable[tuple[str, str]]) -> Sha256Hex:
     Python and JS escape JSON strings differently -- text_hash / sha256Hex
     already agree. Uids are ASCII (UID_RE), so both languages' default sorts
     agree too."""
-    canon = "\n".join(f"{uid} {text_hash(text)}" for uid, text in sorted(pairs))
+    return subtree_hash_of((uid, text_hash(text)) for uid, text in pairs)
+
+
+def subtree_hash_of(pairs: Iterable[tuple[str, Sha256Hex]]) -> Sha256Hex:
+    """`subtree_hash` of texts known by their own hashes."""
+    canon = "\n".join(f"{uid} {text}" for uid, text in sorted(pairs))
     return Sha256Hex(hashlib.sha256(well_formed(canon).encode()).hexdigest())

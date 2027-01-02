@@ -665,6 +665,30 @@ def _in_doubt(asked: Sequence[_Asked], steps: Sequence[RewriteStep],
     return any(one.fate.seqs and one.window != as_of_age for one in sent)
 
 
+def may_be_typed_since(
+        titles: AbstractSet[CanonicalTitle], steps: Sequence[RewriteStep],
+        age: TextAge, events: PageEvents) -> bool:
+    """Whether someone can have typed one of the block's links to `titles`
+    since the text that `steps` lead from, which is as old as `age` says. Each
+    title is taken back to the names it can have had there, by the events in
+    the steps. All the events then lead a link the block had from one of those
+    to where the block has it; one that they lead elsewhere was typed since."""
+    window = age.window(age.since)
+    walked = window.meet(_walked(steps))
+    names = set(titles)
+    for event in reversed(events.after(age.since)):
+        if event.new in names and walked.holds(event.seq):
+            names.add(event.old)
+    for name in names:
+        left = events.follow(name, walked)
+        fate = events.follow(name, window)
+        if (left.kind in ("same", "moved") and left.title in titles
+                and (fate.kind == "gone" or fate.kind == "moved"
+                     and fate.title != left.title)):
+            return True
+    return False
+
+
 def drops_typed_link(
     sent: str, landed: Landed, current_text: str, steps: Sequence[RewriteStep],
     age: TextAge | None, events: PageEvents, canonical: Canonical,
@@ -695,7 +719,9 @@ def drops_typed_link(
 
     In any such walk any link of the block that `landed` has fewer of is kept
     too. A needless copy, where the sender took it out, costs less than a
-    link lost unseen."""
+    link lost unseen. In any other walk, such a link is kept where it can have
+    been typed in the place of the one the sender took out
+    (`may_be_typed_since`)."""
     if age is None or landed.text is None:
         return False
     asked = _titles_asked(sent, landed, age, events, canonical)
@@ -709,14 +735,38 @@ def drops_typed_link(
         if left.kind in ("same", "moved") and (
                 fate.kind == "gone" or fate.title != left.title):
             typed.add(left.title)
-    doubt = _in_doubt(asked, steps, age, events, client_id)
-    if not typed and not doubt:
-        return False
     had = Counter(map(canonical, linked_titles(current_text)))
     if not typed.isdisjoint(had):
         return True
     has = Counter(map(canonical, linked_titles(landed.text)))
-    return doubt and any(has[title] < links for title, links in had.items())
+    fewer = {title for title, links in had.items() if has[title] < links}
+    return bool(fewer) and (_in_doubt(asked, steps, age, events, client_id)
+                            or may_be_typed_since(fewer, steps, age, events))
+
+
+def steps_back(text: str, rows: Sequence[BlockRewrite], seen: SyncSeq,
+               client_id: ClientId) -> tuple[RewriteStep, ...]:
+    """The steps, oldest first, from the text that a device of `client_id`
+    showed for a block at `seen` to `text`, which the block holds: a rename's
+    or delete's after `seen`, and any of its own, since a device shows the
+    text it sent until it syncs, and through a sync if it had not sent it yet.
+    `rows` are the block's, newest first.
+
+    None goes past a step that put in a copy of a deleted block: someone can
+    have typed in that block since."""
+    steps = _rewrite_steps(rows)
+    back: list[RewriteStep] = []
+    at, before = text_hash(text), END_OF_JOURNAL
+    while len(back) < MAX_WALK_STEPS:
+        step = next((step for step in steps
+                     if step.after_hash == at and step.after_seq <= before
+                     and (step.after_seq > seen if step.sent_by is None
+                          else step.sent_by == client_id)), None)
+        if step is None or step.copies:
+            break
+        back.append(step)
+        at, before = step.base_hash, step.base_seq
+    return tuple(reversed(back))
 
 
 def _op_step_chars(steps: Sequence[RewriteStep]) -> int:
@@ -817,8 +867,8 @@ def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
     be to a page gone since, and all of them are made plain.
 
     The block's text is charged when it is read for a link typed back. With
-    no step in the walk and nothing moved it is not: the text lands on the
-    one it was made from."""
+    no step in the walk and no event since the edit's text it is not: the text
+    lands on the one it was made from."""
     budget = _Budget(allowance)
 
     def outcome(kind: TextEditKind, text: str) -> TextEditOutcome:
@@ -830,7 +880,8 @@ def classify_text_edit(sent: str, walk: Walk, age: TextAge | None,
     budget.pays(landed.reads)
     if landed.text == current_text:
         return outcome("identical", landed.text)
-    asks = walk.reached and bool(landed.reads or walk.steps)
+    asks = walk.reached and age is not None and bool(
+        walk.steps or events.any_after(age.since))
     if landed.text is None or (
             asks and not budget.pays(len(current_text))):
         return outcome("over_limit",

@@ -26,15 +26,16 @@ from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.database import Db
 from pkm.server import ops_apply, ops_core, stale_text
-from pkm.server.ops_core import Effect, OpContext
+from pkm.server.ops_core import Effect, OpContext, SubtreeRow
 from pkm.server.page_events import Fate, PageEvents, Window
-from pkm.server.stale_text import (NO_SEQ, RewriteHistory, RewriteStep,
-                                   StepCopy, TextAge)
+from pkm.server.stale_text import (NO_SEQ, BlockRewrite, RewriteHistory,
+                                   RewriteStep, StepCopy, TextAge)
 from pkm.server.rewrite_log import SeenEvents
 from pkm.test_data.ids import seq_of
 from pkm.todo import Due, TodoState, Topic
 from props import test_ops_state, test_planner_props
 from props.test_assistant_turn_props import TurnMachine
+from props.test_deleted_offline import deleted_offline
 from props.test_ops_state import OpsMachine, typed_back
 from props.test_planner_props import batch_marks, cli_batch_positions
 from props.test_unlink_props import delete_rewrite_properties, scenario
@@ -64,12 +65,13 @@ def expect_caught(run: Callable[[], object], *invariants: str) -> None:
     pytest.fail("mutant survived")
 
 
-def _typed_back(count: int, kinds: Sequence[str],
-                first_turns: Sequence[str]) -> Callable[[], None]:
+def _typed_back(count: int, kinds: Sequence[str], first_turns: Sequence[str],
+                takes_out: int = 4) -> Callable[[], None]:
     """`typed_back` from the turns a mutant needs, and only `kinds` after
     them. Drawn freely, some mutants show once in hundreds of examples."""
     return settings(TEETH, max_examples=count)(
-        given(st.data(), st.just(kinds), st.just(first_turns))(typed_back))
+        given(st.data(), st.just(kinds), st.just(first_turns),
+              st.just(takes_out))(typed_back))
 
 
 class SubmitsOnly(OpsMachine):
@@ -200,8 +202,104 @@ class _Drifted(Exception):
     """The server is no longer where the model is."""
 
 
+def _deleted_offline(*first_turns: str) -> Callable[[], None]:
+    """`deleted_offline` from the turns a mutant needs, and renames after.
+    Where the device's edit and its delete come in one batch, only the model
+    can say what that edit's block held: `no_text_lost` sees those."""
+    return settings(TEETH, max_examples=300)(
+        given(st.data(), st.just(("rename",)), st.just(first_turns))(
+            deleted_offline))
+
+
+def test_deleted_offline_lets_a_link_typed_since_go(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subtree in the device's very words goes, though another user typed
+    one of its links since, to another page."""
+    monkeypatch.setattr(ops_apply, "may_be_typed_since",
+                        lambda *_: False)
+    expect_caught(_deleted_offline("rename", "type back", "rename"),
+                  "no_word_goes_unseen", "no_text_lost")
+
+
+def test_deleted_offline_lets_a_link_go_in_the_same_words(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hash that matches is taken to say which page each link is to."""
+    real = ops_apply._device_showed
+
+    def by_hash(db: Db, base: Sha256Hex, rows: Sequence[SubtreeRow],
+                client_id: ClientId, past: ops_apply.BatchHistory,
+                canonical: stale_text.Canonical) -> bool:
+        return (not ops_core.delete_diverged(base, rows)
+                or real(db, base, rows, client_id, past, canonical))
+
+    monkeypatch.setattr(ops_apply, "_device_showed", by_hash)
+    expect_caught(_deleted_offline("rename", "type back"),
+                  "no_word_goes_unseen", "no_text_lost")
+
+
+def test_deleted_offline_keeps_a_copy_for_any_page_of_the_title(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An event of a title outside the steps is taken to tell of a link typed
+    since, though it was of another page."""
+    def any_event(titles: AbstractSet[CanonicalTitle],
+                  steps: Sequence[RewriteStep], age: TextAge,
+                  events: PageEvents) -> bool:
+        walked = stale_text._walked(steps)
+        return any(event.old in titles and not walked.holds(event.seq)
+                   for event in events.after(age.since))
+
+    monkeypatch.setattr(ops_apply, "may_be_typed_since", any_event)
+    expect_caught(_deleted_offline("take name"), "own_delete_keeps_nothing")
+
+
+def test_deleted_offline_lets_words_copied_in_go(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A block is taken back past the copy of a deleted one, in which
+    another user typed."""
+    real = stale_text.steps_back
+
+    def past_copies(text: str, rows: Sequence[BlockRewrite], seen: SyncSeq,
+                    client_id: ClientId) -> tuple[RewriteStep, ...]:
+        return real(text, [replace(row, kind="retitle") for row in rows],
+                    seen, client_id)
+
+    monkeypatch.setattr(ops_apply, "steps_back", past_copies)
+    expect_caught(_deleted_offline("type in the copied block",
+                                   "delete the copied block"),
+                  "no_word_goes_unseen", "no_text_lost")
+
+
+def test_deleted_offline_lets_any_words_go(monkeypatch: pytest.MonkeyPatch
+                                           ) -> None:
+    """A delete whose hash differs is taken to be of the server's changes."""
+    monkeypatch.setattr(ops_apply, "_device_showed", lambda *_: True)
+    expect_caught(_deleted_offline("add a word"), "no_word_goes_unseen", "no_text_lost")
+
+
+def test_deleted_offline_keeps_needless_copies(monkeypatch: pytest.MonkeyPatch
+                                               ) -> None:
+    """The steps are not asked, so each rename leaves a copy."""
+    monkeypatch.setattr(ops_apply, "steps_back", lambda *_: ())
+    expect_caught(_deleted_offline("rename"), "own_delete_keeps_nothing")
+
+
+def test_deleted_offline_forgets_a_text_sent_late(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A client's own step counts only from after its sync, so a line that
+    was unsent at the sync leaves a copy."""
+    real = stale_text.steps_back
+
+    def since_the_sync(text: str, rows: Sequence[BlockRewrite], seen: SyncSeq,
+                       client_id: ClientId) -> tuple[RewriteStep, ...]:
+        return real(text, [row for row in rows if row.after_seq is not None
+                           and row.after_seq > seen], seen, client_id)
+
+    monkeypatch.setattr(ops_apply, "steps_back", since_the_sync)
+    expect_caught(_deleted_offline("rename"), "own_delete_keeps_nothing")
+
+
 def _alone(monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
-           first_turns: Sequence[str]) -> Callable[[], None]:
+           first_turns: Sequence[str], takes_out: int) -> Callable[[], None]:
     """`typed_back` with only the checks that know no model. They have
     judged an edit before the model is compared. Where the model then sees
     the mutant, the queue's next edit is still sent and judged, since one
@@ -223,7 +321,7 @@ def _alone(monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
     def until_it_drifts(data: st.DataObject) -> None:
         drifted.clear()
         try:
-            typed_back(data, kinds, first_turns)
+            typed_back(data, kinds, first_turns, takes_out)
         except _Drifted:
             pass
 
@@ -237,12 +335,13 @@ def _alone(monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
 
 def _caught_with_and_without_the_model(
         monkeypatch: pytest.MonkeyPatch, count: int, kinds: Sequence[str],
-        first_turns: Sequence[str], *alone: str) -> None:
+        first_turns: Sequence[str], *alone: str, takes_out: int = 4) -> None:
     """The patched mutant is caught, and again with the model off, by a
     check that knows only pages, or only who typed what."""
-    expect_caught(_typed_back(count, kinds, first_turns),
+    expect_caught(_typed_back(count, kinds, first_turns, takes_out),
                   *WITH_THE_MODEL, *alone)
-    expect_caught(_alone(monkeypatch, count, kinds, first_turns), *alone)
+    expect_caught(_alone(monkeypatch, count, kinds, first_turns, takes_out),
+                  *alone)
 
 
 def test_typed_back_reads_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -376,7 +475,18 @@ def test_typed_back_keeps_a_link_typed_back(monkeypatch: pytest.MonkeyPatch
     since, and the text that held it is kept nowhere."""
     monkeypatch.setattr(stale_text, "drops_typed_link", lambda *_: False)
     _caught_with_and_without_the_model(
-        monkeypatch, 600, ("edit",), ("restore",), "no_link_lost_unseen")
+        monkeypatch, 600, ("edit",), ("restore",), "no_link_lost_unseen",
+        "no_link_typed_in_place_goes_unseen")
+
+
+def test_typed_back_keeps_a_link_typed_in_place(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An edit that takes a link out takes the one that someone typed there
+    since, to another page, and keeps it nowhere."""
+    monkeypatch.setattr(stale_text, "may_be_typed_since", lambda *_: False)
+    _caught_with_and_without_the_model(
+        monkeypatch, 800, ("edit",), ("rename", "restore"),
+        "no_link_typed_in_place_goes_unseen", takes_out=2)
 
 
 def test_typed_back_makes_no_copy_for_a_moved_link(

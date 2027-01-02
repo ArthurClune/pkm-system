@@ -152,6 +152,35 @@ def rewrites_within(
     return _rewrites_of([r for r in rows if r["base_seq"] is not None]), cost
 
 
+# The LIMIT comes before the sort, so that blocks with millions of rows cost
+# what the budget does. CROSS JOIN: each block seeks its rows through
+# `idx_block_rewrites_uid`. No title or copied text is loaded.
+_ROWS_OF_BLOCKS = """
+    SELECT uid, base_hash, after_hash, kind AS rewrite_kind,
+           CASE kind WHEN 'inline' THEN old_title ELSE '' END
+             AS rewrite_old_text, '' AS rewrite_new_text,
+           base_seq, after_seq, copy_seq, sent_by, own_base_seq
+      FROM (SELECT r.rowid AS n, r.*
+              FROM json_each(:uids) AS u CROSS JOIN block_rewrites AS r
+             WHERE r.uid = u.value LIMIT :rows)
+     ORDER BY n DESC"""
+
+
+def rewrites_of_blocks(
+        db: Db, uids: Sequence[BlockUid], most: int,
+) -> dict[BlockUid, list[BlockRewrite]] | None:
+    """Every row of these blocks' rewrites, newest first, with no title
+    or copied text; None when there are more than `most`."""
+    rows = db.select(_ROWS_OF_BLOCKS,
+                     {"uids": json.dumps(uids), "rows": max(0, most + 1)})
+    if len(rows) > most:
+        return None
+    found: dict[BlockUid, list[BlockRewrite]] = {}
+    for row, rewrite in zip(rows, _rewrites_of(rows)):
+        found.setdefault(row["uid"], []).append(rewrite)
+    return found
+
+
 def prune_block_rewrites(db: Db, now_ms: int) -> None:
     """Drop records past the retention window. A walk only ever matches an
     edit made before the rewrite it describes, and no offline queue survives

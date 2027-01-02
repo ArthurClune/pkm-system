@@ -27,10 +27,11 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set as AbstractSet
 from datetime import datetime
 from pathlib import Path
 from types import FrameType
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import time_machine
@@ -40,12 +41,12 @@ from fastapi.responses import PlainTextResponse
 from starlette.types import ASGIApp
 
 from pkm.contracts.ops import (MAX_BLOCK_TEXT_CHARS, MAX_LINK_NESTING, BatchId, BlockOp, BlockUid, ClientId,
-                               CreateOp, OpBatch, OrderIdx, SyncSeq, UpdateTextOp)
+                               CreateOp, CreatePageOp, OpBatch, OrderIdx, SyncSeq, UpdateTextOp)
 from pkm.contracts.strict import StrictModel
 from pkm.database import Db
-from pkm.contracts.titles import RawTitle
+from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.refs import link_nesting_depth
-from pkm.server import ops_apply, ops_core, routes_ops, sync_meta
+from pkm.server import ops_apply, ops_core, routes_ops, stale_text, sync_meta
 from pkm.server.app import create_app
 from pkm.server.auth import require_auth
 from pkm.server.auth_core import hash_password
@@ -53,11 +54,16 @@ from pkm.server.config import Config
 from pkm.server.db import init_db, open_db
 from pkm.server.notify import Frame, OpsFrame
 from pkm.server.ops_apply import BatchEffects, apply_batch
-from pkm.server.ops_core import (Effect, JudgedBatch, OpTextLimitViolation,
+from pkm.server.ops_core import (ConflictLanding, DeleteConflictContext, Effect,
+                                 FreshHeader, InsertBlock, JudgedBatch,
+                                 LandedSkipContext, OpContext,
+                                 OpTextLimitViolation, StuckMoveContext,
+                                 TextConflictContext, TextOverLimitContext,
                                  find_op_text_limit_violation, judge_batch,
-                                 rewrite_effects)
+                                 plan_op, rewrite_effects)
+from pkm.server.page_events import PageEvents
 from pkm.server.stale_text import (RewriteHistory, RewriteStep, TextAge,
-                                   text_age)
+                                   may_be_typed_since, text_age)
 from pkm.server.run import serve as serve_as_production
 from pkm.server.rewrite_log import SeenEvents, load_events
 from pkm.text_limits import TextLimitViolation
@@ -112,7 +118,7 @@ END;
 # log and sharing its `ord` counter so the replay can interleave the two.
 # `uids` is the JSON array of block uids the delete removed. The page's
 # blocks are gone before page_deletions is written, so the trigger reads
-# them from the change journal: delete_page_rows journals the block deletes
+# them from the change journal: a page delete journals the block deletes
 # (carrying the page id) directly before the page's own delete row, and the
 # run of those rows ending at that row is exactly this delete's blocks;
 # blocks an earlier op removed sit before a row of another kind.
@@ -145,25 +151,20 @@ CREATE TRIGGER proptest_deletes_ai AFTER INSERT ON page_deletions BEGIN
 END;
 """
 
-# Harness-only: every daily-note conflict header the run wrote, in commit
-# order, with the batch that wrote it. A header is a top-level block whose
-# text starts `[[conflict]] `; it embeds `((uid))` of the block it is about,
-# but a later delete of that block's page inlines the ref, so the snapshot
-# alone cannot say which block a header was for. The ops route records the
-# batch in applied_batches after its effects, so the batch that wrote a
-# header is the first one after the highest rowid the trigger reads.
-CONFLICT_LOG_DDL = """
-CREATE TABLE proptest_conflicts(
-  header_uid  TEXT NOT NULL,
-  text        TEXT NOT NULL,
-  after_batch INTEGER NOT NULL
+# Harness-only: every copy of a text the server kept on a daily note, in
+# commit order: the block it is about, the op of the batch that left it, and
+# the header it went under. The headers alone would not do: a block has one a
+# day, whatever it was first made for, and later copies go under it.
+COPY_LOG_DDL = """
+CREATE TABLE proptest_copies(
+  uid        TEXT NOT NULL,
+  target_uid TEXT NOT NULL,
+  header_uid TEXT NOT NULL,
+  new_header INTEGER NOT NULL,
+  why        TEXT NOT NULL,
+  batch_id   TEXT NOT NULL,
+  op         INTEGER NOT NULL
 );
-CREATE TRIGGER proptest_conflicts_ai AFTER INSERT ON blocks
-WHEN NEW.parent_uid IS NULL AND NEW.text LIKE '[[conflict]] %' BEGIN
-  INSERT INTO proptest_conflicts(header_uid, text, after_batch)
-  VALUES (NEW.uid, NEW.text,
-          (SELECT COALESCE(MAX(rowid), 0) FROM applied_batches));
-END;
 """
 
 # Harness-only: the journal's latest seq as each applied batch began, one row
@@ -214,21 +215,73 @@ def build_template(path: Path) -> None:
         con.execute("BEGIN IMMEDIATE")
         apply_batch(con, judge_batch(batch), START_MS)
         con.commit()
-        con.executescript(RENAME_LOG_DDL + DELETE_LOG_DDL + CONFLICT_LOG_DDL + HEAD_LOG_DDL)
+        con.executescript(RENAME_LOG_DDL + DELETE_LOG_DDL + COPY_LOG_DDL + HEAD_LOG_DDL)
     finally:
         con.close()
 
 
-def _apply_batch_logging_head(db: Db, judged: JudgedBatch, now_ms: int) -> BatchEffects:
+class _Copy(NamedTuple):
+    uid: BlockUid
+    target_uid: BlockUid
+    header_uid: BlockUid
+    new_header: bool
+    why: str
+    op: int
+
+
+# The copies that the batch being applied has kept so far. One batch is
+# applied at a time: the route holds the database's write lock.
+_copies: list[_Copy] = []
+
+
+def _copy_reason(ctx: OpContext) -> tuple[str, ConflictLanding] | None:
+    """Why an op with this context keeps a copy, and where; None for one that
+    keeps none."""
+    if isinstance(ctx, TextConflictContext):
+        return "overwritten", ctx.landing
+    if isinstance(ctx, TextOverLimitContext):
+        return "over limit", ctx.landing
+    if isinstance(ctx, DeleteConflictContext):
+        return "deleted", ctx.landing
+    if isinstance(ctx, (LandedSkipContext, StuckMoveContext)):
+        return "skipped", ctx.landing
+    assert not hasattr(ctx, "landing"), f"a copy with no reason here: {type(ctx)}"
+    return None
+
+
+def _plan_op_noting_copies(index: int, op: BlockOp, ctx: OpContext) -> tuple[Effect, ...]:
+    """plan_op, noting the copy its effects keep. ops_apply reads plan_op
+    through its module global, which build_app points here."""
+    effects = plan_op(index, op, ctx)
+    kept = _copy_reason(ctx)
+    if kept is not None:
+        why, landing = kept
+        assert not isinstance(op, CreatePageOp)
+        _copies.extend(
+            _Copy(eff.uid, op.uid, landing.header.uid,
+                  isinstance(landing.header, FreshHeader), why, index)
+            for eff in effects
+            if isinstance(eff, InsertBlock) and eff.uid == landing.entry_uid)
+    return effects
+
+
+def _apply_batch_logging(db: Db, judged: JudgedBatch, now_ms: int) -> BatchEffects:
     """apply_batch for POST /api/ops, which runs it once for each batch it
-    applies, inside the batch's transaction: a refused batch's row goes with
+    applies, inside the batch's transaction: a refused batch's rows go with
     the rest of it. build_app points the route's module global here, for the
     life of the process, so in a test run it also meets the product's own
-    databases, which have no such log."""
+    databases, which have no such logs."""
+    _copies.clear()
     [logs] = db.select("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'proptest_heads'")
-    if logs["n"] > 0:
-        db.execute("INSERT INTO proptest_heads VALUES (?)", (sync_meta.latest_seq(db),))
-    return apply_batch(db, judged, now_ms)
+    if logs["n"] == 0:
+        return apply_batch(db, judged, now_ms)
+    db.execute("INSERT INTO proptest_heads VALUES (?)", (sync_meta.latest_seq(db),))
+    applied = apply_batch(db, judged, now_ms)
+    db.executemany(
+        "INSERT INTO proptest_copies(uid, target_uid, header_uid, new_header, why, op, batch_id)"
+        " VALUES (?,?,?,?,?,?,?)",
+        [(*c, judged.batch.batch_id) for c in _copies])
+    return applied
 
 
 # Harness-only teeth for the sync oracle's "delete wins": while armed, no
@@ -271,6 +324,23 @@ def _rewrite_effects_with_teeth(
 # global, which build_app points here; disarmed, it is the real function.
 # Reset disarms it, as it does _stale_teeth.
 _age_teeth = {"as_synced": False}
+
+
+# Harness-only teeth for "conflict noise" again: while armed, an edit that
+# takes a link out keeps a copy wherever any rename or delete since its text was
+# of the link's title, and not only where the events tell of a link typed since.
+# A device that undid a rename then has a needless one. stale_text reads
+# may_be_typed_since through its own global, which build_app points here;
+# disarmed, it is the real function. Reset disarms it, as it does _stale_teeth.
+_typed_teeth = {"any_event": False}
+
+
+def _may_be_typed_since_with_teeth(
+        titles: AbstractSet[CanonicalTitle], steps: Sequence[RewriteStep],
+        age: TextAge, events: PageEvents) -> bool:
+    if _typed_teeth["any_event"]:
+        return any(event.old in titles for event in events.after(age.since))
+    return may_be_typed_since(titles, steps, age, events)
 
 
 def _text_age_with_teeth(seen: SyncSeq | None, steps: Sequence[RewriteStep],
@@ -333,6 +403,10 @@ class _RewriteTeethBody(StrictModel):
 
 class _AgeTeethBody(StrictModel):
     as_synced: bool
+
+
+class _TypedTeethBody(StrictModel):
+    any_event: bool
 
 
 class _LimitTeethBody(StrictModel):
@@ -403,13 +477,16 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         await broadcast(message)
 
     app.state.hub.broadcast = recording_broadcast
-    routes_ops.apply_batch = _apply_batch_logging_head
+    routes_ops.apply_batch = _apply_batch_logging
+    ops_apply.plan_op = _plan_op_noting_copies
     ops_apply.load_events = _load_events_with_teeth
     _stale_teeth["empty"] = False
     ops_apply.rewrite_effects = _rewrite_effects_with_teeth
     _rewrite_teeth["drop_replayed"] = False
     ops_apply.text_age = _text_age_with_teeth
     _age_teeth["as_synced"] = False
+    stale_text.may_be_typed_since = _may_be_typed_since_with_teeth
+    _typed_teeth["any_event"] = False
     ops_core.find_op_text_limit_violation = _find_op_text_limit_violation_with_teeth
     _limit_teeth["off"] = _limit_teeth["at_limit"] = False
 
@@ -430,6 +507,7 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
         _stale_teeth["empty"] = False
         _rewrite_teeth["drop_replayed"] = False
         _age_teeth["as_synced"] = False
+        _typed_teeth["any_event"] = False
         _limit_teeth["off"] = _limit_teeth["at_limit"] = False
         return {"db_path": str(db_path)}
 
@@ -505,20 +583,19 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
                  "ord": r["log_ord"], "uids": uids.get(r["log_ord"], [])}
                 for r, batch_id in zip(rows, after, strict=True)]
 
-    @app.get("/__proptest/conflicts", dependencies=[Depends(require_auth)])
-    def conflicts(request: Request) -> list[dict]:
+    @app.get("/__proptest/copies", dependencies=[Depends(require_auth)])
+    def copies(request: Request) -> list[dict]:
         con = open_db(request.app.state.config.db_path)
         try:
             rows = con.select(
-                "SELECT header_uid, text FROM proptest_conflicts ORDER BY rowid")
-            lookup = _batch_lookup(con)
-            # the first batch applied after the header was created
-            after = [next((b for rowid, b in lookup if rowid > n), None)
-                     for n in _after_rowids(con, "proptest_conflicts")]
+                "SELECT uid, target_uid, header_uid, new_header AS log_new_header,"
+                " why AS log_why, batch_id, op AS log_op"
+                " FROM proptest_copies ORDER BY rowid")
         finally:
             con.close()
-        return [{"header_uid": r["header_uid"], "text": r["text"],
-                 "batch_id": batch_id} for r, batch_id in zip(rows, after, strict=True)]
+        return [{"uid": r["uid"], "block": r["target_uid"], "header_uid": r["header_uid"],
+                 "new_header": bool(r["log_new_header"]), "why": r["log_why"],
+                 "batch_id": r["batch_id"], "op": r["log_op"]} for r in rows]
 
     @app.post("/__proptest/echo/take", dependencies=[Depends(require_auth)])
     def echo_take() -> dict:
@@ -544,6 +621,11 @@ def build_app(data: Path, clock: Clock, config: Config | None = None) -> FastAPI
     def age_teeth(body: _AgeTeethBody) -> dict:
         _age_teeth["as_synced"] = body.as_synced
         return {"as_synced": body.as_synced}
+
+    @app.post("/__proptest/typed/teeth", dependencies=[Depends(require_auth)])
+    def typed_teeth(body: _TypedTeethBody) -> dict:
+        _typed_teeth["any_event"] = body.any_event
+        return {"any_event": body.any_event}
 
     @app.post("/__proptest/limits/teeth", dependencies=[Depends(require_auth)])
     def limit_teeth(body: _LimitTeethBody) -> dict:

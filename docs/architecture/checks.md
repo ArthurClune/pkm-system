@@ -233,6 +233,8 @@ Each suite states its invariants in its module docstring or file header.
 | Suite | Checks against |
 |---|---|
 | `test_ops_state.py` | `props/model.py`, through `POST /api/ops` ([contracts/write-path.md](contracts/write-path.md), [contracts/backend.md](contracts/backend.md)); and `props/page_links.py`, stated without the model: a stale edit's link opens the page it meant |
+| `test_deleted_offline.py` | the same model; and `props/page_links.py` with who typed, stated without the model: a delete takes no word, nor link to a page, that its device did not show |
+| `test_cut_pull.py` | the same model; and what `GET /api/sync/changes` told the device, stated without the model: a device whose pull stopped among the rows of a page's delete, rename or merge makes a page of the old title exactly when it was told the title was free |
 | `test_planner_props.py` | sibling order from `positions_after` ([contracts/cli-and-mcp.md](contracts/cli-and-mcp.md)); for batches of marks and deletes, the texts and hashes from `props/model.py` ([cli-and-mcp.md § Pure planners](cli-and-mcp.md#pure-planners)) |
 | `test_unlink_props.py` | the page-delete rewriter's anti-goals; a second pass is inert |
 | `test_assistant_turn_props.py` | [the turn phase](contracts/assistant.md#the-turn-phase), on a virtual clock (`props/virtual_loop.py`) |
@@ -241,7 +243,7 @@ Each suite states its invariants in its module docstring or file header.
 | `outline/draft.prop.ts` | `draftModel.ts` ([contracts/frontend-editor.md](contracts/frontend-editor.md)), driving the real editor, queue and `unstoredStore.ts` in jsdom (`draftHarness.tsx`) |
 | `outline/pageRead.prop.ts` | [what a session does with a read](contracts/frontend-editor.md#per-title-outline-sessions), driving the real session, page loader and `useOutline` in jsdom against an exact server and replica (`pageReadHarness.tsx`) |
 | `sync/pageMoves.prop.ts` | [where a renamed page's title goes](contracts/frontend-editor.md#a-page-renamed-elsewhere) (`sync/pageMoves.ts`), beside a model of the server's pages and its feed (`pageMovesRun.ts`) |
-| `outline/undo.prop.ts` | [the undo history](contracts/frontend-editor.md#the-undo-history)'s rows for what a replay is planned on, does to a text, leaves a copy of and leaves for the next one, running `outline/undoManager.ts` and its page read while this tab's writes wait, arrive or are refused and the page is renamed (`undoRun.ts`) |
+| `outline/undo.prop.ts` | [the undo history](contracts/frontend-editor.md#the-undo-history)'s rows for what a replay is planned on, does to a text, leaves a copy of and leaves for the next one, running `outline/undoManager.ts`, the real outline session (`undoOutline.ts`) and the page read while the outline is opened and left, this tab's writes wait, arrive or are refused and the page is renamed (`undoRun.ts`). A view that still says "Loading…" is left out |
 | `ops/` | what the server stores, in the replica and the in-memory trees; `enqueueBatch` refuses a batch exactly when the server does |
 | `assistant/` | [the chat machine](contracts/frontend.md#the-chat-machine) (`assistant/run.ts`); `driver.prop.ts` runs the real `createChatDriver` on a fake client and fake timers, against the machine and that section's I/O rules (`driverRun.ts`) |
 | `journal/` | [the Journal's paging](contracts/frontend.md#the-journal) (`journalPaging`) |

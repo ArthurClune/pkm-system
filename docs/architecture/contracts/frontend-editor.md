@@ -16,7 +16,7 @@ behaviour edits the row here and the models together:
 | `deleteSubtrees` in `web/src/props/outline/model.ts` (`outline.prop.ts`) | `deleteSelection` |
 | `web/src/props/outline/draftModel.ts` (`draft.prop.ts`) | the real editor's drafts |
 | `web/src/props/todos/historyRun.ts` (`history.prop.ts`) | the undo history in `outline/undoManager.ts` |
-| `web/src/props/outline/undoModel.ts`, and `undoRun.ts` for the read each is planned on (`undo.prop.ts`) | the replays of outline edits |
+| `web/src/props/outline/undoModel.ts`, `undoRun.ts` for the read each is planned on, and `undoOutline.ts` for the session that goes before it (`undo.prop.ts`) | the replays of outline edits |
 | `web/src/outline/carryEdit.props.test.ts` | `carryEdit`, against every way that small texts with repeated words can be told apart |
 | `web/src/props/tables/model.ts` (`viewState.prop.ts`) | `stepView` |
 | `web/src/props/tables/queryModel.ts`, `queryFetch.ts` (`queryView.prop.ts`) | the query block reducer (`tables/queryBlock.ts`, over `stepQueryView`, `showQuery` and `holdRecords`) and `groupsFetchDue` |

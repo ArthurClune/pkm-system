@@ -12,17 +12,21 @@ import * as history from "../../outline/history";
 import * as known from "../../outline/knownPages";
 import * as notices from "../../outline/notices";
 import * as sessions from "../../outline/outlineSessions";
+import * as showing from "../../outline/queueAndShow";
 import { findNode } from "../../outline/tree";
+import { isOutlineMounted } from "../../outline/undoManager";
 import { subtreeHash } from "../../replica/subtreeHash";
 import { QueueDisposedError, type WriteTicket } from "../../sync/opQueue";
 import { BlockAuthors, type Subtree } from "../../test-authors";
+import { canonicalTitleOf } from "../../test-mint";
 import { expectMutantsCaught, type MutantCase } from "../gate";
 import { captureFaultWarnings } from "../warningsCapture";
-import { exampleArb, runUndo, type Example } from "./undoRun";
+import { exampleArb, REFUSED_PLACES, runUndo, type Example } from "./undoRun";
 
 captureFaultWarnings("undo teeth");
 
-const { writesWaitingOn } = { ...sessions };
+const { peekOutlineSession, writesWaitingOn } = { ...sessions };
+const { queueAndShow } = { ...showing };
 const { titleSince, opsSince } = { ...known };
 const { carryEdit } = { ...carrying };
 const { planReplay } = { ...planning };
@@ -66,6 +70,28 @@ const carryMutant = (
 });
 const historyMutant = (arm: () => void, ...catches: string[]): MutantCase =>
   ({ catches, arm, disarm: () => { vi.restoreAllMocks(); } });
+
+/** A refused write for which `isMade` holds counts as made, as one whose fate
+ * the queue never heard does. */
+const refusedMutant = (isMade: (error: unknown) => boolean,
+                       ...catches: string[]): MutantCase => ({
+  catches,
+  arm: () => {
+    Object.defineProperty(QueueDisposedError, Symbol.hasInstance,
+                          { value: isMade, configurable: true });
+  },
+  disarm: () => {
+    Reflect.deleteProperty(QueueDisposedError, Symbol.hasInstance);
+  },
+});
+
+/** A replay does not find the session of a page whose outline is open, or has
+ * just been left. */
+const unseenMutant = (isOpen: boolean): MutantCase => historyMutant(() => {
+  vi.spyOn(sessions, "peekOutlineSession").mockImplementation((title) =>
+    (isOutlineMounted(canonicalTitleOf(title)) === isOpen ? null
+      : peekOutlineSession(title)));
+}, "shown", "order", "base", "early");
 
 /** What a page that is not the right one can also lead to: words that seem to
  * be changed again and are not, or the other way round, a block put in front
@@ -133,17 +159,19 @@ const MUTANTS: Record<string, MutantCase> = {
   "words are left when the one beside them changed": carryMutant(
     (from, to, live) => (besideChanged(from, to, live) ? null
       : carryEdit(from, to, live)?.text ?? null), "order"),
-  "one that the server refused counts as made": {
-    catches: ["order", "text", "place", "base", "notice"],
-    // As one whose fate the queue never heard does.
-    arm: () => {
-      Object.defineProperty(QueueDisposedError, Symbol.hasInstance,
-                            { value: () => true, configurable: true });
-    },
-    disarm: () => {
-      Reflect.deleteProperty(QueueDisposedError, Symbol.hasInstance);
-    },
-  },
+  "one that the server refused counts as made": refusedMutant(
+    () => true, "order", "text", "place", "base", "notice"),
+  "one that makes or deletes a block counts as made when it is refused":
+    refusedMutant((error) => error === REFUSED_PLACES, "order", "block"),
+  "a replay is not shown in the open outline": historyMutant(() => {
+    vi.spyOn(showing, "queueAndShow").mockImplementation((sync, ops, titles) =>
+      // Only the replays are sent by a whole sync.
+      ("status" in sync ? sync.enqueue(ops, ["page", ...titles])
+        : queueAndShow(sync, ops, titles)));
+  }, "shown"),
+  "an open outline counts as not there": unseenMutant(true),
+  "a page that its outline has just left counts as not there":
+    unseenMutant(false),
   "a delete goes by what its block holds now": deleteMutant((op, live) => {
     const node = live && findNode(live, op.uid);
     return { op: "delete", uid: op.uid, ...(node ? {

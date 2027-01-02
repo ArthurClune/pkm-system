@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { BatchId, ClientId } from "../../api/brands";
 import { conflictLane, conflictNoise, type ConflictNoiseRun, excusedBy, type LaneClient,
-         overtookAtDeath, overwrittenTarget, textEditors } from "./conflictNoise";
-import type { DeleteRecord, RenameRecord } from "./serverControl";
+         overtookAtDeath, textWrites } from "./conflictNoise";
+import type { CopyRecord, DeleteRecord, RenameRecord } from "./serverControl";
 import { sha256Hex } from "../../replica/sha256";
 import { batchIdOf, canonicalTitleOf, clientIdOf, seqOf, uidOf } from "../../test-helpers";
 
@@ -12,26 +12,6 @@ const body = (ops: unknown[]): string => JSON.stringify({ client_id: "c", batch_
 
 const setText = (rawUid: string): unknown =>
   ({ op: "update_text", uid: rawUid, text: "t" });
-
-describe("overwrittenTarget", () => {
-  test("names the block of an overwritten-by header, whatever names its page", () => {
-    expect(overwrittenTarget("[[conflict]] [[Proptest]] — overwritten by ((pt_seed_1))"))
-      .toBe("pt_seed_1");
-    expect(overwrittenTarget("[[conflict]] `Second` — overwritten by ((pt_A_2))")).toBe("pt_A_2");
-  });
-
-  test("null for every other header", () => {
-    for (const header of [
-      "[[conflict]] `Second` — edit to a block the server no longer has",
-      "[[conflict]] [[Proptest]] — deleted while edited elsewhere",
-      "[[conflict]] [[Proptest]] — ((pt_seed_1))",
-      // a page delete inlined the ref: the log, not the snapshot, keeps it
-      "[[conflict]] Proptest — overwritten by seed 1",
-    ]) {
-      expect(overwrittenTarget(header)).toBeNull();
-    }
-  });
-});
 
 const at = (batch: string, ms = 0): ConflictNoiseRun["applied"][number] =>
   ({ batch_id: id(batch), applied_at: ms, head: seqOf(0) });
@@ -45,29 +25,31 @@ const run = (over: Partial<ConflictNoiseRun> = {}): ConflictNoiseRun => ({
     ["B", new Map([[id("b1"), body([setText("pt_seed_1"), { op: "delete", uid: "pt_seed_2" },
                                     { op: "move", uid: "pt_A_1" }])]])],
   ]),
-  conflicts: [],
+  copies: [],
   lane: new Set(),
   renames: [],
   deletes: [],
   ...over,
 });
 
-const overwritten = (tag: string, batch = "a2"): ConflictNoiseRun["conflicts"][number] => ({
-  header_uid: uidOf("tuid-h1"), batch_id: id(batch),
-  text: `[[conflict]] [[Proptest]] — overwritten by ((${tag}))`,
+const overwritten = (block: string, batch = "a2",
+                     over: Partial<CopyRecord> = {}): CopyRecord => ({
+  uid: uidOf("tuid-c1"), block: uidOf(block), header_uid: uidOf("tuid-h1"), new_header: true,
+  why: "overwritten", batch_id: id(batch), op: 0, ...over,
 });
 
-describe("textEditors", () => {
+describe("textWrites", () => {
+  const writers = (rawUid: string, over: Partial<ConflictNoiseRun> = {}): string[] =>
+    (textWrites(run(over)).get(uidOf(rawUid)) ?? []).map((w) => `${w.client} ${w.batch} ${w.op}`);
+
   test("only creates and update_texts write a block's text", () => {
-    const editors = textEditors(run());
-    expect([...editors.get(uidOf("pt_seed_1")) ?? []].sort()).toEqual(["A", "B"]);
-    expect([...editors.get(uidOf("pt_seed_2")) ?? []]).toEqual(["A"]);
-    expect([...editors.get(uidOf("pt_A_1")) ?? []]).toEqual(["A"]);
+    expect(writers("pt_seed_1")).toEqual(["A a1 0", "B b1 0"]);
+    expect(writers("pt_seed_2")).toEqual(["A a2 0"]);
+    expect(writers("pt_A_1")).toEqual(["A a2 1"]);
   });
 
-  test("a batch that never applied edits nothing", () => {
-    const editors = textEditors(run({ applied: [at("a1")] }));
-    expect([...editors.get(uidOf("pt_seed_1")) ?? []]).toEqual(["A"]);
+  test("a batch that never applied writes nothing", () => {
+    expect(writers("pt_seed_1", { applied: [at("a1")] })).toEqual(["A a1 0"]);
   });
 });
 
@@ -134,12 +116,13 @@ describe("conflictLane", () => {
 
 describe("conflictNoise", () => {
   test("holds for a block two clients wrote", () => {
-    expect(conflictNoise(run({ conflicts: [overwritten("pt_seed_1")] }))).toEqual([]);
+    expect(conflictNoise(run({ copies: [overwritten("pt_seed_1")] }))).toEqual([]);
   });
 
   test("an overwritten block only one client wrote is noise", () => {
-    expect(conflictNoise(run({ conflicts: [overwritten("pt_seed_2")] }))).toEqual([
-      "a2 overwrote pt_seed_2 as a conflict (header tuid-h1), but only A wrote its text"]);
+    expect(conflictNoise(run({ copies: [overwritten("pt_seed_2")] }))).toEqual([
+      "op 0 of a2 overwrote pt_seed_2 as a conflict (copy tuid-c1, under a new header)," +
+      " but only A wrote its text"]);
   });
 
   describe("a lane write", () => {
@@ -150,7 +133,7 @@ describe("conflictNoise", () => {
         [id("a1"), body([setText("pt_seed_2")])], [id("a2"), body([setText("pt_seed_2")])],
         [id("a3"), body([setText("pt_seed_2")])]])]]),
       lane: new Set(lane),
-      conflicts: [overwritten("pt_seed_2", conflictBatch)],
+      copies: [overwritten("pt_seed_2", conflictBatch)],
     });
 
     test("excuses its client's next durable write of the block", () => {
@@ -159,7 +142,8 @@ describe("conflictNoise", () => {
 
     test("excuses nothing after that write", () => {
       expect(conflictNoise(laneRun("a3"))).toEqual([
-        "a3 overwrote pt_seed_2 as a conflict (header tuid-h1), but only A wrote its text"]);
+        "op 0 of a3 overwrote pt_seed_2 as a conflict (copy tuid-c1, under a new header)," +
+        " but only A wrote its text"]);
     });
 
     test("excuses nothing without a lane batch", () => {
@@ -193,7 +177,7 @@ describe("conflictNoise", () => {
         committedBy: new Map([["A", new Map([
           [id("a1"), body([{ op: "update_text", uid: "pt_seed_2", text }])],
           [id("a2"), body([setText("pt_seed_2")])]])]]),
-        conflicts: [overwritten("pt_seed_2")], ...over,
+        copies: [overwritten("pt_seed_2")], ...over,
       }));
 
     test("excuses an edit of a block that linked the deleted page", () => {
@@ -236,7 +220,7 @@ describe("conflictNoise", () => {
         [id("a3"), body([setText("pt_seed_2")])]])]]),
       deletes: [deleted("Second", 0, 1),
                 deleted("Third", 31, 2, { after_batch_id: day < 31 ? id("a2") : id("a1") })],
-      conflicts: [overwritten("pt_seed_2", "a3")],
+      copies: [overwritten("pt_seed_2", "a3")],
     });
 
     test("excuses nothing based on a text sent after the pruning", () => {
@@ -271,7 +255,7 @@ describe("conflictNoise", () => {
         [id("a2"), sent(load, "one", "[[Second]] one")]])]]),
       renames: [{ old_title: canonicalTitleOf("Second"), new_title: canonicalTitleOf("Third"),
                   seq: seqOf(10), after_batch_id: null, at: 0, ord: 1 }],
-      conflicts: [overwritten("pt_seed_2")], ...over,
+      copies: [overwritten("pt_seed_2")], ...over,
     });
 
     test("a copy the contract has the server keep is no noise", () => {
@@ -285,26 +269,47 @@ describe("conflictNoise", () => {
     });
 
     test("so is one at another edit than the contract's", () => {
-      expect(conflictNoise(edits("load-2", { conflicts: [overwritten("pt_seed_2", "a1")] })))
+      expect(conflictNoise(edits("load-2", { copies: [overwritten("pt_seed_2", "a1")] })))
         .toHaveLength(1);
     });
   });
 
-  test("a header with no recorded batch is still judged", () => {
-    expect(conflictNoise(run({ conflicts: [{ ...overwritten("pt_seed_2"), batch_id: null }] })))
-      .toEqual(["an unrecorded batch overwrote pt_seed_2 as a conflict (header tuid-h1)," +
-                " but only A wrote its text"]);
-  });
-
   test("a block no client wrote is noise too", () => {
-    expect(conflictNoise(run({ conflicts: [overwritten("pt_seed_3")] }))).toEqual([
-      "a2 overwrote pt_seed_3 as a conflict (header tuid-h1), but no client wrote its text"]);
+    expect(conflictNoise(run({ copies: [overwritten("pt_seed_3")] }))).toEqual([
+      "op 0 of a2 overwrote pt_seed_3 as a conflict (copy tuid-c1, under a new header)," +
+      " but no client wrote its text"]);
   });
 
-  test("other headers are exempt", () => {
-    expect(conflictNoise(run({ conflicts: [{
-      header_uid: uidOf("tuid-h1"), batch_id: id("a2"),
-      text: "[[conflict]] `Second` — edit to a block the server no longer has",
-    }] }))).toEqual([]);
+  test("other copies are exempt", () => {
+    for (const why of ["over limit", "deleted", "skipped"] as const) {
+      expect(conflictNoise(run({ copies: [overwritten("pt_seed_2", "a2", { why })] })))
+        .toEqual([]);
+    }
+  });
+
+  test("a copy under a header already there is judged like any other", () => {
+    const copies = [overwritten("pt_seed_2", "a1", { why: "skipped" }),
+                    overwritten("pt_seed_2", "a2", { uid: uidOf("tuid-c2"), new_header: false })];
+    expect(conflictNoise(run({ copies }))).toEqual([
+      "op 0 of a2 overwrote pt_seed_2 as a conflict (copy tuid-c2, under an older header)," +
+      " but only A wrote its text"]);
+  });
+
+  describe("a batch that edits a block twice", () => {
+    // a1 is a lane write, so a copy at a2's first edit is its doing.
+    const twice = (op: number, over: Partial<ConflictNoiseRun> = {}): string[] =>
+      conflictNoise(run({
+        applied: [at("a1"), at("a2")], lane: new Set([id("a1")]),
+        committedBy: new Map([["A", new Map([
+          [id("a1"), body([setText("pt_seed_2")])],
+          [id("a2"), body([setText("pt_seed_2"), setText("pt_seed_2")])]])]]),
+        copies: [overwritten("pt_seed_2"), overwritten("pt_seed_2", "a2", { op })], ...over,
+      }));
+
+    test("a right copy at one edit excuses none at the other", () => {
+      expect(twice(0)).toEqual([]);
+      expect(twice(1)).toHaveLength(1);
+      expect(twice(1)[0]).toMatch(/^op 1 of a2 /);
+    });
   });
 });

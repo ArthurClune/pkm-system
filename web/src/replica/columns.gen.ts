@@ -81,6 +81,9 @@ export interface Columns {
   log_ord: number;
   log_old_title: CanonicalTitle;
   log_new_title: CanonicalTitle;
+  log_new_header: number;
+  log_why: string;
+  log_op: number;
   pending_row_id: PendingRowId;
   ops_json: string;
   poisoned: number;
@@ -189,6 +192,9 @@ export const COLUMN_META: { readonly [K in keyof Columns]: ColumnMeta } = {
   log_ord: { brand: null, base: "int", nullable: false, literals: null },
   log_old_title: { brand: "CanonicalTitle", base: "text", nullable: false, literals: null },
   log_new_title: { brand: "CanonicalTitle", base: "text", nullable: false, literals: null },
+  log_new_header: { brand: null, base: "int", nullable: false, literals: null },
+  log_why: { brand: null, base: "text", nullable: false, literals: null },
+  log_op: { brand: null, base: "int", nullable: false, literals: null },
   pending_row_id: { brand: "PendingRowId", base: "int", nullable: false, literals: null },
   ops_json: { brand: null, base: "text", nullable: false, literals: null },
   poisoned: { brand: null, base: "int", nullable: false, literals: null },

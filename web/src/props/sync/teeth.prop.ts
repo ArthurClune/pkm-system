@@ -249,18 +249,20 @@ test("a replay that ignores the rename record's seqs trips serial replay", async
 class Posted {
   readonly committed = new Map<BatchId, string>();
 
-  async post(load: string, seen: SyncSeq, op: BlockOp): Promise<void> {
+  async post(load: string, seen: SyncSeq, ...ops: BlockOp[]): Promise<void> {
     const id = batchIdOf(`batch_posted_${this.committed.size}`);
-    const body = JSON.stringify({ client_id: load, batch_id: id, ops: [op], seen_seq: seen });
+    const body = JSON.stringify({ client_id: load, batch_id: id, ops, seen_seq: seen });
     this.committed.set(id, body);
     const res = await server.postRaw(body);
     expect(res.status, await res.text()).toBe(200);
   }
 
-  /** An edit of pt_seed_6, whose page nothing renames or deletes. */
-  edit(load: string, seen: SyncSeq, base: string, text: string): Promise<void> {
-    return this.post(load, seen, { op: "update_text", uid: uidOf("pt_seed_6"), text,
-                                   base_text_hash: sha256Hex(base) });
+  /** Edits of pt_seed_6, whose page nothing renames or deletes, in one
+   * batch: each made on the text before it, the first on `base`. */
+  edit(load: string, seen: SyncSeq, base: string, ...texts: string[]): Promise<void> {
+    return this.post(load, seen, ...texts.map((text, i): BlockOp => ({
+      op: "update_text", uid: uidOf("pt_seed_6"), text,
+      base_text_hash: sha256Hex(texts[i - 1] ?? base) })));
   }
 
   /** What the checks that need no client say of it. */
@@ -271,7 +273,7 @@ class Posted {
     };
     const found = [
       ...deleteWins({ ...run, snapshot: await server.snapshot() }),
-      ...conflictNoise({ ...run, conflicts: await server.conflicts(), lane: new Set(),
+      ...conflictNoise({ ...run, copies: await server.copies(), lane: new Set(),
                          committedBy: new Map([["A", this.committed]]) }),
     ];
     const replayed = await failures("posted", checkQuiescent(
@@ -329,6 +331,14 @@ test("one read as of its sync, the page back, trips delete wins", async () => {
   expect((await device.findings())[0]).toMatch(/^Second was deleted .* and exists/);
 });
 
+test("nor does a ((ref)) typed in the block since hide that", async () => {
+  await server.setAgeTeeth(true);
+  const device = await olderThanItsSync();
+  await device.edit("load-1", await server.latestSeq(), "[[Second]] b", "((pt_seed_6))");
+  expect(await pageTitles()).toContain("Second");
+  expect((await device.findings())[0]).toMatch(/^Second was deleted .* and exists/);
+});
+
 /** The copies a device's own edits leave by the contract (ownCopies.ts), drawn
  * too seldom to rely on. */
 const OWN_COPIES: Record<string, (device: Posted, seen: SyncSeq) => Promise<string>> = {
@@ -353,6 +363,13 @@ const OWN_COPIES: Record<string, (device: Posted, seen: SyncSeq) => Promise<stri
     await device.edit("load-1", later, "[[Fourth]] one", "[[Fourth]] two");
     return "[[Third]] two";
   },
+  "a link taken out after a later sync, the edit before stored as sent": async (device, seen) => {
+    const later = await renamePage("Second", "Fourth");
+    await renamePage("Fourth", "Third");
+    await device.edit("load-1", seen, "fixture 1", "[[Fourth]] one");
+    await device.edit("load-1", later, "[[Fourth]] one", "one");
+    return "one";
+  },
 };
 
 test.each(Object.entries(OWN_COPIES))("%s leaves a copy that is no noise", async (_, history) => {
@@ -360,8 +377,86 @@ test.each(Object.entries(OWN_COPIES))("%s leaves a copy that is no noise", async
   const ends = await history(device, await server.latestSeq());
   const edited = (await server.snapshot()).blocks.find((blk) => blk.uid === "pt_seed_6");
   expect(edited?.text).toBe(ends);
-  expect((await server.conflicts()).map((c) => c.batch_id)).toEqual(["batch_posted_1"]);
+  expect((await server.copies()).map((c) => c.batch_id)).toEqual(["batch_posted_1"]);
   expect(await device.findings()).toEqual([]);
+});
+
+/** A device alone takes its link out, its page renamed and back since. */
+async function takesItsLinkOut(): Promise<Posted> {
+  const device = new Posted();
+  const seen = await server.latestSeq();
+  await device.edit("load-1", seen, "fixture 1", "[[Second]] one");
+  await renamePage("Second", "Third");
+  await renamePage("Third", "Second");
+  await device.edit("load-1", seen, "[[Second]] one", "one");
+  return device;
+}
+
+test("a device's own link taken out after a rename undone leaves no copy", async () => {
+  const device = await takesItsLinkOut();
+  expect(await server.copies()).toEqual([]);
+  expect(await device.findings()).toEqual([]);
+});
+
+test("a copy kept for any event of its title trips conflict noise", async () => {
+  await server.setTypedTeeth(true);
+  const device = await takesItsLinkOut();
+  expect((await server.copies()).map((c) => c.batch_id)).toEqual(["batch_posted_1"]);
+  expect((await device.findings())[0]).toMatch(/^op 0 of batch_posted_1 overwrote pt_seed_6 /);
+});
+
+/** A move that cannot be done gives the block a header, and then a device
+ * types on across a rename it has not seen. */
+async function typesOnUnderAHeader(): Promise<Posted> {
+  const device = new Posted();
+  const seen = await server.latestSeq();
+  await device.post("load-1", seen, { op: "move", uid: uidOf("pt_seed_6"),
+                                      parent_uid: uidOf("pt_gone_1"), order_idx: orderIdxOf(0) });
+  await device.edit("load-1", seen, "fixture 1", "[[Second]] a");
+  await renamePage("Second", "Third");
+  await device.edit("load-1", seen, "[[Second]] a", "[[Second]] b");
+  await device.edit("load-1", seen, "[[Second]] b", "[[Second]] c");
+  return device;
+}
+
+test("typing on under a header the block has already leaves no copy", async () => {
+  const device = await typesOnUnderAHeader();
+  expect((await server.copies()).map((c) => c.why)).toEqual(["skipped"]);
+  expect(await device.findings()).toEqual([]);
+});
+
+test("a needless copy under that header trips conflict noise", async () => {
+  await server.setRewriteTeeth(true);
+  const device = await typesOnUnderAHeader();
+  expect((await server.copies()).map((c) => [c.why, c.new_header]))
+    .toEqual([["skipped", true], ["overwritten", false]]);
+  expect((await device.findings())[0]).toMatch(/^op 0 of batch_posted_3 overwrote pt_seed_6 /);
+});
+
+/** A later page load takes one of a text's two links out, which leaves a copy
+ * by the contract, and types on in the same batch. */
+async function typesOnAfterACopy(teeth: boolean): Promise<Posted> {
+  const device = new Posted();
+  const seen = await server.latestSeq();
+  await device.edit("load-1", seen, "fixture 1", "[[Second]] one");
+  await renamePage("Second", "Third");
+  await device.edit("load-1", seen, "[[Second]] one", "[[Second]] [[Second]]");
+  await server.setRewriteTeeth(teeth);
+  await device.edit("load-2", seen, "[[Second]] [[Second]]", "[[Second]] x", "[[Second]] y");
+  return device;
+}
+
+test("a copy the contract has a batch leave at its first edit of a block is no noise", async () => {
+  const device = await typesOnAfterACopy(false);
+  expect((await server.copies()).map((c) => [c.batch_id, c.op])).toEqual([["batch_posted_2", 0]]);
+  expect(await device.findings()).toEqual([]);
+});
+
+test("but excuses no needless one at its second", async () => {
+  const device = await typesOnAfterACopy(true);
+  expect((await server.copies()).map((c) => [c.batch_id, c.op]))
+    .toEqual([["batch_posted_2", 0], ["batch_posted_2", 1]]);
+  expect((await device.findings())[0]).toMatch(/^op 1 of batch_posted_2 overwrote pt_seed_6 /);
 });
 
 test("a batch that had seen another device's write, but no later rename, replays clean", async () => {
@@ -384,7 +479,7 @@ test("a batch that had seen another device's write, but no later rename, replays
   await devices.edit("load-1", beforeRename, "[[Second]] x", "[[Second]] y");
   const edited = (await server.snapshot()).blocks.find((blk) => blk.uid === "pt_seed_6");
   expect(edited?.text).toBe("[[Fourth]] y");
-  expect(await server.conflicts()).toEqual([]);
+  expect(await server.copies()).toEqual([]);
   expect(await devices.findings()).toEqual([]);
 });
 
@@ -508,7 +603,7 @@ test("a device's edit chain across a rename lands clean", async () => {
   const { a, b, exp } = await chainedEditScenario();
   const text = (await server.snapshot()).blocks.find((blk) => blk.uid === "pt_seed_1")?.text;
   expect(text).toBe("[[Third]] three");
-  expect(await server.conflicts()).toEqual([]);
+  expect(await server.copies()).toEqual([]);
   expect(await failures("chained edits", checkQuiescent([a, b], server, exp))).toEqual([]);
 });
 
@@ -516,8 +611,8 @@ test("a chain that loses the replay's rewrite rows trips conflict noise", async 
   // The server as it was before replays recorded what they wrote.
   await server.setRewriteTeeth(true);
   const { a, b, exp } = await chainedEditScenario();
-  expect((await server.conflicts()).map((c) => c.text)).toEqual(
-    ["[[conflict]] [[Proptest]] — overwritten by ((pt_seed_1))"]);
+  expect((await server.copies()).map((c) => [c.why, c.block])).toEqual(
+    [["overwritten", "pt_seed_1"]]);
   expect(await failures("rewrite teeth", checkQuiescent([a, b], server, exp)))
     .toContain("conflict noise");
 });
@@ -540,8 +635,8 @@ test("an edit older than the server's rewrite history is not conflict noise", as
   await b.online();
   await b.queue.drain();
   await quiesce([a, b], server);
-  expect((await server.conflicts()).map((c) => c.text)).toEqual(
-    ["[[conflict]] [[Proptest]] — overwritten by ((pt_seed_1))"]);
+  expect((await server.copies()).map((c) => [c.why, c.block])).toEqual(
+    [["overwritten", "pt_seed_1"]]);
   const exp: Expectation = { good: new Map([["A", [a1]], ["B", [b1, b2]]]), bad: new Set() };
   expect(await failures("expired rewrite", checkQuiescent([a, b], server, exp))).toEqual([]);
 });
@@ -557,8 +652,8 @@ test("a client's own edit after its lane write is not conflict noise", async () 
   const a2 = await a.edit(setText("pt_seed_4", "durable"));
   await quiesce([a], server);
   expect(a.laneBatches).toEqual([a1]);
-  expect((await server.conflicts()).map((c) => c.text)).toEqual(
-    ["[[conflict]] [[Proptest]] — overwritten by ((pt_seed_4))"]);
+  expect((await server.copies()).map((c) => [c.why, c.block])).toEqual(
+    [["overwritten", "pt_seed_4"]]);
   const exp: Expectation = { good: new Map([["A", [a1, a2]]]), bad: new Set() };
   expect(await failures("lane", checkQuiescent([a], server, exp))).toEqual([]);
 });
@@ -594,8 +689,8 @@ test("an earlier edit a death deferred behind a lost reply's lane copy is not co
   const { a, a1, a2 } = await overtakingLostReplyScenario();
   expect(a.laneBatches).toEqual([]);
   expect((await server.applied()).map((r) => r.batch_id)).toEqual([a2, a1]);
-  expect((await server.conflicts()).map((c) => c.text)).toEqual(
-    ["[[conflict]] [[Proptest]] — overwritten by ((pt_seed_4))"]);
+  expect((await server.copies()).map((c) => [c.why, c.block])).toEqual(
+    [["overwritten", "pt_seed_4"]]);
   const exp: Expectation = { good: new Map([["A", [a1, a2]]]), bad: new Set() };
   expect(await failures("overtaking lost reply", checkQuiescent([a], server, exp)))
     .toEqual([]);

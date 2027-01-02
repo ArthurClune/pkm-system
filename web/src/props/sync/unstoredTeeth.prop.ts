@@ -43,11 +43,15 @@
 // those of a later one built on it, with its own mutant:
 //   only the last        a window puts back only the last batch it names
 //                        (hidden)
-// The last two show a line under a block that a named batch deletes. One that
+// The last four show a line under a block that a named batch deletes. One that
 // another device had moved out may go until its row comes. One that an earlier
 // named batch moves out may not, which has its own mutant:
 //   in reverse           a window puts back the batches it names last one
 //                        first (hidden)
+// Nor may one that this browser moved out by a batch it has an answer for, or
+// that an earlier window named, with one mutant for both:
+//   answered forgotten   a window takes off what the server has answered, and
+//                        whose rows are still to come (hidden)
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import type { ReplicaDb } from "../../replica/db";
 import type { BatchId } from "../../api/brands";
@@ -59,7 +63,7 @@ import { captureFaultWarnings } from "../warningsCapture";
 import { EDIT_TARGETS, type OpDraft } from "./arbitraries";
 import { connectServer } from "./serverControl";
 import { unstoredCommands } from "./unstoredCommands";
-import { DELETED_BY_NAMED, shortenClaimLimit, unstoredExamples, type UnstoredExamples }
+import { DELETED_BY_NAMED, KEPT_BY_OWN, shortenClaimLimit, unstoredExamples, type UnstoredExamples }
   from "./unstoredHarness";
 
 captureFaultWarnings("unstored text teeth");
@@ -69,9 +73,12 @@ const mutants = vi.hoisted(() => ({
     | "workersPosition" | "hashesFilled" | "liveTaken" | "replicaInLane"
     | "draftTwice" | "refusedUnshown" | "keptNowhere" | "lateUnclaimed" | "lateUnheeding"
     | "outstays" | "closedReopened" | "riskUntold" | "firstOneLeft"
-    | "onlyTheLast" | "inReverse" | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
+    | "onlyTheLast" | "inReverse" | "answeredForgotten"
+    | "firstOpOnly" | "otherText" | "noPosition" | "standInStays" | null,
   /** The next read of the queue is the one that `inReverse` turns round. */
   reverseNext: false,
+  /** The next rewind is the one that `answeredForgotten` takes too far. */
+  forgetNext: false,
 }));
 
 vi.mock("../../replica/putBackOrder", async (importOriginal) => {
@@ -104,8 +111,21 @@ vi.mock("../../replica/ackedRows", async (importOriginal) => {
       const { dropped, toReplay } = real.appliedPendingRows(
         rows, applied, droppable, mutants.armed === "rowsNotWaitedFor" ? undefined : since);
       mutants.reverseNext = mutants.armed === "inReverse" && toReplay.size > 0;
+      mutants.forgetNext = mutants.armed === "answeredForgotten" && toReplay.size > 0;
       return { dropped, toReplay: mutants.armed === "onlyTheLast"
         ? new Set([...toReplay].slice(-1)) : toReplay };
+    },
+  };
+});
+
+vi.mock("../../replica/rewind", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../replica/rewind")>();
+  return {
+    ...real,
+    rewind: (...[db, scope]: Parameters<typeof real.rewind>) => {
+      const forget = mutants.forgetNext;
+      mutants.forgetNext = false;
+      return real.rewind(db, forget ? "all" : scope);
     },
   };
 });
@@ -318,19 +338,24 @@ test("a window with the rows of one batch it names keeps what a later one built 
  * of its queue. Its windows hold one change, and the first names `second` and
  * `third`, which N made. */
 const lineMovedOut = async (
-  how: { other: OpDraft; first: OpDraft; second: OpDraft; third: OpDraft },
+  how: { other: OpDraft; own?: readonly OpDraft[]; first: OpDraft; second: OpDraft; third: OpDraft;
+         midway?: true },
   armed: typeof mutants.armed = null,
-): Promise<{ findings: string[]; passedOver: number }> => {
-  let passedOver = 0;
+): Promise<{ findings: string[]; passedOver: number; askedFor: number }> => {
+  let [passedOver, askedFor] = [0, 0];
   mutants.armed = armed;
   try {
     const { findings } = await examples.run([
       { t: "otherEdit", drafts: [{ ...typing(OUT), kind: "move", parent: BLOCK }] },
       { t: "pull", tab: 0 },
       { t: "shortWindows", other: [how.other], first: [how.first], second: [how.second],
-        then: { third: [how.third], changes: 1 } },
-    ], (key) => { if (key === DELETED_BY_NAMED) passedOver += 1; });
-    return { findings, passedOver };
+        ...(how.own === undefined ? {} : { own: [...how.own] }),
+        then: { third: [how.third], changes: 1, ...(how.midway ? { midway: true } : {}) } },
+    ], (key) => {
+      if (key === DELETED_BY_NAMED) passedOver += 1;
+      if (key === KEPT_BY_OWN) askedFor += 1;
+    });
+    return { findings, passedOver, askedFor };
   } finally {
     mutants.armed = null;
   }
@@ -343,13 +368,24 @@ test("a line that another device moved out of a block may go with it until its r
      async () => {
   expect(await lineMovedOut({ other: movesOut, first: movesOut, second: deletes,
                               third: typing(0) }))
-    .toEqual({ findings: [], passedOver: 1 });
+    .toEqual({ findings: [], passedOver: 1, askedFor: 0 });
 });
 
 test("but not one that an earlier batch the window names moved out", async () => {
   const how = { other: typing(1), first: typing(0), second: movesOut, third: deletes };
-  expect(await lineMovedOut(how)).toEqual({ findings: [], passedOver: 0 });
+  expect(await lineMovedOut(how)).toEqual({ findings: [], passedOver: 0, askedFor: 0 });
   expect((await lineMovedOut(how, "inReverse")).findings[0])
+    .toMatch(/^hidden: a window took .* off pt_seed_3, which the server has$/);
+});
+
+test.each([
+  ["had an answer for", { own: [typing(1), movesOut], other: typing(1), first: typing(0),
+                          second: deletes, third: typing(0) }],
+  ["saw an earlier window name", { other: typing(1), first: typing(0), second: movesOut,
+                                   third: deletes, midway: true }],
+] as const)("nor one that this browser moved out by a batch it %s", async (_which, how) => {
+  expect(await lineMovedOut(how)).toEqual({ findings: [], passedOver: 0, askedFor: 1 });
+  expect((await lineMovedOut(how, "answeredForgotten")).findings[0])
     .toMatch(/^hidden: a window took .* off pt_seed_3, which the server has$/);
 });
 

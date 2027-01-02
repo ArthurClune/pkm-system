@@ -12,8 +12,7 @@ import type { BatchId } from "../../api/brands";
 import type { BlockOp } from "../../api/ops";
 import type { OpsAck } from "../../api/payloads";
 import { parsePendingOps } from "../../replica/pendingOps";
-import type { AppliedRecord, ConflictRecord, DeleteRecord,
-              RenameRecord } from "./serverControl";
+import type { AppliedRecord, CopyRecord, DeleteRecord, RenameRecord } from "./serverControl";
 
 type Json = Record<string, unknown>;
 type Reader<T> = (raw: unknown, at: string) => T;
@@ -227,13 +226,23 @@ const readDelete: Reader<DeleteRecord> = (raw, at) => {
   };
 };
 
-const readConflict: Reader<ConflictRecord> = (raw, at) => {
+/** "overwritten" is the text that an edit made on another one took the place
+ * of, "deleted" that of a block a delete took though it had changed since,
+ * and the rest what an op that was not applied would have left. */
+export const COPY_REASONS = ["overwritten", "over limit", "deleted", "skipped"] as const;
+export type CopyReason = (typeof COPY_REASONS)[number];
+
+const readCopy: Reader<CopyRecord> = (raw, at) => {
   const r = record(raw, at);
-  const batch = field(r, "batch_id", nullable(text), at);
+  const why = COPY_REASONS.find((reason) => reason === r.why);
   return {
+    uid: uidOf(field(r, "uid", text, at)),
+    block: uidOf(field(r, "block", text, at)),
     header_uid: uidOf(field(r, "header_uid", text, at)),
-    text: field(r, "text", text, at),
-    batch_id: batch === null ? null : batchIdOf(batch),
+    new_header: field(r, "new_header", flag, at),
+    why: why ?? fail(`${at}.why`, "a reason for a copy", r.why),
+    batch_id: batchIdOf(field(r, "batch_id", text, at)),
+    op: field(r, "op", count, at),
   };
 };
 
@@ -243,8 +252,8 @@ export const parseRenames = (raw: unknown): RenameRecord[] =>
 export const parseDeletes = (raw: unknown): DeleteRecord[] =>
   list(readDelete)(raw, "deletes");
 
-export const parseConflicts = (raw: unknown): ConflictRecord[] =>
-  list(readConflict)(raw, "conflicts");
+export const parseCopies = (raw: unknown): CopyRecord[] =>
+  list(readCopy)(raw, "copies");
 
 export const parseAppliedLog = (raw: unknown): AppliedRecord[] =>
   list((item, at) => {

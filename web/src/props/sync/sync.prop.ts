@@ -25,8 +25,8 @@ import { beforeAll, expect, test } from "vitest";
 import { extractRefs } from "../../grammar/refs";
 import { EDIT_TARGETS, type OpDraft, PAGE_TITLES } from "./arbitraries";
 import { cancellable, ExampleCancelled } from "./cancel";
-import { conflictLane, conflictNoise, excusedBy, overwrittenTarget } from "./conflictNoise";
-import { lentNamers, staleNamers } from "./deleteWins";
+import { conflictLane, conflictNoise, excusedBy, judgedCopies } from "./conflictNoise";
+import { lentNamers, openAged, staleNamers } from "./deleteWins";
 import { BadBatch, commandsFor, connectTally, connectTiming, countSkipsWith, Edit,
          Fault, type FaultKind, NAMES, Nudge, Offline, Pull, Reload, Rename,
          RotateGeneration, SyncCommand, WorkerDies, type World } from "./commands";
@@ -148,6 +148,9 @@ const REACH: Reach = {
   // construction:
   //   "examples with an overwritten conflict one device's own edits may leave"
   //   "examples with a stale batch naming a title lent to a deleted page"
+  // No floor, none in any of eleven runs on 2027-01-01, since no text drawn
+  // has a ((ref)); teeth.prop.ts types one:
+  //   "examples with an edit whose age a ((ref)) leaves open"
   // No floor, under ten in some run, so half of it is noise:
   //   "CrossMidnight fell back to model date"
   //   "Edit while a snapshot is paced"
@@ -187,6 +190,11 @@ const REACH: Reach = {
   // quarter of the lowest share. "examples with a batch behind a later one,
   // its put-back failed" came 9 to 17 times a run, so its floor is only at
   // least one event per run.
+  // Over the eleven runs on 2027-01-01 "examples with an overwritten conflict
+  // under an older header" came 9 to 22 times, so its floor is half the lowest
+  // share, and "... in a batch that writes its block twice" 3 to 14 times, so
+  // its floor is only at least one event per run. teeth.prop.ts has a needless
+  // copy of each kind.
   floors: {
     "BadBatch": 0.187,
     "BadBatch skipped: worker dead": 0.012,
@@ -316,6 +324,8 @@ const REACH: Reach = {
     "examples with a stale batch naming a deleted page": 0.039,
     "examples with an op the replica filled in": 0.4,
     "examples with an overwritten conflict": 0.036,
+    "examples with an overwritten conflict in a batch that writes its block twice": 0.0004,
+    "examples with an overwritten conflict under an older header": 0.002,
     "examples with no window limit": 0.324,
     "examples with window limit 1": 0.028,
     "examples with window limit 2": 0.029,
@@ -474,17 +484,26 @@ async function runExample(names: readonly string[], cmds: Commands,
     if (deletes.length > 0 && staleNamers({ applied, deletes, committed }).length > 0) {
       count("examples with a stale batch naming a deleted page");
     }
-    if (lentNamers({ applied, deletes, renames, committed, snapshot: snap }).length > 0) {
+    const events = { applied, deletes, renames, committed, snapshot: snap };
+    if (lentNamers(events).length > 0) {
       count("examples with a stale batch naming a title lent to a deleted page");
     }
-    const conflicts = await guard.server.conflicts();
-    if (conflicts.some((c) => overwrittenTarget(c.text) !== null)) {
-      count("examples with an overwritten conflict");
+    if (openAged(events).length > 0) {
+      count("examples with an edit whose age a ((ref)) leaves open");
     }
+    const copies = await guard.server.copies();
     // An overwritten conflict that is noise but for the lane exemption.
-    const noise = { applied, conflicts, renames, deletes,
+    const noise = { applied, copies, renames, deletes,
                     committedBy: new Map(all().map((c) => [c.name, c.transport.committed])) };
     const lane = conflictLane(all(), applied, model.good);
+    const overwritten = judgedCopies({ ...noise, lane });
+    if (overwritten.length > 0) count("examples with an overwritten conflict");
+    if (overwritten.some((c) => !c.copy.new_header)) {
+      count("examples with an overwritten conflict under an older header");
+    }
+    if (overwritten.some((c) => c.rewritten)) {
+      count("examples with an overwritten conflict in a batch that writes its block twice");
+    }
     const laneOnly = conflictNoise({ ...noise, lane: new Set(all().flatMap((c) => c.laneBatches)) });
     if (conflictNoise({ ...noise, lane: new Set() }).length > laneOnly.length) {
       count("examples with an overwritten conflict on a lane write");
@@ -504,7 +523,7 @@ async function runExample(names: readonly string[], cmds: Commands,
     }
     transcript.push("check");
     await checkQuiescent(all(), guard.server, { good: model.good, bad: model.bad },
-                         { applied, conflicts, onFilled: (members) => {
+                         { applied, copies, onFilled: (members) => {
                            if (members > 0) count("examples with an op the replica filled in");
                          } });
   };

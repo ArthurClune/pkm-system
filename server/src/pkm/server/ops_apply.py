@@ -14,7 +14,8 @@ from pkm.contracts.ops import (MAX_OUTLINE_DEPTH, BlockOp, BlockUid,
                                DeleteOp, ExpectedBlock, MoveOp,
                                PageId, SetCollapsedOp, SetHeadingOp,
                                SetViewTypeOp, Sha256Hex, SyncSeq, UpdateTextOp,
-                               NO_SEQ, new_uid, subtree_hash, text_hash)
+                               NO_SEQ, new_uid, subtree_hash, subtree_hash_of,
+                               text_hash)
 from pkm.contracts.responses import SkippedOp
 from pkm.database import Db
 from pkm.contracts.titles import UNTITLED_PAGE_TITLE, RawTitle
@@ -46,15 +47,18 @@ from pkm.server.ops_core import (HASHED_EDIT_CONTEXTS, SKIPPED_CONTEXTS,
                                  delete_diverged, placed_on,
                                  placing_title, plan_op,
                                  skip_report, rewrite_effects, with_text)
-from pkm.server.link_moves import plain_links
+from pkm.server.link_moves import plain_links, titles_linked
 from pkm.server.page_events import (END_OF_JOURNAL, Fate, PageEvents,
                                     Window)
 from pkm.server.rewrite_log import (load_events, load_older_events,
-                                    rewrites_within, write_steps)
-from pkm.server.stale_text import (MAX_BATCH_HISTORY_WORK,
+                                    rewrites_of_blocks, rewrites_within,
+                                    write_steps)
+from pkm.server.stale_text import (MAX_BATCH_HISTORY_WORK, ROW_CHARS,
                                    BlockRewrite, RewriteHistory, RewriteStep,
-                                   Walk, age_as_synced, classify_text_edit,
-                                   in_place_of, land_text, text_age)
+                                   TextAge, Walk, age_as_synced,
+                                   classify_text_edit,
+                                   in_place_of, land_text,
+                                   may_be_typed_since, steps_back, text_age)
 from pkm.server.store import (BlankTitleError, fetch_page,
                               get_or_create_page, reindex_refs_for_text,
                               set_block_authors)
@@ -586,6 +590,44 @@ def _hashed_edit_context(
                                outcome)
 
 
+def _device_showed(
+        db: Db, base_subtree_hash: Sha256Hex, rows: Sequence[SubtreeRow],
+        client_id: ClientId, past: BatchHistory,
+        canonical: _Canonical) -> bool:
+    """Whether the deleting device showed all that goes with this subtree,
+    but for what renames and page deletes made of its links. Where the hash
+    differs, each block is taken back to one text (`steps_back`), since the
+    hash does not say which of them do. A link can have been typed since in
+    either case (`may_be_typed_since`). The rows, and the texts read for
+    their links, are charged."""
+    same = not delete_diverged(base_subtree_hash, rows)
+    if past.seen is None or same and not past.events.any_after(past.seen):
+        return same
+    left = past.allowance - sum(len(row.text) for row in rows)
+    found: dict[BlockUid, list[BlockRewrite]] | None = {}
+    if not same or left < 0:
+        found = rewrites_of_blocks(db, [row.uid for row in rows],
+                                   left // ROW_CHARS)
+    if found is None:
+        past.charge(past.allowance)
+        return False
+    past.charge(past.allowance - left + ROW_CHARS * sum(
+        map(len, found.values())))
+    back = {row.uid: steps_back(row.text, found.get(row.uid, ()), past.seen,
+                                client_id) for row in rows}
+    shown = ((row.uid, back[row.uid][0].base_hash if back[row.uid]
+              else text_hash(row.text)) for row in rows)
+    if subtree_hash_of(shown) != base_subtree_hash:
+        return False
+    since = {uid: min([past.seen, *(step.base_seq for step in steps)])
+             for uid, steps in back.items()}
+    events = past.events_from(db, min(since.values()))
+    return not any(may_be_typed_since(
+        titles_linked(row.text, canonical), back[row.uid],
+        TextAge(since[row.uid], past.seen, END_OF_JOURNAL), events)
+        for row in rows)
+
+
 def _brought_up_to_date(op: CreateOp | UpdateTextOp, past: BatchHistory,
                         canonical: _Canonical) -> CreateOp | UpdateTextOp:
     """`op`, a create, an edit with no hash or one whose text is parked, with
@@ -671,7 +713,8 @@ def _context_for(db: Db, op: BlockOp, now_ms: int,
             keeps_copy = not are_all_from(op.copy_unless, held_by, client_id)
         elif op.base_subtree_hash is not None:
             rows = subtree_rows(db, op.uid)
-            keeps_copy = delete_diverged(op.base_subtree_hash, rows)
+            keeps_copy = not _device_showed(db, op.base_subtree_hash, rows,
+                                            client_id, past, canonical)
         else:
             return DeleteContext(block, _subtree_deepest_first(db, op.uid))
         if not keeps_copy:
@@ -903,6 +946,8 @@ def apply_batch(db: Db, judged: JudgedBatch,
             past.charge(ctx.outcome.reads)
         elif isinstance(op, (CreateOp, UpdateTextOp)):
             op = _brought_up_to_date(op, past, canonical)
+        # proptest/sync_server.py replaces this through this module global,
+        # so call it by its bare name.
         effects = plan_op(index, op, ctx)
         recorded = author_effects(op, ctx, effects, batch.client_id)
         effects += _step_effects(original, op, ctx, past, batch.client_id)

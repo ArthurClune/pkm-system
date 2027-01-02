@@ -416,7 +416,7 @@ cannot emit the batch, so its hidden target stays hidden.
 | An edit never places a block under a collapsed row; indent, outdent and cross-parent moves expand it first, and `allowedDepths` offers no depth under one | the block vanishes into a closed subtree |
 | An offset transform, and a caret the editor places, snaps with `snapCaret` (`keyEdits.ts`) | a slice between surrogate halves stores two U+FFFD |
 | `set_collapsed` does not stamp (`opBumpsUpdatedAt`, which `replica/localOps.test.ts` pins for the replica) | collapsing re-dates the block |
-| `run()`, `undoManager`'s dispatch, a cross-page drop and a todo list's change queue no batch the server would refuse: each asks `editRefusal` (below), and a refusal stops the whole command | the server refuses the batch whole, and the offline queue's [rebase](sync-recovery.md#a-batch-the-server-rejects) drops its other ops with it |
+| `run()`, `undoManager`'s dispatch, a cross-page drop and every write through `queueAndShow` queue no batch the server would refuse: each asks `editRefusal` (below), and a refusal stops the whole command | the server refuses the batch whole, and the offline queue's [rebase](sync-recovery.md#a-batch-the-server-rejects) drops its other ops with it |
 
 `editRefusal` (`outline/editRefusal.ts`) refuses a batch that would:
 
@@ -426,9 +426,6 @@ cannot emit the batch, so its hidden target stays hidden.
 - hold a ref (link, tag or attribute) to a
   [refused title](titles-and-refs.md#refused-titles);
 - exceed `MAX_OPS_PER_BATCH` or the body cap (`findBatchSizeViolation`).
-
-A query cell's write (`useCellWrites`) and Link in the unlinked references
-check only the text limit.
 
 `useBlockDraft.admit` also judges a draft's text limit and refs as it is typed
 or pasted, and `run()` judges a saved draft's refs again (`draftRefusal`).
@@ -441,9 +438,11 @@ says what clears it), which stays in view on a long page
 the caret where the refused insertion began (`refusedEditCaret`). The draft
 still ships, unless its own titles are refused
 ([refused drafts](#refused-drafts)). A refused undo or redo keeps its entry
-for a retry (`restoreEntry`). A cross-page drop, a todo list's change, and an
-undo for an unmounted page whose read fails reach `editRefusal` with no tree, so
-the server judges their depth.
+for a retry (`restoreEntry`). A query cell's write shows its refusal in the
+table's write notice, and Link in the unlinked references shows its own under
+the row. A cross-page drop, an undo for an unmounted page whose read fails, and
+the check in `queueAndShow` reach `editRefusal` with no tree, so the server
+judges the depth of what nothing else has judged.
 
 ### The undo history
 

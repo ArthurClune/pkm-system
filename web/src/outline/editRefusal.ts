@@ -1,7 +1,7 @@
 // pattern: Functional Core
 // The one judge of whether a batch of ops may be queued. The server refuses
 // such a batch whole and the queue discards it, so every path that queues
-// (a command, an undo or redo replay, a cross-page drop) asks here first.
+// (a command, a replay, a cross-page drop, queueAndShow) asks here first.
 import type { BlockOp } from "../api/ops";
 import type { BlockNode } from "../api/payloads";
 import { findOpTextLimitViolation,

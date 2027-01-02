@@ -189,7 +189,11 @@ edit's own text lands there.
 
 `delete` may carry `base_subtree_hash`. On a mismatch the delete still wins,
 after copying the subtree's text into a conflict entry. Order and nesting are
-not hashed, so a reorder does not diverge it.
+not hashed, so a reorder does not diverge it. Nor does what a rename or page
+delete made of the subtree's links: the server compares the hash with the texts
+it [takes back](contracts/write-path.md#what-a-deleting-device-showed) as well.
+No word that the device did not show goes without a copy, nor a link to another
+page than it showed, though the words are the same. Anything in doubt keeps one.
 
 The `page_title` hint never changes whether or where an edit applies, and
 `find_op_title_violation` never reads it. A header never links a page that
@@ -260,6 +264,12 @@ go.** Often the sender took that link out, and the copy is needless. But a
 needless copy is deleted in a moment, and a link lost with no copy is not
 noticed.
 
+The same goes for a link that someone typed in the place of one the edit takes
+out. Its sender saw another page's link go. The block can be in the very words
+the edit was made from, so neither the hash nor the walk shows it. Only an event
+outside the walk does: one that took the title would have rewritten the block
+([contract](contracts/write-path.md#a-link-typed-in-place-of-another)).
+
 Two ages come from an op that was made before a rename or delete, sends the text
 the block held until then, and ends at the text that one made. The op's step
 replaces that one. It has to keep the age of the block's text, because another
@@ -293,6 +303,12 @@ edits against the page. A batch's `seen_seq` says when its device last synced,
 and `apply_batch` loads the events after it (`rewrite_log.load_events`). The
 rest of the record loads only for an edit whose walk takes a step, or a copy,
 from before that position (`rewrite_log.load_older_events`).
+
+**An event has the journal position of its page's own row**, so it is recorded
+before the change writes anything after that row, such as the sidebar entry's.
+A pull can stop at any row. An event recorded later would count as unseen by a
+device that has the change, and one recorded earlier as seen by a device that
+does not.
 
 A batch without `seen_seq` loads no events as it begins. Only the walk of a
 hashed edit can tell its age, and the first that takes a step loads the whole
@@ -443,7 +459,8 @@ for minutes.
 | renaming them | the text it reads plus the text it makes, since a longer title grows every link |
 | putting in the copies for `((ref))`s (`stale_text._fill_refs`) | each text read or built, once for each time it is gone through |
 | the [step](#bringing-a-text-up-to-date) an op leaves (`stale_text._op_step_chars`) | each row's uid and copy, plus `ROW_CHARS` |
-| the block's text, read for [a link typed back](#a-link-typed-back) | its length |
+| a deleted subtree [taken back](contracts/write-path.md#what-a-deleting-device-showed) (`rewrite_log.rewrites_of_blocks`) | `ROW_CHARS` for each row of its blocks, and the length of its texts |
+| the block's text, read for [a link typed since](#a-link-typed-back), where an event came after the edit's text | its length |
 | finding a text's titles and following them | nothing; a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a move or delete of a large subtree, which rewrites or hashes every descendant | nothing |
 | the event loads (`rewrite_log.load_events`, `rewrite_log.load_older_events`), each at most once per batch | nothing; linear in the renames and deletes on record, which are pruned after `BLOCK_REWRITE_RETENTION_MS` |

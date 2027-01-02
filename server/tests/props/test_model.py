@@ -12,7 +12,8 @@ from hypothesis import given, settings, strategies as st
 from pydantic import TypeAdapter
 
 from pkm.batch import validate_batch
-from pkm.contracts.ops import BlockOp, BlockUid, OpBatch, subtree_hash, SyncSeq, text_hash, UID_RE
+from pkm.contracts.ops import (UID_RE, BlockOp, BlockUid, ClientId, OpBatch,
+                               SyncSeq, subtree_hash, text_hash)
 from props.harness import DAILY_TITLE
 from props.limit_texts import (AT_NESTING_LIMIT, COPIES_PAST_CAP, EMOJI_AT_CAP,
                                LONG_WITHIN_CAP, NEST_IN_CODE, PAST_LIMIT_TEXTS,
@@ -265,6 +266,52 @@ def test_guarded_delete_with_matching_subtree_keeps_nothing():
     out = m.apply([{"op": "delete", "uid": P,
                     "base_subtree_hash": subtree_hash([(P, "p"), (C, "c")])}])
     assert m.blocks == {} and out.kept_texts == ()
+
+
+@pytest.mark.parametrize("seen, sent_by, kept", [
+    (5, None, ()), (None, None, ("[[Beta]] p", "c")),
+    (9, None, ("[[Beta]] p", "c")), (9, CLIENT, ()),
+    (5, client_id_of("another"), ("[[Beta]] p", "c"))],
+    ids=["a rename it missed", "no seen_seq", "a rename it had heard of",
+         "its own text", "another client's text"])
+def test_a_guarded_delete_takes_each_block_back_to_what_was_shown(
+        seen: int | None, sent_by: ClientId | None,
+        kept: tuple[str, ...]) -> None:
+    m = model(blk(P, text="[[Beta]] p"), blk(C, parent=P, text="c"))
+    shown = "[[Alpha]] p"
+    m.events = [Event(seq_of(8), "Alpha", "Beta")]
+    m.rewrites[P] = [Rewrite(text_hash(shown), text_hash("[[Beta]] p"),
+                             seq_of(7), seq_of(8), sent_by, before=shown)]
+    out = m.apply([{"op": "delete", "uid": P, "base_subtree_hash":
+                    subtree_hash([(P, shown), (C, "c")])}],
+                  None if seen is None else seq_of(seen))
+    assert set(out.kept_texts) == set(kept)
+
+
+def test_a_guarded_delete_keeps_a_link_typed_back():
+    """The child is in the very words shown, but its page left the title
+    since, by an event that no step of the child covers."""
+    m = model(blk(P, text="[[Beta]] p"), blk(C, parent=P, text="[[Alpha]] c"))
+    shown = "[[Alpha]] p"
+    m.events = [Event(seq_of(8), "Alpha", "Beta")]
+    m.rewrites[P] = [Rewrite(text_hash(shown), text_hash("[[Beta]] p"),
+                             seq_of(7), seq_of(8), before=shown)]
+    out = m.apply([{"op": "delete", "uid": P, "base_subtree_hash":
+                    subtree_hash([(P, shown), (C, "[[Alpha]] c")])}],
+                  seq_of(5))
+    assert set(out.kept_texts) == {"[[Beta]] p", "[[Alpha]] c"}
+
+
+def test_a_guarded_delete_is_not_taken_back_past_a_copy():
+    m = model(blk(P, text="p words"))
+    shown = f"p (({C}))"
+    m.rewrites[P] = [Rewrite(
+        text_hash(shown), text_hash("p words"), seq_of(7), seq_of(8),
+        copies=(Copy(C, "words", seq_of(8)),), before=shown)]
+    out = m.apply([{"op": "delete", "uid": P,
+                    "base_subtree_hash": subtree_hash([(P, shown)])}],
+                  seq_of(5))
+    assert out.kept_texts == ("p words",)
 
 
 def test_the_authors_of_a_block_follow_its_writes():
@@ -764,10 +811,10 @@ def test_a_link_typed_back_is_kept_when_the_edits_goes_plain():
                   seen_seq=seq_of(0))
     assert m.blocks[B].text == "see Alpha x"
     assert out.kept_texts == ("see [[Alpha]]",)
-    # an edit that took the link out loses nothing
+    # nor does one that took the link out take the one typed there since
     m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
     out = m.apply([_edit("see x", "see [[Alpha]]")], seen_seq=seq_of(0))
-    assert (m.blocks[B].text, out.kept_texts) == ("see x", ())
+    assert (m.blocks[B].text, out.kept_texts) == ("see x", ("see [[Alpha]]",))
 
 
 def test_a_page_with_a_deleted_ones_name_is_no_link_typed_back():
@@ -855,6 +902,26 @@ def test_a_link_another_client_sent_is_kept(other, kept):
     assert out.kept_texts == kept
     assert ("text: a link that may be typed back is kept" in out.paths
             ) == bool(kept)
+
+
+@pytest.mark.parametrize("typed_since", [True, False])
+@pytest.mark.parametrize("then_renamed", [True, False])
+def test_a_link_typed_in_place_of_one_taken_out_is_kept(
+        typed_since, then_renamed):
+    """The block is in the words the edit was made from, or one rename on."""
+    m = model(blk(B, page="Beta", text="see [[Alpha]]"))
+    assert _rename(m, "Alpha", "Delta", 3) == 200
+    if typed_since:
+        m.apply([{"op": "update_text", "uid": B, "text": "see [[Alpha]]"}])
+    if then_renamed:
+        old = "Alpha" if typed_since else "Delta"
+        assert _rename(m, old, "Omega", 4) == 200
+    had = m.blocks[B].text
+    out = m.apply([_edit("see", "see [[Alpha]]")], seen_seq=seq_of(1))
+    assert m.blocks[B].text == "see"
+    assert out.kept_texts == ((had,) if typed_since else ())
+    assert ("text: a link typed in place of another is kept" in out.paths
+            ) == typed_since
 
 
 @pytest.mark.parametrize("typed_back", [True, False])

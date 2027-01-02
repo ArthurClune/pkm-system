@@ -17,7 +17,7 @@ function fakeServer(calls: string[]): ServerControl {
     applied: async () => { await note("applied"); return []; },
     renames: async () => { await note("renames"); return []; },
     deletes: async () => { await note("deletes"); return []; },
-    conflicts: async () => { await note("conflicts"); return []; },
+    copies: async () => { await note("copies"); return []; },
     snapshot: async () => { await note("snapshot"); return {
       generation: "gen-1", plain_space_title_canonicalization: false, seq: seqOf(0),
       pages: [], blocks: [], sidebar: [],
@@ -27,6 +27,7 @@ function fakeServer(calls: string[]): ServerControl {
     setStaleTeeth: () => note("setStaleTeeth"),
     setRewriteTeeth: () => note("setRewriteTeeth"),
     setAgeTeeth: () => note("setAgeTeeth"),
+    setTypedTeeth: () => note("setTypedTeeth"),
     setLimitTeeth: () => note("setLimitTeeth"),
     setStrictLimitTeeth: () => note("setStrictLimitTeeth"),
     changes: async () => { await note("changes"); return {
@@ -46,8 +47,8 @@ const everyCall = (s: ServerControl): Promise<unknown>[] => [
   s.reset(), s.setClock(0), s.rotateGeneration(), s.applied(), s.snapshot(),
   s.latestSeq(), s.postRaw("{}"), s.renames(), s.postRename("Second", "Third"),
   s.deletes(), s.postDelete(rawTitleOf("Second")), s.setStaleTeeth(true),
-  s.conflicts(), s.setRewriteTeeth(true), s.setAgeTeeth(true), s.setLimitTeeth(true),
-  s.setStrictLimitTeeth(true),
+  s.copies(), s.setRewriteTeeth(true), s.setAgeTeeth(true), s.setTypedTeeth(true),
+  s.setLimitTeeth(true), s.setStrictLimitTeeth(true),
 ];
 
 describe("cancellable", () => {
@@ -57,7 +58,7 @@ describe("cancellable", () => {
     expect(guard.server.cookie).toBe("session=x");
     await Promise.all(everyCall(guard.server));
     expect(await guard.server.latestSeq()).toBe(7);
-    expect(calls).toHaveLength(18);
+    expect(calls).toHaveLength(19);
     expect(guard.cancelled()).toBe(false);
   });
 

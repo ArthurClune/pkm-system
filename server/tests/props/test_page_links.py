@@ -1,7 +1,7 @@
 """`PageLinks.judge` on histories where a stale edit's link could open a
 page that took the title since. Unmarked: these run in the default suite.
 `typed_back` draws two of the three too rarely to rely on."""
-from collections.abc import Sequence
+from collections.abc import Sequence, Set as AbstractSet
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Literal
@@ -487,6 +487,21 @@ def test_an_edit_on_the_devices_own_older_text_follows_its_link(
     assert _play(steps) == (now, [])
 
 
+@pytest.mark.parametrize("first", [(), (f"[[Aa]] {REF}",)],
+                         ids=["one edit", "an edit of no change first"])
+def test_a_dead_ref_that_stays_says_nothing_of_a_texts_age(first) -> None:
+    """Another device's batch sends the draft's text as it was, with a
+    `((ref))` that no copy goes in for. The draft is read as it is without
+    that edit: the same text before."""
+    text = f"[[Aa]] {REF}"
+    assert _play([
+        ("type", text), ("block", "Ee", "copied"), ("rename", "Aa", "Bb"),
+        ("read", "d1"), ("delete", "Ee"), ("delete", "Bb"),
+        ("type", f"[[Bb]] {REF}"), ("rename", "Bb", "Aa"), ("read", D),
+        ("batch", "d1", text, *first, f"{text} k"),
+        ("send", D, text, f"{text} x")]) == (f"Bb {REF} x", [f"{text} k"])
+
+
 def test_a_dated_link_that_goes_plain_with_a_later_page_is_caught(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """The limit is of an edit that does not say when its device synced."""
@@ -541,6 +556,84 @@ def _trusting(monkeypatch: pytest.MonkeyPatch,
         return real(asked, steps, age, events, client_id)
 
     monkeypatch.setattr(stale_text, "_in_doubt", in_doubt)
+
+
+# A user types a link in the place of one that the device goes on to take out,
+# in the same words: the steps, and what the block then has.
+IN_ITS_PLACE: dict[str, tuple[tuple[Step, ...], str]] = {
+    "its page renamed": ((
+        ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Bb"),
+        ("type", "[[Aa]] k")), "[[Aa]] k"),
+    "its page deleted": ((
+        ("type", "[[Aa]] k"), ("read", D), ("delete", "Aa"),
+        ("type", "[[Aa]] k")), "[[Aa]] k"),
+    "the new page renamed too": ((
+        ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Bb"),
+        ("type", "[[Aa]] k"), ("rename", "Aa", "Cc")), "[[Cc]] k"),
+    "the words a rename left": ((
+        ("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Bb"),
+        ("rename", "Bb", "Cc"), ("type", "[[Bb]] k")), "[[Bb]] k"),
+}
+
+
+@pytest.mark.parametrize("name", IN_ITS_PLACE)
+def test_a_link_typed_in_place_of_one_taken_out_is_kept(
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    steps, had = IN_ITS_PLACE[name]
+    steps = (*steps, ("send", D, "[[Aa]] k", "k"))
+    assert _play(steps) == ("k", [had])
+    monkeypatch.setattr(stale_text, "may_be_typed_since", lambda *_: False)
+    expect_caught(lambda: _play(steps), "no_link_typed_in_place_goes_unseen")
+
+
+def test_a_link_typed_in_place_goes_with_a_draft_kept_through_a_sync() -> None:
+    """An accepted limit (contracts/write-path.md § How old a text is): the
+    edit's `seen_seq` is from after the rename that its words are older
+    than."""
+    assert _play([("type", "[[Aa]] k"), ("read", D), ("rename", "Aa", "Bb"),
+                  ("sync", D), ("type", "[[Aa]] k"),
+                  ("send", D, "[[Aa]] k", "k")]) == ("k", [])
+
+
+# A device alone takes its own link out: the renames before, and whether an
+# event outside the walk was of the title that the block has by then.
+ITS_OWN_LINK: dict[str, tuple[tuple[Step, ...], bool]] = {
+    "renamed": ((("rename", "Aa", "Bb"),), False),
+    "renamed and back": (
+        (("rename", "Aa", "Bb"), ("rename", "Bb", "Aa")), True),
+    "a title another page had": (
+        (("page", "Bb"), ("rename", "Bb", "Cc"), ("rename", "Aa", "Bb")),
+        True),
+    "a title a deleted page had": (
+        (("page", "Bb"), ("delete", "Bb"), ("rename", "Aa", "Bb")), True),
+    "merged with the page that had the title": (
+        (("page", "Bb"), ("rename", "Bb", "Aa"), ("rename", "Aa", "Bb")),
+        True),
+}
+
+
+@pytest.mark.parametrize("name", ITS_OWN_LINK)
+def test_a_device_alone_takes_out_its_own_link_with_no_copy(
+        monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """A rule that any event of the title outside the walk tells of a link
+    typed since would keep a copy of most."""
+    turns, had_events = ITS_OWN_LINK[name]
+    steps = (("type", "[[Aa]] k"), ("read", D), *turns,
+             ("send", D, "[[Aa]] k", "k"))
+    assert _play(steps) == ("k", [])
+
+    def any_event(titles: AbstractSet[CanonicalTitle],
+                  steps: Sequence[stale_text.RewriteStep],
+                  age: stale_text.TextAge, events: PageEvents) -> bool:
+        walked = stale_text._walked(steps)
+        return any(event.old in titles and not walked.holds(event.seq)
+                   for event in events.after(age.since))
+
+    monkeypatch.setattr(stale_text, "may_be_typed_since", any_event)
+    if had_events:
+        expect_caught(lambda: _play(steps), "own_edits_never_conflict")
+    else:
+        assert _play(steps) == ("k", [])
 
 
 @pytest.mark.parametrize("name", LIMITS)
@@ -699,7 +792,8 @@ def _typed_back_where_a_copy_had_a_link(gone: bool, check: str) -> None:
 def test_a_link_typed_back_where_a_copy_had_one_is_kept(
         monkeypatch: pytest.MonkeyPatch, gone: bool, check: str) -> None:
     """`typed_back` draws this in few runs. Each check passes, and two see
-    it when the copies' links are not asked about."""
+    it when neither the copies' links nor one typed in place of another is
+    asked about."""
     _typed_back_where_a_copy_had_a_link(gone, check)
     if check == "model_agrees":
         return
@@ -707,5 +801,6 @@ def test_a_link_typed_back_where_a_copy_had_one_is_kept(
     monkeypatch.setattr(
         stale_text, "land_text",
         lambda *a, **k: real(*a, **k)._replace(brought=frozenset()))
+    monkeypatch.setattr(stale_text, "may_be_typed_since", lambda *_: False)
     expect_caught(
         lambda: _typed_back_where_a_copy_had_a_link(gone, check), check)

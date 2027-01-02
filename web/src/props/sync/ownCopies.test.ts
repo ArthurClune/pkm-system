@@ -10,7 +10,7 @@ const [FIRST, SECOND, THIRD] = ["load-1", "load-2", "load-3"].map(clientIdOf);
 
 /** An edit of `base` to `text` at the sync `seen`; hashless with no base. */
 const edit = (seen: number | undefined, base: string | null, text: string,
-              load: ClientId = FIRST): Omit<BlockWrite, "batch"> & { head?: number } => ({
+              load: ClientId = FIRST): Omit<BlockWrite, "batch" | "op"> & { head?: number } => ({
   load, text, ...(seen === undefined ? {} : { seen }),
   ...(base === null ? {} : { base: sha256Hex(base) }),
 });
@@ -38,7 +38,7 @@ function played(turns: readonly (Edit | Change)[]):
                     after_batch_id: writes.at(-1)?.batch ?? null });
     } else {
       const batch = batchIdOf(`b${writes.length}`);
-      writes.push({ ...turn, batch });
+      writes.push({ ...turn, batch, op: 0 });
       applied.push({ batch_id: batch, applied_at: 0,
                      head: seqOf(turn.head ?? events.length * 10) });
     }
@@ -51,7 +51,7 @@ function played(turns: readonly (Edit | Change)[]):
 function copies(...turns: (Edit | Change)[]): number[] {
   const [writes, events, applied] = played(turns);
   const kept = ownCopies(writes, events, applied);
-  return writes.flatMap((w, i) => (kept.has(w.batch) ? [i] : []));
+  return writes.flatMap((w, i) => (kept.has(w) ? [i] : []));
 }
 
 /** The text the last edit leaves, and why the one before it is kept. */
@@ -128,9 +128,50 @@ describe("an edit stored as it was sent", () => {
     expect(copies(...turns(15, "[[Second]] two"))).toEqual([1]);
   });
 
-  test("none from the same sync, or with the link taken out", () => {
+  test("so does one that takes the link out, which may be typed since that sync", () => {
+    expect(copies(...turns(15, "two"))).toEqual([1]);
+  });
+
+  test("none from the same sync, with the link or without", () => {
     expect(copies(...turns(5, "[[Second]] two"))).toEqual([]);
-    expect(copies(...turns(15, "two"))).toEqual([]);
+    expect(copies(...turns(5, "two"))).toEqual([]);
+  });
+});
+
+describe("a link taken out that another device can have typed in place of its own", () => {
+  // The first device has seen no event, and its link is to Second's page.
+  const [text, typed] = ["[[Second]] one", edit(0, null, "[[Second]] one")];
+  const online = (seen: number, base: string, to: string): Edit => edit(seen, base, to, SECOND);
+  const takesOut = (seen?: number): Edit => edit(seen, text, "one");
+
+  test.each<[string, (Edit | Change)[]]>([
+    ["renamed", [["Second", "Third"], online(10, "[[Third]] one", text)]],
+    ["deleted", [["Second"], online(10, "Second one", text)]],
+    ["renamed, and the new one too",
+      [["Second", "Third"], online(10, "[[Third]] one", text), ["Second", "Fourth"]]],
+    ["renamed twice, and the words are those in between",
+      [["Second", "Third"], ["Third", "Fourth"], online(20, "[[Fourth]] one", "[[Third]] one")]],
+  ])("its page %s: a copy", (_, since) => {
+    expect(copies(typed, ...since, takesOut(0))).toEqual([2]);
+  });
+
+  test.each<[string, (Edit | Change)[]]>([
+    ["was renamed", [["Second", "Third"]]],
+    ["was renamed and back", [["Second", "Third"], ["Third", "Second"]]],
+    ["got a title that a page renamed since had", [["Third", "Fourth"], ["Second", "Third"]]],
+    ["got a title that a page deleted since had", [["Third"], ["Second", "Third"]]],
+  ])("none where nobody typed, and its page %s", (_, since) => {
+    expect(copies(typed, ...since, takesOut(0))).toEqual([]);
+  });
+
+  test("none for a draft kept through the sync, an accepted limit", () => {
+    expect(copies(typed, ["Second", "Third"], online(10, "[[Third]] one", text),
+                  takesOut(10))).toEqual([]);
+  });
+
+  test("nor for one with no sync and no step, which has no age", () => {
+    expect(copies(typed, ["Second", "Third"], online(10, "[[Third]] one", text),
+                  takesOut())).toEqual([]);
   });
 });
 

@@ -50,7 +50,7 @@ conflict on a block the same day appends under the same header.
 | Block gone, hint names no current page, or one that is `gone`, though another page has the title now. `Page` is the title as sent | `` [[conflict]] `Page` (page not found) — edit to a block the server no longer has `` |
 | Block gone, hint missing, blank or [refused](../titles-and-refs.md#refused-titles) | `` [[conflict]] (page unknown) — edit to a block the server no longer has `` |
 | Block exists, move target gone or inside it, or an `over_limit` edit | `` [[conflict]] [[Page]] — ((uid)) `` |
-| Guarded `delete` whose subtree changed, or an undo's or redo's (`copy_unless`) that takes another client's words | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
+| Guarded `delete` whose subtree changed, and not [by the server alone](#what-a-deleting-device-showed), or an undo's or redo's (`copy_unless`) that takes another client's words | `` [[conflict]] [[Page]] — deleted while edited elsewhere `` |
 | Any of these, when the page's name would put the header past a [text limit](#work-bounds-under-the-write-lock) | the name replaced by `(page title too long)` (`LONG_TITLE_LABEL`) |
 
 A page that exists is named by its stored title, never the hint's spelling
@@ -68,9 +68,10 @@ makes, checking in this order:
 | The walk reached rows too costly to read (`Walk.blind`) | `over_limit`: the block keeps its text; the edit lands under a conflict header [with every link made plain](#work-bounds-under-the-write-lock), and the ack lists the op as skipped (`text_limit`) |
 | The text brought up to date equals the block's | No-op, even with a stale hash |
 | Bringing it up to date stopped [at a limit or the budget](#work-bounds-under-the-write-lock) | `over_limit`, with the links that would have moved made plain |
-| The walk ends at the block's current text, it took a step or bringing the edit's up to date was charged, and the budget cannot pay to read the block's for a link typed back | the same |
+| The walk ends at the block's current text, it took a step or an event came [after the edit's text](#how-old-a-text-is), and the budget cannot pay to read the block's for a link typed since | the same |
 | The walk ends at another text than the block's | Incoming wins; the overwritten text, blank or not, lands under a conflict header |
 | It ends at the block's, and the edit would take out [a link typed back](#a-link-typed-back), or another that may be one | Incoming wins; the overwritten text lands under a conflict header, however many links to the title the edit adds |
+| It ends at the block's, and the edit takes out [a link typed in place of another](#a-link-typed-in-place-of-another) | Incoming wins; the overwritten text lands under a conflict header |
 | It ends at the block's, otherwise | Clean apply |
 
 | Edit | Outcome |
@@ -155,6 +156,26 @@ title to be `moved` or `gone`: two devices can send the same words and mean two
 pages, and then the second edit turns the first one's link to another page. The
 rule only adds copies. One is needless where the sender took that link out.
 
+### A link typed in place of another
+
+An edit can take a link out after someone else typed one there, in the same
+words, to another page. No title the edit still links tells of it. So each
+title that the text it would land as has fewer links to than the block's is
+asked about (`stale_text.may_be_typed_since`). The title is taken back to each
+name the block's link can have had in the edit's text: itself, or any that the
+events inside the walk lead to it. Each name is then followed by all the events
+from the edit's [`since`](#how-old-a-text-is) to its `until`:
+
+| Of the names that the events inside the walk leave at the title, or lead to it | Typed since | Reason |
+|---|---|---|
+| all the events lead one to another title | yes | an event outside the walk took that page's title. It would have rewritten the block, had the block linked the page then |
+| all the events take the page of one | yes | the same, of a delete |
+| all the events leave each at the title | no | the link the sender took out is at that title now |
+| one is `unnamed` by all the events, and the others are as in the row above | no | no page had the name when the sender read it |
+
+One such name is enough. The names can be of several pages, and the record does
+not say which the block linked.
+
 ### The step an op leaves
 
 A client hashes its next edit from the text it sent. So a `create` or
@@ -178,7 +199,8 @@ one to the other (`stale_text.op_step`, written by `ops_core.rewrite_effects`):
 |---|---|
 | no `base_subtree_hash` | the subtree goes; nothing lands |
 | `base_subtree_hash` matches | the subtree goes; nothing lands |
-| `base_subtree_hash` differs | the subtree goes, but first the text of the block and of every descendant, blank ones included, lands under the conflict header, nested, with fresh uids (`ops_core.descendant_copy_effects`) |
+| `base_subtree_hash` differs, and is of [the texts the device showed](#what-a-deleting-device-showed), no link of the subtree being one that may be to a later page | the subtree goes; nothing lands |
+| `base_subtree_hash` differs in any other way | the subtree goes, but first the text of the block and of every descendant, blank ones included, lands under the conflict header, nested, with fresh uids (`ops_core.descendant_copy_effects`) |
 | `copy_unless`, and every block that goes is the client's by [its record](#block-authors) | the subtree goes; nothing lands |
 | `copy_unless`, and any block that goes is not | as `base_subtree_hash` differing: every text of the subtree lands, the client's own too |
 | `copy_unless` beside a `base_subtree_hash` | judged by `copy_unless` alone |
@@ -187,12 +209,51 @@ one to the other (`stale_text.op_step`, written by `ops_core.rewrite_effects`):
 descendant, not order or nesting (`pkm.contracts.ops.subtree_hash`, with
 its web twin in `replica/subtreeHash.ts`).
 
-The hash is of the texts as the device has them, and is compared with the texts
-as they are stored. So it also differs where nobody else has typed, but the
-server changed a text of the subtree: a rename, merge or page delete rewrote it,
-or it was [brought up to date](#conflicts) as it arrived. The subtree then lands
-too, a needless copy. A `delete` asks neither [the events](#where-a-title-went)
-nor [the steps](#the-walk) what became of a text.
+### What a deleting device showed
+
+The hash is of the texts as the device showed them. The server may have changed
+one since: a rename, merge or page delete rewrote it, or it was
+[brought up to date](#conflicts) as it arrived. So where the hash differs from
+the texts as stored, and the batch has a `seen_seq`, every block is taken back
+by its [steps](#the-step-an-op-leaves) (`stale_text.steps_back`) and the hash is
+compared once more. From the text the block holds, the newest step that ends at
+it, and ends no later than the step taken before starts (`after_seq` <= that
+one's `base_seq`), is:
+
+| Step | Taken back | Reason |
+|---|---|---|
+| a route's, its `after_seq` above `seen_seq` | yes | the device had not heard of it |
+| a route's, any other | passed over | the device had |
+| an op's of the same client | yes, whatever its positions | a device shows the text it sent until it syncs, and through a sync if it had not sent it yet |
+| an op's of another client | passed over | this device never showed the text that one sent |
+| one of the first and third rows that holds a copy for a deleted block | no, and the block is taken back no further | someone can have typed in the deleted block since, and the copy has the only text of it left |
+| after `MAX_WALK_STEPS` of them | no | |
+
+Each block has one text that it is taken back to, since the hash does not say
+which block differs.
+
+The hash then shows that the device had every word that goes. So does one that
+matches the texts as stored, and no block is taken back there. A link can still
+be to another page than the device showed, typed since in the same words. So
+where an event came after `seen_seq`, each title a block links is asked about as
+[an edit's](#a-link-typed-in-place-of-another) is. The steps the block was taken
+back by stand for the walk, and the lowest of `seen_seq` and their `base_seq`
+for the edit's `since`. The copy is kept if one can have been typed since.
+
+A link typed since goes with no copy where its page was deleted in turn. The
+block has only the name by then, which the device showed.
+
+A copy that nobody needs can still land. Each case is accepted:
+
+| Case | Reason |
+|---|---|
+| a page delete copied a block into a text of the subtree since | the table above |
+| a page was merged into the next page of a title that one has left since | the block can have linked either page, and the events lead only one of them to the title |
+| the device added a link to a title that no page had. One has taken it since, and left | the same words then look like a link to that page |
+| the device kept a line unsent through a sync, a title it links named another page by then, or none, and the line was stored as sent | no step says that the line is older than the sync |
+| a page was renamed, renamed back, and renamed to the same title again | the last step [replaces the first](backend.md#database), so the way back ends half-way |
+| the client's text was changed as it arrived, the device synced, and then another block of the subtree was changed | the first block is taken back to a text that the device no longer shows |
+| the batch has no `seen_seq`, or its history budget is spent | nothing says what the device had heard of |
 
 ## Missing targets
 
@@ -244,6 +305,12 @@ events. A daily note's delete is none. An op's `page_title` is as old as the
 batch's `seen_seq`: the events above it count, and none without one. One beyond
 the journal head is from a replaced database, and reads as 0.
 
+One case is accepted. The feed ships a page's tombstone from any row of the
+page ([The changes feed](../sync-and-offline.md#the-changes-feed)), so a pull
+that stops between an older row and the delete has the delete, with a
+`seen_seq` below it. A page of that title made on the device then is not made,
+and its lines go to the daily note as `page_deleted`.
+
 ### How old a text is
 
 An op's text can be older than its device's last sync, since a draft is kept
@@ -279,7 +346,7 @@ needed:
 | a draft is kept through a sync, and no rename or delete found the block with its text | the link is read as of the sync | no step says the text is older |
 | the same, where one did, but another client has sent that text since, from after it | the link is read as of the sync | the other client's step is the newest from the text, and [tells nothing of this device](#how-old-a-text-is) |
 | a title named one page when the block held the text and another, or none, at the sync, and the user adds a link to it after the sync. Or it named none then, and a page made under it since had left it by the sync | the link is read as of the text. If the block got the text back, its last return counts, so the page can be one the device never saw under that title | it cannot be told from a link the text held, and no event says that a page was made |
-| the same title, linked in a draft kept through that sync. An edit before it in the queue left the block with the text sent, or a rename gave the block its text back | the link is read as of the sync, so it can open the page that had the title then, and a needless copy can be kept | the block has the text sent, so no walk says it is older than the sync |
+| the same title, linked in a draft kept through that sync. An edit before it in the queue left the block with the text sent, or a rename gave the block its text back | the link is read as of the sync, so it can open the page that had the title then, and a needless copy can be kept, also by an edit that takes the link out | the block has the text sent, so no walk says it is older than the sync |
 | the same, where the page has the title again since, or was merged into the page that has it. The page that had the title at the sync, or the next made under it, was deleted | the link can go plain, and the text the block had is kept as a copy | by the events after the sync, the title's page is gone |
 | a later edit of a queue, on a text that a rename or delete from before the sync rewrote, and that another client sent again after the sync; and the queue's edits after it | the link is read as of before that rename or delete. If the block then loses a link, its text is kept as a copy | the other client's step took the route's age and [ends at its own batch](#the-step-an-op-leaves), so the step of this queue's edit before takes that age too, and the walk is [in doubt](#a-link-typed-back) |
 | an edit adds a link to a title whose page has left it, and a page the block linked was merged into the next page of that title | a needless copy is kept, whether or not the edit takes another link out | the block's link to the title looks like [one typed since](#a-link-typed-back) |
@@ -293,7 +360,8 @@ needed:
 | an edit takes a link out past an op's step that is [in doubt](#a-link-typed-back): another client's edit of the same words, or one of its own that the walk does not start with. A tab reloaded is another client, so its queue can meet the step of an edit it sent before the reload | a needless copy is kept | nothing says whose link goes. `own_edits_never_conflict` needs no allowance for it: someone else has typed since, or the queue does not go on from its last edit |
 | an edit of a text read before a sync adds a link to a title that a page was renamed to between the two. The page leaves the title, the device syncs again with its draft open, and the next edit arrives | the link lands as sent, and no copy is kept. It makes an empty page, or opens the next page to have the title, though the block showed the first page's next title | the first edit's step says [how old its text was](#the-step-an-op-leaves), and not when its device had synced. No page had the title then, so it is looked up again from the second sync, after the page had left it. One more position kept would only move the case one edit on |
 | an edit takes a link out, and another of its titles was taken by a page between two syncs of the device, each with an edit queued after it, and has moved since | a needless copy is kept | the walk is [in doubt](#a-link-typed-back), so any link that goes is kept |
-| an edit takes a link out. Another user has typed a link in its place since, to a page that now has the title the first one's page had, so the block's text is one the walk goes through | the user's link goes too, with no copy | the text is the same, and no title that the edit still links tells the two pages apart. Its sender did take out what stood there |
+| an edit with no `seen_seq`, and no step in its walk, takes a link out. Another user has [typed one in its place](#a-link-typed-in-place-of-another) since, in the same words | the user's link goes too, with no copy | nothing says how old the edit's text is |
+| a draft is kept open while its device syncs, and then takes a link out. Another user has typed one in its place, in the words the draft has, and the event that took the first one's title is from before the sync | the same | its `seen_seq` says that the device had heard of that event. Nothing says that the draft is older |
 
 ### Where a title went
 
@@ -472,6 +540,7 @@ leaves.
 | a conflict header or skip note naming a page | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `conflict_notes._fitted` | the name becomes `LONG_TITLE_LABEL` |
 | bringing one text up to date | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK` (`text_limits.py`) | `stale_text.land_text`, as the table below has it | [a text past a limit](#a-text-past-a-limit-or-the-budget) |
 | what a batch derives from the server's history | `MAX_BATCH_HISTORY_WORK`, `ROW_CHARS` (`stale_text.py`) | `ops_apply.BatchHistory._read` for the rows a walk reads, `stale_text._Budget` for a text's landing | the same. The text that passes it spends what is left, so the batch's later texts that need any stop too |
+| taking a deleted subtree back | the same | `ops_apply._device_showed`, for the rows of every block of it, `ROW_CHARS` each, and the length of its texts. Where the hash matches, the texts alone, and only if an event came after `seen_seq` | the subtree lands as a conflict, and what is left is spent |
 | finding and following titles | none | | not charged: a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a route's rewrite of stored text: rename, merge, title migration, asset strip | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `text_limits.rewrite_text_limit_violation`, from `page_changes.rewrite_snapshotted_blocks` (`RewriteTextLimitError`) and `routes_assets._strip_references` | refused before any block is written: a rename or merge 422, the migration 409, the strip 409 with `blockers` ([files-and-assets.md](../files-and-assets.md#assets-and-the-file-browser)) |
 | a page delete's copies: per page block, per source, and in total | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK`; the total, `MAX_DELETE_COPY_CHARS` (`unlink.py`) | `unlink._copy_length`, then `text_limits.unlink_refused` on each copy and each source, from `unlink.plan_page_delete` in source order | the source is refused, blocker `limit`, on the delete and its preview alike |

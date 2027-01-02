@@ -13,8 +13,7 @@
 import { useCallback, useRef } from "react";
 import type { BlockOp } from "../api/ops";
 import type { QueryRecordModel } from "../api/payloads";
-import { textLimitNotice, textLimitViolation } from "../grammar/textLimits";
-import { queueAndShow } from "../outline/queueAndShow";
+import { queueAndShow, unsentNotice } from "../outline/queueAndShow";
 import { WriteDiscardedError, type DeliveryOutcome,
          type WriteTicket } from "../sync/opQueue";
 import { useSyncActions } from "../sync/SyncProvider";
@@ -43,19 +42,11 @@ export function useCellWrites(patch: Patch) {
   const send = useCallback((r: QueryRecordModel, ops: BlockOp[],
                             shown: Fix, unsent: Fix,
                             untell: () => void): boolean => {
-    for (const op of ops) {
-      if (op.op !== "update_text" && op.op !== "create") continue;
-      const over = textLimitViolation(op.text);
-      if (over !== null) {
-        show(textLimitNotice(over));
-        return false;
-      }
-    }
     let ticket: WriteTicket;
     try {
       ticket = queueAndShow(sync, ops, [r.page_title]);
     } catch (e: unknown) {
-      show(String(e));
+      show(unsentNotice(e));
       return false;
     }
     patch(r.key, shown);

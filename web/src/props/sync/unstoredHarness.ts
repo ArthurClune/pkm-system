@@ -52,7 +52,9 @@
 //             it under, below one that a pending edit deletes. A text that a
 //             row or a batch it names brought may be under a pending edit.
 //             And a line with no row in the window may go with a block that a
-//             batch it names deletes, where the server's rows so far have it.
+//             batch it names deletes, where the server's rows so far have it
+//             and no batch of this browser's that it has heard the server has
+//             moved it out.
 //             All three are counted (harnessClient.ts)
 //   taken     no tab removes an entry of a page that is alive, unless that
 //             page has lost its lock and this tab has it (harnessClient.ts)
@@ -518,6 +520,10 @@ async function runUnstored(
       loading();
       await holder.open();
       loaded(holder);
+      if (c.own !== undefined) {
+        const own = enqueue(holder, resolve(holder.name, c.own), false);
+        await waitUntil(() => committed(own.id) && !rows().has(own.id), 200);
+      }
       releases.push(holder.transport.stall("/api/ops"));
       await step({ t: "answerLocks" });
       await putBack(first.id);
@@ -525,7 +531,23 @@ async function runUnstored(
       await waitUntil(() => [...made.values()].every((m) =>
         m.load !== other.loadId() || committed(m.id)), 200);
       const sent: BatchId[] = [];
+      const catchUp = (): Promise<void> => {
+        holder.transport.limitWindows(c.then?.changes ?? 1);
+        return holder.pull();
+      };
+      let catching: Promise<void> | null = null;
       for (const drafts of c.then ? [c.second, c.then.third] : [c.second]) {
+        if (c.then?.midway && sent.length === 1) {
+          const [CHANGES, was] = ["/api/sync/changes", holder.cursor()];
+          const held = (): boolean => holder.transport.waiting().some((w) =>
+            w.startsWith("held") && w.includes(CHANGES));
+          const start = holder.transport.stall(CHANGES);
+          catching = catchUp();
+          await waitUntil(held, 200);
+          releases.push(holder.transport.stall(CHANGES));
+          start();
+          await waitUntil(() => holder.cursor() > was && held(), 200);
+        }
         if (dying.closed()) await dying.open();
         dying.transport.arm("dropAck");
         const { id } = enqueue(dying, await stamped(resolve(dying.name, drafts)), false);
@@ -534,8 +556,8 @@ async function runUnstored(
         await putBack(id);
         sent.push(id);
       }
-      holder.transport.limitWindows(c.then?.changes ?? 1);
-      await holder.pull();
+      if (catching !== null) releases.splice(-1).forEach((release) => { release(); });
+      await (catching ?? catchUp());
       return `${before}; ${first.id} not stored, ${sent.join(", ")} sent`;
     } finally {
       holder.transport.limitWindows(undefined);
@@ -1030,6 +1052,7 @@ async function runUnstored(
   if (device.movedAway) count("hidden, passed over: moved under a pending delete");
   if (device.editedAway) count("hidden, passed over: a pending edit goes on top");
   if (device.deletedAway) count(DELETED_BY_NAMED);
+  if (device.keptByOwn) count(KEPT_BY_OWN);
   if (leftUnjudged) count("left, passed over: a put-back failed");
   if (device.namedBeforeRows) count("a window names a batch behind a pending one, its rows to come");
   findings.push(...device.findings, ...tabs[0].deviceFindings().map((f) => `device: ${f}`));
@@ -1048,6 +1071,8 @@ async function runUnstored(
 const EXAMPLE_LIMIT_MS = 45_000;
 /** The label of the third way that noteHidden passes over. */
 export const DELETED_BY_NAMED = "hidden, passed over: deleted by a batch the window names";
+/** That of a line which would be, had this browser not moved it out. */
+export const KEPT_BY_OWN = "hidden, asked for: moved out by a batch whose rows are to come";
 
 export interface UnstoredExamples {
   /** What is wrong after `cmds`, and what each of them did. Throws only for a

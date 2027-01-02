@@ -1,7 +1,8 @@
 """A title with a `.`, `..` or empty `/` segment has no URL: URL clients
 drop dot segments, and the SPA's router collapses `//`. It is refused as a
 page title everywhere, and in block text it is no reference at all, like
-`[[   ]]`. Two such pages may already be stored (`''` and `.`); reading,
+`[[   ]]`. A title that starts with `>`, the quote mark, is treated the
+same. Two such pages may already be stored (`''` and `.`); reading,
 syncing, auditing and deleting them never 500s."""
 import pytest
 
@@ -27,7 +28,8 @@ def _titles(config) -> list[str]:
         con.close()
 
 
-@pytest.mark.parametrize("title_text", [".", "..", "/x", "x/", "a//b", "a/./b", "a/../b"])
+@pytest.mark.parametrize("title_text", [".", "..", "/x", "x/", "a//b", "a/./b", "a/../b",
+                                        ">x", "> x", " > x"])
 def test_every_page_title_route_refuses_it(client, seeded_config, title_text):
     before = _titles(seeded_config)
     assert client.post("/api/pages", json={"title": title_text}).status_code == 422
@@ -39,12 +41,14 @@ def test_every_page_title_route_refuses_it(client, seeded_config, title_text):
 
 
 def test_dot_segment_names_stay_allowed(client):
-    for title_text in ["...", "a.b", "v1.2/x", "a / b"]:
+    for title_text in ["...", "a.b", "v1.2/x", "a / b", "a > b", "a>"]:
         assert client.post("/api/pages", json={"title": title_text}).status_code == 200
 
 
 @pytest.mark.parametrize("text", ["#work/", "(#.)", "#..", "[[Paper/]]",
-                                  "[[a/../b]]", "a/:: v", "#[[/x]]"])
+                                  "[[a/../b]]", "a/:: v", "#[[/x]]",
+                                  "> Key:: v", ">>> std::vector", "[[>x]]",
+                                  "[[ > x ]]", "#[[> x]]"])
 def test_such_a_ref_in_block_text_is_no_ref_and_never_refused(
         client, seeded_config, text):
     assert extract(text).refs == ()

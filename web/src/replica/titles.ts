@@ -7,7 +7,7 @@
 import type { CanonicalTitle, NormalizedTitle, RawTitle } from "../api/brands";
 import type { BlockOp } from "../api/ops";
 import { hasUnreachableSegment, normalizeRefTitle, scanGrammar,
-         trimSpaces } from "../grammar/scan";
+         startsAsQuote, trimSpaces } from "../grammar/scan";
 import { describeTitleLength, TITLE_LENGTH_NOTICE,
          titleLengthOver } from "../grammar/titleLength";
 
@@ -31,6 +31,7 @@ export function titleSyntaxReason(text: string): TitleSyntaxReason | null {
     || canonical.includes("]]") || canonical.endsWith("]")
     || canonical.endsWith("[")
     || canonical.includes("`") || hasUnreachableSegment(canonical)
+    || startsAsQuote(canonical)
     ? "forbidden_syntax"
     : null;
 }
@@ -63,7 +64,7 @@ export function describeOpTitleViolation(violation: OpTitleViolation): string {
 }
 
 export const TITLE_SYNTAX_NOTICE =
-  "A page title can't contain #, [[, ]], a backtick, or end in [ or ].";
+  "A page title can't start with >, contain #, [[, ]] or `, or end in [ or ].";
 
 /** The edit notice for a refused title, or null when nothing is refused. */
 export function titleRefusalNotice(reason: TitleRefusal | null): string | null {

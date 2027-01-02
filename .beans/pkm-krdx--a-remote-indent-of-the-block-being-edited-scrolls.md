@@ -3,8 +3,9 @@
 title: A remote indent of the block being edited scrolls a reader back to it
 status: todo
 type: bug
+priority: deferred
 created_at: 2027-01-01T12:22:45Z
-updated_at: 2027-01-01T12:22:45Z
+updated_at: 2027-01-02T09:50:51Z
 ---
 
 Another device moves the focused block, or an ancestor of it, under a different parent. A reader who has scrolled away from the block is brought back to it at once.
@@ -18,3 +19,5 @@ Found while fixing pkm-hu4x, which was another cause of the same symptom.
 - [ ] Write the rule: does a textarea that takes over from another one scroll?
 - [ ] An e2e test beside "stays there on an edit from elsewhere" in web/e2e/phone-keyboard.spec.ts that fails without the fix
 - [ ] Fix it; check that a local Tab still brings the line into sight
+
+Deferred by Arthur on 2027-01-02.

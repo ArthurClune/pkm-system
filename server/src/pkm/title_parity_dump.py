@@ -20,7 +20,7 @@ from pkm.refs import (extract, has_unreachable_segment, is_blank_title,
                       title_syntax_reason)
 
 GENERATED_SEED = 20261021
-GENERATED_COUNT = 600
+GENERATED_COUNT = 800
 
 # Whitespace the two languages trim differently: Python's str.strip()
 # also drops U+001C-U+001F and U+0085, JS's trim() also drops U+FEFF.
@@ -48,7 +48,7 @@ _PIECES = [
     JS_ONLY_SPACE,
     "​", "‍",
     "#", "[[", "]]", "[", "]", "`", "::", "{", "}", "(", ")",
-    "/", "/", ".", "..",
+    "/", "/", ".", "..", ">", "> ",
 ]
 
 
@@ -86,6 +86,7 @@ CORPUS_SHAPES = {
     "trailing_bracket": lambda t: normalize_title(t).endswith("]"),
     "trailing_open_bracket": lambda t: normalize_title(t).endswith("["),
     "backtick": lambda t: "`" in t,
+    "leading_quote": lambda t: target_canonical_title(t).startswith(">"),
     "astral": lambda t: any(ord(c) > 0xFFFF for c in t),
     "unreachable_segment": has_unreachable_segment,
     "dot_segment_free_dots": lambda t: "." in t and not has_unreachable_segment(t),

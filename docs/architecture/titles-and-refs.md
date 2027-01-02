@@ -17,6 +17,7 @@ The rest of the server is in [backend.md](backend.md).
 | A title blank once normalised is no ref | `is_blank_title` | `isBlankRefTitle` | `refs_parity.json`, `title_parity.json` |
 | A title with a `.`, `..` or empty `/` segment is no ref, so `#work/` typed on the way to `#work/notes` is never refused | `has_unreachable_segment` | `hasUnreachableSegment` | `title_parity.json` |
 | An indented `Title::` is an attribute, its span anchored on the title | `attribute_title_span` | `scanGrammar` | `scan.test.ts` (`"  Key:: v"` at offset 2) |
+| A title starting with `>` is no ref, so a quoted `> Key:: v` is quoted text and pasted `>>> a::b` is never refused | `is_ref_title`, `_ATTRIBUTE` | `isRefTitle`, `ATTRIBUTE_RE` | `refs_parity.json`, `title_parity.json` |
 | The `((uid))` shape, which `UID_RE` and the `BlockUid` brand shape are built from | `BLOCK_REF_TOKEN` | `UID_TOKEN` | `scan.test.ts`, `test_rows_vocabulary.py` |
 | How deep `[[` runs nest: the height of the run tree over the code-stripped text | `link_nesting_depth` | `linkNestingDepth` | `text_limits_parity.json` |
 | A `#tag` name is a run of `_`, `/`, `.`, `-` and the word characters in `TAG_WORD_RANGES` | `_TAG_NAME` | `TAG_CHARS_RE` | `ref_grammar.json`, `test_tag_chars_artifact.py` |
@@ -135,13 +136,14 @@ one's fix.
 | a trailing `[` | unlinking `[[a[]]` leaves `a[`, which joins a following `[a[]]` into a fresh link, so a page delete's unlink re-forms one link per pass |
 | a backtick | it pairs with another on the line into a code span that hides the ref |
 | a `.`, `..` or empty `/` segment (`/x`, `a//b`, `a/../b`) | no URL: clients drop dot segments and the router collapses `//` |
+| a leading `>` | the quote mark: `> Title:: v` is a quote, so the page could never head an attribute |
 
 Every rule judges the title edge-stripped of U+0020
 (`target_canonical_title`) whatever the flag, because the pure ops check
 never knows the flag and must not pass ` a] `. A title is refused at
 creation, rename, move, sidebar pin, import, and in the migration audit. In
 block text a ref with `#`, `[[`, `]]` or a trailing `]` or `[` fails the
-batch with a 400; a backtick or no URL makes it [no ref](#ref-grammar). `...`
+batch with a 400; a backtick, no URL or a leading `>` makes it [no ref](#ref-grammar). `...`
 and `a.b` are ordinary titles. A row stored with a title ending in `[`
 stays readable and deletable;
 [Page mutations](write-path.md#page-mutations-and-the-sidebar) bounds its

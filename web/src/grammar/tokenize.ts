@@ -394,7 +394,8 @@ export function editsAsCode(text: string): boolean {
     || (seg.kind === "math" && seg.display);
 }
 
-/** `offset` is where `text` starts in the block, for a query's span. */
+/** `offset` is where `text` starts in the block, for a query's span: past
+ * the prefix for a quote's content, where a leading `Key::` is text. */
 function tokenizeContent(text: string, offset = 0): ContentSegment[] {
   const blockMath = BLOCK_MATH_RE.exec(text.trim());
   if (blockMath && !blockMath[1].includes("$$") && blockMath[1].trim() !== "") {
@@ -410,6 +411,7 @@ function tokenizeContent(text: string, offset = 0): ContentSegment[] {
   // run and the brackets render as text.
   const byStart = new Map<number, GrammarToken>();
   for (const t of tokens) {
+    if (t.kind === "attribute" && offset > 0) continue;
     if (!byStart.has(t.start)) byStart.set(t.start, t);
   }
 

@@ -274,6 +274,11 @@ describe("scanGrammar: embeds and attributes", () => {
     ]);
   });
 
+  it.each([["> Key:: v"], ["  > Key:: v"], [">Key:: v"]])(
+    "finds no attribute in %j, whose name starts as a quote", (text) => {
+      expect(ofKind(text, "attribute")).toEqual([]);
+    });
+
   it("rejects an attribute whose prefix contains brackets or braces", () => {
     expect(ofKind("a [[B]] c:: d", "attribute")).toEqual([]);
   });

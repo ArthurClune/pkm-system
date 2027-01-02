@@ -6,7 +6,7 @@ import { tokenizeBlock, type BlockSegment } from "./tokenize";
 describe("a ref that names no page renders as its source text", () => {
   it.each([
     ["#work/"], ["(#.)"], ["#.."], ["[[Paper/]]"], ["[[   ]]"], ["[[a/../b]]"],
-    ["#[[x//y]]"],
+    ["#[[x//y]]"], ["[[>x]]"], ["[[ > x ]]"], ["#[[> x]]"],
   ])("%s", (source) => {
     const segments = tokenizeBlock(`see ${source} end`);
     expect(segments.map((s) => s.kind)).toEqual(["text"]);
@@ -46,6 +46,7 @@ const FRAGMENTS = [
   "#[[x y]]", "#[[x//y]]", "#[[ ]]", "word", " ", "\n", "(", ")", "text ",
   "[[a\nb]]", "[[a\n/b]]", "[[./[[AWS]]]]", "[[a/../[[Paper]]]]",
   "#[[a/[[AWS]]/]]", "[[[[   ]]/x]]", "[[Paper [[.]] b]]",
+  "[[>a]]", "[[ > a ]]", "#[[> a]]", "[[> [[AWS]]]]", "[[a > b]]",
 ];
 
 const DEAD = /\[\[(Paper\/|\/a|\.|\.\.|a\/\.\/b| *)\]\]|#(work\/|\.\.?)(\s|$)/;
@@ -63,9 +64,10 @@ function linkKeys(segments: BlockSegment[]): Set<string> {
 
 describe("render and extract agree", () => {
   it("a token renders as a link if and only if extractRefs yields a ref", async () => {
-    const seen = { dead: 0, live: 0, quoted: 0 };
+    const seen = { dead: 0, live: 0, quoted: 0, quotedAttribute: 0 };
     await fc.assert(fc.property(
-      fc.constantFrom("", "> "),
+      fc.constantFrom("", "> ", "Key:: ", "> Key:: ", "> > Key:: ", ">Key:: ",
+                      "> #a b:: ", "  > #a b:: "),
       fc.array(fc.constantFrom(...FRAGMENTS), { minLength: 1, maxLength: 6 }),
       (prefix, parts) => {
         const text = prefix + parts.join(" ");
@@ -73,7 +75,8 @@ describe("render and extract agree", () => {
         const links = linkKeys(tokenizeBlock(text));
         expect(links).toEqual(refs);
         if (refs.size > 0) seen.live += 1;
-        if (refs.size > 0 && prefix !== "") seen.quoted += 1;
+        if (refs.size > 0 && prefix.startsWith("> ")) seen.quoted += 1;
+        if (/^> .*::/.test(prefix)) seen.quotedAttribute += 1;
         if (DEAD.test(text)) seen.dead += 1;
       },
     ), { numRuns: 300 });
@@ -81,5 +84,6 @@ describe("render and extract agree", () => {
     expect(seen.dead).toBeGreaterThan(50);
     expect(seen.live).toBeGreaterThan(50);
     expect(seen.quoted).toBeGreaterThan(50);
+    expect(seen.quotedAttribute).toBeGreaterThan(50);
   });
 });

@@ -101,6 +101,8 @@ FORBIDDEN_TITLES = (
     "Acme]",
     "Acme[",
     "Acme`s",
+    ">Acme",
+    " > Acme",
 )
 
 _batch_counter = 0

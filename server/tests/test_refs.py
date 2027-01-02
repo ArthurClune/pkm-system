@@ -187,7 +187,8 @@ def test_attribute_title_span_pairs_the_written_title_with_the_normalized_one():
 
 @pytest.mark.parametrize(
     "text",
-    ["", "   ", "no attribute here", "[[A]]:: v", "  ::", "x\nName:: v"],
+    ["", "   ", "no attribute here", "[[A]]:: v", "  ::", "x\nName:: v",
+     "> Name:: v", "  > Name:: v", ">Name:: v"],
 )
 def test_attribute_title_span_absent(text):
     assert attribute_title_span(text, text) is None

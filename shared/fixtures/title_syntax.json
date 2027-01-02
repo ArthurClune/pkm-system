@@ -12,6 +12,8 @@
     {"name": "nested-ref", "title": "Outer [[Inner [[Leaf]]]]", "reason": "forbidden_syntax"},
     {"name": "trailing-bracket", "title": "Acme]", "reason": "forbidden_syntax"},
     {"name": "lone-bracket", "title": "]", "reason": "forbidden_syntax"},
+    {"name": "leading-quote", "title": "> Acme", "reason": "forbidden_syntax"},
+    {"name": "leading-quote-unspaced", "title": ">Acme", "reason": "forbidden_syntax"},
     {"name": "trailing-open-bracket", "title": "Acme[", "reason": "forbidden_syntax"},
     {"name": "lone-open-bracket", "title": "[", "reason": "forbidden_syntax"},
     {"name": "backtick", "title": "Acme`s", "reason": "forbidden_syntax"},

@@ -41,7 +41,9 @@ _WORD_CHAR = re.compile(r"[A-Za-z0-9_]")
 # gets its own full lazy re-scan). A block that is one large fenced code
 # block collapses to exactly such a run once strip_code() blanks it out
 # (a ~258KB pasted block took ~224s to `.match()` here).
-_ATTRIBUTE = re.compile(r"([^\[\]{}:\n]+?)::")
+# A name cannot start with the quote mark: `> Key:: v` is quoted text, whose
+# words a copy of the block keeps and whose tags still count.
+_ATTRIBUTE = re.compile(r"(?!>)([^\[\]{}:\n]+?)::")
 # A tag name's word characters are one frozen table (contracts/tag_chars.py),
 # not `\w`, and grammar/scan.ts compiles the same table: each runtime's
 # Unicode tables differ, so a class of its own would make the two sides
@@ -153,6 +155,18 @@ def has_unreachable_segment(text: str) -> bool:
     return any(seg in _UNREACHABLE_SEGMENTS for seg in canonical.split("/"))
 
 
+def _starts_as_quote(text: str) -> bool:
+    return target_canonical_title(text).startswith(">")
+
+
+def is_ref_title(text: str) -> bool:
+    """Does a ref's title name a page? Not when it is blank, has no URL, or
+    starts with `>`: a quoted `> Key:: v` is quoted text, and `>>> a::b` is
+    pasted code. Such a ref is plain text, never a refused write."""
+    return not (is_blank_title(text) or has_unreachable_segment(text)
+                or _starts_as_quote(text))
+
+
 def title_syntax_reason(text: str) -> TitleSyntaxReason | None:
     """Why `text` cannot be a page title, or None.
 
@@ -163,6 +177,8 @@ def title_syntax_reason(text: str) -> TitleSyntaxReason | None:
     when it has no URL (`has_unreachable_segment`), and when it ends in
     `[`: unlinking `[[a[]]` leaves `a[`, which joins a following `[a[]]`
     into a fresh link, so a page delete's unlink re-forms a link per pass.
+    A leading `>` is the quote mark: `> Title:: v` is a quote, so such a page
+    could never head an attribute.
 
     Every rule judges the edge-stripped title (`target_canonical_title`),
     whatever this database's plain-space flag: the pure ops check never
@@ -171,7 +187,8 @@ def title_syntax_reason(text: str) -> TitleSyntaxReason | None:
     canonical = target_canonical_title(text)
     if ("#" in canonical or "[[" in canonical or "]]" in canonical
             or canonical.endswith(("]", "[")) or "`" in canonical
-            or has_unreachable_segment(canonical)):
+            or has_unreachable_segment(canonical)
+            or _starts_as_quote(canonical)):
         return "forbidden_syntax"
     return None
 
@@ -528,24 +545,23 @@ def is_bare_tag_title(text: str) -> bool:
 def extract(text: str) -> ParsedRefs:
     clean = strip_code(text)
     refs: list[Ref] = []
-    # Every title goes through normalize_title, and one that is blank once
-    # normalized is not a reference at all (`[[]]`, `[[\n]]`, and `[[   ]]`
-    # used to mint blank-titled pages); nor is one with no URL
-    # (`has_unreachable_segment`: `#work/` mid-typing, `[[a/../b]]`).
+    # Every title goes through normalize_title, and one that names no page
+    # (`is_ref_title`: `[[   ]]`, `#work/` mid-typing, `> Key::`) is not a
+    # reference at all.
     # Hashtag titles cannot hold whitespace, so normalize_title is a no-op
     # there -- applied anyway to keep the rule uniform. The attribute's own
     # normalization, and the leading whitespace it has to survive, belong
     # to attribute_title_span().
     if ((attribute := attribute_title_span(clean, text)) is not None
-            and not has_unreachable_segment(attribute.title)):
+            and is_ref_title(attribute.title)):
         refs.append(Ref(attribute.title, "attribute"))
     for span in iter_bracket_spans(bracket_spans(clean, text)):
         normalized = normalize_title(clean[span.inner_start : span.inner_end])
-        if not is_blank_title(normalized) and not has_unreachable_segment(normalized):
+        if is_ref_title(normalized):
             refs.append(Ref(normalized, "tag" if span.is_tag else "link"))
     for tag in tag_spans(clean):
         title = normalize_title(tag.raw_title)
-        if title and not has_unreachable_segment(title):
+        if is_ref_title(title):
             refs.append(Ref(title, "tag"))
     seen: set[tuple[str, str]] = set()
     deduped = [r for r in refs

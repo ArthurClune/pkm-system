@@ -1,18 +1,18 @@
 ---
 # pkm-1vmm
 title: Faults that the web's property suites cannot see
-status: todo
+status: completed
 type: task
 priority: normal
 created_at: 2027-01-01T10:24:51Z
-updated_at: 2027-01-02T00:32:04Z
+updated_at: 2027-01-02T01:34:57Z
 ---
 
 Four places where a property passes over a fault, or never draws the case.
 
 - [x] The hidden rule, for a line this browser moved out itself
 - [x] Conflict noise, for a second copy under one header
-- [ ] The undo property, on a page that an outline shows
+- [x] The undo property, on a page that an outline shows
 - [x] The delete-wins check, for a block that ever held a `((ref))`
 
 ## The hidden rule passes over a line this browser moved out itself
@@ -58,18 +58,18 @@ With an outline open, a replay is planned on the session's tree, which changes
 under it as writes are delivered and other devices' writes come in. Unit and
 browser tests cover that path, and no property does.
 
-- [ ] The harness can have an outline session open for the page, and open or
+- [x] The harness can have an outline session open for the page, and open or
       close it between steps
-- [ ] The same model judges the result (`undoModel.ts`), with a label and a
+- [x] The same model judges the result (`undoModel.ts`), with a label and a
       floor for a replay on an open outline
-- [ ] A mutant that only an open outline shows is caught
+- [x] A mutant that only an open outline shows is caught
 
 
 Two rules of `outline/ownText.ts` are too rarely decisive on a page that no outline shows, and their mutants can survive the 20,000 examples of a mutant run. Both have unit tests.
 
-- [ ] Blocks under a deleted one are gone too. Its mutant survived 1 run of 6: "the blocks under a deleted one are taken to be there"
-- [ ] A second waiting undo that puts a block back goes on from the texts since the first. Its mutant starts the record again
-- [ ] A refused make or delete, which the harness does not refuse
+- [x] Blocks under a deleted one are gone too. Its mutant survived 1 run of 6: "the blocks under a deleted one are taken to be there"
+- [x] A second waiting undo that puts a block back goes on from the texts since the first. Its mutant starts the record again
+- [x] A refused make or delete, which the harness does not refuse
 
 ## The delete-wins check is wide after a `((ref))`
 
@@ -93,3 +93,14 @@ No run found a fault in the app.
 A put-back can place a batch ahead of one whose POST is out. When that POST is answered, its batch leaves the queue, and its records lie after the waiting one's. The next window short of the head takes both off (`rewind("pending")`) and puts back only the waiting one: `freezeApplied` replays only batches that the window names and that are still queued. So the answered edit's text goes from view until its rows come. It is on the server and not lost.
 
 Seen in a unit run on the replica: the line read "second", then its old text after a window short of the head, then "second" once its row came. `hidden` looks only at windows that name a queued batch, so it does not ask. A count in the suite met such a window in 0 of 4,200 examples.
+
+## Results, the undo item
+
+- **Drawn now.** Half the examples start with the page's outline open. It is opened and left between steps, through the real session and the real `queueAndShow`. Other devices' batches come at once or late. A refused write has the session read the page again through the real repair. `undoOutline.ts` keeps what the session should hold, and the run fails if the session holds anything else ("shown"). `undoModel.ts` judges the replays as before.
+- **Reach**, the lowest share over 34 runs of 50,000: a replay on an open outline 38%, on a page just left with a write out 3%, a refused make 8%, a refused delete 2%, a refused move 2%. Each has a floor.
+- **Only an open outline shows them.** "a replay is not shown in the open outline", "an open outline counts as not there" and "a page that its outline has just left counts as not there" survived 20,000 examples on two seeds when no outline was ever opened. As drawn, each was caught within 80.
+- **The three weak spots.** `outline/ownText.ts` is gone, and the server's block authors do its work, so two of the mutants named above no longer exist. Today's are "a delete asks about the block alone, not those under it" and "an undo asks who put the block back". For the third, makes and deletes are refused now, and "one that makes or deletes a block counts as made when it is refused" is new. Over 20 seeds all of the suite's mutants were caught, the slowest after 1,188 of 20,000 examples.
+- **Floors that went down.** Half the examples no longer read the page, so the labels of that read are rarer, and 37 floors were lowered to match. The rarest is "a move put on an answer that had it", in about 0.5% of the examples.
+- **Left out.** An outline that still says "Loading…", and the order of blocks under another block.
+
+No run found a fault in the app.

@@ -1,6 +1,11 @@
 import { act, renderHook } from "@testing-library/react";
 import { expect, it } from "vitest";
 import type { QueryRecordModel } from "../api/payloads";
+import { MAX_BLOCK_TEXT_CHARS,
+         TEXT_LENGTH_NOTICE } from "../grammar/textLimits";
+import { MAX_PAGE_TITLE_CHARS,
+         TITLE_LENGTH_NOTICE } from "../grammar/titleLength";
+import { TITLE_SYNTAX_NOTICE } from "../replica/titles";
 import { WriteDiscardedError, type DeliveryOutcome } from "../sync/opQueue";
 import { SyncContext } from "../sync/SyncProvider";
 import { canonicalTitleOf, defer, makeSync, pageIdOf,
@@ -45,4 +50,26 @@ it.each([
   });
   expect(record.cells.note.value).toBe("oat");
   expect(result.current.notice?.message).toBe(said);
+});
+
+it.each([
+  ["links a title that is too long",
+   `[[${"x".repeat(MAX_PAGE_TITLE_CHARS + 1)}]]`, TITLE_LENGTH_NOTICE],
+  ["links a title that holds ref syntax", "[[a#b]]", TITLE_SYNTAX_NOTICE],
+  ["is too long", "x".repeat(MAX_BLOCK_TEXT_CHARS), TEXT_LENGTH_NOTICE],
+])("sends nothing and says why when a value %s", (_why, value, said) => {
+  const sync = makeSync();
+  let record = recordOf("oat");
+  const patch: Parameters<typeof useCellWrites>[0] =
+    (_key, fix) => { record = fix(record); };
+  const { result } = renderHook(() => useCellWrites(patch), {
+    wrapper: ({ children }) => (
+      <SyncContext.Provider value={sync}>{children}</SyncContext.Provider>) });
+  let sent = true;
+  act(() => { sent = result.current.write(record, NOTE, value); });
+  expect(sync.sent).toEqual([]);
+  expect(sent).toBe(false);
+  expect(record).toEqual(recordOf("oat"));
+  expect(result.current.notice?.message).toBe(said);
+  expect(result.current.notice?.undo).toBeUndefined();
 });

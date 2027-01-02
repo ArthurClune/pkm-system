@@ -5,9 +5,8 @@ import type { BlockUid, CanonicalTitle } from "../api/brands";
 import type { UpdateTextOp } from "../api/ops";
 import type { BlockGroup } from "../api/payloads";
 import { linkUnlinkedReference } from "../grammar/linkReference";
-import { textLimitNotice, textLimitViolation } from "../grammar/textLimits";
 import { tokenizeBlock } from "../grammar/tokenize";
-import { queueAndShow } from "../outline/queueAndShow";
+import { queueAndShow, unsentNotice } from "../outline/queueAndShow";
 import { sha256Hex } from "../replica/sha256";
 import { WriteDiscardedError, type WriteTicket } from "../sync/opQueue";
 import { useSyncActions, useSyncEditability } from "../sync/SyncProvider";
@@ -70,12 +69,6 @@ export function UnlinkedSection({ title, onLinked }: {
       setStatus(item.uid, { error: "No linkable occurrence found." });
       return;
     }
-    // The server would refuse the batch whole; never queue it.
-    const overLimit = textLimitViolation(transformed.text);
-    if (overLimit !== null) {
-      setStatus(item.uid, { error: textLimitNotice(overLimit) });
-      return;
-    }
 
     setStatus(item.uid, "pending");
     const op: UpdateTextOp = {
@@ -90,7 +83,7 @@ export function UnlinkedSection({ title, onLinked }: {
     try {
       ticket = queueAndShow(sync, [op], [group.page_title]);
     } catch (queueError: unknown) {
-      setStatus(item.uid, { error: String(queueError) });
+      setStatus(item.uid, { error: unsentNotice(queueError) });
       return;
     }
 

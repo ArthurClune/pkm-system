@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BlockGroup } from "../api/payloads";
+import { MAX_PAGE_TITLE_CHARS,
+         TITLE_LENGTH_NOTICE } from "../grammar/titleLength";
 import { acquireOutlineSession } from "../outline/outlineSessions";
 import { WriteDiscardedError, type DeliveryOutcome, type WriteOutcome,
          type WriteTicket } from "../sync/opQueue";
@@ -41,11 +43,11 @@ function controlledSync() {
   return { sync, settled, delivered };
 }
 
-function renderSection(sync: Sync) {
+function renderSection(sync: Sync, title = ACME) {
   render(
     <SyncContext.Provider value={sync}>
       <MemoryRouter>
-        <UnlinkedSection title={ACME} />
+        <UnlinkedSection title={title} />
       </MemoryRouter>
     </SyncContext.Provider>,
   );
@@ -206,4 +208,19 @@ it("shows the link in the open page before the write is delivered", async () => 
   expect(open.getSnapshot().blocks!.map((b) => b.text))
     .toEqual(["[[ACME]] mention 1"]);
   open.release();
+});
+
+it("sends no link to a page whose title is too long, and says why", async () => {
+  // As a page stored before the cap has.
+  const title = canonicalTitleOf("long ".repeat(MAX_PAGE_TITLE_CHARS).trim());
+  const listed = listing([1], 1);
+  listed.groups[0].items[0].text = `see ${title}`;
+  vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(jsonResponse(listed))));
+  const { sync } = controlledSync();
+  renderSection(sync, title);
+  fireEvent.click(await screen.findByRole("button", { name: "Link" }));
+
+  expect(await screen.findByText(TITLE_LENGTH_NOTICE)).toBeInTheDocument();
+  expect(sync.sent).toEqual([]);
+  expect(screen.getByRole("button", { name: "Link" })).toBeEnabled();
 });

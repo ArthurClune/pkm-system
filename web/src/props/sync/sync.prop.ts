@@ -26,7 +26,7 @@ import { extractRefs } from "../../grammar/refs";
 import { EDIT_TARGETS, type OpDraft, PAGE_TITLES } from "./arbitraries";
 import { cancellable, ExampleCancelled } from "./cancel";
 import { conflictLane, conflictNoise, excusedBy, judgedCopies } from "./conflictNoise";
-import { lentNamers, staleNamers } from "./deleteWins";
+import { lentNamers, openAged, staleNamers } from "./deleteWins";
 import { BadBatch, commandsFor, connectTally, connectTiming, countSkipsWith, Edit,
          Fault, type FaultKind, NAMES, Nudge, Offline, Pull, Reload, Rename,
          RotateGeneration, SyncCommand, WorkerDies, type World } from "./commands";
@@ -148,6 +148,9 @@ const REACH: Reach = {
   // construction:
   //   "examples with an overwritten conflict one device's own edits may leave"
   //   "examples with a stale batch naming a title lent to a deleted page"
+  // No floor, none in any of eleven runs on 2027-01-01, since no text drawn
+  // has a ((ref)); teeth.prop.ts types one:
+  //   "examples with an edit whose age a ((ref)) leaves open"
   // No floor, under ten in some run, so half of it is noise:
   //   "CrossMidnight fell back to model date"
   //   "Edit while a snapshot is paced"
@@ -481,8 +484,12 @@ async function runExample(names: readonly string[], cmds: Commands,
     if (deletes.length > 0 && staleNamers({ applied, deletes, committed }).length > 0) {
       count("examples with a stale batch naming a deleted page");
     }
-    if (lentNamers({ applied, deletes, renames, committed, snapshot: snap }).length > 0) {
+    const events = { applied, deletes, renames, committed, snapshot: snap };
+    if (lentNamers(events).length > 0) {
       count("examples with a stale batch naming a title lent to a deleted page");
+    }
+    if (openAged(events).length > 0) {
+      count("examples with an edit whose age a ((ref)) leaves open");
     }
     const copies = await guard.server.copies();
     // An overwritten conflict that is noise but for the lane exemption.

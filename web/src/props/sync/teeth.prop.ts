@@ -331,6 +331,14 @@ test("one read as of its sync, the page back, trips delete wins", async () => {
   expect((await device.findings())[0]).toMatch(/^Second was deleted .* and exists/);
 });
 
+test("nor does a ((ref)) typed in the block since hide that", async () => {
+  await server.setAgeTeeth(true);
+  const device = await olderThanItsSync();
+  await device.edit("load-1", await server.latestSeq(), "[[Second]] b", "((pt_seed_6))");
+  expect(await pageTitles()).toContain("Second");
+  expect((await device.findings())[0]).toMatch(/^Second was deleted .* and exists/);
+});
+
 /** The copies a device's own edits leave by the contract (ownCopies.ts), drawn
  * too seldom to rely on. */
 const OWN_COPIES: Record<string, (device: Posted, seen: SyncSeq) => Promise<string>> = {

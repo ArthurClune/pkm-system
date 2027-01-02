@@ -80,8 +80,9 @@ const names = (op: Record<string, unknown>,
   op.page_title === canonicalTitle || linked(op).includes(canonicalTitle);
 
 /** A title that an applied batch sent, with the ages the server can have read
- * it at: one, unless the run does not tell. */
-interface Sent { at: number; title: CanonicalTitle; ages: readonly TextAge[] }
+ * it at: one, unless the run does not tell. `open` where that is for a
+ * ((ref)), and nearly any age is allowed. */
+interface Sent { at: number; title: CanonicalTitle; ages: readonly TextAge[]; open?: true }
 
 /** Every title that the applied batches sent. A page_title and the text of a
  * create or of an edit with no hash are as old as the batch's sync, and a
@@ -93,7 +94,10 @@ interface Sent { at: number; title: CanonicalTitle; ages: readonly TextAge[] }
  *     sync, so that age is allowed for too;
  *   - what became of a text with a ((ref)), since deleting what it points to
  *     rewrites the text in a way that is not followed here. Any age up to the
- *     sync is allowed for. */
+ *     sync is allowed for, from the first write of the block that has one on:
+ *     a copy of the deleted text can bring links of its own into that write
+ *     and into those made on it. The ones before it are as old as the block
+ *     says. */
 function sentTitles(run: DeleteWinsRun, events: readonly PageEvent[]): Sent[] {
   const place = firstAfter(run.applied);
   const alive = new Set(run.snapshot.blocks.map((b) => b.uid));
@@ -111,15 +115,18 @@ function sentTitles(run: DeleteWinsRun, events: readonly PageEvent[]): Sent[] {
       : bounds.flatMap((since) => bounds.filter((n) => n >= since)
         .map((until) => ({ since, until })));
   const ofTexts = [...writes].flatMap(([uid, all]) => {
-    const hadRef = all.some((w) => extractRefs(w.text).block_refs.length > 0);
+    const firstRef = all.find((w) => extractRefs(w.text).block_refs.length > 0);
+    const hadRef = (write: BlockWrite): boolean =>
+      firstRef !== undefined && all.indexOf(write) >= all.indexOf(firstRef);
     const taken = run.deletes.filter((d) => d.uids.includes(uid)).map(place);
     return landings(all, events, run.applied).flatMap(({ write, age }) => {
       const row = at.get(write.batch) ?? 0;
       const there = alive.has(uid) || taken.some((after) => after > row);
-      const ages = write.base === undefined ? [age]
-        : hadRef ? anyAge(write.seen)
-        : there ? [age] : [age, asSynced(write.seen)];
-      return linked({ text: write.text }).map((title): Sent => ({ at: row, title, ages }));
+      const open = write.base !== undefined && hadRef(write);
+      const ages = open ? anyAge(write.seen)
+        : write.base === undefined || there ? [age] : [age, asSynced(write.seen)];
+      return linked({ text: write.text }).map((title): Sent =>
+        ({ at: row, title, ages, ...(open ? { open } : {}) }));
     });
   });
   const ofPlaces = run.applied.flatMap(({ batch_id }, i) => {
@@ -211,3 +218,9 @@ export function lentNamers(run: DeleteWinsRun): BatchId[] {
       fates(t, standingAt(events, run.applied, n.at)).some((f) => f.kind === "unnamed")))
     .map((n) => n.batch))];
 }
+
+/** The batches with an edit that links a title and that a ((ref)) leaves open
+ * in age, for the tally: what "delete wins" cannot judge. */
+export const openAged = (run: DeleteWinsRun): BatchId[] =>
+  [...new Set(sentTitles(run, pageEvents(run.renames, run.deletes))
+    .flatMap((t) => (t.open ? [run.applied[t.at].batch_id] : [])))];

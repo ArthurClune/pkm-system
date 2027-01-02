@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { BatchId, SyncSeq } from "../../api/brands";
-import { BEYOND_ANY_SEQ, deleteWins, type DeleteWinsRun, lentNamers, replaySeenSeq,
-         staleNamers, withSeenSeq } from "./deleteWins";
+import { BEYOND_ANY_SEQ, deleteWins, type DeleteWinsRun, lentNamers, openAged,
+         replaySeenSeq, staleNamers, withSeenSeq } from "./deleteWins";
 import { journalMarks } from "./pageEvents";
 import type { AppliedRecord, DeleteRecord, RenameRecord } from "./serverControl";
 import { sha256Hex } from "../../replica/sha256";
@@ -355,8 +355,23 @@ describe("deleteWins", () => {
 
     test("or of a block whose text a deleted block's went into", () => {
       const ref = `${text} ((pt_sec_1))`;
-      expect(deleteWins(r(link({ base_text_hash: sha256Hex(ref) }), undefined, ref)))
-        .toEqual([]);
+      const after = r(link({ base_text_hash: sha256Hex(ref) }), undefined, ref);
+      expect(deleteWins(after)).toEqual([]);
+      expect(openAged(after)).toEqual([id("b2")]);
+      // the ((ref)) comes with the edit itself
+      const own = r(link({ text: "[[Second]] b ((pt_sec_1))" }));
+      expect(deleteWins(own)).toEqual([]);
+      expect(openAged(own)).toEqual([id("b2")]);
+    });
+
+    test("but not by a ((ref)) written after it", () => {
+      const later = r(body([
+        { op: "update_text", uid: "pt_seed_1", text: "[[Second]] b",
+          base_text_hash: sha256Hex(text) },
+        { op: "update_text", uid: "pt_seed_1", text: "((pt_sec_1))",
+          base_text_hash: sha256Hex("[[Second]] b") }], 22));
+      expect(deleteWins(later)).toHaveLength(1);
+      expect(openAged(later)).toEqual([]);
     });
   });
 

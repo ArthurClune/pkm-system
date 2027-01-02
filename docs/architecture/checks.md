@@ -234,6 +234,7 @@ Each suite states its invariants in its module docstring or file header.
 |---|---|
 | `test_ops_state.py` | `props/model.py`, through `POST /api/ops` ([contracts/write-path.md](contracts/write-path.md), [contracts/backend.md](contracts/backend.md)); and `props/page_links.py`, stated without the model: a stale edit's link opens the page it meant |
 | `test_deleted_offline.py` | the same model; and `props/page_links.py` with who typed, stated without the model: a delete takes no word, nor link to a page, that its device did not show |
+| `test_cut_pull.py` | the same model; and what `GET /api/sync/changes` told the device, stated without the model: a device whose pull stopped among the rows of a page's delete, rename or merge makes a page of the old title exactly when it was told the title was free |
 | `test_planner_props.py` | sibling order from `positions_after` ([contracts/cli-and-mcp.md](contracts/cli-and-mcp.md)); for batches of marks and deletes, the texts and hashes from `props/model.py` ([cli-and-mcp.md § Pure planners](cli-and-mcp.md#pure-planners)) |
 | `test_unlink_props.py` | the page-delete rewriter's anti-goals; a second pass is inert |
 | `test_assistant_turn_props.py` | [the turn phase](contracts/assistant.md#the-turn-phase), on a virtual clock (`props/virtual_loop.py`) |

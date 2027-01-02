@@ -40,15 +40,24 @@ class RewriteTextLimitError(ValueError):
         self.violation = violation
 
 
+def _delete_page_and_blocks(db: Db, page_id: PageId) -> None:
+    """Blocks are deleted explicitly (not left to the pages FK cascade) so
+    the blocks_fts_ad trigger fires for every row; cascade-triggered deletes
+    are not guaranteed to fire triggers. The page's row goes last."""
+    db.execute("DELETE FROM blocks WHERE page_id = ?", (page_id,))
+    db.execute("DELETE FROM pages WHERE id = ?", (page_id,))
+
+
+def _delete_sidebar_entry(db: Db, title: CanonicalTitle) -> None:
+    db.execute("DELETE FROM sidebar_entries WHERE title = ?", (title,))
+
+
 def delete_page_rows(db: Db, page_id: PageId,
                      title: CanonicalTitle) -> None:
     """Deletes a page, its blocks, and any sidebar entry. Never commits --
-    the caller owns the transaction. Blocks are deleted explicitly (not left
-    to the pages FK cascade) so the blocks_fts_ad trigger fires for every
-    row; cascade-triggered deletes are not guaranteed to fire triggers."""
-    db.execute("DELETE FROM blocks WHERE page_id = ?", (page_id,))
-    db.execute("DELETE FROM pages WHERE id = ?", (page_id,))
-    db.execute("DELETE FROM sidebar_entries WHERE title = ?", (title,))
+    the caller owns the transaction."""
+    _delete_page_and_blocks(db, page_id)
+    _delete_sidebar_entry(db, title)
 
 
 def _snapshot_referencing_blocks(
@@ -131,8 +140,8 @@ def rewrite_snapshotted_blocks(
 def insert_sidebar_entry(db: Db, title: CanonicalTitle,
                          order_idx: SidebarOrderIdx) -> SidebarEntryId:
     """The one way a sidebar entry's title is written on creation -- a typed
-    choke point alongside `retitle_sidebar_entry` and `delete_page_rows`'s
-    own sidebar_entries write, so a route can't bind a raw title here.
+    choke point alongside `retitle_sidebar_entry` and
+    `_delete_sidebar_entry`, so a route can't bind a raw title here.
     Raises `sqlite3.IntegrityError` on a `UNIQUE(title)` collision; never
     commits, the caller owns the transaction."""
     row = db.select_one(
@@ -150,8 +159,7 @@ def retitle_sidebar_entry(db: Db, old_title: CanonicalTitle,
     if db.select_one(
             "SELECT id AS sidebar_entry_id FROM sidebar_entries"
             " WHERE title = ?", (new_title,)) is not None:
-        db.execute("DELETE FROM sidebar_entries WHERE title = ?",
-                   (old_title,))
+        _delete_sidebar_entry(db, old_title)
     else:
         db.execute("UPDATE sidebar_entries SET title = ? WHERE title = ?",
                    (new_title, old_title))
@@ -310,9 +318,10 @@ def delete_page_unlinking(db: Db, page_id: PageId,
             # the text copied in can be anyone's, and its own block goes
             set_block_authors(db, uid, NOBODY)
         reindex_refs_for_text(db, uid, new_text, now_ms)
-    delete_page_rows(db, page_id, title)
+    _delete_page_and_blocks(db, page_id)
     after_seq = (record_deletion(db, title, now_ms)
                  if date_for_title(title) is None else latest_seq(db))
+    _delete_sidebar_entry(db, title)
     write_steps(db, [
         (uid, delete_rows(originals[uid], new_text, title,
                           uid in plan.unlinked, plan.inlined.get(uid, {}),

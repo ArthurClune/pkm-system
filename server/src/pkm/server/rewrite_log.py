@@ -72,9 +72,9 @@ def record_rename(db: Db, old: CanonicalTitle, new: CanonicalTitle,
 
 def record_deletion(db: Db, title: CanonicalTitle, now_ms: int) -> SyncSeq:
     """Records a page delete at the journal head, and returns that head.
-    Call it after the delete, so that the head covers its journal rows. The
-    caller prunes (`prune_page_deletions`): a daily note's delete records
-    nothing and still prunes."""
+    Call it straight after the page's row is removed, for the reason
+    `record_rename` gives. The caller prunes (`prune_page_deletions`): a
+    daily note's delete records nothing and still prunes."""
     seq = latest_seq(db)
     db.execute(
         "INSERT INTO page_deletions(title, seq, deleted_at) VALUES (?,?,?)",

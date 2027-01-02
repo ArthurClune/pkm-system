@@ -41,7 +41,7 @@ export function cancellable(server: ServerControl): Cancellable {
       applied: async () => { live(); return bound.applied(); },
       renames: async () => { live(); return bound.renames(); },
       deletes: async () => { live(); return bound.deletes(); },
-      conflicts: async () => { live(); return bound.conflicts(); },
+      copies: async () => { live(); return bound.copies(); },
       snapshot: async () => { live(); return bound.snapshot(); },
       takeEcho: async () => { live(); return bound.takeEcho(); },
       setEchoTeeth: async (on) => { live(); await bound.setEchoTeeth(on); },

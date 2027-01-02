@@ -7,8 +7,9 @@ import type { Changes, Snapshot } from "../../replica/apply";
 import { BASE_URL, PASSWORD } from "./env";
 import { serverFetch } from "./suiteClock";
 import {
-  parseAppliedLog, parseChanges, parseConflicts, parseDeletes, parseEcho, parseRenames,
+  parseAppliedLog, parseChanges, parseCopies, parseDeletes, parseEcho, parseRenames,
   parseSnapshot,
+  type CopyReason,
 } from "./wire";
 
 /** One page rename, in commit order: the journal seq the server recorded it
@@ -43,14 +44,18 @@ export interface AppliedRecord {
   head: SyncSeq;
 }
 
-/** One daily-note conflict header the run wrote, in commit order: its uid,
- * its text as written (before any later rewrite of it), and the batch that
- * wrote it (null when no applied batch followed the write, which only a
- * route other than POST /api/ops could do). */
-export interface ConflictRecord {
+/** One copy of a text that the server kept on a daily note: its uid, the
+ * block it is about, and the op of the batch that left it, by its place in
+ * the batch. `new_header` is false where it went under a header the block had
+ * already that day. */
+export interface CopyRecord {
+  uid: BlockUid;
+  block: BlockUid;
   header_uid: BlockUid;
-  text: string;
-  batch_id: BatchId | null;
+  new_header: boolean;
+  why: CopyReason;
+  batch_id: BatchId;
+  op: number;
 }
 
 export interface ServerControl {
@@ -64,8 +69,8 @@ export interface ServerControl {
   renames(): Promise<RenameRecord[]>;
   /** Every recorded page delete, in commit order. */
   deletes(): Promise<DeleteRecord[]>;
-  /** Every conflict header written, in commit order. */
-  conflicts(): Promise<ConflictRecord[]>;
+  /** Every copy of a text that the server kept, in commit order. */
+  copies(): Promise<CopyRecord[]>;
   snapshot(): Promise<Snapshot>;
   /** The ops of the last broadcast frame since the previous take or reset
    * (null: none), then forgets them. */
@@ -154,8 +159,7 @@ function control(cookie: string, signal?: AbortSignal): ServerControl {
       parseAppliedLog(await (await call("/__proptest/applied")).json()),
     renames: async () => parseRenames(await (await call("/__proptest/renames")).json()),
     deletes: async () => parseDeletes(await (await call("/__proptest/deletes")).json()),
-    conflicts: async () =>
-      parseConflicts(await (await call("/__proptest/conflicts")).json()),
+    copies: async () => parseCopies(await (await call("/__proptest/copies")).json()),
     snapshot: async () => parseSnapshot(await (await call("/api/sync/snapshot")).json()),
     takeEcho: async () => parseEcho(await (await post("/__proptest/echo/take")).json()),
     setEchoTeeth: async (on) => {

@@ -10,7 +10,7 @@ const [FIRST, SECOND, THIRD] = ["load-1", "load-2", "load-3"].map(clientIdOf);
 
 /** An edit of `base` to `text` at the sync `seen`; hashless with no base. */
 const edit = (seen: number | undefined, base: string | null, text: string,
-              load: ClientId = FIRST): Omit<BlockWrite, "batch"> & { head?: number } => ({
+              load: ClientId = FIRST): Omit<BlockWrite, "batch" | "op"> & { head?: number } => ({
   load, text, ...(seen === undefined ? {} : { seen }),
   ...(base === null ? {} : { base: sha256Hex(base) }),
 });
@@ -38,7 +38,7 @@ function played(turns: readonly (Edit | Change)[]):
                     after_batch_id: writes.at(-1)?.batch ?? null });
     } else {
       const batch = batchIdOf(`b${writes.length}`);
-      writes.push({ ...turn, batch });
+      writes.push({ ...turn, batch, op: 0 });
       applied.push({ batch_id: batch, applied_at: 0,
                      head: seqOf(turn.head ?? events.length * 10) });
     }
@@ -51,7 +51,7 @@ function played(turns: readonly (Edit | Change)[]):
 function copies(...turns: (Edit | Change)[]): number[] {
   const [writes, events, applied] = played(turns);
   const kept = ownCopies(writes, events, applied);
-  return writes.flatMap((w, i) => (kept.has(w.batch) ? [i] : []));
+  return writes.flatMap((w, i) => (kept.has(w) ? [i] : []));
 }
 
 /** The text the last edit leaves, and why the one before it is kept. */

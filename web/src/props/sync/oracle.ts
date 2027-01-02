@@ -20,8 +20,8 @@
 //                     batch that could: one that names it, or a title that
 //                     leads to it, by the events that count for what it
 //                     sends (deleteWins.ts)
-//   conflict noise    every "overwritten" conflict header is about a block
-//                     at least two clients wrote, or is the one a client's
+//   conflict noise    every copy of an overwritten text is of a block at
+//                     least two clients wrote, or is the one a client's
 //                     lane write causes, or follows a rewrite the server
 //                     has forgotten (conflictNoise.ts), or is one that the
 //                     contract has one device's own edits leave
@@ -42,7 +42,7 @@
 //                     seen_seq is moved to the same place among the
 //                     replay's renames, deletes and batches (replaySeenSeq)
 // The serial replay resets the server, so the faulted run's snapshot,
-// applied list, renames, deletes and conflict headers are read before it,
+// applied list, renames, deletes and copies are read before it,
 // and every other invariant runs first; afterwards the server holds the
 // replay's state.
 // CursorWatch is the eighth check, run after every command rather than here,
@@ -59,7 +59,7 @@ import type { HarnessClient } from "./harnessClient";
 import { canonicaliseMintedUids, diffGraphs, fromReplica, fromSnapshot,
          type NormalGraph, opUids } from "./normalise";
 import { journalMarks, pageEvents } from "./pageEvents";
-import type { AppliedRecord, ConflictRecord, DeleteRecord, RenameRecord,
+import type { AppliedRecord, CopyRecord, DeleteRecord, RenameRecord,
               ServerControl } from "./serverControl";
 import { parseOpsAck } from "./wire";
 
@@ -94,8 +94,9 @@ export interface CheckOptions {
   deletes?: readonly DeleteRecord[];
   /** applied_batches in commit order; by default read from the server. */
   applied?: Applied;
-  /** The conflict headers the run wrote; by default read from the server. */
-  conflicts?: readonly ConflictRecord[];
+  /** The copies of a text that the run kept; by default read from the
+   * server. */
+  copies?: readonly CopyRecord[];
   /** The invariants to judge; by default all. The unstored-text property has
    * its own accounting and order (unstoredHarness.ts). */
   only?: readonly Invariant[];
@@ -321,7 +322,7 @@ export async function checkQuiescent(clients: HarnessClient[], server: ServerCon
   const applied = opts.applied ?? await server.applied();
   const renames = opts.renames ?? await server.renames();
   const deletes = opts.deletes ?? await server.deletes();
-  const conflicts = opts.conflicts ?? await server.conflicts();
+  const copies = opts.copies ?? await server.copies();
   const committed = opts.committed ?? new Map(
     clients.flatMap((c) => [...c.transport.committed]));
   const evaluate = async (name: Invariant,
@@ -336,7 +337,7 @@ export async function checkQuiescent(clients: HarnessClient[], server: ServerCon
     await evaluate("delete wins", () =>
       deleteWins({ applied, committed, renames, deletes, snapshot: faulted })),
     await evaluate("conflict noise", () => conflictNoise({
-      applied, conflicts, renames, deletes,
+      applied, copies, renames, deletes,
       committedBy: new Map(clients.map((c) => [c.name, c.transport.committed])),
       lane: conflictLane(clients, applied, exp.good),
     })),

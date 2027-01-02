@@ -30,6 +30,8 @@ import { record } from "./wire";
 /** One text write of the block, as its batch sent it. */
 export interface BlockWrite {
   batch: BatchId;
+  /** Its place among the batch's ops. */
+  op: number;
   /** The page load that sent it. */
   load: ClientId;
   seen?: number;
@@ -41,12 +43,12 @@ export interface BlockWrite {
 export function blockWrites(batch: BatchId, body: string): { uid: BlockUid; write: BlockWrite }[] {
   const parsed = record(JSON.parse(body), "committed body");
   const ops: unknown[] = Array.isArray(parsed.ops) ? parsed.ops : [];
-  return ops.flatMap((raw) => {
+  return ops.flatMap((raw, i) => {
     const op = record(raw, "committed op");
     if ((op.op !== "create" && op.op !== "update_text") || typeof op.uid !== "string" ||
         typeof op.text !== "string") return [];
     return [{ uid: uidOf(op.uid), write: {
-      batch, load: clientIdOf(String(parsed.client_id)), text: op.text,
+      batch, op: i, load: clientIdOf(String(parsed.client_id)), text: op.text,
       ...(typeof parsed.seen_seq === "number" ? { seen: parsed.seen_seq } : {}),
       ...(typeof op.base_text_hash === "string" ? { base: shaOf(op.base_text_hash) } : {}) } }];
   });
@@ -236,9 +238,9 @@ export function landings(writes: readonly BlockWrite[], events: readonly PageEve
   });
 }
 
-/** The batches at which the contract has the server keep a copy of a block's
- * text, by `writes`, every write of it, all one device's, in commit order. */
+/** Those of `writes` at which the contract has the server keep a copy of the
+ * block's text: every write of it, all one device's, in commit order. */
 export const ownCopies = (writes: readonly BlockWrite[], events: readonly PageEvent[],
-                          applied: readonly AppliedRecord[]): Set<BatchId> =>
+                          applied: readonly AppliedRecord[]): Set<BlockWrite> =>
   new Set(landings(writes, events, applied)
-    .flatMap(({ write, copy }) => copy === "link" ? [write.batch] : []));
+    .flatMap(({ write, copy }) => copy === "link" ? [write] : []));

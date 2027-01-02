@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rawread import read
-from pkm.contracts.ops import BatchId, BlockUid, text_hash
+from pkm.contracts.ops import MAX_BLOCK_TEXT_CHARS, BatchId, BlockUid, text_hash
 from pkm.server.app import create_app
 from proptest import sync_server
 from proptest.sync_server import (FIXTURE_PAGE, FIXTURE_UIDS, PASSWORD, SECOND_UIDS,
@@ -368,32 +368,79 @@ def _text_of(client: TestClient, uid: BlockUid) -> str:
                 if b["uid"] == uid)
 
 
-def test_conflicts_are_logged_with_the_batch_that_wrote_the_header(client: TestClient) -> None:
-    assert client.get("/__proptest/conflicts").json() == []
+def _copies(client: TestClient) -> list[dict]:
+    return client.get("/__proptest/copies").json()
+
+
+def test_copies_are_logged_with_their_block_batch_and_op(client: TestClient) -> None:
+    assert _copies(client) == []
     _post(client, uid_of("pt_extra_1"), batch_id_of("batch_extra_01"))
-    edits = [("batch_conflict_01", "theirs"), ("batch_conflict_02", "mine")]
-    for batch_id, text in edits:
-        r = client.post("/api/ops", json=_edit(batch_id_of(batch_id), text, "seed 1"))
-        assert r.status_code == 200, r.text
-    logged = client.get("/__proptest/conflicts").json()
-    assert len(logged) == 1
-    assert logged[0]["batch_id"] == "batch_conflict_02"
-    assert logged[0]["text"].endswith(f" — overwritten by (({SEED_UIDS[0]}))")
-    header = next(b for b in client.get("/api/sync/snapshot").json()["blocks"]
-                  if b["uid"] == logged[0]["header_uid"])
-    assert header["text"] == logged[0]["text"] and header["parent_uid"] is None
-    # The log keeps the header's uid after a page delete inlines its ref.
-    assert _delete(client, "Proptest") == 200
-    assert _text_of(client, logged[0]["header_uid"]) != logged[0]["text"]
-    assert client.get("/__proptest/conflicts").json() == logged
-    assert "proptest_conflicts" not in client.get("/api/sync/snapshot").text
+    edits = [_edit(batch_id_of("batch_copy_01"), "theirs", "seed 1"),
+             _edit(batch_id_of("batch_copy_02"), "mine", "seed 1")]
+    edits[1]["ops"].insert(0, {"op": "set_collapsed", "uid": SEED_UIDS[1], "collapsed": True})
+    for edit in edits:
+        assert client.post("/api/ops", json=edit).status_code == 200
+    [logged] = _copies(client)
+    assert logged == {
+        "uid": logged["uid"], "block": SEED_UIDS[0], "header_uid": logged["header_uid"],
+        "new_header": True, "why": "overwritten", "batch_id": "batch_copy_02", "op": 1}
+    blocks = {b["uid"]: b for b in client.get("/api/sync/snapshot").json()["blocks"]}
+    assert blocks[logged["uid"]]["text"] == "theirs"
+    assert blocks[logged["uid"]]["parent_uid"] == logged["header_uid"]
+    assert blocks[logged["header_uid"]]["text"].endswith(
+        f" — overwritten by (({SEED_UIDS[0]}))")
+    assert "proptest_copies" not in client.get("/api/sync/snapshot").text
     client.post("/__proptest/reset")
-    assert client.get("/__proptest/conflicts").json() == []
+    assert _copies(client) == []
 
 
-def test_conflicts_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
+def test_a_copy_under_a_header_already_there_is_logged(client: TestClient) -> None:
+    gone = {"op": "move", "uid": SEED_UIDS[0], "parent_uid": "pt_nowhere", "order_idx": 0}
+    update = _edit(batch_id_of("batch_copy_02"), "mine", "elsewhere")
+    again = _edit(batch_id_of("batch_copy_03"), "more", "elsewhere")
+    again["ops"] += _edit(batch_id_of("batch_unused_1"), "most", "elsewhere")["ops"]
+    for batch in (_batch(batch_id_of("batch_copy_01"), [gone]), update, again):
+        r = client.post("/api/ops", json=batch)
+        assert r.status_code == 200, r.text
+    logged = _copies(client)
+    assert [(c["why"], c["batch_id"], c["op"], c["new_header"]) for c in logged] == [
+        ("skipped", "batch_copy_01", 0, True), ("overwritten", "batch_copy_02", 0, False),
+        ("overwritten", "batch_copy_03", 0, False), ("overwritten", "batch_copy_03", 1, False)]
+    assert len({c["header_uid"] for c in logged}) == 1
+
+
+def test_every_reason_for_a_copy_is_logged(client: TestClient) -> None:
+    long = "[[Second]]" + "x" * (MAX_BLOCK_TEXT_CHARS - len("[[Second]]"))
+    assert client.post("/api/ops", json=_edit(batch_id_of("batch_copy_01"), "[[Second]]")
+                       ).status_code == 200
+    assert _rename(client, "Second", "Second renamed") == 200
+    ops = [
+        {"op": "update_text", "uid": SEED_UIDS[0], "text": long,
+         "base_text_hash": text_hash("[[Second]]")},
+        {"op": "delete", "uid": SEED_UIDS[1], "base_subtree_hash": "0" * 64},
+        {"op": "update_text", "uid": "pt_nowhere", "text": "lost"},
+    ]
+    batch = {**_batch(batch_id_of("batch_copy_02"), ops), "seen_seq": 0}
+    r = client.post("/api/ops", json=batch)
+    assert r.status_code == 200, r.text
+    assert [(c["why"], c["block"], c["op"]) for c in _copies(client)] == [
+        ("over limit", SEED_UIDS[0], 0), ("deleted", SEED_UIDS[1], 1),
+        ("skipped", "pt_nowhere", 2)]
+
+
+def test_a_refused_batch_logs_no_copy(client: TestClient) -> None:
+    batch = _edit(batch_id_of("batch_copy_01"), "mine", "elsewhere")
+    batch["ops"].append({"op": "create", "uid": SEED_UIDS[1], "page_title": "Proptest",
+                         "parent_uid": None, "order_idx": 0, "text": "taken"})
+    assert client.post("/api/ops", json=batch).status_code == 400
+    assert _copies(client) == []
+    _post(client, uid_of("pt_extra_1"), batch_id_of("batch_extra_01"))
+    assert _copies(client) == []
+
+
+def test_copies_route_needs_auth(tmp_path: Path, clock: Clock) -> None:
     with TestClient(build_app(tmp_path, clock)) as anon:
-        assert anon.get("/__proptest/conflicts").status_code == 401
+        assert anon.get("/__proptest/copies").status_code == 401
 
 
 def test_rewrite_teeth_drop_the_rewrite_rows_until_reset(client: TestClient) -> None:
@@ -401,13 +448,12 @@ def test_rewrite_teeth_drop_the_rewrite_rows_until_reset(client: TestClient) -> 
         assert client.post("/__proptest/rewrites/teeth",
                            json={"drop_replayed": True}).status_code == 200
         _chained_edits_after_a_rename(client)
-        logged = client.get("/__proptest/conflicts").json()
-        assert [c["batch_id"] for c in logged] == ["batch_chain_03"]
-        assert logged[0]["text"].endswith(f"(({SEED_UIDS[0]}))")
+        assert [(c["batch_id"], c["block"]) for c in _copies(client)] == [
+            ("batch_chain_03", SEED_UIDS[0])]
     finally:
         client.post("/__proptest/reset")
     _chained_edits_after_a_rename(client)
-    assert client.get("/__proptest/conflicts").json() == []
+    assert _copies(client) == []
     assert _text_of(client, uid_of(SEED_UIDS[0])) == "[[Third]] c"
 
 
@@ -522,11 +568,13 @@ def test_no_harness_alias_puts_another_kind_of_value_under_a_vocabulary_key():
     computed value."""
     source = Path(sync_server.__file__).read_text(encoding="utf-8")
     harness = {"applied_rowid", "after_batch_rowid", "log_at", "log_ord",
-               "log_old_title", "log_new_title"}
+               "log_old_title", "log_new_title", "log_new_header",
+               "log_why", "log_op"}
     aliased = {(m["expr"], m["alias"]) for m in re.finditer(r"(?P<expr>[\w.]+)\s+AS\s+(?P<alias>\w+)", source)
                if m["alias"] in KEYS}
     assert {a for a in aliased if a[1] not in harness} == {("j.value", "uid")}
     assert {a for a in aliased if a[1] in harness} == {
         ("rowid", "applied_rowid"), ("after_batch", "after_batch_rowid"),
         ("at", "log_at"), ("ord", "log_ord"), ("d.ord", "log_ord"),
-        ("old_title", "log_old_title"), ("new_title", "log_new_title")}
+        ("old_title", "log_old_title"), ("new_title", "log_new_title"),
+        ("new_header", "log_new_header"), ("why", "log_why"), ("op", "log_op")}

@@ -127,6 +127,9 @@ class Row(TypedDict, total=False):
     log_ord: int
     log_old_title: CanonicalTitle
     log_new_title: CanonicalTitle
+    log_new_header: int
+    log_why: str
+    log_op: int
 
 
 class KeySpec(NamedTuple):

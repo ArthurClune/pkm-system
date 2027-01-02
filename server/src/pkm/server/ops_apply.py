@@ -903,6 +903,8 @@ def apply_batch(db: Db, judged: JudgedBatch,
             past.charge(ctx.outcome.reads)
         elif isinstance(op, (CreateOp, UpdateTextOp)):
             op = _brought_up_to_date(op, past, canonical)
+        # proptest/sync_server.py replaces this through this module global,
+        # so call it by its bare name.
         effects = plan_op(index, op, ctx)
         recorded = author_effects(op, ctx, effects, batch.client_id)
         effects += _step_effects(original, op, ctx, past, batch.client_id)

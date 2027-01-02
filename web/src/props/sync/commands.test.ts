@@ -59,7 +59,7 @@ const stubServer = (): ServerControl => ({
   applied: unstubbed("applied"),
   renames: unstubbed("renames"),
   deletes: unstubbed("deletes"),
-  conflicts: unstubbed("conflicts"),
+  copies: unstubbed("copies"),
   snapshot: unstubbed("snapshot"),
   takeEcho: unstubbed("takeEcho"),
   setEchoTeeth: unstubbed("setEchoTeeth"),

@@ -39,7 +39,7 @@ TURNS = ("rename", "rename", "delete", "merge", "take name", "add a word",
 # Turns that free draws seldom put in this order: a link typed back, and a
 # word that only a copy still has.
 SCENES: tuple[tuple[str, ...], ...] = (
-    (), (), ("rename", "type back", "rename"),
+    (), (), ("rename", "type back"), ("rename", "type back", "rename"),
     ("type in the copied block", "delete the copied block"))
 
 
@@ -67,7 +67,7 @@ def unseen(shown: Shown, stored: str, links: PageLinks,
             continue
         names = link_counts(token).keys()
         ends = {links.meant(name, shown.at) for name in names} - {None}
-        if link_counts(" ".join(now)).keys() != ends:
+        if link_counts(" ".join(now)).keys() - ends:
             return "a link"
         if not names and now != [token]:
             return "a word"
@@ -78,16 +78,12 @@ def no_word_goes_unseen(stored: Mapping[BlockUid, str],
                         shown: Mapping[BlockUid, str],
                         missed: Mapping[BlockUid, str],
                         kept: Sequence[str]) -> None:
-    """Each text that held more than the device had shown is kept. Where the
-    whole subtree is in the very words it showed, a link typed since goes: the
-    contract's last rule there accepts it."""
-    if stored == shown:
-        assert {*missed.values()} <= {"a link"}, (stored, missed)
-        if missed:
-            event("deleted offline: a link typed since goes, in the same words")
-        return
+    """Each text that held more than the device had shown is kept, though
+    the whole subtree is in the very words it showed."""
     assert {stored[uid] for uid in missed} <= set(kept), (
         stored, missed, kept)
+    if missed and stored == shown:
+        event("deleted offline: keeps a link typed since, in the same words")
 
 
 def own_delete_keeps_nothing(alone: bool, accepted: bool,
@@ -107,9 +103,12 @@ def deleted_offline(data: st.DataObject, kinds: Sequence[str],
     line = st.tuples(link, st.sampled_from(("apple", REF, "pear"))).map(
         " ".join)
     machine = OpsMachine()
-    # the titles that a page has left
+    # the titles that a page has left, and for which, None where it died
     left: list[str] = []
-    reused = False
+    went: list[tuple[str, str | None]] = []
+    # a page was renamed as one was before, or merged into the next page of a
+    # title that one has left
+    again = False
 
     def block(uid: BlockUid, page: str, text: str,
               parent: BlockUid | None = None, at: int = 0) -> MBlock:
@@ -117,15 +116,19 @@ def deleted_offline(data: st.DataObject, kinds: Sequence[str],
                       order_idx=order_idx_of(at), text=text, heading=None,
                       collapsed=False, view_type=None)
 
-    def leaves(name: str, to: str | None = None) -> None:
-        nonlocal reused
-        reused = reused or name in left or to in left
+    def leaves(name: str, to: str | None = None, merged: bool = False
+               ) -> None:
+        nonlocal again
+        again = (again or to is not None and (name, to) in went
+                 or merged and to in left)
         left.append(name)
+        went.append((name, to))
 
     def rename(old: RawTitle, new: RawTitle) -> None:
+        merged = new in machine.model.pages
         if machine._rename_page(old, new, merge=True) == 200:
             links.saw(moved=(old, new))
-            leaves(old, new)
+            leaves(old, new, merged)
 
     def delete(name: RawTitle) -> None:
         if machine._delete_page(name) == 200:
@@ -176,11 +179,17 @@ def deleted_offline(data: st.DataObject, kinds: Sequence[str],
               and COPIED in machine.model.blocks):
             delete(raw_title_of(machine.model.blocks[COPIED].page))
         elif kind in ("add a word", "type back"):
-            uid = data.draw(st.sampled_from(sorted(stored(family))),
-                            label="typed in")
-            now = stored([uid])[uid]
+            texts = stored(family)
+            # what each block has held and no longer has
+            other = {uid: [text for text in held[uid] if text != now]
+                     for uid, now in texts.items()}
+            uid = data.draw(st.sampled_from(
+                sorted(uid for uid in texts
+                       if kind == "type back" and other[uid])
+                or sorted(texts)), label="typed in")
+            now = texts[uid]
             text = (f"{now} river" if kind == "add a word" else data.draw(
-                st.sampled_from(held[uid]), label="typed back"))
+                st.sampled_from(other[uid] or [now]), label="typed back"))
             if text != now:
                 push([{"op": "update_text", "uid": uid, "text": text}], None,
                      OTHER)
@@ -213,6 +222,7 @@ def deleted_offline(data: st.DataObject, kinds: Sequence[str],
         # the device reads the page, and may type
         typed.clear()
         left.clear()
+        went.clear()
         copied_over = False
         seen = _head(app)
         shown = {uid: Shown(text, len(links.moments) - 1)
@@ -233,6 +243,7 @@ def deleted_offline(data: st.DataObject, kinds: Sequence[str],
                       "text": shown[drafted].text,
                       "base_text_hash": text_hash(was.text)}]
         drafted_at = seen
+        reopened = False
 
         first_turns = first_turns or data.draw(st.sampled_from(SCENES),
                                                label="scene")
@@ -245,6 +256,11 @@ def deleted_offline(data: st.DataObject, kinds: Sequence[str],
         for i, kind in enumerate([*turns, None]):
             if i == syncs:
                 seen = _head(app)
+                # a line still unsent is read as of this sync
+                reopened = drafted is not None and any(
+                    links.reopened(name, shown[drafted].at,
+                                   len(links.moments) - 1)
+                    for name in link_counts(shown[drafted].text))
                 shown.update({
                     uid: Shown(text, len(links.moments) - 1)
                     for uid, text in stored(family).items()
@@ -266,6 +282,9 @@ def deleted_offline(data: st.DataObject, kinds: Sequence[str],
             settle()
             before = _untracked_texts(app, "")
         now = stored(family)
+        # no step then says that the line is older than the sync
+        reopened = (reopened and drafted is not None
+                    and now.get(drafted) == shown[drafted].text)
         # an edit sent in the same batch keeps what it writes over itself
         missed = {uid: why for uid, text in now.items()
                   if (uid in typed or REF in shown[uid].text)
@@ -290,7 +309,7 @@ def deleted_offline(data: st.DataObject, kinds: Sequence[str],
             now.pop(drafted, None)
         no_word_goes_unseen(now, texts, missed, kept)
         own_delete_keeps_nothing(
-            not typed, reused or copied or borrowed, kept, case)
+            not typed, again or copied or borrowed or reopened, kept, case)
         settle()
         if now != texts:
             for why in {*missed.values()}:
@@ -308,26 +327,27 @@ def scenario(count: int, kinds: Sequence[str] = TURNS,
         st.data(), st.just(kinds), st.just(first_turns))(deleted_offline))
 
 
-# Floors: half the lowest share over 36 unseeded merge runs of 300 examples,
-# 2027-01-01. No floor, under ten events in some run:
-#   "deleted offline: a link typed since goes, in the same words"
+# Floors: half the lowest share over 36 unseeded merge runs, 2027-01-02. No
+# floor, under ten events in some run:
+#   "delete: the texts the device shows, a link may be to a later page"
 @merge_floors({
     "batch: records a rewrite": 0.072,
-    "batch: stale": 0.363,
-    "delete hash: match": 0.067,
-    "delete hash: stale": 0.254,
-    "delete page: 200": 0.174,
+    "batch: stale": 0.353,
+    "delete hash: match": 0.072,
+    "delete hash: stale": 0.239,
+    "delete page: 200": 0.17,
     "delete: the texts the device showed, a link may be to a later page":
-        0.021,
-    "delete: the texts the device showed, nothing kept": 0.138,
-    "deleted offline: a needless copy": 0.027,
+        0.011,
+    "delete: the texts the device showed, nothing kept": 0.144,
+    "deleted offline: a needless copy": 0.013,
     "deleted offline: keeps a copied word typed since": 0.007,
-    "deleted offline: keeps a link typed since": 0.019,
-    "deleted offline: keeps a word typed since": 0.008,
-    "deleted offline: the server's changes alone": 0.134,
-    "kept texts": 0.089,
-    "merge page: 200": 0.392,
-    "update_text brought up to date: clean, edit rewritten": 0.036,
+    "deleted offline: keeps a link typed since": 0.029,
+    "deleted offline: keeps a link typed since, in the same words": 0.007,
+    "deleted offline: keeps a word typed since": 0.009,
+    "deleted offline: the server's changes alone": 0.131,
+    "kept texts": 0.1,
+    "merge page: 200": 0.441,
+    "update_text brought up to date: clean, edit rewritten": 0.029,
 }, "example")
 def test_deleted_offline() -> None:
     scenario(examples("deleted_offline"))()

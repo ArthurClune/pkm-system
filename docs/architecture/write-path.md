@@ -192,8 +192,8 @@ after copying the subtree's text into a conflict entry. Order and nesting are
 not hashed, so a reorder does not diverge it. Nor does what a rename or page
 delete made of the subtree's links: the server compares the hash with the texts
 it [takes back](contracts/write-path.md#what-a-deleting-device-showed) as well.
-No word that the device did not show goes without a copy. Anything in doubt
-keeps one.
+No word that the device did not show goes without a copy, nor a link to another
+page than it showed, though the words are the same. Anything in doubt keeps one.
 
 The `page_title` hint never changes whether or where an edit applies, and
 `find_op_title_violation` never reads it. A header never links a page that

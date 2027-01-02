@@ -5,7 +5,7 @@ status: completed
 type: bug
 priority: normal
 created_at: 2027-01-01T04:22:22Z
-updated_at: 2027-01-02T00:27:03Z
+updated_at: 2027-01-02T00:27:04Z
 ---
 
 An edit that takes a link out can take out a link that someone else typed in
@@ -74,3 +74,10 @@ draft kept open while its device syncs.
 
 **Rule stated in:** docs/architecture/contracts/write-path.md, A link typed in
 place of another. Its limits are in How old a text is, there.
+
+
+**Deletes too:** a guarded delete asks the same function of every link that
+goes, where an event came after its `seen_seq`. It did not ask where the hash
+matched, so a link typed since in the same words went with no copy. Where the
+hash differs the function replaces a simpler check, which kept more needless
+copies. Stated in the contract's What a deleting device showed.

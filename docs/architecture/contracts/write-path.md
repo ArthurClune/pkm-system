@@ -232,23 +232,25 @@ one's `base_seq`), is:
 Each block has one text that it is taken back to, since the hash does not say
 which block differs.
 
-The hash then shows that the device had every word that goes. A link can still
-be to another page than it showed, typed since in the same words. So the copy
-is kept (`stale_text.may_link_later_page`) where an event after the lowest of
-`seen_seq` and the steps' `base_seq`, outside every step of a block, took a title
-away from a page, by a rename, merge or delete. It counts if the block links that
-title, or if an event inside a step of the block took it too.
+The hash then shows that the device had every word that goes. So does one that
+matches the texts as stored, and no block is taken back there. A link can still
+be to another page than the device showed, typed since in the same words. So
+where an event came after `seen_seq`, each title a block links is asked about as
+[an edit's](#a-link-typed-in-place-of-another) is. The steps the block was taken
+back by stand for the walk, and the lowest of `seen_seq` and their `base_seq`
+for the edit's `since`. The copy is kept if one can have been typed since.
 
-A hash that matches the texts as stored is not asked this, so a link typed
-since in the same words goes with no copy. An edit
-[is asked](#a-link-typed-in-place-of-another).
+A link typed since goes with no copy where its page was deleted in turn. The
+block has only the name by then, which the device showed.
 
 A copy that nobody needs can still land. Each case is accepted:
 
 | Case | Reason |
 |---|---|
 | a page delete copied a block into a text of the subtree since | the table above |
-| a page had a title before the one that a link of the subtree names, or has named since, and lost it after the device synced | it looks like a link typed since |
+| a page was merged into the next page of a title that one has left since | the block can have linked either page, and the events lead only one of them to the title |
+| the device added a link to a title that no page had. One has taken it since, and left | the same words then look like a link to that page |
+| the device kept a line unsent through a sync, a title it links named another page by then, or none, and the line was stored as sent | no step says that the line is older than the sync |
 | a page was renamed, renamed back, and renamed to the same title again | the last step [replaces the first](backend.md#database), so the way back ends half-way |
 | the client's text was changed as it arrived, the device synced, and then another block of the subtree was changed | the first block is taken back to a text that the device no longer shows |
 | the batch has no `seen_seq`, or its history budget is spent | nothing says what the device had heard of |
@@ -532,7 +534,7 @@ leaves.
 | a conflict header or skip note naming a page | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `conflict_notes._fitted` | the name becomes `LONG_TITLE_LABEL` |
 | bringing one text up to date | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK` (`text_limits.py`) | `stale_text.land_text`, as the table below has it | [a text past a limit](#a-text-past-a-limit-or-the-budget) |
 | what a batch derives from the server's history | `MAX_BATCH_HISTORY_WORK`, `ROW_CHARS` (`stale_text.py`) | `ops_apply.BatchHistory._read` for the rows a walk reads, `stale_text._Budget` for a text's landing | the same. The text that passes it spends what is left, so the batch's later texts that need any stop too |
-| taking a deleted subtree back | the same | `ops_apply._server_alone_changed`, for the rows of every block of it, `ROW_CHARS` each, and the length of its texts | the subtree lands as a conflict, and what is left is spent |
+| taking a deleted subtree back | the same | `ops_apply._device_showed`, for the rows of every block of it, `ROW_CHARS` each, and the length of its texts. Where the hash matches, the texts alone, and only if an event came after `seen_seq` | the subtree lands as a conflict, and what is left is spent |
 | finding and following titles | none | | not charged: a title needs an event of its own to join a long chain, so the renames people make bound the work |
 | a route's rewrite of stored text: rename, merge, title migration, asset strip | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING` | `text_limits.rewrite_text_limit_violation`, from `page_changes.rewrite_snapshotted_blocks` (`RewriteTextLimitError`) and `routes_assets._strip_references` | refused before any block is written: a rename or merge 422, the migration 409, the strip 409 with `blockers` ([files-and-assets.md](../files-and-assets.md#assets-and-the-file-browser)) |
 | a page delete's copies: per page block, per source, and in total | `MAX_BLOCK_TEXT_CHARS`, `MAX_LINK_NESTING`, `MAX_UNLINK_WORK`; the total, `MAX_DELETE_COPY_CHARS` (`unlink.py`) | `unlink._copy_length`, then `text_limits.unlink_refused` on each copy and each source, from `unlink.plan_page_delete` in source order | the source is refused, blocker `limit`, on the delete and its preview alike |

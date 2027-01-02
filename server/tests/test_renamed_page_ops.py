@@ -1630,6 +1630,44 @@ def test_a_delete_keeps_words_typed_since(
     assert day is not None and day[-1][1] == [(line[1], [(now, [])])]
 
 
+@pytest.mark.parametrize("gone", [False, True], ids=["renamed", "deleted"])
+def test_a_delete_keeps_a_link_typed_since_in_the_same_words(
+        client, post, family, seeded_config, gone):
+    """The hash matches, and the link is to a page made since."""
+    seen, (line, _) = _head(seeded_config), family
+    now = line[1].replace(f"[[{A}]]", A) if gone else line[1].replace(A, B)
+    _delete(client, A) if gone else _rename(client, A, B)
+    _type(post, LINE, now, line[1])
+    assert post(_drop(LINE, *family), seen_seq=seen) == []
+    assert _outline(client, "Papers") == []
+    assert [header for header, _ in _notes(client)] == [DELETED]
+
+
+def test_a_delete_keeps_no_copy_of_a_link_whose_page_has_its_title_again(
+        client, post, family, seeded_config):
+    seen = _head(seeded_config)
+    _rename(client, A, B)
+    _rename(client, B, A)
+    assert post(_drop(LINE, *family), seen_seq=seen) == []
+    assert _notes(client) == []
+
+
+@pytest.mark.parametrize("since,allowance,kept", [
+    ("nothing", 0, False), ("a rename", 1, False), ("a rename", 0, True)])
+def test_a_delete_that_matches_is_charged_where_an_event_came_since(
+        client, post, family, seeded_config, monkeypatch, since, allowance,
+        kept):
+    post({"op": "create_page", "page_title": C}, seen_seq=None)
+    seen = _head(seeded_config)
+    if since == "a rename":
+        _rename(client, C, "Meta")
+    texts = sum(len(text) for _, text in family)
+    monkeypatch.setattr(ops_apply, "MAX_BATCH_HISTORY_WORK",
+                        texts - 1 + allowance if since == "a rename" else 0)
+    assert post(_drop(LINE, *family), seen_seq=seen) == []
+    assert bool(_notes(client)) == kept
+
+
 @pytest.mark.parametrize("then", ["nothing", "renamed"])
 def test_a_delete_keeps_a_link_typed_back_since(
         client, post, family, seeded_config, then):

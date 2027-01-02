@@ -26,7 +26,7 @@ from pkm.contracts.responses import BlockRefText
 from pkm.contracts.titles import CanonicalTitle, RawTitle
 from pkm.database import Db
 from pkm.server import ops_apply, ops_core, stale_text
-from pkm.server.ops_core import Effect, OpContext
+from pkm.server.ops_core import Effect, OpContext, SubtreeRow
 from pkm.server.page_events import Fate, PageEvents, Window
 from pkm.server.stale_text import (NO_SEQ, BlockRewrite, RewriteHistory,
                                    RewriteStep, StepCopy, TextAge)
@@ -215,10 +215,41 @@ def test_deleted_offline_lets_a_link_typed_since_go(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """A subtree in the device's very words goes, though another user typed
     one of its links since, to another page."""
-    monkeypatch.setattr(ops_apply, "may_link_later_page",
+    monkeypatch.setattr(ops_apply, "may_be_typed_since",
                         lambda *_: False)
     expect_caught(_deleted_offline("rename", "type back", "rename"),
                   "no_word_goes_unseen", "no_text_lost")
+
+
+def test_deleted_offline_lets_a_link_go_in_the_same_words(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hash that matches is taken to say which page each link is to."""
+    real = ops_apply._device_showed
+
+    def by_hash(db: Db, base: Sha256Hex, rows: Sequence[SubtreeRow],
+                client_id: ClientId, past: ops_apply.BatchHistory,
+                canonical: stale_text.Canonical) -> bool:
+        return (not ops_core.delete_diverged(base, rows)
+                or real(db, base, rows, client_id, past, canonical))
+
+    monkeypatch.setattr(ops_apply, "_device_showed", by_hash)
+    expect_caught(_deleted_offline("rename", "type back"),
+                  "no_word_goes_unseen", "no_text_lost")
+
+
+def test_deleted_offline_keeps_a_copy_for_any_page_of_the_title(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """An event of a title outside the steps is taken to tell of a link typed
+    since, though it was of another page."""
+    def any_event(titles: AbstractSet[CanonicalTitle],
+                  steps: Sequence[RewriteStep], age: TextAge,
+                  events: PageEvents) -> bool:
+        walked = stale_text._walked(steps)
+        return any(event.old in titles and not walked.holds(event.seq)
+                   for event in events.after(age.since))
+
+    monkeypatch.setattr(ops_apply, "may_be_typed_since", any_event)
+    expect_caught(_deleted_offline("take name"), "own_delete_keeps_nothing")
 
 
 def test_deleted_offline_lets_words_copied_in_go(
@@ -241,7 +272,7 @@ def test_deleted_offline_lets_words_copied_in_go(
 def test_deleted_offline_lets_any_words_go(monkeypatch: pytest.MonkeyPatch
                                            ) -> None:
     """A delete whose hash differs is taken to be of the server's changes."""
-    monkeypatch.setattr(ops_apply, "_server_alone_changed", lambda *_: True)
+    monkeypatch.setattr(ops_apply, "_device_showed", lambda *_: True)
     expect_caught(_deleted_offline("add a word"), "no_word_goes_unseen", "no_text_lost")
 
 

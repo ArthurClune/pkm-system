@@ -769,20 +769,6 @@ def steps_back(text: str, rows: Sequence[BlockRewrite], seen: SyncSeq,
     return tuple(reversed(back))
 
 
-def may_link_later_page(text: str, back: Sequence[RewriteStep], seen: SyncSeq,
-                        events: PageEvents, canonical: Canonical) -> bool:
-    """Whether a link of `text`, which the block holds, can have been typed
-    since the text that `back` (`steps_back`) starts from: an event outside
-    those steps took its title, or one it had in them, from a page. It would
-    have rewritten the block, had the block linked that page then."""
-    walked = _walked(back)
-    since = events.after(min([seen, *(step.base_seq for step in back)]))
-    names = titles_linked(text, canonical) | {
-        event.old for event in since if walked.holds(event.seq)}
-    return any(event.old in names and not walked.holds(event.seq)
-               for event in since)
-
-
 def _op_step_chars(steps: Sequence[RewriteStep]) -> int:
     """What writing the rows of `op_step` is charged."""
     return ROW_CHARS + sum(ROW_CHARS + len(uid) + len(copy.text)
